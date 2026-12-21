@@ -49,6 +49,7 @@
 // untouched, so if you hand it a blob URL you still own revoking it.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
@@ -99,7 +100,7 @@ export interface TranscriptCue {
 }
 
 /** The transport state a `MediaPlayer` reports. Every value has a text
- * channel in the UI — none of them is signalled by colour alone. */
+ * channel in the UI — none of them is signalled by color alone. */
 export type MediaPhase =
   | 'idle'
   | 'loading'
@@ -123,9 +124,6 @@ const IDLE_SNAPSHOT: MediaSnapshot = {
   duration: 0,
   errorMessage: '',
 };
-
-// Monotonic per module load; see `transcriptId`.
-let TRANSCRIPT_SEQ = 0;
 
 const EMPTY_TRACKS: readonly MediaTrackSpec[] = [];
 const EMPTY_CUES: readonly TranscriptCue[] = [];
@@ -527,12 +525,9 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
   toggleTranscript = () => {
     this.transcriptToggled = !this.transcriptExpanded;
   };
-  /** A per-instance id for `aria-controls`. A module counter, not a random
-   * or a timestamp — both are forbidden, and neither is needed: the id has
-   * to be unique in a document, not unguessable. */
-  private uid = ++TRANSCRIPT_SEQ;
+  /** A per-instance id for `aria-controls`. */
   get transcriptId(): string {
-    return `pretui-transcript-${this.uid}`;
+    return `pretui-transcript-${guidFor(this)}`;
   }
   get transcriptRows(): TranscriptRow[] {
     const now = this.snapshot.currentTime;
@@ -939,7 +934,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
         }
         .pretui-media[data-phase='error'] .pretui-media-statusText,
         .pretui-media[data-phase='error'] .pretui-media-statusGlyph {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: 600;
         }
         .pretui-media-statusDur {
@@ -1048,7 +1043,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
           outline-offset: -2px;
         }
         /* The active cue is marked three ways — weight, a rule down the
-           inline start, and aria-current — because state is never colour
+           inline start, and aria-current — because state is never color
            alone and this one has to survive greyscale. */
         .pretui-media-cueBtn[data-active='true'] {
           background: color-mix(

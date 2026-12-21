@@ -16,6 +16,7 @@
     "build": "concurrently \"pnpm:build:*\" --names \"build:\"",
     "build:js": "rollup --config",
     "build:types": "ember-tsc --declaration --emitDeclarationOnly --noEmit false",
+    "build-cached": "node bin/build-cached.mjs",
     "deploy:s3": "aws s3 sync dist s3://cardstack-boxel-icons-production --region us-east-1 --cache-control 'public, max-age=86400, stale-while-revalidate=2592000'",
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
     "lint:fix": "concurrently \"pnpm:lint:*:fix\" --names \"fix:\"",
@@ -29,6 +30,7 @@
     "start:types": "ember-tsc --declaration --emitDeclarationOnly --watch",
     "serve": "http-server --cors=Origin,X-Requested-With,Content-Type,Accept,Range,Authorization,X-Boxel-Assume-User --port 4206 dist",
     "test": "echo 'A v2 addon does not have tests, run tests in test-app'",
+    "test:unit": "node --test 'bin/**/*.test.mjs'",
     "test:ember": "ember test"
   },
   "dependencies": {

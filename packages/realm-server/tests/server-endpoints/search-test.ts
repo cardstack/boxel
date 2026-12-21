@@ -20,25 +20,50 @@ import {
   resetSearchBoundsForTests,
   setSearchShapeSink,
   LinkShapePolicy,
+  DefinitionNotReadyError,
+  DURING_PRERENDER_HEADER,
+  SupportedMimeType,
   X_BOXEL_LINK_SHAPE_HEADER,
   type Expression,
   type SearchShapeEvent,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '@cardstack/runtime-common/definition-not-ready';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
 import { LIVE_SEARCH_CACHE_HEADER } from '../../handlers/handle-search.ts';
 import { LiveSearchCache } from '../../live-search-cache.ts';
 import {
+  admitSearch,
   getSearchInFlight,
   getSearchRequestsInFlight,
+  resetSearchAdmissionForTests,
+  setSearchAdmissionForTests,
 } from '../../search-inflight.ts';
+import { randomUUID } from 'crypto';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { inProcessRealmAccess } from '../../lib/mcp-realm-access.ts';
+import {
+  buildRegistry,
+  MCP_RESOURCE_PATH,
+  type OAuthResource,
+} from '../../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { inProcessHostFor } from '../helpers/workspace-list.ts';
 import {
   closeServer,
   connectionTenantsDuring,
+  createJWT,
   createVirtualNetwork,
   definitionCacheReads,
   indexReads,
   setupDB,
+  makeTestReconciler,
   matrixURL,
   realmSecretSeed,
   runTestRealmServerWithRealms,
@@ -58,6 +83,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     let runner: QueueRunner;
     let testRealmHttpServer: Server;
     let virtualNetwork: ReturnType<typeof createVirtualNetwork>;
+    let realmsRootPath: string;
 
     let ownerUserId = '@mango:localhost';
     // A second principal with read access to both realms. Used to prove the
@@ -144,9 +170,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       let dir = dirSync();
       let testRealmURL = new URL('http://127.0.0.1:4444/test/');
       let secondaryRealmURL = new URL('http://127.0.0.1:4444/secondary/');
+      realmsRootPath = join(dir.name, 'realm_server_1');
       let result = await runTestRealmServerWithRealms({
         virtualNetwork,
-        realmsRootPath: join(dir.name, 'realm_server_1'),
+        realmsRootPath,
         realms: [
           {
             realmURL: testRealmURL,
@@ -429,6 +456,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       );
     });
 
+    test('a credential that fails to verify is refused 401 before the realms it names are read', async function (assert) {
+      // The credential is verified before the route reads its target, as on
+      // every realm-server route, so a caller whose credential fails learns
+      // nothing of the payload or of which realms this server holds.
+      let unknown = await postSearchAs('not-a-session', {
+        filter: personFilter(),
+        realms: ['@cardstack/nope/'],
+      });
+      assert.strictEqual(unknown.status, 401, 'an unknown realm: HTTP 401');
+      let malformed = await postSearchAs('not-a-session', { realms: 5 });
+      assert.strictEqual(
+        malformed.status,
+        401,
+        'a malformed payload: HTTP 401',
+      );
+    });
+
     test('a realm that is not a string is refused with a 400', async function (assert) {
       let response = await postSearch({
         filter: personFilter(),
@@ -437,6 +481,25 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       assert.strictEqual(response.status, 400, 'HTTP 400 status');
       assert.true(
         response.text.includes('realms must be an array of strings'),
+        `the reason is given: ${response.text}`,
+      );
+    });
+
+    test('a body nested too deep to read safely is refused with a 400', async function (assert) {
+      // Written as text: serializing a value this deep overflows the stack.
+      let depth = 50000;
+      let body = `{"realms":${JSON.stringify([testRealm.url])},"filter":${'{"not":'.repeat(depth)}{"eq":{"item.firstName":"Mango"}}${'}'.repeat(depth)}}`;
+      let searchURL = new URL('/_federated-search', testRealm.url);
+      let response = await request
+        .post(searchURL.pathname)
+        .set('Accept', 'application/vnd.card+json')
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Authorization', `Bearer ${ownerToken()}`)
+        .send(body);
+      assert.strictEqual(response.status, 400, 'HTTP 400 status');
+      assert.true(
+        response.text.includes('Request body may nest at most 64 levels deep'),
         `the reason is given: ${response.text}`,
       );
     });
@@ -493,6 +556,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     test('cache/ETag segregates by query, fields, and htmlQuery', async function (assert) {
       let post = (body: Record<string, unknown>) =>
         postSearch(body)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '42.1')
           .set('x-boxel-consuming-realm', testRealm.url);
       let baseBody = {
@@ -602,6 +666,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     test('the _search ETag advances when either the index or the prerendered-HTML channel does', async function (assert) {
       let cacheable = (body: Record<string, unknown>) =>
         postSearch(body)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '77.1')
           .set('x-boxel-consuming-realm', testRealm.url);
       let body = { filter: personFilter(), realms: [testRealm.url] };
@@ -1118,10 +1183,241 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       );
     });
 
+    // The admission gate sheds a search when the realm server is running as
+    // many as it may, through the search procedures' Limits step: a route's
+    // search and an `/mcp` search alike, after Clear admits them.
+    module('under load', function (hooks) {
+      let held: (() => void) | null = null;
+
+      hooks.beforeEach(async function () {
+        setSearchAdmissionForTests({ limit: 1, waitMs: 10 });
+        held = await admitSearch();
+      });
+
+      hooks.afterEach(function () {
+        held?.();
+        held = null;
+        resetSearchAdmissionForTests();
+      });
+
+      function throughMcp(realms: string[]) {
+        let origin = new URL(testRealm.url).origin;
+        let mcp = buildRegistry(origin).find(
+          (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+        ) as OAuthResource;
+        let oauthCaller: OAuthCaller = {
+          user: ownerUserId,
+          userId: randomUUID(),
+          grantId: randomUUID(),
+          clientId: 'boxel-cli',
+          scopes: ['boxel:read'],
+          grantCreatedAt: Math.floor(Date.now() / 1000),
+        };
+        let mounted = [testRealm, secondaryRealm];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(dbAdapter, origin, async () => undefined, {
+            realms: mounted,
+            reconciler: makeTestReconciler(dbAdapter, mounted),
+            realmsRootPath,
+            virtualNetwork,
+          }),
+        );
+        return access.searchCards(
+          { query: {}, realms },
+          {
+            scopes: oauthCaller.scopes,
+            oauthCaller,
+            requester: requesterFromOAuthCaller(oauthCaller, mcp),
+          },
+        );
+      }
+
+      test('a route search and an /mcp search are both shed, and the route answers its 429 with Retry-After', async function (assert) {
+        assert.ok(held, 'the test holds the only slot');
+        let shed = await postSearchAs(ownerToken(), {
+          filter: personFilter(),
+          realms: [testRealm.url],
+        });
+        assert.strictEqual(shed.status, 429);
+        assert.strictEqual(shed.headers['retry-after'], '1');
+        assert.strictEqual(
+          shed.headers['content-type'],
+          'application/vnd.card+json',
+        );
+        assert.deepEqual(JSON.parse(shed.text), {
+          errors: [
+            {
+              status: '429',
+              title: 'Too Many Requests',
+              message:
+                'The realm server is already running its maximum of 1 concurrent searches; retry after 1s.',
+            },
+          ],
+        });
+
+        let refused = await throughMcp([testRealm.url]);
+        assert.deepEqual(refused, {
+          refused: 'unavailable',
+          message:
+            'The realm server is already running its maximum of 1 concurrent searches; retry after 1s.',
+          next: 'Wait 1 second, then call this tool again.',
+        });
+        assert.strictEqual(getSearchInFlight(), 1, 'neither took a slot');
+        assert.strictEqual(
+          getSearchRequestsInFlight(),
+          0,
+          'neither is counted as a search in flight',
+        );
+
+        held!();
+        held = null;
+        let served = await postSearchAs(ownerToken(), {
+          filter: personFilter(),
+          realms: [testRealm.url],
+        });
+        assert.strictEqual(served.status, 200, 'the route searches once free');
+        let answered = await throughMcp([testRealm.url]);
+        assert.false(isRealmRefusal(answered), JSON.stringify(answered));
+        assert.strictEqual(getSearchInFlight(), 0, 'and hands its slot back');
+        assert.strictEqual(getSearchRequestsInFlight(), 0);
+      });
+
+      // A caller with no credential is admitted, and the search decides
+      // realm by realm what it may read, so it is shed like any other; one
+      // whose credential isn't the server's is refused first.
+      test('a caller whose credential is refused is refused before the gate is asked', async function (assert) {
+        let refused = await postSearchAs(
+          createRealmServerJWT(
+            { user: ownerUserId, sessionRoom: 'not-this-server' },
+            'not-this-servers-secret',
+          ),
+          { filter: personFilter(), realms: [testRealm.url] },
+        );
+        assert.strictEqual(
+          refused.status,
+          401,
+          'refused for its credential, not shed',
+        );
+        assert.strictEqual(getSearchInFlight(), 1);
+      });
+
+      test('a search during a render is admitted whatever the gate holds', async function (assert) {
+        let response = await request
+          .post('/_federated-search')
+          .set('Accept', 'application/vnd.card+json')
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Authorization', `Bearer ${ownerToken()}`)
+          .set(DURING_PRERENDER_HEADER, 'true')
+          .send({ filter: personFilter(), realms: [testRealm.url] });
+        assert.strictEqual(response.status, 200, response.text);
+        assert.strictEqual(getSearchInFlight(), 1, 'its slot is handed back');
+      });
+    });
+
     // The live-search cache key is scoped to the types a query's filter is
     // anchored on, so one person's save stops unreaching every other reader's
     // cached search. These pin both directions of that: what survives a write,
     // and what must not.
+    module('a definition the search cannot read', function () {
+      let personRef = () => ({
+        module: rri(`${testRealm.url}person`),
+        name: 'Person',
+      });
+      let johnFilter = () => ({
+        'item.on': personRef(),
+        eq: { 'item.firstName': 'John' },
+      });
+
+      // Replaces the test realm's cached Person definitions with the row the
+      // definition cache stores when the module's render times out. Dated
+      // ahead, so the row reads as fresh however slowly the test runs.
+      async function timeOutPersonModule(assert: Assert) {
+        let errorDoc = {
+          type: 'module-error',
+          error: {
+            id: `${testRealm.url}person.gts`,
+            message: 'Render timeout after 30000ms',
+            status: 504,
+            title: 'Render timeout',
+            deps: [],
+            additionalErrors: null,
+          },
+        };
+        let rows = await dbAdapter.execute(
+          `UPDATE modules
+             SET error_doc = $1::jsonb, definitions = '{}'::jsonb, created_at = $2
+           WHERE url = $3 OR file_alias = $4
+           RETURNING url`,
+          {
+            bind: [
+              JSON.stringify(errorDoc),
+              Date.now() + 60_000,
+              `${testRealm.url}person.gts`,
+              `${testRealm.url}person`,
+            ],
+          },
+        );
+        assert.true(rows.length > 0, 'the Person module has a cached row');
+      }
+
+      function assertDefinitionNotReady(
+        assert: Assert,
+        response: Awaited<ReturnType<typeof postSearch>>,
+      ) {
+        assert.strictEqual(response.status, 503, 'refused as retryable');
+        assert.strictEqual(
+          response.headers['retry-after'],
+          String(DEFINITION_RETRY_AFTER_SECONDS),
+          'says when to retry',
+        );
+        let [error] = response.body.errors;
+        assert.strictEqual(error.code, DEFINITION_NOT_READY_CODE);
+        assert.strictEqual(error.title, DEFINITION_NOT_READY_TITLE);
+      }
+
+      test('a federated search every realm refuses is a definition-not-ready 503, not an empty page', async function (assert) {
+        await timeOutPersonModule(assert);
+        let response = await postSearch({
+          filter: johnFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assertDefinitionNotReady(assert, response);
+      });
+
+      test("a realm's own _search is a definition-not-ready 503, not an empty page", async function (assert) {
+        await timeOutPersonModule(assert);
+        let response = await request
+          .post(`${new URL(testRealm.url).pathname}_search`)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ownerUserId, ['read', 'write', 'realm-owner'])}`,
+          )
+          .send({ filter: johnFilter() });
+        assertDefinitionNotReady(assert, response);
+      });
+
+      test('a federated search one realm refuses answers the other realm, marked incomplete', async function (assert) {
+        secondaryRealm.searchEntries = async () => {
+          throw new DefinitionNotReadyError(personRef());
+        };
+        let response = await postSearch({
+          filter: personFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assert.strictEqual(response.status, 200);
+        assert.true(response.body.meta.incomplete, 'marked incomplete');
+        assert.deepEqual(
+          response.body.data.map((entry: { id: string }) => entry.id),
+          [`${testRealm.url}jane`, `${testRealm.url}john`],
+          "only the answering realm's rows",
+        );
+      });
+    });
+
     module('the type-scoped cache key', function (hooks) {
       let personRef = () => ({
         module: rri(`${testRealm.url}person`),
@@ -1555,6 +1851,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       };
       let asJob = (correlationId: string) =>
         postSearchCorrelated(correlationId, searchBody)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '42.1')
           .set('x-boxel-consuming-realm', testRealm.url);
 
@@ -1573,7 +1870,27 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
           etag!,
         );
         assert.strictEqual(revalidated.status, 304);
+
+        // The job headers alone, which any caller can send, reach no
+        // job-scoped entry: only a render's search is filed there.
+        let notARender = await postSearchCorrelated(
+          'shape-job-not-render',
+          searchBody,
+        )
+          .set('x-boxel-job-id', '42.1')
+          .set('x-boxel-consuming-realm', testRealm.url)
+          .set('If-None-Match', etag!);
+        assert.strictEqual(notARender.status, 200);
+        assert.notOk(
+          notARender.headers['etag'],
+          'a search that is not a render carries no job-scoped ETag',
+        );
       });
+      let [notARenderShape] = shapesFor(events, 'shape-job-not-render');
+      assert.false(
+        String(notARenderShape.cache).startsWith('job-'),
+        `a search that is not a render never touches the job-scoped cache, got ${notARenderShape.cache}`,
+      );
 
       let [populate] = shapesFor(events, 'shape-job-miss');
       let [hit] = shapesFor(events, 'shape-job-hit');

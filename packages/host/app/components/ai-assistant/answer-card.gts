@@ -16,6 +16,7 @@ import {
 
 import { cardMenuEntries } from '@cardstack/host/lib/card-menu-entries';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
@@ -39,6 +40,7 @@ interface Signature {
 export default class AnswerCard extends Component<Signature> {
   @service declare private toolService: ToolService;
   @service declare private realm: RealmService;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private operatorModeStateService: OperatorModeStateService;
 
   private get kind() {
@@ -58,7 +60,11 @@ export default class AnswerCard extends Component<Signature> {
         },
         toolContext: this.toolService.toolContext,
       }) ?? [];
-    return cardMenuEntries(items);
+    return cardMenuEntries(
+      this.actionFailures.menuItems(items, {
+        subject: this.args.card.cardTitle,
+      }),
+    );
   }
 
   <template>

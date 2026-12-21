@@ -60,14 +60,18 @@ module('Integration | tools | authed-fetch', function (hooks) {
     );
   });
 
+  let lastRequest: { url: string; options?: RequestInit } | undefined;
+
   hooks.beforeEach(function () {
+    lastRequest = undefined;
     let networkService = getService('network') as NetworkService;
     Object.defineProperty(networkService, 'authedFetch', {
       get() {
         return async (
-          _url: string,
-          _options?: RequestInit,
+          url: string,
+          options?: RequestInit,
         ): Promise<typeof mockFetchResponse> => {
+          lastRequest = { url, options };
           return mockFetchResponse;
         };
       },
@@ -105,5 +109,52 @@ module('Integration | tools | authed-fetch', function (hooks) {
     assert.false(result.ok);
     assert.strictEqual(result.status, 404);
     assert.deepEqual(result.body, {});
+  });
+
+  test('sends a body with its content type', async function (assert) {
+    mockFetchResponse = {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ data: { id: 'card' } }),
+    };
+    let toolService = getService('tool-service');
+    let command = new AuthedFetchTool(toolService.toolContext);
+    let body = JSON.stringify({
+      data: { type: 'card', attributes: { caps: { monthlyCredits: 120 } } },
+    });
+    let result = await command.execute({
+      url: 'https://example.com/api/card',
+      method: 'PATCH',
+      acceptHeader: 'application/vnd.card+json',
+      contentType: 'application/vnd.card+json',
+      body,
+    });
+    assert.true(result.ok);
+    assert.strictEqual(lastRequest?.options?.method, 'PATCH');
+    assert.strictEqual(lastRequest?.options?.body, body);
+    assert.deepEqual(lastRequest?.options?.headers, {
+      Accept: 'application/vnd.card+json',
+      'Content-Type': 'application/vnd.card+json',
+    });
+  });
+
+  test('a request without a body sends no body and no content type', async function (assert) {
+    mockFetchResponse = {
+      ok: true,
+      status: 200,
+      text: async () => '{}',
+    };
+    let toolService = getService('tool-service');
+    let command = new AuthedFetchTool(toolService.toolContext);
+    await command.execute({
+      url: 'https://example.com/api/resource',
+      contentType: 'application/json',
+    });
+    let sentBody = Object.prototype.hasOwnProperty.call(
+      lastRequest?.options ?? {},
+      'body',
+    );
+    assert.false(sentBody, 'no body is sent');
+    assert.deepEqual(lastRequest?.options?.headers, {});
   });
 });

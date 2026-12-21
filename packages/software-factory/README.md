@@ -67,8 +67,10 @@ Make sure the prerequisites above are met, and that you have a brief card publis
 Set up your profile:
 
 ```bash
-boxel profile add     # Interactive wizard — choose your environment, enter credentials
+boxel profile add --staging --allow-ai-credits   # signs in through the browser
 ```
+
+`--allow-ai-credits` lets a profile signed in with OAuth spend your AI credits, which `--agent openrouter` needs; without it the factory refuses before it starts. Pass the environment the target realm lives in (`--staging`, `--local`, or `--realm-server-url` with `--matrix-url`).
 
 Then run the factory (default backend is Claude via the Agent SDK):
 

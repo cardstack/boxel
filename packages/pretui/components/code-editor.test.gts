@@ -89,6 +89,19 @@ function installLoader(loader: (() => Promise<unknown>) | undefined) {
 
 const SOURCE = "const answer = 42;\nconsole.log('answer', answer);";
 
+// Runs `body` with console.warn captured, and returns each call's arguments.
+async function capturingWarnings(body: () => Promise<void>): Promise<unknown[][]> {
+  let warned: unknown[][] = [];
+  let originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warned.push(args);
+  try {
+    await body();
+  } finally {
+    console.warn = originalWarn;
+  }
+  return warned;
+}
+
 module('Pretui | components/code-editor', function (hooks) {
   setupCardTest(hooks);
 
@@ -155,13 +168,82 @@ module('Pretui | components/code-editor', function (hooks) {
     }
   });
 
-  test('a loader without a code editor keeps the fallback', async function (assert) {
+  // A host tab renders cards for its own index in an element it names, while
+  // the editor a person has open elsewhere in the tab stays live.
+  test('while the tab renders for its own index, only the editor inside that render keeps the fallback', async function (assert) {
+    let global = globalThis as {
+      __boxelRenderContext?: unknown;
+      __boxelRenderContextScope?: unknown;
+    };
+    global.__boxelRenderContext = true;
+    global.__boxelRenderContextScope = 'index-render';
+    try {
+      await render(
+        <template>
+          <div data-test-live><CodeEditor @value={{SOURCE}} /></div>
+          <div id='index-render' data-test-indexed>
+            <CodeEditor @value={{SOURCE}} />
+          </div>
+        </template>,
+      );
+      await settled();
+      assert
+        .dom('[data-test-live] [data-test-pretui-code-editor]')
+        .hasAttribute('data-loaded', 'true', 'the editor outside the index render loads');
+      assert.dom('[data-test-live] [data-test-stub-editor]').exists();
+      assert
+        .dom('[data-test-indexed] [data-test-pretui-code-editor]')
+        .hasAttribute('data-loaded', 'false', 'the index render captures the fallback');
+      assert.dom('[data-test-indexed] [data-test-stub-editor]').doesNotExist();
+    } finally {
+      delete global.__boxelRenderContext;
+      delete global.__boxelRenderContextScope;
+    }
+  });
+
+  test('a loader without a code editor keeps the fallback, and says so', async function (assert) {
     restore();
     restore = installLoader(async () => ({ EditorView: StubView }));
-    await render(<template><CodeEditor @value={{SOURCE}} /></template>);
-    await settled();
+    let warned = await capturingWarnings(async () => {
+      await render(<template><CodeEditor @value={{SOURCE}} /></template>);
+      await settled();
+    });
     assert.dom('[data-test-pretui-code-editor]').hasAttribute('data-loaded', 'false');
     assert.dom('[data-test-stub-editor]').doesNotExist();
+    assert.true(
+      warned.some((args) => String(args[0]).includes('returned no editor')),
+      'the fallback is reported',
+    );
+  });
+
+  test('a loader that fails keeps the fallback, and says why', async function (assert) {
+    restore();
+    let failure = new Error('chunk failed to load');
+    restore = installLoader(() => Promise.reject(failure));
+    let warned = await capturingWarnings(async () => {
+      await render(<template><CodeEditor @value={{SOURCE}} /></template>);
+      await settled();
+    });
+    assert.dom('[data-test-pretui-code-editor]').hasAttribute('data-loaded', 'false');
+    assert.dom('[data-test-pretui-code-editor] [data-test-pretui-code]').includesText('answer');
+    assert.true(
+      warned.some(
+        (args) => String(args[0]).includes('failed to load') && args[1] === failure,
+      ),
+      'the load failure is reported with its error',
+    );
+  });
+
+  test('settling waits for a slow CodeMirror load', async function (assert) {
+    restore();
+    restore = installLoader(
+      () => new Promise((resolve) => setTimeout(() => resolve(stub), 100)),
+    );
+    await render(<template><CodeEditor @value={{SOURCE}} /></template>);
+    assert
+      .dom('[data-test-pretui-code-editor]')
+      .hasAttribute('data-loaded', 'true', 'render settles once CodeMirror has loaded');
+    assert.dom('[data-test-stub-editor]').exists('the editor is mounted');
   });
 
   test('it mounts the editor with its configuration and reports edits', async function (assert) {

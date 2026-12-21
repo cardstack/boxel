@@ -1,8 +1,10 @@
 import {
   parsePathPrefix,
   parsePathSpecifier,
+  pathPrefixesOverlap,
   pathPrefixMatches,
   pathSpecifierMatches,
+  pathSpecifiersOverlap,
   type PathPrefix,
   type PathPrefixErrorCode,
   type PathSpecifier,
@@ -357,6 +359,57 @@ const tests: SharedTests<unknown> = Object.freeze({
     assert.false(pathPrefixMatches(prefix('blog/'), 'blog', 'file'));
     assert.false(pathPrefixMatches(prefix('blog/'), 'news/1.json', 'file'));
     assert.false(pathPrefixMatches(prefix('blog/'), 'blog//1.json', 'file'));
+  },
+
+  'pathPrefixesOverlap: two prefixes overlap when one contains the other':
+    async (assert) => {
+      let overlap = (a: string, b: string) =>
+        pathPrefixesOverlap(prefix(a), prefix(b));
+      assert.true(overlap('blog/', 'blog/'), 'the same directory');
+      assert.true(overlap('blog/', 'blog/drafts/'), 'a directory inside it');
+      assert.true(overlap('blog/drafts/', 'blog/'), 'either way round');
+      assert.true(overlap('blog/', 'blog/post-1.json'), 'a file inside it');
+      assert.true(overlap('blog/post-1.json', 'blog/'), 'either way round');
+      assert.true(overlap('blog/post-1.json', '/blog/post-1.json'), 'one file');
+      assert.true(overlap('/', 'blog/drafts/'), '/ contains everything');
+      assert.true(overlap('news/1.json', '/'), 'either way round');
+      assert.false(overlap('blog/', 'news/'), 'sibling directories');
+      assert.false(overlap('blog/', 'blog-old/'), 'a longer name');
+      assert.false(overlap('blog/', 'blog'), 'a file of the same name');
+      assert.false(overlap('blog', 'blog/'), 'either way round');
+      assert.false(overlap('blog/1.json', 'blog/2.json'), 'two files');
+      assert.false(overlap('Blog/', 'blog/'), 'case-sensitively');
+      assert.true(overlap('My%20Posts/', 'My Posts/drafts/'), 'decoded');
+    },
+
+  'pathSpecifiersOverlap: overlap when any pair of prefixes does': async (
+    assert,
+  ) => {
+    let blog = specifier('blog/');
+    assert.true(pathSpecifiersOverlap(blog, specifier('blog/drafts/')));
+    assert.true(pathSpecifiersOverlap(blog, specifier('/')));
+    assert.true(
+      pathSpecifiersOverlap(blog, specifier('news/', 'blog/1.json')),
+      'one overlapping pair is enough',
+    );
+    assert.true(
+      pathSpecifiersOverlap(specifier('news/', 'blog/'), specifier('blog/')),
+      'from either side',
+    );
+    assert.false(pathSpecifiersOverlap(blog, specifier('news/')));
+    assert.false(
+      pathSpecifiersOverlap(blog, specifier('news/', 'blog-old/', 'blog')),
+      'no pair overlaps',
+    );
+  },
+
+  'pathSpecifiersOverlap: an empty specifier overlaps everything': async (
+    assert,
+  ) => {
+    let none = specifier();
+    assert.true(pathSpecifiersOverlap(none, specifier('blog/')));
+    assert.true(pathSpecifiersOverlap(specifier('news/1.json'), none));
+    assert.true(pathSpecifiersOverlap(none, none));
   },
 
   'path-specifier serializer: reads back a list exactly as written': async (

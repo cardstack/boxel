@@ -272,6 +272,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('badges attach to model configurations via their modelId', async function (assert) {
@@ -305,6 +306,86 @@ module(
           /\$\$\$/,
           'the cost tier is in the header title, on hover',
         );
+    });
+
+    test('the cost-tier search waits for a system card that is loading, then runs for it', async function (assert) {
+      await openPicker();
+      await waitUntil(() =>
+        costBadge(`${testRealmURL}ModelConfiguration/test-claude-sonnet-46`),
+      );
+
+      let store = getService('store') as StoreService;
+      let matrixService = getService('matrix-service') as MatrixService;
+      let originalSearch = store.search;
+      let originalGet = store.get;
+      let originalDefaultId = ENV.defaultSystemCardId;
+      let searchedModelIds: string[][] = [];
+      (store as any).search = function (query: Query, ...rest: unknown[]) {
+        let filter = query.filter as { in?: { modelId?: string[] } };
+        if (JSON.stringify(filter ?? {}).includes('OpenRouterModel')) {
+          searchedModelIds.push([...(filter.in?.modelId ?? [])].sort());
+        }
+        return (originalSearch as any).call(this, query, ...rest);
+      };
+      // Deleting the active card clears it and loads the environment's
+      // default, which this test holds, so the picker shows the fallback
+      // list while a card loads, as it does when the room renders on boot.
+      let defaultId = `${testRealmURL}SystemCard/held-default`;
+      let release!: (card: unknown) => void;
+      let held = new Promise((resolve) => (release = resolve));
+      (store as any).get = function (id: string, ...rest: unknown[]) {
+        return id === defaultId
+          ? held
+          : (originalGet as any).call(this, id, ...rest);
+      };
+      ENV.defaultSystemCardId = defaultId;
+      try {
+        let deleted = store.delete(`${testRealmURL}SystemCard/default`);
+        await waitUntil(
+          () =>
+            matrixService.isSystemCardLoading &&
+            !matrixService.systemCard &&
+            document.querySelector(
+              '[data-test-llm-select-item="anthropic/claude-opus-5.5"]',
+            ),
+          { timeout: 5000 },
+        );
+        assert.deepEqual(
+          searchedModelIds,
+          [],
+          'no cost-tier search for the fallback list while the card loads',
+        );
+
+        release({
+          id: defaultId,
+          modelConfigurations: [
+            {
+              id: 'luna-config',
+              modelId: 'openai/gpt-6-luna',
+              cardTitle: 'Luna',
+            },
+          ],
+        });
+        await deleted;
+        await waitUntil(() => costBadge('luna-config'), { timeout: 5000 });
+        assert.strictEqual(
+          costBadge('luna-config'),
+          '$',
+          'the loaded card gets its badges',
+        );
+        // The picker also lists the room's current model, which the loaded
+        // card doesn't configure.
+        assert.deepEqual(
+          searchedModelIds,
+          [['anthropic/claude-sonnet-4.6', 'openai/gpt-6-luna']],
+          "one cost-tier search, for the loaded card's models and the room's",
+        );
+      } finally {
+        release(undefined);
+        ENV.defaultSystemCardId = originalDefaultId;
+        (store as any).search = originalSearch;
+        (store as any).get = originalGet;
+      }
     });
   },
 );

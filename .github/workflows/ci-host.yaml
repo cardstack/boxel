@@ -19,6 +19,8 @@ on:
       - "packages/choreo-gallery/**"
       - "packages/eslint-plugin-boxel/**"
       - "packages/realm-server/**"
+      # The realm server is this package's consumer (ADR 053 §1.5).
+      - "packages/mcp-server/**"
       # The dev realm server the host's tests use serves the secure origin
       # from this package's build.
       - "packages/secure-origin/**"
@@ -42,6 +44,9 @@ on:
       # Traefik's static config: every env-mode job routes through it and
       # reads its access log in the diagnostics.
       - "traefik/**"
+      # Every env-mode job starts Traefik through these.
+      - "docker-compose.traefik*.yml"
+      - "scripts/start-traefik.sh"
   # Runnable by hand on any branch; `paths:` filters do not apply, so a
   # dispatch always runs.
   #
@@ -555,8 +560,9 @@ jobs:
     # `true`. The actions-queue collector
     # (packages/observability/collectors/actions-queue.ts) sets it while
     # GitHub's pool is near full and clears it when the pool drains. GitHub
-    # reads `vars` when each job is queued, so a change reaches every job
-    # queued after it, including later jobs of a run already in progress.
+    # reads `vars` when a run starts, so a change reaches only runs that start
+    # after it. A run that started before the spill keeps every job on
+    # GitHub's runners, also the jobs it queues later.
     # The same two variables move the Realm Server and Matrix jobs in ci.yaml,
     # where main follows the spill too; see realm-server-test there.
     #

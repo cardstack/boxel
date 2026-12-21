@@ -1,3 +1,7 @@
+import {
+  isCardCollectionDocument,
+  isSingleCardDocument,
+} from './card-document-shape.ts';
 import { inferContentType } from './infer-content-type.ts';
 
 const textEncoder = new TextEncoder();
@@ -45,6 +49,29 @@ function floorOverDefault(defaultLimit: number, mediaLimit: number): number {
   return Number.isFinite(mediaLimit)
     ? Math.max(defaultLimit, mediaLimit)
     : defaultLimit;
+}
+
+// Which ceiling a text write is held to: a `.json` that is a card document is
+// a card, held to the card limit; any other file, a `.json` of plain data
+// included, is a file. The realm, the card service and a run's writes all
+// decide with this one test, so a write one of them lets through isn't
+// refused by another for being the other kind.
+export function writeSizeTypeOf(
+  path: string,
+  content: string,
+): 'card' | 'file' {
+  if (!path.split(/[?#]/)[0].endsWith('.json')) {
+    return 'file';
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(content);
+  } catch {
+    return 'file';
+  }
+  return isSingleCardDocument(doc) || isCardCollectionDocument(doc)
+    ? 'card'
+    : 'file';
 }
 
 export function validateWriteSize(

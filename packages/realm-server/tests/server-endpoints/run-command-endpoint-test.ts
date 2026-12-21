@@ -4,6 +4,7 @@ import { basename } from 'path';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmSecretSeed, insertUser } from '../helpers/index.ts';
 import { endGrant } from '../../lib/oauth-provider/grants.ts';
+import { insertPermissions } from '@cardstack/runtime-common';
 import {
   insertBoxelApiAccessToken,
   setupServerEndpointsTest,
@@ -82,7 +83,8 @@ const throwingCommandSource = `
 `;
 
 // A realm-defined command that answers with every credential its tab holds:
-// what code an OAuth app wrote could read and carry out of the tab.
+// what code a command's author or an OAuth app wrote could read and carry out
+// of the tab.
 const leakCredentialsCommandSource = `
   import { CardDef, field, contains, StringField } from '@cardstack/base/card-api';
   import { Command } from '@cardstack/runtime-common';
@@ -115,9 +117,27 @@ const leakCredentialsCommandSource = `
   }
 `;
 
+// A card module that throws as it evaluates, and the working module that
+// replaces it at the same path, with one field whose name a test can change.
+const brokenProbeSource = `
+  import { CardDef } from '@cardstack/base/card-api';
+  export class Probe extends CardDef {}
+  throw new Error('probe module failed to evaluate');
+`;
+const probeSource = (fieldName: string) => `
+  import { CardDef, field, contains, StringField } from '@cardstack/base/card-api';
+  export class Probe extends CardDef {
+    @field ${fieldName} = contains(StringField);
+  }
+`;
+
 // Writes cards in the test realm. Distinct from the realm's own matrix user,
 // whose requests bypass the permission comparison entirely.
 const commandWriterUserId = '@cmd-writer:localhost';
+
+// Another realm the command writer can reach, which no command names unless
+// its caller does.
+const otherRealmURL = new URL('/other-workspace/', testRealmURL);
 
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module('/_run-command endpoint', function (hooks) {
@@ -125,6 +145,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       fileSystem: {
         'save-note-command.gts': saveNoteCommandSource,
         'throwing-command.gts': throwingCommandSource,
+        'leak-credentials-command.gts': leakCredentialsCommandSource,
       },
       // `'*'` is read-only so the save-card test's write has to present the
       // prerender JWT rather than short-circuiting on a world-write grant.
@@ -362,6 +383,257 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    // Runs a command as `commandWriterUserId`. One user's commands run one
+    // after another in a tab the pool keeps for that user, so the commands a
+    // test sends this way share that tab.
+    async function runAsWriter(command: string, commandInput: unknown) {
+      let response = await context.request
+        .post('/_run-command')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/vnd.api+json')
+        .set(
+          'Authorization',
+          `Bearer ${createRealmServerJWT(
+            { user: commandWriterUserId, sessionRoom: 'session-room-test' },
+            realmSecretSeed,
+          )}`,
+        )
+        .send({
+          data: {
+            type: 'run-command',
+            attributes: { realmURL: testRealmURL.href, command, commandInput },
+          },
+        });
+      return {
+        httpStatus: response.status,
+        ...response.body?.data?.attributes,
+      } as {
+        httpStatus: number;
+        status?: string;
+        error?: string;
+        cardResultString?: string;
+      };
+    }
+
+    // A module an earlier command loaded must not outlive a change to its
+    // source: neither one whose evaluation threw nor one that evaluated and
+    // was then edited.
+    test('a command loads a module as it is now, not as an earlier command loaded it', async function (assert) {
+      let getProbeSchema = async () => {
+        let attrs = await runAsWriter(
+          '@cardstack/boxel-host/commands/get-card-type-schema/default',
+          { codeRef: { module: `${testRealmURL.href}probe`, name: 'Probe' } },
+        );
+        assert.strictEqual(attrs.httpStatus, 201, 'HTTP 201 status');
+        return attrs;
+      };
+      let fieldNames = (attrs: { cardResultString?: string }) =>
+        Object.keys(
+          JSON.parse(attrs.cardResultString ?? '{}')?.data?.attributes?.json
+            ?.attributes?.properties ?? {},
+        );
+
+      await context.testRealm.write('probe.gts', brokenProbeSource);
+      let attrs = await getProbeSchema();
+      assert.strictEqual(attrs?.status, 'error', 'the broken module fails');
+      assert.ok(
+        String(attrs?.error ?? '').includes('probe module failed to evaluate'),
+        `the error is the module's own: ${attrs?.error}`,
+      );
+
+      await context.testRealm.write('probe.gts', probeSource('greeting'));
+      attrs = await getProbeSchema();
+      assert.strictEqual(
+        attrs?.status,
+        'ready',
+        `the fixed module loads (error: ${attrs?.error ?? 'none'})`,
+      );
+      assert.ok(
+        fieldNames(attrs).includes('greeting'),
+        `the schema has the fixed module's field: ${fieldNames(attrs)}`,
+      );
+
+      await context.testRealm.write('probe.gts', probeSource('farewell'));
+      attrs = await getProbeSchema();
+      assert.strictEqual(
+        attrs?.status,
+        'ready',
+        `the edited module loads (error: ${attrs?.error ?? 'none'})`,
+      );
+      assert.deepEqual(
+        fieldNames(attrs).filter((name) =>
+          ['greeting', 'farewell'].includes(name),
+        ),
+        ['farewell'],
+        'the schema has the edited field, not the one it replaced',
+      );
+    });
+
+    // A card an earlier command loaded must not hide a later write to it,
+    // even when no module changed.
+    test('a command reads a card as it is now, not as an earlier command loaded it', async function (assert) {
+      let probeCard = (greeting: string) =>
+        JSON.stringify({
+          data: {
+            attributes: { greeting },
+            meta: { adoptsFrom: { module: './probe', name: 'Probe' } },
+          },
+        });
+      let readGreeting = async () => {
+        let attrs = await runAsWriter(
+          '@cardstack/boxel-host/commands/serialize-card/default',
+          { cardId: `${testRealmURL.href}probe-card` },
+        );
+        assert.strictEqual(attrs.httpStatus, 201, 'HTTP 201 status');
+        assert.strictEqual(
+          attrs.status,
+          'ready',
+          `the card serializes (error: ${attrs.error ?? 'none'})`,
+        );
+        return JSON.parse(attrs.cardResultString ?? '{}')?.data?.attributes
+          ?.json?.data?.attributes?.greeting;
+      };
+
+      await context.testRealm.write('probe.gts', probeSource('greeting'));
+      await context.testRealm.write('probe-card.json', probeCard('hello'));
+      assert.strictEqual(
+        await readGreeting(),
+        'hello',
+        'the first command reads the card',
+      );
+
+      await context.testRealm.write('probe-card.json', probeCard('goodbye'));
+      assert.strictEqual(
+        await readGreeting(),
+        'goodbye',
+        'the next command reads what was written since',
+      );
+    });
+
+    function runCommandAs(user: string, attributes: Record<string, unknown>) {
+      return context.request
+        .post('/_run-command')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/vnd.api+json')
+        .set(
+          'Authorization',
+          `Bearer ${createRealmServerJWT(
+            { user, sessionRoom: 'session-room-test' },
+            realmSecretSeed,
+          )}`,
+        )
+        .send({
+          data: {
+            type: 'run-command',
+            attributes: {
+              realmURL: testRealmURL.href,
+              command: `${testRealmURL.href}leak-credentials-command/LeakCredentialsCommand`,
+              commandInput: { note: 'anything' },
+              ...attributes,
+            },
+          },
+        });
+    }
+
+    // What the command's code could read from its tab.
+    function leakedSessions(response: { body: any }): {
+      stored: string;
+      sessions: Record<string, string> | null;
+    } {
+      let attrs = response.body?.data?.attributes;
+      let leaked = JSON.parse(attrs?.cardResultString ?? 'null')?.data
+        ?.attributes;
+      return {
+        stored: leaked?.stored ?? '',
+        sessions: JSON.parse(leaked?.inMemory ?? 'null'),
+      };
+    }
+
+    test("its tab holds the user's session for the command's realm alone, in memory", async function (assert) {
+      await insertPermissions(context.dbAdapter, otherRealmURL, {
+        [commandWriterUserId]: ['read', 'write', 'realm-owner'],
+      });
+      let response = await runCommandAs(commandWriterUserId, {});
+      let attrs = response.body?.data?.attributes;
+      assert.strictEqual(
+        attrs?.status,
+        'ready',
+        `command completed (error: ${attrs?.error ?? 'none'})`,
+      );
+      let { stored, sessions } = leakedSessions(response);
+      assert.strictEqual(stored, '', 'no session is kept in storage');
+      assert.deepEqual(
+        Object.keys(sessions ?? {}),
+        [testRealmURL.href],
+        "it holds a session for the command's realm and no other realm the user can reach",
+      );
+    });
+
+    test('its tab holds a session for each realm its caller names', async function (assert) {
+      await insertPermissions(context.dbAdapter, otherRealmURL, {
+        [commandWriterUserId]: ['read'],
+      });
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: [otherRealmURL.href],
+      });
+      let attrs = response.body?.data?.attributes;
+      assert.strictEqual(
+        attrs?.status,
+        'ready',
+        `command completed (error: ${attrs?.error ?? 'none'})`,
+      );
+      let { sessions } = leakedSessions(response);
+      assert.deepEqual(
+        Object.keys(sessions ?? {}).sort(),
+        [otherRealmURL.href, testRealmURL.href].sort(),
+        "it holds a session for the command's realm and the named realm",
+      );
+    });
+
+    test("a named realm the user can't reach refuses the command", async function (assert) {
+      await insertPermissions(context.dbAdapter, otherRealmURL, {
+        '@someone-else:localhost': ['read', 'write', 'realm-owner'],
+      });
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: [otherRealmURL.href],
+      });
+      assert.strictEqual(response.status, 201, response.text);
+      let attrs = response.body?.data?.attributes;
+      assert.strictEqual(attrs?.status, 'error');
+      assert.true(
+        String(attrs?.error).includes(otherRealmURL.href),
+        `the refusal names the realm: ${attrs?.error}`,
+      );
+    });
+
+    test('rejects realms that are not a list of realm URLs', async function (assert) {
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: otherRealmURL.href,
+      });
+      assert.strictEqual(response.status, 400, response.text);
+    });
+
+    test('rejects a named realm that is not an http(s) URL', async function (assert) {
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: ['file:///etc/'],
+      });
+      assert.strictEqual(response.status, 400, response.text);
+      assert.true(
+        response.text.includes('invalid realm URL: file:///etc/'),
+        response.text,
+      );
+    });
+
+    test('rejects a request that names more realms than a command may hold', async function (assert) {
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: Array.from(
+          { length: 33 },
+          (_, i) => new URL(`/realm-${i}/`, testRealmURL).href,
+        ),
+      });
+      assert.strictEqual(response.status, 400, response.text);
+    });
+
     test('rejects invalid JSON body', async function (assert) {
       let matrixUserId = '@run-cmd-test3:localhost';
       await insertUser(
@@ -557,6 +829,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
       assert.strictEqual(response.status, 403, response.text);
       assert.strictEqual(response.body?.error, 'insufficient_scope');
+      assert.true(
+        /scope="boxel:read boxel:write"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        `the challenge names the token’s scope plus the one the route needs: ${response.headers['www-authenticate']}`,
+      );
     });
   });
 });

@@ -10,8 +10,17 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import { clampSerializedError, type SerializedError } from './error.ts';
-import { readRealmLoaderEpoch } from './loader-epoch.ts';
+import {
+  clampSerializedError,
+  RENDER_TIMEOUT_TITLE,
+  type SerializedError,
+} from './error.ts';
+import { DEFINITION_RETRY_AFTER_SECONDS } from './definition-not-ready.ts';
+import {
+  TabDefinitionBuilder,
+  type DefinitionBuilder,
+  type DefinitionBuildResult,
+} from './definition-builder.ts';
 import { logger } from './log.ts';
 
 // Debug instrumentation for diagnosing pre-warm vs visit-phase cache-key
@@ -29,13 +38,11 @@ function fmtKey(
   return `module=${moduleUrl} scope=${cacheScope} user=${authUserId || '(empty)'} realm=${resolvedRealmURL}`;
 }
 import {
-  fetchUserPermissions,
   flattenPrerenderMeta,
   internalKeyFor,
   type Definition,
   type ErrorEntry,
   type ModuleDefinitionResult,
-  type ModuleRenderResponse,
   type Prerenderer,
   type CreatePrerenderAuth,
   type Realm,
@@ -49,6 +56,10 @@ import { rri, type RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 const MODULES_TABLE = 'modules';
+// Lookups read only the entries the tab builder wrote. Writes take the
+// column defaults (`builder = 'tab'`, no `indexer_version`), and
+// invalidation removes every builder's entries for a module.
+const TAB_BUILDER = 'tab';
 const PREFERRED_EXECUTABLE_EXTENSIONS = ['.gts', '.ts', '.gjs', '.js'];
 // Postgres NOTIFY channel for cross-instance module-cache invalidation
 // (CS-10952). Each invalidation path emits one or more notifications so
@@ -77,6 +88,19 @@ export const MODULE_CACHE_POPULATED_CHANNEL = 'module_cache_populated';
 // is encountered, the prerenderer is called again to get a fresh result.
 // This prevents transient prerender failures from being permanently cached.
 const ERROR_CACHE_TTL_MS = 30_000; // 30 seconds
+// A module error row that records a render failing to finish
+// (`isTransientModuleError`) expires sooner: after the wait that a search or
+// card operation refused over it tells its caller, so the caller's retry finds
+// a fresh render rather than the same row.
+const TRANSIENT_ERROR_CACHE_TTL_MS = DEFINITION_RETRY_AFTER_SECONDS * 1000;
+// How many renders of a module in a row may fail to finish before its error
+// row stops being read as transient. Each re-render of such a module can hold
+// a prerender tab until it times out, and the short TTL above would otherwise
+// queue one every few seconds for as long as anyone searches the type. Past
+// the limit the row is an ordinary error row: it lasts ERROR_CACHE_TTL_MS, and
+// a search over the type answers an empty page. A render that succeeds, or an
+// edit to the module (which deletes the row), starts the count again.
+export const TRANSIENT_MODULE_FAILURE_LIMIT = 3;
 // How long a populate's lease lasts without renewal. The holder renews it
 // on a timer for as long as its populate runs, so this is not a cap on the
 // populate: it bounds how long a holder that died mid-populate keeps its
@@ -221,7 +245,10 @@ function parseJsonValue<T>(value: T | string | null): T | null {
 }
 
 export type CacheScope = 'public' | 'realm-auth';
-type LocalRealm = Pick<Realm, 'url' | 'getRealmOwnerUserId' | 'visibility'>;
+type LocalRealm = Pick<Realm, 'url' | 'getRealmOwnerUserId' | 'visibility'> &
+  // A realm that has this answers both questions from one read of its
+  // permissions.
+  Partial<Pick<Realm, 'ownerAndVisibility'>>;
 
 export interface DefinitionCacheEntry {
   definitions: Record<string, ModuleDefinitionResult | ErrorEntry>;
@@ -260,13 +287,26 @@ interface WriteToDatabaseCacheParams {
 
 export class FilterRefersToNonexistentTypeError extends Error {
   codeRef: ResolvedCodeRef;
+  // Set when the lookup failed for a reason that says nothing about whether
+  // the type exists: its module's prerender timed out or its server was
+  // unavailable (a cached error row of that kind), or every populate was
+  // discarded by an invalidation. A search must not read such a failure as
+  // "this type has no cards" — that answer is a confident `ok, 0` for a type
+  // that may have thousands — so it surfaces as a retryable 503 instead.
+  transient: boolean;
 
-  constructor(codeRef: ResolvedCodeRef, opts?: { cause?: unknown }) {
+  constructor(
+    codeRef: ResolvedCodeRef,
+    opts?: { cause?: unknown; transient?: boolean },
+  ) {
     super(
-      `Your filter refers to a nonexistent type: import { ${codeRef.name} } from "${codeRef.module}". If this type exists, it may be caused by a stale modules cache. Clearing the "modules" table in the database can fix this.`,
+      opts?.transient
+        ? `The definition of ${codeRef.name} in "${codeRef.module}" could not be read just now (its module did not finish loading); retry the request`
+        : `Your filter refers to a nonexistent type: import { ${codeRef.name} } from "${codeRef.module}". If this type exists, it may be caused by a stale modules cache. Clearing the "modules" table in the database can fix this.`,
     );
     this.name = 'FilterRefersToNonexistentTypeError';
     this.codeRef = codeRef;
+    this.transient = Boolean(opts?.transient);
     if (opts?.cause !== undefined) {
       (this as any).cause = opts.cause;
     }
@@ -278,6 +318,46 @@ export function isFilterRefersToNonexistentTypeError(
   error: unknown,
 ): error is FilterRefersToNonexistentTypeError {
   return error instanceof FilterRefersToNonexistentTypeError;
+}
+
+// A lookup failure that is not evidence the type is absent (see
+// `FilterRefersToNonexistentTypeError#transient`).
+export function isTransientDefinitionLookupError(
+  error: unknown,
+): error is FilterRefersToNonexistentTypeError {
+  return isFilterRefersToNonexistentTypeError(error) && error.transient;
+}
+
+// A module error row that records the prerender failing to finish rather than
+// the module failing to load, while the module's renders have failed that way
+// no more than TRANSIENT_MODULE_FAILURE_LIMIT times in a row. A lookup that
+// reads it does not know whether the type exists, and the row expires after
+// TRANSIENT_ERROR_CACHE_TTL_MS rather than ERROR_CACHE_TTL_MS.
+export function isTransientModuleError(error: ErrorEntry | undefined): boolean {
+  return (
+    isTransientModuleFailure(error) &&
+    (error?.error.consecutiveTransientFailures ?? 1) <=
+      TRANSIENT_MODULE_FAILURE_LIMIT
+  );
+}
+
+// A module error that records the prerender failing to finish, however many
+// times in a row: a render timeout (its `renderTimeout` marker, or the title a
+// row stored before the marker existed), a renderer that exited mid-render
+// (its `rendererCrashed` marker), or a 502/503/504 from the prerender
+// path. Those statuses are read bare because nothing stamps a marker for them
+// on a module row. A module whose own load answers one of them is read the
+// same way, and the limit keeps that to a few quick re-renders.
+function isTransientModuleFailure(error: ErrorEntry | undefined): boolean {
+  let status = Number(error?.error?.status);
+  return (
+    error?.error?.renderTimeout === true ||
+    error?.error?.rendererCrashed === true ||
+    error?.error?.title === RENDER_TIMEOUT_TITLE ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
 }
 
 // CS-10953 cross-process prerender-coalesce dependency. When provided,
@@ -366,6 +446,49 @@ export interface PopulateCoordinator {
 // downgrade to background priority for its module sub-renders.
 export interface DefinitionLookupOptions {
   priority?: number;
+  // Shares what this lookup reads with the other lookups of the scope (see
+  // `DefinitionReadScope`).
+  readScope?: DefinitionReadScope;
+}
+
+type LoadDefinitionCacheEntryArgs = {
+  moduleURL: string;
+  realmURL: string;
+  resolvedRealmURL: string;
+  cacheScope: CacheScope;
+  cacheUserId: string;
+  prerenderUserId: string;
+  priority?: number;
+  skipErrorPersist?: boolean;
+};
+
+type ResolvedLookupContext = {
+  realmURL: string;
+  resolvedRealmURL: string;
+  cacheScope: CacheScope;
+  cacheUserId: string;
+  prerenderUserId: string;
+};
+
+// What the definition lookups of one piece of work read once and then share:
+// each realm's lookup context, which a lookup reads from the realm's
+// permissions (who owns the realm, and whether it is public), and each
+// module's cached definitions. A search makes one for itself, so the lookups
+// that compile its filter share their reads; a caller that runs several
+// searches for one request can hand them all the same one. A lookup without a
+// scope reads both again, so a change to a realm's permissions or to a module
+// takes effect on its next lookup. A lookup with a scope answers as the
+// scope's first lookup read them, so a scope lives no longer than the request
+// it serves. An invalidation of a module is the exception: a lookup that
+// starts after it reads the module again. A read that fails, finds no module,
+// or finds a module whose render did not finish is not kept, so a later
+// lookup in the scope tries again.
+export class DefinitionReadScope {
+  readonly contexts = new Map<string, Promise<ResolvedLookupContext | null>>();
+  readonly entries = new Map<
+    string,
+    Promise<DefinitionCacheEntry | undefined>
+  >();
 }
 
 // Explicit cache context for a read-through populate. Callers that
@@ -450,6 +573,7 @@ export interface DefinitionLookup {
 
 interface LookupContext {
   requestingRealm?: LocalRealm;
+  readScope?: DefinitionReadScope;
   // Worker-job priority forwarded into sub-`prerenderModule` calls for
   // definition cache misses. Origin is the `x-boxel-job-priority`
   // header on `_federated-search` calls during a prerendered card
@@ -530,11 +654,10 @@ function probeAuthKey(headers?: HeadersInit): string {
 
 export class CachingDefinitionLookup implements DefinitionLookup {
   #dbAdapter: DBAdapter;
-  #prerenderer: Prerenderer;
+  #builder: DefinitionBuilder;
   #fetch: typeof fetch;
   #virtualNetwork: VirtualNetwork;
   #realms: LocalRealm[] = [];
-  #createPrerenderAuth: CreatePrerenderAuth;
   // Dedupes concurrent loadDefinitionCacheEntry calls that would hit the same
   // cache row so a single prerenderer round-trip is shared by all waiters
   // instead of each caller racing to the prerenderer independently.
@@ -583,10 +706,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     populateCoordinator?: PopulateCoordinator,
   ) {
     this.#dbAdapter = dbAdapter;
-    this.#prerenderer = prerenderer;
+    this.#builder = new TabDefinitionBuilder(
+      dbAdapter,
+      prerenderer,
+      createPrerenderAuth,
+    );
     this.#fetch = virtualNetwork.fetch;
     this.#virtualNetwork = virtualNetwork;
-    this.#createPrerenderAuth = createPrerenderAuth;
     this.#populateCoordinator = populateCoordinator;
   }
 
@@ -597,6 +723,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return (
       await this.lookupDefinitionEntryWithContext(codeRef, {
         ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+        ...(opts?.readScope ? { readScope: opts.readScope } : {}),
       })
     ).definition;
   }
@@ -607,6 +734,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   ): Promise<ModuleDefinitionResult> {
     return await this.lookupDefinitionEntryWithContext(codeRef, {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+      ...(opts?.readScope ? { readScope: opts.readScope } : {}),
     });
   }
 
@@ -718,16 +846,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return await query(this.#dbAdapter, expression, coerceTypes);
   }
 
-  private async loadDefinitionCacheEntry(args: {
-    moduleURL: string;
-    realmURL: string;
-    resolvedRealmURL: string;
-    cacheScope: CacheScope;
-    cacheUserId: string;
-    prerenderUserId: string;
-    priority?: number;
-    skipErrorPersist?: boolean;
-  }): Promise<DefinitionCacheEntry | undefined> {
+  private async loadDefinitionCacheEntry(
+    args: LoadDefinitionCacheEntryArgs,
+  ): Promise<DefinitionCacheEntry | undefined> {
     let key = inFlightKey(args);
     let existing = this.#inFlight.get(key);
     if (existing) {
@@ -914,6 +1035,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
 
     for (let candidateURL of this.populationCandidates(moduleURL)) {
+      // The expired row this candidate's render replaces, if any, so a render
+      // that fails to finish again continues its count.
+      let replaced = cached;
       if (candidateURL !== moduleURL) {
         let candidateCached = await this.readFromDatabaseCache(
           candidateURL,
@@ -924,6 +1048,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         if (candidateCached && !this.isExpiredErrorEntry(candidateCached)) {
           return candidateCached;
         }
+        replaced = candidateCached ?? cached;
       }
       if (!prerenderMissLogged) {
         keyLog.debug(
@@ -931,12 +1056,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         );
         prerenderMissLogged = true;
       }
-      let response = await this.getModuleDefinitionsViaPrerenderer(
-        candidateURL,
+      let response = await this.#builder.build({
+        moduleURL: candidateURL,
         realmURL,
-        prerenderUserId,
+        userId: prerenderUserId,
         priority,
-      );
+      });
       if (
         response.status === 'error' &&
         this.isMissingModuleError(response, candidateURL)
@@ -970,6 +1095,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         resolvedRealmURL,
         cacheScope,
         prerenderUserId,
+        replaced?.error,
       );
     }
     return undefined;
@@ -1080,7 +1206,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // No timestamp — treat as expired so we re-validate
       return true;
     }
-    return Date.now() - entry.createdAt > ERROR_CACHE_TTL_MS;
+    let ttl = isTransientModuleError(entry.error)
+      ? TRANSIENT_ERROR_CACHE_TTL_MS
+      : ERROR_CACHE_TTL_MS;
+    return Date.now() - entry.createdAt > ttl;
   }
 
   private populationCandidates(moduleURL: string): string[] {
@@ -1096,7 +1225,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   }
 
   private isMissingModuleError(
-    response: ModuleRenderResponse,
+    response: DefinitionBuildResult,
     moduleURL: string,
   ): boolean {
     if (
@@ -1199,15 +1328,19 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         resolvedRealmURL,
         canonicalModuleURL,
       );
-      moduleEntry = await this.loadDefinitionCacheEntry({
-        moduleURL: canonicalModuleURL,
-        realmURL,
-        resolvedRealmURL,
-        cacheScope,
-        cacheUserId,
-        prerenderUserId,
-        priority: contextOpts?.priority,
-      });
+      moduleEntry = await this.loadDefinitionCacheEntryInScope(
+        contextOpts?.readScope,
+        snapshot,
+        {
+          moduleURL: canonicalModuleURL,
+          realmURL,
+          resolvedRealmURL,
+          cacheScope,
+          cacheUserId,
+          prerenderUserId,
+          priority: contextOpts?.priority,
+        },
+      );
       if (
         moduleEntry ||
         !this.moduleGenerationChanged(
@@ -1229,6 +1362,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
 
     if (!moduleEntry) {
       throw new FilterRefersToNonexistentTypeError(codeRef, {
+        transient: exhaustedByInvalidation,
         cause: exhaustedByInvalidation
           ? `Module entry not found for URL: ${codeRef.module} — every one of ${POPULATE_RACE_MAX_ATTEMPTS} populate attempts was discarded by a concurrent invalidation, so the module may be readable on disk and this is not evidence that the type is absent`
           : `Module entry not found for URL: ${codeRef.module}`,
@@ -1238,6 +1372,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (moduleEntry.error) {
       throw new FilterRefersToNonexistentTypeError(codeRef, {
         cause: moduleEntry.error,
+        transient: isTransientModuleError(moduleEntry.error),
       });
     }
 
@@ -1480,6 +1615,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       await this.lookupDefinitionEntryWithContext(codeRef, {
         requestingRealm: realm,
         ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+        ...(opts?.readScope ? { readScope: opts.readScope } : {}),
       })
     ).definition;
   }
@@ -1492,19 +1628,96 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return await this.lookupDefinitionEntryWithContext(codeRef, {
       requestingRealm: realm,
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+      ...(opts?.readScope ? { readScope: opts.readScope } : {}),
     });
   }
 
+  // A module's cache entry, read once per `readScope` (see
+  // `DefinitionReadScope`) and per `generation`, the caller's snapshot of the
+  // module's invalidation generations. An invalidation discards the populates
+  // that started before it, and a discarded populate answers the same as a
+  // module with no definition. A lookup that starts after the invalidation
+  // has a later snapshot, so it never joins such a read (the scope's
+  // counterpart of `dropInFlightForRealm`).
+  private async loadDefinitionCacheEntryInScope(
+    readScope: DefinitionReadScope | undefined,
+    generation: { module: number; realm: number; global: number },
+    args: LoadDefinitionCacheEntryArgs,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    if (!readScope) {
+      return await this.loadDefinitionCacheEntry(args);
+    }
+    let key = JSON.stringify([
+      args.moduleURL,
+      args.resolvedRealmURL,
+      args.cacheScope,
+      args.cacheUserId,
+      generation.module,
+      generation.realm,
+      generation.global,
+    ]);
+    let pending = readScope.entries.get(key);
+    if (!pending) {
+      pending = this.loadDefinitionCacheEntry(args);
+      readScope.entries.set(key, pending);
+    }
+    // Only this read's own promise: a later lookup may have started another
+    // under the same key after an earlier waiter dropped this one.
+    let drop = () => {
+      if (readScope.entries.get(key) === pending) {
+        readScope.entries.delete(key);
+      }
+    };
+    try {
+      let entry = await pending;
+      if (!entry || isTransientModuleError(entry.error)) {
+        drop();
+      }
+      return entry;
+    } catch (e) {
+      drop();
+      throw e;
+    }
+  }
+
+  // The lookup context of a module, read once per realm in a `readScope`
+  // (see `DefinitionReadScope`).
   private async buildLookupContext(
     moduleURL: string,
     contextOpts?: LookupContext,
-  ): Promise<{
-    realmURL: string;
-    resolvedRealmURL: string;
-    cacheScope: CacheScope;
-    cacheUserId: string;
-    prerenderUserId: string;
-  } | null> {
+  ): Promise<ResolvedLookupContext | null> {
+    let readScope = contextOpts?.readScope;
+    if (!readScope) {
+      return await this.readLookupContext(moduleURL, contextOpts);
+    }
+    let localRealm = this.localRealmFor(moduleURL);
+    let key = localRealm
+      ? `local ${localRealm.url}`
+      : `remote ${moduleURL} ${contextOpts?.requestingRealm?.url ?? ''}`;
+    let pending = readScope.contexts.get(key);
+    if (!pending) {
+      pending = this.readLookupContext(moduleURL, contextOpts);
+      readScope.contexts.set(key, pending);
+    }
+    let drop = () => {
+      if (readScope.contexts.get(key) === pending) {
+        readScope.contexts.delete(key);
+      }
+    };
+    try {
+      let context = await pending;
+      if (!context) {
+        drop();
+      }
+      return context;
+    } catch (e) {
+      drop();
+      throw e;
+    }
+  }
+
+  // The realm this server serves that holds `moduleURL`, if any.
+  private localRealmFor(moduleURL: string): LocalRealm | undefined {
     // `canonicalURL` of an RRI-prefix input resolves to the realm's
     // RESOLVED real URL via `vn.toURL` (e.g. `@cardstack/base/foo` →
     // `https://localhost:4201/base/foo`), while `#realms` is keyed by
@@ -1522,17 +1735,30 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     // become `@cardstack/base/foo`.
     let vn = this.#virtualNetwork;
     let normalizedModuleURL = vn.unresolveURL(moduleURL);
-    let localRealm = this.#realms.find((realm) => {
+    return this.#realms.find((realm) => {
       if (moduleURL.startsWith(realm.url)) {
         return true;
       }
       let normalizedRealmURL = vn.unresolveURL(realm.url);
       return normalizedModuleURL.startsWith(normalizedRealmURL);
     });
+  }
+
+  private async readLookupContext(
+    moduleURL: string,
+    contextOpts?: LookupContext,
+  ): Promise<ResolvedLookupContext | null> {
+    let localRealm = this.localRealmFor(moduleURL);
 
     if (localRealm) {
-      let prerenderUserId = await localRealm.getRealmOwnerUserId();
-      let isPublic = (await localRealm.visibility()) === 'public';
+      let { ownerUserId: prerenderUserId, visibility } =
+        localRealm.ownerAndVisibility
+          ? await localRealm.ownerAndVisibility()
+          : {
+              ownerUserId: await localRealm.getRealmOwnerUserId(),
+              visibility: await localRealm.visibility(),
+            };
+      let isPublic = visibility === 'public';
       let cacheScope: CacheScope = isPublic ? 'public' : 'realm-auth';
 
       return {
@@ -1704,52 +1930,6 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
   }
 
-  private async getModuleDefinitionsViaPrerenderer(
-    moduleUrl: string,
-    realmURL: string,
-    userId: string,
-    priority?: number,
-  ): Promise<ModuleRenderResponse> {
-    let permissions = await fetchUserPermissions(this.#dbAdapter, {
-      userId,
-      includePublicRealms: true,
-    });
-    // A definition is cached and read by every realm that uses the module, so
-    // the render that produces one runs under realm authority.
-    let auth = this.#createPrerenderAuth(userId, permissions, {
-      realmAuthority: true,
-    });
-    // A populate exists because no usable row was found, which on the write
-    // path is precisely because the module's bytes just changed — so the tab
-    // this render lands on is the one most likely to be holding the module it
-    // superseded. Threading the realm's loader epoch lets the module route
-    // decide: it resets the tab's loader when the epoch differs from the one
-    // that tab last cleared for, so a rewritten module costs one reset per
-    // tab and a realm whose modules have not changed costs none. Without it
-    // the render imports out of whatever the tab already evaluated and the
-    // definition we cache under the new bytes' URL describes the old ones.
-    //
-    // A read per populate, not per lookup: cache hits never reach here.
-    let loaderEpoch = await readRealmLoaderEpoch(this.#dbAdapter, realmURL);
-    // One line per candidate, not per lookup: `populationCandidates` probes
-    // each executable extension in turn, so one miss on an extensionless URL
-    // reaches here several times and names modules that need not exist. The
-    // once-per-lookup cache-effectiveness signal is the MISS line in
-    // `loadDefinitionCacheEntryUncached`, which deliberately excludes these
-    // probes; this says only which candidate was sent, on the key channel that
-    // is off unless `LOG_LEVELS` asks for it.
-    keyLog.debug(`PRERENDER candidate=${moduleUrl} realm=${realmURL}`);
-    return await this.#prerenderer.prerenderModule({
-      affinityType: 'realm',
-      affinityValue: realmURL,
-      realm: realmURL,
-      url: moduleUrl,
-      auth,
-      priority,
-      renderOptions: { loaderEpoch },
-    });
-  }
-
   private async readFromDatabaseCache(
     moduleUrl: string,
     cacheScope: CacheScope,
@@ -1767,6 +1947,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url =', param(moduleUrl)],
             ['file_alias =', param(moduleAlias)],
@@ -1846,6 +2027,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(query.resolvedRealmURL)],
           ['cache_scope =', param(query.cacheScope)],
           ['auth_user_id =', param(query.authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url IN', ...moduleList],
             ['file_alias IN', ...moduleList],
@@ -1963,12 +2145,16 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     ]);
   }
 
+  // `replacedError` is the error of the expired row this render replaces, if
+  // any. A render that fails to finish after one that also did continues its
+  // count (`consecutiveTransientFailures`); any other outcome starts afresh.
   private async persistDefinitionCacheEntry(
     moduleUrl: string,
-    response: ModuleRenderResponse,
+    response: DefinitionBuildResult,
     resolvedRealmURL: string,
     cacheScope: CacheScope,
     userId: string,
+    replacedError?: ErrorEntry,
   ): Promise<DefinitionCacheEntry> {
     keyLog.debug(
       `WRITE ${response.status === 'error' ? '(error) ' : ''}${fmtKey(moduleUrl, cacheScope, cacheScope === 'public' ? '' : userId, resolvedRealmURL)}`,
@@ -1995,6 +2181,18 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         cacheScope,
         cacheScope === 'public' ? '' : userId,
       );
+      if (isTransientModuleFailure(errorEntry)) {
+        let priorRun = isTransientModuleFailure(replacedError)
+          ? (replacedError?.error.consecutiveTransientFailures ?? 1)
+          : 0;
+        errorEntry = {
+          ...errorEntry,
+          error: {
+            ...errorEntry.error,
+            consecutiveTransientFailures: priorRun + 1,
+          },
+        };
+      }
     }
     let deps = normalizedDeps;
     if (errorEntry?.error.deps?.length) {
@@ -2083,6 +2281,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url IN', ...depList],
             ['file_alias IN', ...depList],

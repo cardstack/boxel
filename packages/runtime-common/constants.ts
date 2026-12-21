@@ -31,6 +31,7 @@ export const skillsIndexLocalPath = 'index.md';
 // (boxel-cli) can import; re-exported here for everything else.
 export {
   executableExtensions,
+  hasExecutableExtension,
   trimExecutableExtension,
 } from './executable-extensions.ts';
 
@@ -62,6 +63,15 @@ export const baseFileRef: ResolvedCodeRef = {
   module: `${baseRealmRRI}card-api` as RealmResourceIdentifier,
   name: 'FileDef',
 };
+// A path in a realm, which the realm's history operations run against and a
+// policy rule names to grant them (see `base/realm-path.gts`).
+export const realmPathRef: ResolvedCodeRef = {
+  module: `${baseRealmRRI}realm-path` as RealmResourceIdentifier,
+  name: 'RealmPath',
+};
+// `RealmPath`'s key in an adoption chain, as the index and the policy
+// compiler record one.
+export const realmPathTypeKey = `${baseRealmRRI}realm-path/RealmPath`;
 
 // standard CardDef fields that are computeds of their cardInfo equivalents
 export const cardDefComputedFields: string[] = [

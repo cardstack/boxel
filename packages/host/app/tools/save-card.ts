@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import { isCardInstance } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -37,6 +39,10 @@ export default class SaveCardTool extends HostBaseTool<
       // save out of blocking on the realm's in-flight incremental indexing. See
       // SaveCardInput.skipIndexWait.
       skipIndexWait: input.skipIndexWait,
+      clientRequestId: this.aiWriteClientRequestId(
+        'save-card',
+        `instance:${uuidv4()}`,
+      ),
     });
     if (!isCardInstance(result)) {
       throw new Error(`Failed to save card: ${JSON.stringify(result)}`);

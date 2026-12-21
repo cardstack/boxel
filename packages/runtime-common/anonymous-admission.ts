@@ -69,8 +69,9 @@ export interface AnonymousDispatch {
   // opens something in the write lane: a write, whether a base operation or
   // one a type declares, or a `callApi`, which travels as one.
   operations: readonly string[] | 'any' | 'any-write';
-  // - `once-served`: one unit once the request serves what it asked for
-  //   (see `AnonymousCaller.served`).
+  // - `once-served`: one unit once the request serves what it asked for,
+  //   counted when the call is settled (see `AnonymousCaller.served`,
+  //   `settle`).
   // - `by-handler`: the handler counts what the request costs, before it does
   //   anything that cost would pay for: a capability check per pair, a write
   //   per entry once the whole batch is admitted.
@@ -166,8 +167,8 @@ export const ANONYMOUS_AUTOMATION_VIEW: AnonymousDispatch = {
 };
 // A capability check asks what the caller could invoke and invokes nothing, so
 // it answers an anonymous caller in any realm whose policy opens anything to
-// one. It is counted by the handler, one unit for each pair it asks about,
-// before any is checked (see `AnonymousAdmission.count`).
+// one. The `checkCapabilities` procedure counts it, one unit for each pair it
+// asks about, before any is checked (through the host's `chargeAnonymous`).
 export const ANONYMOUS_CAPABILITY_CHECK: AnonymousDispatch = {
   operations: 'any',
   counted: 'by-handler',
@@ -226,6 +227,36 @@ export interface AnonymousAdmissionEnvironment {
   actingUser: ActingUserResolver;
 }
 
+// What anonymous admission reads of a request that authenticated nobody. The
+// realm's HTTP side reads it off the request before Clear, so Clear admits
+// such a caller from values (ADR 056 §1.1); a handler that admits or counts
+// one later reads it off the request then.
+export interface AnonymousSource {
+  // The request carries an `Authorization` header, so it is not a request
+  // that authenticated nobody, whether or not the credential verified.
+  authorization: boolean;
+  // The caller's address as the realm server set it (`CLIENT_IP_HEADER`),
+  // unparsed. Null where the server could not work it out.
+  clientIP: string | null;
+  // The request comes from the platform's own infrastructure
+  // (`CLIENT_CLASS_HEADER`), which is never blocked or counted.
+  infra: boolean;
+  // How the realm's `anonymous-request` events name the request: its method
+  // and path, and the correlation id it was logged under.
+  loggedRoute: string;
+  correlationId: string | null;
+}
+
+export function anonymousSourceOf(request: Request): AnonymousSource {
+  return {
+    authorization: request.headers.has('Authorization'),
+    clientIP: request.headers.get(CLIENT_IP_HEADER),
+    infra: request.headers.get(CLIENT_CLASS_HEADER) === INFRA_CLIENT_CLASS,
+    loggedRoute: `${request.method} ${new URL(request.url).pathname}`,
+    correlationId: request.headers.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
+  };
+}
+
 export class AnonymousAdmission {
   #env: AnonymousAdmissionEnvironment;
 
@@ -244,18 +275,15 @@ export class AnonymousAdmission {
   // nothing to such callers records nothing.
   //
   // The address is read only from the headers the realm server sets (see
-  // `CLIENT_IP_HEADER`). A request without one, which is a request whose
-  // address the server could not work out, is refused as a blocked one,
-  // unless it is from the platform's own infrastructure, which is never
-  // blocked.
+  // `CLIENT_IP_HEADER`), which `source` carries. A request without one, which
+  // is a request whose address the server could not work out, is refused as
+  // a blocked one, unless it is from the platform's own infrastructure, which
+  // is never blocked.
   async callerFor(
-    request: Request,
+    source: AnonymousSource,
     dispatch: AnonymousDispatch,
   ): Promise<AnonymousCaller | undefined> {
-    if (
-      request.headers.has('Authorization') ||
-      !(await this.#env.hasPolicy())
-    ) {
+    if (source.authorization || !(await this.#env.hasPolicy())) {
       return undefined;
     }
     let opened = await this.#env.openedOperations();
@@ -285,14 +313,13 @@ export class AnonymousAdmission {
           ? inWriteLane(grant)
           : wanted.includes(grant.operation),
     );
-    let ipText = request.headers.get(CLIENT_IP_HEADER);
-    let address = ipText ? parseIP(ipText) : undefined;
+    let address = source.clientIP ? parseIP(source.clientIP) : undefined;
     let identity: CallerIdentity = {
       operation,
       clientIP: address ? formatIP(address) : null,
       rateLimitKey: address ? rateLimitKey(address) : undefined,
     };
-    let infra = request.headers.get(CLIENT_CLASS_HEADER) === INFRA_CLIENT_CLASS;
+    let { infra } = source;
     // Each grant's blocklist and limit are settled for the request before
     // anything about its target is, so what they answer is the address's,
     // never the target's.
@@ -335,7 +362,7 @@ export class AnonymousAdmission {
       });
     }
     if (grants.length === 0) {
-      this.#record(request, identity, {
+      this.#record(source, identity, {
         outcome: 'blocked',
         blockReason,
         ...(candidates[0] ? { grant: candidates[0].path } : {}),
@@ -345,7 +372,7 @@ export class AnonymousAdmission {
     let budget =
       infra || dispatch.counted === 'never'
         ? undefined
-        : await this.#checkBudget(request, identity, grants);
+        : await this.#checkBudget(source, identity, grants);
     let spent = budget && 'spent' in budget ? budget.spent : new Set<string>();
     return {
       ...identity,
@@ -375,9 +402,10 @@ export class AnonymousAdmission {
   // with: who it is made as, and its count. `cost` units are counted against
   // the caller's budget once every entry is admitted and before anything is
   // written, so a batch the gate refuses costs nothing, and one that doesn't
-  // fit is refused whole. Nothing for any other caller.
+  // fit is refused whole. Nothing for any other caller. `source` is where the
+  // call came from (`anonymousSourceOf`).
   commitOptions(
-    request: Request,
+    source: AnonymousSource,
     requestContext: RequestContext,
     scope: OperationScope,
     cost: () => number,
@@ -395,7 +423,7 @@ export class AnonymousAdmission {
       if (units < 1) {
         return;
       }
-      let counted = await this.chargeCaller(request, caller, units, {
+      let counted = await this.chargeFrom(source, caller, units, {
         actingUsers: scope.anonymousRequest.admitted,
       });
       if (counted.kind !== 'counted') {
@@ -424,59 +452,21 @@ export class AnonymousAdmission {
       : this.#countUnavailableResponse(requestContext);
   }
 
-  // Counts a request the realm's policy admitted though it authenticated
-  // nobody, once it has served what it asked for (see
-  // `AnonymousCaller.served`), so a request no grant admits, a redirect, and a
-  // target that isn't there cost the caller nothing. An address with no
-  // budget left was turned away at admission, before the request ran; one
-  // that spends its last unit concurrently with another request is answered
-  // here in the served response's place. A caller of ours is recorded and
-  // never counted.
-  async charge(
-    request: Request,
-    requestContext: RequestContext,
-    response: ResponseWithNodeStream,
-  ): Promise<ResponseWithNodeStream> {
-    let caller = requestContext.anonymousCaller;
-    if (!caller || caller.turnedAway) {
-      return response;
-    }
-    // A refusal raised inside a handler, such as a batch that didn't fit,
-    // carries when to try again in its body; the header says the same.
-    if (
-      caller.retryAfterSeconds !== undefined &&
-      (response.status === 429 || response.status === 503)
-    ) {
-      response.headers.set('Retry-After', String(caller.retryAfterSeconds));
-      return response;
-    }
-    if (!caller.served) {
-      if (response.status === 401 || request.method === 'HEAD') {
-        let failures = caller.request.failures;
-        this.#record(request, caller, {
-          outcome: 'refused',
-          ...(failures.length > 0 ? { actingUserFailures: [...failures] } : {}),
-        });
-      }
-      return response;
-    }
-    if (caller.counted !== 'once-served') {
-      return response;
-    }
-    let answer = await this.count(request, requestContext, 1);
-    if (answer) {
-      await discardBody(response);
-      return answer;
-    }
-    return response;
+  // Records a caller the realm admitted without a session as refused, with
+  // the acting-user failures its request met (see `settle`).
+  recordRefused(request: Request, caller: AnonymousCaller): void {
+    let failures = caller.request.failures;
+    this.#record(anonymousSourceOf(request), caller, {
+      outcome: 'refused',
+      ...(failures.length > 0 ? { actingUserFailures: [...failures] } : {}),
+    });
   }
 
   // Counts `cost` invocations by a caller the realm admitted without a
   // session against its address's budget, and answers in their place when
-  // they don't fit or can't be counted. A request whose cost is known before
-  // it runs, such as a capability check asking about several pairs, is
-  // counted here first, so one that doesn't fit runs nothing. A caller of
-  // ours is recorded and never counted.
+  // they don't fit or can't be counted. Settle counts a call this way once it
+  // is served, as the `SettleHost`'s `count`. A caller of ours is recorded
+  // and never counted.
   async count(
     request: Request,
     requestContext: RequestContext,
@@ -512,9 +502,24 @@ export class AnonymousAdmission {
     cost: number,
     detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
   ): Promise<AnonymousCount> {
+    return await this.chargeFrom(
+      anonymousSourceOf(request),
+      caller,
+      cost,
+      detail,
+    );
+  }
+
+  // The same, for a request the realm read `source` of.
+  async chargeFrom(
+    source: AnonymousSource,
+    caller: AnonymousCaller,
+    cost: number,
+    detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
+  ): Promise<AnonymousCount> {
     let grant = caller.request.charged!;
     if (caller.infra) {
-      this.#record(request, caller, {
+      this.#record(source, caller, {
         outcome: 'infra',
         grant: grant.path,
         ...detail,
@@ -531,12 +536,12 @@ export class AnonymousAdmission {
         cost,
       });
     } catch (e: unknown) {
-      this.#recordCountFailure(request, caller, e);
+      this.#recordCountFailure(source, caller, e);
       return { kind: 'unavailable' };
     }
     let costDetail = cost > 1 ? { cost } : {};
     if (outcome.admitted) {
-      this.#record(request, caller, {
+      this.#record(source, caller, {
         outcome: 'admitted',
         grant: grant.path,
         limit: { ...grant.limit },
@@ -546,7 +551,7 @@ export class AnonymousAdmission {
       });
       return { kind: 'counted' };
     }
-    this.#record(request, caller, {
+    this.#record(source, caller, {
       outcome: 'rate-limited',
       grant: grant.path,
       limit: { ...grant.limit },
@@ -572,7 +577,7 @@ export class AnonymousAdmission {
   // over the limit rather than as one no grant admits (see
   // `AnonymousRequest.admitting`).
   async #checkBudget(
-    request: Request,
+    source: AnonymousSource,
     caller: CallerIdentity,
     grants: readonly AdmittingGrant[],
   ): Promise<
@@ -591,7 +596,7 @@ export class AnonymousAdmission {
           limit: grant.limit,
         });
       } catch (e: unknown) {
-        this.#recordCountFailure(request, caller, e);
+        this.#recordCountFailure(source, caller, e);
         return { turnedAway: { kind: 'unavailable' } };
       }
       if (!outcome.admitted) {
@@ -606,7 +611,7 @@ export class AnonymousAdmission {
       return { spent };
     }
     let first = grants[0];
-    this.#record(request, caller, {
+    this.#record(source, caller, {
       outcome: 'rate-limited',
       grant: first.path,
       limit: { ...first.limit },
@@ -621,7 +626,7 @@ export class AnonymousAdmission {
   }
 
   #recordCountFailure(
-    request: Request,
+    source: AnonymousSource,
     caller: CallerIdentity,
     e: unknown,
   ): void {
@@ -630,7 +635,7 @@ export class AnonymousAdmission {
         e instanceof Error ? e.message : String(e)
       }`,
     );
-    this.#record(request, caller, { outcome: 'unavailable' });
+    this.#record(source, caller, { outcome: 'unavailable' });
   }
 
   // The answer to a request whose caller's address has used up the realm's
@@ -657,7 +662,7 @@ export class AnonymousAdmission {
   }
 
   #record(
-    request: Request,
+    source: AnonymousSource,
     caller: CallerIdentity,
     detail: Pick<
       AnonymousRequestEvent,
@@ -677,12 +682,10 @@ export class AnonymousAdmission {
         kind: 'anonymous-request',
         realmURL: this.#env.realmURL,
         operation: caller.operation,
-        route: `${request.method} ${new URL(request.url).pathname}`,
+        route: source.loggedRoute,
         clientIP: caller.clientIP,
         ...(caller.rateLimitKey ? { rateLimitKey: caller.rateLimitKey } : {}),
-        correlationId: request.headers.get(
-          X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
-        ),
+        correlationId: source.correlationId,
         ...detail,
       }),
     );
@@ -735,7 +738,7 @@ export function countRefusalResponse(
       headers: {
         'content-type': SupportedMimeType.JSONAPI,
         'Retry-After': String(error.meta!.retryAfterSeconds),
-        'X-Boxel-Realm-Url': requestContext.realm.url,
+        'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
       },
     },
     requestContext,
@@ -744,7 +747,9 @@ export function countRefusalResponse(
 
 // Releases a response that is answered in place of, so a file stream it holds
 // is closed rather than left open.
-async function discardBody(response: ResponseWithNodeStream): Promise<void> {
+export async function discardBody(
+  response: ResponseWithNodeStream,
+): Promise<void> {
   response.nodeStream?.destroy();
   await response.body?.cancel().catch(() => {});
 }

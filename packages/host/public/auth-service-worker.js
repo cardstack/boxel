@@ -7,10 +7,12 @@
 // Tokens are synced from the main thread via postMessage. If a request hits
 // a known realm host but no token has been synced yet (SW activation race,
 // localStorage write happening just before the SW message round-trip lands,
-// etc.), the SW asks the controlling page for a token via MessageChannel and
-// retries once before falling through. A page that syncs no tokens, because
-// it holds them in memory, can answer that ask with a token for that request
-// only, which the SW doesn't keep.
+// etc.), the SW asks the controlling page for a token via MessageChannel. It
+// sends the request without a token at the same time, and answers with that
+// response as soon as it succeeds, so a request that needs no token never
+// waits on the page. A page that syncs no tokens, because it holds them in
+// memory, can answer that ask with a token for that request only, which the
+// SW doesn't keep.
 //
 // The SW also absorbs 503 + Retry-After answers from the realm's
 // `_capture/` route, re-fetching at the server's suggested pace within a
@@ -23,9 +25,19 @@ const realmTokens = new Map();
 // realm token for. Used to scope the on-miss MessageChannel fallback so we
 // don't message the page on every cross-origin font / analytics request.
 const realmHosts = new Set();
+// Realm URLs whose page gives a token for one request at a time (a tab that
+// holds its sessions in memory). The worker keeps none of those tokens, so a
+// request under one of these realms asks the page before it goes out, rather
+// than going out once without a token and again with one.
+const perRequestTokenRealms = new Set();
 // In-flight token requests, keyed by request URL, single-flight so a burst
 // of <img> tags doesn't trigger a burst of postMessages.
 const inflightTokenRequests = new Map();
+
+// Ids of the tabs another tab switched to another account, whose requests the
+// worker leaves alone (the page's 'hold-client' message). A tab that reloads
+// gets a new id.
+const heldClients = new Set();
 
 // Common-case budget. Refresh path posts `{type:'pending'}` to extend.
 const TOKEN_REQUEST_TIMEOUT_MS = 200;
@@ -106,11 +118,12 @@ function captureRetryDelayMs(response) {
 // `pending × avgCaptureMs` with a coarse stand-in average when there is no
 // history, so the estimate can far overshoot the real wait — one retry at
 // the deadline is worth more than an immediate visible error. A 503
-// arriving once the window is closed is returned as-is.
-async function fetchCaptureAbsorbing503s(buildRequest) {
+// arriving once the window is closed is returned as-is. An aborted `signal`
+// ends the loop at its next fetch.
+async function fetchCaptureAbsorbing503s(buildRequest, signal) {
   let deadline = Date.now() + CAPTURE_RETRY_BUDGET_MS;
   for (;;) {
-    let response = await fetch(buildRequest());
+    let response = await fetch(buildRequest(), signal ? { signal } : undefined);
     let delayMs = captureRetryDelayMs(response);
     if (delayMs === undefined) {
       return response;
@@ -166,6 +179,13 @@ self.addEventListener('message', (event) => {
       // Keep realmHosts: clearing tokens (e.g. logout) doesn't change which
       // hosts are "realm hosts," and keeping the set means the on-miss
       // fallback still asks the page after re-login.
+      break;
+    case 'hold-client':
+      // The tab was switched away from in another tab: its requests go out
+      // without a session from now on.
+      if (event.source && event.source.id) {
+        heldClients.add(event.source.id);
+      }
       break;
     case 'sync-tokens':
       // Bulk sync: data.tokens is a {realmURL: token} object
@@ -250,10 +270,12 @@ async function requestTokenFromClient(requestURL, initiatingClientId) {
         settled = true;
         clearTimeout(timer);
         if (reply && reply.realmURL && reply.token) {
-          // A tab that holds its sessions in memory (an OAuth app's
-          // prerender tab) gives a token for this request only: it is used
+          // A tab that holds its sessions in memory (a command's prerender
+          // tab) gives a token for this request only: it is used
           // and not kept, so the page asks again for the next one.
-          if (!reply.forThisRequestOnly) {
+          if (reply.forThisRequestOnly) {
+            perRequestTokenRealms.add(reply.realmURL);
+          } else {
             realmTokens.set(reply.realmURL, reply.token);
           }
           recordRealmHost(reply.realmURL);
@@ -316,6 +338,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Nor for a tab another tab switched to another account: the tokens this
+  // worker holds are the new account's.
+  if (event.clientId && heldClients.has(event.clientId)) {
+    return;
+  }
+
   let url = request.url;
   let matchedToken = lookupToken(url);
 
@@ -353,33 +381,93 @@ self.addEventListener('fetch', (event) => {
   if (realmHosts.size > 0 && !realmHosts.has(requestOrigin)) {
     return;
   }
+  // A page is never one the worker authorizes: the realm serves the host's
+  // page for a card URL without a token. Nor is a script or stylesheet from an
+  // origin the worker holds no realm token for, such as the host's assets. On
+  // a published site those load before the app does, while nothing on the page
+  // can answer the ask.
+  if (
+    request.mode === 'navigate' ||
+    ((request.destination === 'script' || request.destination === 'style') &&
+      !realmHosts.has(requestOrigin))
+  ) {
+    return;
+  }
 
-  event.respondWith(
-    (async () => {
-      let token = await requestTokenFromClient(url, event.clientId);
-      if (token) {
-        if (isCaptureRoute(request)) {
-          // Unlike the matched-token branch, `?? token` is load-bearing
-          // here: the client's reply lands in the map keyed by its own
-          // realmURL, which may not prefix this request's URL, so the map
-          // lookup can miss forever while the token stays valid.
-          return fetchCaptureAbsorbing503s(() =>
-            buildRealmRequest(request, lookupToken(url) ?? token),
-          );
-        }
-        return fetch(buildRealmRequest(request, token));
-      }
-      // Tokenless capture requests to a known realm origin (a public
-      // realm the page holds no session for) still get 503 absorption. The
-      // request is rebuilt as cors so the status is readable cross-origin.
-      if (isCaptureRoute(request) && realmHosts.has(requestOrigin)) {
-        return fetchCaptureAbsorbing503s(() =>
-          buildRealmRequest(request, lookupToken(url)),
-        );
-      }
-      // No token available; preserve existing behavior (let it pass through
-      // and 401, rather than synthesizing a response).
-      return fetch(request);
-    })(),
-  );
+  event.respondWith(fetchOnMiss(request, requestOrigin, event.clientId));
 });
+
+// A request with no token in the map: it goes out without one at once while
+// the page is asked for a token, and a success answers the page without
+// waiting on the ask. Before the app has booted, and for a visitor who isn't
+// signed in, the page has no token to give, so waiting on it would only delay
+// every image. Any other answer (a 401 or 403 among them, a network error, or
+// an opaque answer to a cross-origin `no-cors` request, which never reads as a
+// success since its status can't be read) waits for the page, since a token
+// may change it. When the page gives
+// a token, the tokenless request is aborted and the request goes again with
+// it. A request under a realm whose page gives a token for each request asks
+// first, since that page always has one to give.
+async function fetchOnMiss(request, requestOrigin, clientId) {
+  let url = request.url;
+  if ([...perRequestTokenRealms].some((realmURL) => url.startsWith(realmURL))) {
+    let token = await requestTokenFromClient(url, clientId);
+    return token
+      ? fetchWithToken(request, token)
+      : fetchWithoutToken(request, requestOrigin);
+  }
+  let tokenless = new AbortController();
+  let withoutToken = fetchWithoutToken(
+    request,
+    requestOrigin,
+    tokenless.signal,
+  );
+  let succeeded = withoutToken.then(
+    (response) => (response.ok ? { response } : new Promise(() => {})),
+    () => new Promise(() => {}),
+  );
+  let asked = requestTokenFromClient(url, clientId).then((token) => ({
+    token,
+  }));
+  let first = await Promise.race([succeeded, asked]);
+  if (first.response) {
+    return first.response;
+  }
+  let { token } = first;
+  if (!token) {
+    // No token available; answer with the tokenless response, a 401
+    // included, rather than synthesizing one.
+    return withoutToken;
+  }
+  tokenless.abort();
+  withoutToken.catch(() => {});
+  return fetchWithToken(request, token);
+}
+
+// Tokenless capture requests to a known realm origin (a public realm the page
+// holds no session for) still get 503 absorption. The request is rebuilt as
+// cors so the status is readable cross-origin. Any other request goes out with
+// the page's own mode.
+function fetchWithoutToken(request, requestOrigin, signal) {
+  if (isCaptureRoute(request) && realmHosts.has(requestOrigin)) {
+    return fetchCaptureAbsorbing503s(
+      () => buildRealmRequest(request, lookupToken(request.url)),
+      signal,
+    );
+  }
+  return fetch(request, signal ? { signal } : undefined);
+}
+
+// A request the page gave a token for.
+function fetchWithToken(request, token) {
+  if (isCaptureRoute(request)) {
+    // Unlike the matched-token branch, `?? token` is load-bearing here: the
+    // client's reply lands in the map keyed by its own realmURL, which may
+    // not prefix this request's URL, so the map lookup can miss forever while
+    // the token stays valid.
+    return fetchCaptureAbsorbing503s(() =>
+      buildRealmRequest(request, lookupToken(request.url) ?? token),
+    );
+  }
+  return fetch(buildRealmRequest(request, token));
+}

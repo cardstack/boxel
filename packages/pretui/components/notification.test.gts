@@ -41,32 +41,47 @@ module('Pretui | components/notification', function (hooks) {
     );
   });
 
+  test('a toned notification shows its tone glyph unless @icon is false', async function (assert) {
+    await render(<template>
+      <div data-test-case='bad'><Notification @title='Failed' @tone='danger' /></div>
+      <div data-test-case='off'><Notification @title='Failed' @tone='danger' @icon={{false}} /></div>
+      <div data-test-case='calm'><Notification @title='Draft' /></div>
+    </template>);
+    let glyph = document.querySelector('[data-test-case="bad"] [data-test-pretui-notification-icon]');
+    assert.ok(glyph, 'a danger notification shows its glyph');
+    assert.strictEqual(glyph?.getAttribute('aria-hidden'), 'true', 'the glyph is decorative');
+    assert.notOk(document.querySelector('[data-test-case="off"] [data-test-pretui-notification-icon]'), '@icon={{false}} drops it');
+    assert.notOk(document.querySelector('[data-test-case="calm"] [data-test-pretui-notification-icon]'), 'a neutral notification has none');
+  });
+
   test('tone spellings resolve; an unknown tone is neutral', async function (assert) {
     await render(<template>
-      <div class='t-a'><Notification @title='A' @tone='error' /></div>
-      <div class='t-b'><Notification @title='B' @tone='positive' /></div>
-      <div class='t-c'><Notification @title='C' @tone={{SIDEWAYS}} /></div>
+      <div data-test-case='a'><Notification @title='A' @tone='error' /></div>
+      <div data-test-case='b'><Notification @title='B' @tone='positive' /></div>
+      <div data-test-case='c'><Notification @title='C' @tone={{SIDEWAYS}} /></div>
     </template>);
-    let tone = (sel: string) =>
-      (document.querySelector(`${sel} [data-test-pretui-notification]`) as HTMLElement).dataset['tone'];
-    assert.strictEqual(tone('.t-a'), 'danger');
-    assert.strictEqual(tone('.t-b'), 'success');
-    assert.strictEqual(tone('.t-c'), 'neutral');
+    let tone = (name: string) =>
+      (document.querySelector(`[data-test-case="${name}"] [data-test-pretui-notification]`) as HTMLElement)
+        .dataset['tone'];
+    assert.strictEqual(tone('a'), 'danger');
+    assert.strictEqual(tone('b'), 'success');
+    assert.strictEqual(tone('c'), 'neutral');
   });
 
   test('it is not a live region unless @live asks, and then politeness follows the tone', async function (assert) {
     await render(<template>
-      <div class='t-quiet'><Notification @title='Quiet' @tone='danger' /></div>
-      <div class='t-ok'><Notification @title='Saved' @tone='success' @live={{true}} /></div>
-      <div class='t-bad'><Notification @title='Failed' @tone='danger' @live={{true}} /></div>
+      <div data-test-case='quiet'><Notification @title='Quiet' @tone='danger' /></div>
+      <div data-test-case='ok'><Notification @title='Saved' @tone='success' @live={{true}} /></div>
+      <div data-test-case='bad'><Notification @title='Failed' @tone='danger' @live={{true}} /></div>
     </template>);
-    let el = (sel: string) => document.querySelector(`${sel} [data-test-pretui-notification]`) as HTMLElement;
-    assert.notOk(el('.t-quiet').hasAttribute('role'), 'a listed notification is not announced');
-    assert.notOk(el('.t-quiet').hasAttribute('aria-live'));
-    assert.strictEqual(el('.t-ok').getAttribute('role'), 'status');
-    assert.strictEqual(el('.t-ok').getAttribute('aria-live'), 'polite');
-    assert.strictEqual(el('.t-bad').getAttribute('role'), 'alert');
-    assert.strictEqual(el('.t-bad').getAttribute('aria-live'), 'assertive');
+    let el = (name: string) =>
+      document.querySelector(`[data-test-case="${name}"] [data-test-pretui-notification]`) as HTMLElement;
+    assert.notOk(el('quiet').hasAttribute('role'), 'a listed notification is not announced');
+    assert.notOk(el('quiet').hasAttribute('aria-live'));
+    assert.strictEqual(el('ok').getAttribute('role'), 'status');
+    assert.strictEqual(el('ok').getAttribute('aria-live'), 'polite');
+    assert.strictEqual(el('bad').getAttribute('role'), 'alert');
+    assert.strictEqual(el('bad').getAttribute('aria-live'), 'assertive');
   });
 
   test('@busy marks it busy and shows a spinner that adds no second announcement', async function (assert) {
@@ -91,26 +106,50 @@ module('Pretui | components/notification', function (hooks) {
     let dismissed = 0;
     let dismiss = () => dismissed++;
     await render(<template>
-      <div class='t-none'><Notification @title='Sticky' /></div>
-      <div class='t-x'><Notification @title='Closable' @onDismiss={{dismiss}} @dismissLabel='Dismiss shipping notice' /></div>
+      <div data-test-case='none'><Notification @title='Sticky' /></div>
+      <div data-test-case='x'><Notification @title='Closable' @onDismiss={{dismiss}} @dismissLabel='Dismiss shipping notice' /></div>
     </template>);
-    assert.notOk(document.querySelector('.t-none [data-test-pretui-notification-dismiss]'));
-    let x = document.querySelector('.t-x [data-test-pretui-notification-dismiss]') as HTMLButtonElement;
+    assert.notOk(document.querySelector('[data-test-case="none"] [data-test-pretui-notification-dismiss]'));
+    let x = document.querySelector('[data-test-case="x"] [data-test-pretui-notification-dismiss]') as HTMLButtonElement;
     assert.strictEqual(x.getAttribute('aria-label'), 'Dismiss shipping notice');
     await click(x);
     assert.strictEqual(dismissed, 1);
   });
 
+  test('reading and focus order run glyph, title, message, action, dismiss', async function (assert) {
+    let noop = () => {};
+    await render(<template>
+      <Notification
+        @title='Upload failed'
+        @message='The file is over 10 MB.'
+        @tone='danger'
+        @actionLabel='Try again'
+        @onAction={{noop}}
+        @onDismiss={{noop}}
+      />
+    </template>);
+    let all = Array.from(root().querySelectorAll('*'));
+    let positions = ['icon', 'title', 'message', 'action', 'dismiss'].map((part) =>
+      all.indexOf(root().querySelector(`[data-test-pretui-notification-${part}]`) as Element),
+    );
+    assert.notOk(positions.includes(-1), 'every part renders');
+    assert.deepEqual(
+      positions,
+      [...positions].sort((a, b) => a - b),
+      'each part follows the one before it, with the dismiss control last',
+    );
+  });
+
   test('the default and action blocks replace the message and the inline action', async function (assert) {
     await render(<template>
       <Notification @title='Invoice due' @message='ignored' @actionLabel='ignored'>
-        <:default><strong class='t-body'>Due Friday</strong></:default>
-        <:action><a href='#pay' class='t-pay'>Pay</a></:action>
+        <:default><strong data-test-body>Due Friday</strong></:default>
+        <:action><a href='#pay' data-test-pay>Pay</a></:action>
       </Notification>
     </template>);
-    assert.ok(document.querySelector('.t-body'));
+    assert.ok(document.querySelector('[data-test-body]'));
     assert.notOk(document.querySelector('[data-test-pretui-notification-message]'));
-    assert.ok(document.querySelector('.t-pay'));
+    assert.ok(document.querySelector('[data-test-pay]'));
     assert.notOk(document.querySelector('[data-test-pretui-notification-action]'));
   });
 });

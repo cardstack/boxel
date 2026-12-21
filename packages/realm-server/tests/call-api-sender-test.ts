@@ -6,7 +6,12 @@ import {
   type CallApiRequest,
 } from '@cardstack/runtime-common/card-operations';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
-import { sendCallApiRequest } from '../lib/outbound/call-api-sender.ts';
+import {
+  createCallApiSender,
+  sendCallApiRequest,
+} from '../lib/outbound/call-api-sender.ts';
+import type { DBAdapter } from '@cardstack/runtime-common';
+import { isOpenRouterBatchURL } from '../lib/openrouter-batches.ts';
 import { REDACTED } from '../lib/outbound/scrubber.ts';
 import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
@@ -266,6 +271,56 @@ module(basename(import.meta.filename), function (hooks) {
         'outbound guard refused: path=call-api host=10.0.0.1 reason=address destinationSetBy=user',
       ],
       'the refusal is logged with its path, host and reason',
+    );
+  });
+
+  for (let url of [
+    'https://openrouter.ai/api/v1/batches',
+    'https://openrouter.ai/api/v1/batches/batch_123',
+    'https://openrouter.ai/api/v1/%62atches',
+    'https://openrouter.ai./api/v1/batches',
+  ]) {
+    test(`a request to OpenRouter's batch API (${url}) is refused as platform-only, and nothing is sent`, async function (assert) {
+      let refusal: Awaited<ReturnType<typeof refusalOf>> | undefined;
+      let lines = await logLinesDuring(['call-api'], async () => {
+        // The refusal comes before the sender reads the database, so it
+        // needs none.
+        refusal = await refusalOf(
+          createCallApiSender({} as DBAdapter).send(
+            request({
+              method: 'POST',
+              url,
+              headers: { authorization: `Bearer ${TOKEN}` },
+              body: '{}',
+            }),
+            [{ token: TOKEN, value: SECRET }],
+          ),
+        );
+      });
+      assert.strictEqual(refusal!.error.code, 'guard-refused');
+      assert.strictEqual(refusal!.error.status, 502);
+      assert.strictEqual(refusal!.error.meta?.reason, 'platform-only');
+      assert.true(
+        lines.some((line) =>
+          line.message.startsWith('callApi refused: https://openrouter.ai'),
+        ),
+        'the refusal is logged',
+      );
+    });
+  }
+
+  test("only OpenRouter's batch API counts as one", function (assert) {
+    assert.false(
+      isOpenRouterBatchURL(`${vendor.url}/api/v1/batches`),
+      'the same path on another host',
+    );
+    assert.false(
+      isOpenRouterBatchURL('https://openrouter.ai/api/v1/chat/completions'),
+      "another of OpenRouter's paths",
+    );
+    assert.false(
+      isOpenRouterBatchURL('https://openrouter.ai/api/v1/batchesx'),
+      'a path that only starts with the same letters',
     );
   });
 

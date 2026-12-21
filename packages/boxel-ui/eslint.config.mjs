@@ -94,9 +94,7 @@ export default defineConfig([
   },
   {
     plugins: {
-      // eslint-plugin-simple-import-sort 8 calls rule-context methods ESLint
-      // 10 removed. Later majors sort differently.
-      'simple-import-sort': fixupPluginRules(simpleImportSort),
+      'simple-import-sort': simpleImportSort,
     },
     rules: {
       curly: 'error',

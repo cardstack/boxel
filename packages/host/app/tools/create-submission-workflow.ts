@@ -12,6 +12,7 @@ import type { Listing } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
 import { canonicalRealmIdentifier } from '../lib/realm-utils';
+import { realmsASubmissionReads } from '../utils/submission-realms';
 
 import UseAiAssistantTool from './ai-assistant';
 import SendBotTriggerEventTool from './bot-requests/send-bot-trigger-event';
@@ -154,6 +155,12 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
       cardId: workflowCardId,
     });
 
+    let realms = await realmsASubmissionReads(listingId, {
+      network: this.network,
+      realm: this.realm,
+      loader: this.loaderService.loader,
+    });
+
     await new SendBotTriggerEventTool(this.toolContext).execute({
       roomId,
       realm,
@@ -168,6 +175,7 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
         ...(listingName ? { listingName } : {}),
         ...(listingSummary ? { listingSummary } : {}),
         ...(submittedBy ? { submittedBy } : {}),
+        ...(realms.length ? { realms } : {}),
       },
     });
   }

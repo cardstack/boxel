@@ -1,10 +1,10 @@
 import {
-  type KanbanColumnConfig,
-  type KanbanPlacement,
   autoPlaceKanban,
   cardsInColumn,
   findInsertionFromPointer,
+  type KanbanColumnConfig,
   kanbanColumnCount as columnCount,
+  type KanbanPlacement,
   resolveInsertion,
 } from '@cardstack/boxel-ui/components';
 import { module, test } from 'qunit';

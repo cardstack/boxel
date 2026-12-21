@@ -58,7 +58,7 @@
     {
       "name": "Anchored positional range",
       "source": "\"Line Item\"[#2..#last-1].SKU",
-      "canonical": "[(.lineItems) as $__seq | $__seq[1:(($__seq | length) - 1)][].sku]",
+      "canonical": "[((.lineItems) as $__seq | $__seq[1:(($__seq | length) - 1)])[].sku]",
       "expected": ["BRAND-RED", "COPY-03", "COPY-04", "SRV-01"]
     },
     {

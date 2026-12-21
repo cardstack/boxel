@@ -33,5 +33,13 @@ module(basename(import.meta.filename), function () {
     test('a relationship the patch leaves out is kept', async function (assert) {
       await runSharedTest(mergeRelationshipsTests, assert, {});
     });
+
+    test('a link of an item past the end of a replaced array goes', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
+
+    test('the links of the items a replaced array still has are kept', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
   });
 });

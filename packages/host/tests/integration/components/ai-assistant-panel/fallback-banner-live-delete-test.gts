@@ -144,6 +144,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('deleting the active SystemCard in-tab surfaces the fallback banner and clears the user preference', async function (assert) {
@@ -204,6 +205,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('a delete originating elsewhere (realm invalidation) surfaces the banner and clears the user preference', async function (assert) {
@@ -262,6 +264,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('deleting the env-default SystemCard surfaces the banner without touching account data', async function (assert) {
@@ -322,6 +325,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('env default silently takes over and the user preference is cleared, no banner', async function (assert) {

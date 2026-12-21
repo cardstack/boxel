@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { totalmem } from 'node:os';
 import type { Page } from 'puppeteer';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 
@@ -150,6 +151,57 @@ export async function readCgroupMemory(
     };
   }
   return null;
+}
+
+// The memory limit the container's working set is measured against, in MB:
+// the smallest of the limits this process knows.
+//
+// - `cgroup`: the container's own cgroup limit (`memory.max` on cgroup v2,
+//   `memory.limit_in_bytes` on v1), when it has one.
+// - `task`: the memory of the task the container runs in, when the deployment
+//   names it (`--taskMemoryMb`). A deployment that sets memory only for a
+//   group of containers leaves each container's cgroup unlimited ("max"), and
+//   the machine underneath can report more memory than the group is given, so
+//   neither of the other figures is the group's limit.
+// - `machine`: the machine's memory, which bounds the others.
+//
+// `source` says which one won, so the guard's startup line shows where its
+// threshold comes from.
+export interface MemoryLimit {
+  limitMB: number;
+  source: 'cgroup' | 'task' | 'machine';
+}
+
+export async function readMemoryLimitMB(
+  cgroupRoot: string,
+  options: {
+    machineMemoryBytes?: number;
+    taskMemoryMB?: number;
+  } = {},
+): Promise<MemoryLimit> {
+  let machineMB = mb(options.machineMemoryBytes ?? totalmem());
+  let limit: MemoryLimit = { limitMB: machineMB, source: 'machine' };
+
+  let raw =
+    (await readOrNull(join(cgroupRoot, 'memory.max'))) ??
+    (await readOrNull(join(cgroupRoot, 'memory', 'memory.limit_in_bytes')));
+  let bytes = Number(raw?.trim());
+  // An unlimited cgroup reads "max" on v2 and a huge number on v1; both fall
+  // out here, the first as NaN and the second as larger than the machine.
+  if (Number.isFinite(bytes) && bytes > 0 && mb(bytes) < limit.limitMB) {
+    limit = { limitMB: mb(bytes), source: 'cgroup' };
+  }
+
+  let taskMB = options.taskMemoryMB;
+  if (
+    taskMB !== undefined &&
+    Number.isFinite(taskMB) &&
+    taskMB > 0 &&
+    taskMB < limit.limitMB
+  ) {
+    limit = { limitMB: Math.round(taskMB), source: 'task' };
+  }
+  return limit;
 }
 
 // Reads the browser process and every process descended from it. Never

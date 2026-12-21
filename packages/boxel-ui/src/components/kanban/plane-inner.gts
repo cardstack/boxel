@@ -17,10 +17,10 @@ import { KanbanCard } from './card.gts';
 import { KanbanColumnHeader } from './column-header.gts';
 import type { KanbanDragManager } from './drag.gts';
 import {
-  type KanbanColumnConfig,
-  type KanbanPlacement,
   cardsInColumn,
   columnCount as colCount,
+  type KanbanColumnConfig,
+  type KanbanPlacement,
 } from './engine.ts';
 import { KanbanGhost } from './ghost.gts';
 import { BindPointerDown, CaptureElement } from './modifiers.gts';

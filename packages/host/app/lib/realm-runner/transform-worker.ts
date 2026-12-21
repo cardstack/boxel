@@ -1,6 +1,8 @@
 import { resolveLazyBuiltinLibrariesForExpressions } from '@cardstack/bxl/bxl/bridge/lazy-formulas';
 import { isBxlTransformError, runBxlTransform } from '@cardstack/bxl/transform';
 
+import { describeError } from '@cardstack/runtime-common/describe-error';
+
 import {
   MAX_TRANSFORM_OUTPUT_BYTES,
   TRANSFORM_MAX_OUTPUTS,
@@ -60,7 +62,7 @@ worker.onmessage = async (event: MessageEvent<TransformWorkerRequest>) => {
   } catch (error) {
     worker.postMessage({
       id,
-      error: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
       ...(isBxlTransformError(error) ? { phase: error.phase } : {}),
     });
   }

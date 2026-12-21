@@ -8,6 +8,7 @@ import { htmlSafe, type SafeString } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked, cached } from '@glimmer/tracking';
 
+import { eq, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { consume, provide } from 'ember-provide-consume-context';
@@ -17,7 +18,7 @@ import {
   CardContainer,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { eq, MenuItem, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { Folder, IconPlusThin } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
@@ -65,6 +66,7 @@ import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '@cardstack/host/resources/element-tracker';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -125,6 +127,7 @@ interface Signature {
 export default class PlaygroundPanel extends Component<Signature> {
   @consume(GetCardContextName) declare private getCard: getCard;
   @consume(CardContextName) declare private cardContext: CardContext;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service declare private toolService: ToolService;
   @service declare private loaderService: LoaderService;
@@ -218,7 +221,7 @@ export default class PlaygroundPanel extends Component<Signature> {
     if (!cardId) {
       return [];
     }
-    return toMenuItems(
+    return this.actionFailures.menuItems(
       this.card?.[getMenuItems]?.({
         canEdit: this.canEditCard,
         cardCrudFunctions: {},
@@ -227,6 +230,7 @@ export default class PlaygroundPanel extends Component<Signature> {
         format: this.format,
         workspacePin: this.workspacePins.pinStateFor(rri(cardId)),
       }) || [],
+      { subject: this.card?.cardTitle },
     );
   }
 
@@ -308,26 +312,39 @@ export default class PlaygroundPanel extends Component<Signature> {
     return url ? this.realm.realmURLTextOf(url) : undefined;
   }
 
+  // Editable where the user may write the card's realm, or where the realm's
+  // policy grants an `update` on the card, as everywhere else a card is
+  // edited (`OperatorModeStateService.canEditCard`).
   private get canEditCard() {
     let realmHref = this.selectedCardRealmHref;
-    if (realmHref) {
-      return this.realm.canWrite(realmHref);
-    }
     let selectedCardId = this.selectedCardId;
-    return Boolean(selectedCardId && this.realm.canWrite(selectedCardId));
+    if (realmHref && this.realm.canWrite(realmHref)) {
+      return true;
+    }
+    if (!selectedCardId) {
+      return false;
+    }
+    return realmHref
+      ? this.operatorModeStateService.hasUpdateGrant(selectedCardId)
+      : this.operatorModeStateService.canEditCard(selectedCardId);
   }
 
   @provide(PermissionsContextName)
   get permissions(): Permissions | undefined {
-    let realmHref = this.selectedCardRealmHref;
-    if (realmHref) {
-      return this.realm.permissions(realmHref);
+    let realmHref = this.selectedCardRealmHref ?? this.selectedCardId;
+    if (!realmHref) {
+      return undefined;
     }
-    let selectedCardId = this.selectedCardId;
-    if (selectedCardId) {
-      return this.realm.permissions(selectedCardId);
-    }
-    return undefined;
+    let self = this;
+    let realmPermissions = this.realm.permissions(realmHref);
+    return {
+      get canRead() {
+        return realmPermissions.canRead;
+      },
+      get canWrite() {
+        return self.canEditCard;
+      },
+    };
   }
 
   private get setEditMode() {

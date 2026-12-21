@@ -1,14 +1,6 @@
 'use strict';
 
-// A pattern ending in `/*` names every module under that scope or path, and
-// any other pattern names one module exactly.
-function isRestricted(source, patterns) {
-  return patterns.some((pattern) =>
-    pattern.endsWith('/*')
-      ? source.startsWith(pattern.slice(0, -1))
-      : source === pattern,
-  );
-}
+const { isRestricted } = require('../utils/module-specifiers');
 
 // The module a source node names, when it is written as a string.
 function staticSource(node) {

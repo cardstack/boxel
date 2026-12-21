@@ -115,7 +115,241 @@ function resetScopedCSSRegistry() {
   }
 }
 
+// A copy of a hashed stylesheet that failed to load.
+export interface ScopedCSSCopyFailure {
+  href: string;
+  error: unknown;
+}
+
+// Thrown when no copy of a hashed stylesheet loads; `failures` holds every
+// copy's error.
+class HashedScopedCSSLoadError extends Error {
+  readonly failures: ScopedCSSCopyFailure[];
+
+  constructor(failures: ScopedCSSCopyFailure[]) {
+    super(
+      `no copy of the stylesheet loaded: ${failures.map((f) => f.href).join(', ')}`,
+    );
+    this.name = 'HashedScopedCSSLoadError';
+    this.failures = failures;
+  }
+}
+
+// Hashed-stylesheet imports by content hash. Each realm serves a hashed
+// stylesheet under its own path, so the injector registry, keyed by path,
+// would inject the same CSS once per realm. Each import resolves to the copy
+// that loaded and the copies that failed before it, or rejects with a
+// HashedScopedCSSLoadError naming every copy it tried.
+type HashedScopedCSSImport = Promise<{
+  href: string;
+  failures: ScopedCSSCopyFailure[];
+}>;
+const hashedScopedCSSImports = new Map<string, HashedScopedCSSImport>();
+
+function scopedCSSContentHash(request: string): string | undefined {
+  return HASHED_SCOPED_CSS_PATTERN.exec(request)?.[2];
+}
+
+// Imports one stylesheet from the first of `hrefs` (the realms' copies of it)
+// that loads, once per content hash: a later call imports the copy that
+// loaded, which the loader serves from its cache. That import still runs, so
+// it records the stylesheet as a dependency of whatever is rendering. A failed
+// import is forgotten. A call that joined a failed import tries only the
+// copies it didn't; a call whose re-import of the loaded copy fails tries
+// every other copy. Resolves to the copies this call saw fail before one
+// loaded.
+async function importHashedScopedCSS(
+  cssHash: string,
+  hrefs: string[],
+  importModule: (href: string) => Promise<unknown>,
+): Promise<ScopedCSSCopyFailure[]> {
+  let existing = hashedScopedCSSImports.get(cssHash);
+  if (!existing) {
+    let started = startHashedScopedCSSImport(cssHash, hrefs, importModule);
+    return (await started).failures;
+  }
+  let loadedHref: string;
+  try {
+    loadedHref = (await existing).href;
+  } catch (err) {
+    if (!(err instanceof HashedScopedCSSLoadError)) {
+      throw err;
+    }
+    forgetHashedScopedCSSImport(cssHash, existing);
+    let failed = new Set(err.failures.map((f) => f.href));
+    return await importRemainingCopies(
+      cssHash,
+      err.failures.filter((f) => hrefs.includes(f.href)),
+      hrefs.filter((href) => !failed.has(href)),
+      importModule,
+    );
+  }
+  try {
+    await importModule(loadedHref);
+    return [];
+  } catch (error) {
+    forgetHashedScopedCSSImport(cssHash, existing);
+    return await importRemainingCopies(
+      cssHash,
+      [{ href: loadedHref, error }],
+      hrefs.filter((href) => href !== loadedHref),
+      importModule,
+    );
+  }
+}
+
+async function importRemainingCopies(
+  cssHash: string,
+  failures: ScopedCSSCopyFailure[],
+  remaining: string[],
+  importModule: (href: string) => Promise<unknown>,
+): Promise<ScopedCSSCopyFailure[]> {
+  if (remaining.length === 0) {
+    throw new HashedScopedCSSLoadError(failures);
+  }
+  try {
+    return [
+      ...failures,
+      ...(await importHashedScopedCSS(cssHash, remaining, importModule)),
+    ];
+  } catch (err) {
+    if (!(err instanceof HashedScopedCSSLoadError)) {
+      throw err;
+    }
+    throw new HashedScopedCSSLoadError([...failures, ...err.failures]);
+  }
+}
+
+function startHashedScopedCSSImport(
+  cssHash: string,
+  hrefs: string[],
+  importModule: (href: string) => Promise<unknown>,
+): HashedScopedCSSImport {
+  let loaded: HashedScopedCSSImport = (async () => {
+    let failures: ScopedCSSCopyFailure[] = [];
+    for (let href of hrefs) {
+      try {
+        await importModule(href);
+        return { href, failures };
+      } catch (error) {
+        failures.push({ href, error });
+      }
+    }
+    throw new HashedScopedCSSLoadError(failures);
+  })();
+  hashedScopedCSSImports.set(cssHash, loaded);
+  loaded.catch(() => forgetHashedScopedCSSImport(cssHash, loaded));
+  return loaded;
+}
+
+// One stylesheet a page needed: an inline-form href, or every realm's copy of
+// a hashed stylesheet. `failures` holds the copies that failed to load, which
+// can include another realm's copy that loaded earlier and failed on re-import;
+// when `loaded` is false, every copy tried failed.
+export interface ScopedCSSLoadResult {
+  hrefs: string[];
+  loaded: boolean;
+  failures: ScopedCSSCopyFailure[];
+}
+
+// Imports the stylesheets `hrefs` name, each hashed stylesheet once across
+// the realms that serve a copy of it. Resolves to one result per stylesheet,
+// not per href (a hashed stylesheet's copies share one), so read each result's
+// `hrefs`. Never rejects: a stylesheet that didn't load is reported in its
+// result.
+export async function importScopedCSS(
+  hrefs: string[],
+  importModule: (href: string) => Promise<unknown>,
+): Promise<ScopedCSSLoadResult[]> {
+  let hrefsByHash = new Map<string, Set<string>>();
+  let loads: Promise<ScopedCSSLoadResult>[] = [];
+  for (let href of hrefs) {
+    let cssHash = scopedCSSContentHash(href);
+    if (cssHash === undefined) {
+      loads.push(importInlineScopedCSS(href, importModule));
+    } else {
+      let copies = hrefsByHash.get(cssHash) ?? new Set<string>();
+      copies.add(href);
+      hrefsByHash.set(cssHash, copies);
+    }
+  }
+  for (let [cssHash, copies] of hrefsByHash) {
+    let copyHrefs = [...copies];
+    loads.push(
+      importHashedScopedCSS(cssHash, copyHrefs, importModule).then(
+        (failures) => ({ hrefs: copyHrefs, loaded: true, failures }),
+        (err) => ({
+          hrefs: copyHrefs,
+          loaded: false,
+          failures:
+            err instanceof HashedScopedCSSLoadError
+              ? err.failures
+              : [{ href: copyHrefs.join(', '), error: err }],
+        }),
+      ),
+    );
+  }
+  return await Promise.all(loads);
+}
+
+async function importInlineScopedCSS(
+  href: string,
+  importModule: (href: string) => Promise<unknown>,
+): Promise<ScopedCSSLoadResult> {
+  try {
+    await importModule(href);
+    return { hrefs: [href], loaded: true, failures: [] };
+  } catch (error) {
+    return { hrefs: [href], loaded: false, failures: [{ href, error }] };
+  }
+}
+
+// The warnings `results` call for: a copy that failed while another realm's
+// copy loaded, and a stylesheet no copy of loaded, whose absence
+// `consequence` describes.
+export function scopedCSSLoadWarnings(
+  results: ScopedCSSLoadResult[],
+  consequence: string,
+  describeError: (error: unknown) => string,
+): string[] {
+  let warnings: string[] = [];
+  for (let { hrefs, loaded, failures } of results) {
+    if (loaded) {
+      for (let { href, error } of failures) {
+        warnings.push(
+          `could not load scoped stylesheet ${href}; loaded another ` +
+            `realm's copy instead: ${describeError(error)}`,
+        );
+      }
+    } else {
+      let onlyOwnCopy = failures.length === 1 && failures[0].href === hrefs[0];
+      let errors = failures
+        .map(({ href, error }) =>
+          onlyOwnCopy
+            ? describeError(error)
+            : `${href}: ${describeError(error)}`,
+        )
+        .join('; ');
+      warnings.push(
+        `could not load scoped stylesheet ${hrefs.join(', ')}; ` +
+          `${consequence}: ${errors}`,
+      );
+    }
+  }
+  return warnings;
+}
+
+function forgetHashedScopedCSSImport(
+  cssHash: string,
+  entry: HashedScopedCSSImport,
+) {
+  if (hashedScopedCSSImports.get(cssHash) === entry) {
+    hashedScopedCSSImports.delete(cssHash);
+  }
+}
+
 export function clearInjectedScopedCSS() {
+  hashedScopedCSSImports.clear();
   if (typeof document === 'undefined') {
     return;
   }

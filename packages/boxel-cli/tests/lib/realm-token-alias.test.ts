@@ -18,16 +18,10 @@ let configDir: string;
 beforeEach(async () => {
   configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-token-alias-'));
   pm = new ProfileManager(configDir);
-  await pm.addProfileWithAuth(
+  pm.addPasswordProfile(
     '@cli-test:example.test',
-    {
-      accessToken: 'test-access-token',
-      userId: '@cli-test:example.test',
-      deviceId: 'CLI_TEST_DEVICE',
-      matrixUrl: 'https://matrix.example.test/',
-    },
+    { matrixUrl: 'https://matrix.example.test/', realmServerUrl: SERVER_URL },
     'CLI Test User',
-    SERVER_URL,
   );
   pm.setRealmToken('https://cardstack.com/base/', 'Bearer base-token');
   pm.setRealmToken(`${SERVER_URL}catalog/`, 'Bearer catalog-token');

@@ -1,0 +1,220 @@
+// The collaborators `createMcpHandler` is built with, and what it is told
+// about each request's caller. The server reaches Boxel only through them, so
+// it can run in the realm server's process or as a service of its own (ADR 053
+// §1.2).
+//
+// The realm calls are `RealmAccess` (`realm-access.ts`), the whole contract a
+// tool may use, served call by call; the documentation is `Docs`
+// (`docs.ts`); the other collaborators are empty until a tool needs one.
+
+import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { RealmAccess, RealmRefusal } from './realm-access.ts';
+import type { Docs } from './docs.ts';
+
+export type { Docs } from './docs.ts';
+
+// The store of each keyed write's outcome, so that a retried write returns the
+// first attempt's result instead of writing again.
+export type RequestOutcomes = Record<string, never>;
+
+// The result-size, time and rate limits applied to each tool call: one
+// configuration, which whoever mounts the handler also reads for the rate
+// limits it applies (the handler applies the size and time limits itself).
+// `DEFAULT_LIMITS` (`limits.ts`) are the values a server starts with.
+export interface Limits {
+  // The largest result a tool may answer with, as the bytes of its JSON
+  // text in UTF-8. A tool keeps within it by paginating or by trimming its
+  // list (`boundedResult`); a result still over it is refused
+  // `result-too-large`.
+  resultBytes: number;
+  // The largest images a result may carry, as the characters of their
+  // base64 data, all its image items together. They aren't counted in
+  // `resultBytes`; a result over this is refused `result-too-large` too.
+  imageBytes: number;
+  // How long a tool call may run before the handler answers it: with what
+  // the tool knows (`McpTool.timedOut`), or as `timed-out`.
+  callTimeoutMs: number;
+  // Each rate bucket's size, per OAuth grant: every tool call takes one
+  // token from `call`, once, before the tool runs (`takeCall`); a procedure
+  // that reaches the prerender pool takes from its own bucket as well.
+  rate: Record<RateBucket, TokenBucket>;
+}
+
+// A rate bucket a call takes from (see `Limits.rate`).
+export type RateBucket =
+  | 'call'
+  | 'capture'
+  | 'prerender-module'
+  | 'definition-miss';
+
+// A burst of `burst` calls, then a steady `refillPerMinute`.
+export interface TokenBucket {
+  burst: number;
+  refillPerMinute: number;
+}
+
+// Where each tool call is recorded: `toolCall` is told of every `tools/call`
+// request once, as it is answered, with the caller the request was handled
+// for. The server knows only the caller's scopes, so whoever mounted it adds
+// who the caller is. `toolThrew` is told of a tool that threw, with what it
+// threw, which may hold content: it goes to an error tracker, never to the
+// call's record (ADR 054 §1.2). Neither changes the answer if it throws.
+export interface Telemetry<C extends McpCaller = McpCaller> {
+  toolCall(record: McpToolCallRecord, caller: C): void;
+  toolThrew(tool: string, error: unknown, caller: C): void;
+}
+
+// What the server knows of a request's caller, from whoever mounted it and
+// verified the caller first. Never a credential.
+export interface McpCaller {
+  // The OAuth scopes the caller holds.
+  scopes: readonly string[];
+}
+
+// What the handler hands each tool call besides its arguments: the
+// collaborators a tool reaches Boxel through: the realm calls, the
+// documentation, and another collaborator once a tool needs it.
+export interface ToolContext<C extends McpCaller = McpCaller> {
+  realmAccess: RealmAccess<C>;
+  // The limits the handler holds the call to, so a tool sizes its result
+  // (`boundedResult`).
+  limits: Limits;
+  // The documentation `boxel_docs` serves (`docs.ts`), which no realm call
+  // reaches.
+  docs: Docs;
+}
+
+// One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
+// it is listed for, and runs for, only a caller holding that scope or a scope
+// that includes it (`McpHandlerOptions.scopeIncludes`), and a tool that names
+// none is never served.
+export interface McpTool<C extends McpCaller = McpCaller> {
+  scope: string;
+  // What `tools/list` shows for it: its name, description, input schema and
+  // annotations (ADR 057 §1.4).
+  definition: Tool;
+  // `report` is where the tool records what only it knows about the call,
+  // for the call's record (`McpToolCallRecord`). `context` is how it reaches
+  // Boxel (ADR 057 §1.1).
+  call(
+    args: Record<string, unknown>,
+    caller: C,
+    report: McpCallReport,
+    context: ToolContext<C>,
+  ): Promise<CallToolResult>;
+  // The answer when the call runs past the time limit, from what the tool
+  // knows of it so far (`report`): a write whose outcome isn't known yet says
+  // so, rather than that it failed. The call is not stopped, since a write
+  // that is stopped may still be saved. A tool that names none is answered
+  // `timed-out`.
+  timedOut?(report: McpCallReport): CallToolResult;
+}
+
+// What a tool records about one call of it. Each value is an id or a flag,
+// never content, since the record is logged.
+export interface McpCallReport {
+  // The id the call's write was given, sent to the realm as its client
+  // request id. Set before the write is awaited, so a call whose write is
+  // still running when it answers has it. It never holds the request key:
+  // a writeId derived from a key is derived by hashing it. Recorded only if
+  // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
+  writeId?: string;
+  // The result was cut down to the size limit, or, with the refusal
+  // `result-too-large`, refused for being over it.
+  truncated?: boolean;
+  replay?: McpReplay;
+  // The refusal code of a result that refuses the call, recorded only if it
+  // is shaped like a writeId.
+  refused?: string;
+}
+
+// A retried keyed write that returned its first attempt's result
+// (`replayed`), or found that attempt still running (`in-progress`).
+export type McpReplay = 'replayed' | 'in-progress';
+
+// How a tool call ended:
+// - `ok`: its tool answered.
+// - `error`: its tool answered with an error, threw, or answered with a
+//   result the server rejects.
+// - `refused`: by the tool's own refusal, or before it ran, for the caller's
+//   scopes.
+// - `invalid-request`: it named a tool the server serves, but the request was
+//   refused before the tool ran, as malformed (a wrong `Accept` or
+//   `Content-Type`, a notification, arguments that aren't an object).
+// - `unknown-tool`: it named no tool the server serves, or no tool at all.
+export type McpToolCallOutcome =
+  | 'ok'
+  | 'error'
+  | 'refused'
+  | 'invalid-request'
+  | 'unknown-tool';
+
+// One `tools/call` request, as `Telemetry.toolCall` is told of it. It is
+// logged as it is, so it holds no argument and no part of the result, which
+// carry card and file content, and a request key only as its hash.
+export interface McpToolCallRecord {
+  // The tool's name. For an unknown tool, only a name shaped like a tool
+  // name is kept, since it is text the client chose.
+  tool?: string;
+  scopes: readonly string[];
+  outcome: McpToolCallOutcome;
+  // The refusal code, when `outcome` is `refused`.
+  refusal?: string;
+  // From reading the request to the answer being ready, in milliseconds.
+  latencyMs: number;
+  // The size of the tool's result as JSON, in UTF-8 bytes, when it answered.
+  resultBytes?: number;
+  writeId?: string;
+  // The first 16 hex characters of the SHA-256 of the call's `requestKey`
+  // argument, when it has one.
+  requestKeyHash?: string;
+  truncated?: boolean;
+  replay?: McpReplay;
+}
+
+export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
+  realmAccess: RealmAccess<C>;
+  outcomes: RequestOutcomes;
+  limits: Limits;
+  telemetry: Telemetry<C>;
+  // The documentation `boxel_docs` serves: the server's own skill and the
+  // Boxel skills, read once by whoever mounts the handler (`loadDocs`).
+  docs: Docs;
+  // The tools served: exactly these when given, else the server's own
+  // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
+  tools?: readonly McpTool<C>[];
+  // The scopes each scope includes, by name: a caller holding a scope holds
+  // each it includes too, for listing and running tools. Whoever mounts the
+  // handler owns the scopes, so it says; on the realm server a `write` scope
+  // includes the `read` one. None when not given. The caller's own scopes
+  // are still what each record names.
+  scopeIncludes?: Readonly<Record<string, readonly string[]>>;
+  // Takes the caller's connection's token for one tool call from its `call`
+  // bucket (`Limits.rate`), once per `tools/call` the caller's scopes allow,
+  // before the tool runs. Whoever mounts the handler counts the buckets, so
+  // it takes the token and words a refusal, which is then the call's answer
+  // and the tool never runs. No other request takes one. None when not
+  // given: no call is rate-limited.
+  takeCall?: (caller: C) => Promise<RealmRefusal | undefined>;
+}
+
+// A request that calls a tool whose scope the caller doesn't hold, refused
+// before anything in it runs. Whoever mounted the handler answers it, since
+// the answer (HTTP `403 insufficient_scope`, naming where the resource's
+// metadata is) belongs to the OAuth resource, not to MCP.
+export interface McpScopeRefusal {
+  refused: 'insufficient-scope';
+  // The scope the tool needs.
+  scope: string;
+  tool: string;
+}
+
+// Answers one MCP request from a verified caller, or refuses it for a tool
+// call outside the caller's scopes. It takes and returns web-standard
+// objects, so any HTTP server can mount it. The server reads only the
+// caller's scopes, and passes the caller to `Telemetry.toolCall` as it was
+// given, so whoever mounted it can say there who the caller is.
+export type McpHandler<C extends McpCaller = McpCaller> = (
+  request: Request,
+  caller: C,
+) => Promise<Response | McpScopeRefusal>;

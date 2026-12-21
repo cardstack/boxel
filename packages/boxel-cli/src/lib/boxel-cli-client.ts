@@ -45,12 +45,33 @@ import {
 } from '../commands/realm/indexing-errors.ts';
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
+import { endDroppedSignIns, signInEnders } from '../commands/profile.ts';
 import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
 import { describeFetchError } from './describe-fetch-error.ts';
-import { OAUTH_REFUSALS, describeInsufficientScope } from './oauth-refusals.ts';
+import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
+import {
+  dryRunRealmRevert,
+  findRealmRevision,
+  readRealmHistory,
+  revertRealmPath,
+  type RevertAnswer,
+  type RevertPlanAnswer,
+  type AtRevisionAnswer,
+  type HistoryAnswer,
+  type HistoryCallResult,
+  type ReadHistoryOptions,
+} from './realm-history.ts';
+import { readAtRevision as coreReadAtRevision } from '../commands/realm/show.ts';
 
 export type {
+  RevertAnswer,
+  RevertPlanAnswer,
+  AtRevisionAnswer,
+  HistoryAnswer,
+  HistoryCallResult,
+  ReadHistoryOptions,
   ReadResult,
   ListFilesResult,
   ReadTranspiledResult,
@@ -188,6 +209,13 @@ export class BoxelCLIClient {
     let pm = getProfileManager();
     let result = await pm.migrateFromEnv();
     if (result?.profileId) {
+      // The profile it saved over may have held an OAuth connection or a
+      // Matrix token, which the profiles file no longer names: end them.
+      await endDroppedSignIns(
+        result.replaced,
+        pm.getProfile(result.profileId),
+        signInEnders(),
+      );
       pm.switchProfile(result.profileId);
     }
   }
@@ -308,14 +336,22 @@ export class BoxelCLIClient {
    * Execute a Boxel host command on the realm server via the `_run-command`
    * endpoint, with the profile's realm-server token: a session on a profile
    * signed in with Matrix, the access token on one signed in with OAuth.
+   * The command's tab holds a session for `realmUrl` and for each realm in
+   * `options.realms`, and for no other realm the user can reach.
    */
   async runCommand(
     realmServerUrl: string,
     realmUrl: string,
     command: string,
     commandInput?: Record<string, unknown>,
+    options?: {
+      // Realms besides `realmUrl` the command holds a session for, each held
+      // to the profile user's permissions there.
+      realms?: string[];
+    },
   ): Promise<RunCommandResult> {
     let url = `${ensureTrailingSlash(realmServerUrl)}_run-command`;
+    let realms = options?.realms ?? [];
     let body = {
       data: {
         type: 'run-command',
@@ -323,6 +359,7 @@ export class BoxelCLIClient {
           realmURL: realmUrl,
           command,
           commandInput: commandInput ?? null,
+          ...(realms.length > 0 ? { realms } : {}),
         },
       },
     };
@@ -348,6 +385,8 @@ export class BoxelCLIClient {
       let insufficientScope = describeInsufficientScope(
         response,
         'Running a command',
+        this.pm.signInAgainCommand(),
+        this.pm.oauthScope(),
       );
       if (insufficientScope) {
         return { status: 'error', error: insufficientScope };
@@ -464,6 +503,74 @@ export class BoxelCLIClient {
   }
 
   /**
+   * List the revisions that changed `path` in a realm (a file, a directory
+   * ending in `/`, or `/` for the whole realm), newest first, with the writes
+   * not yet recorded. Needs write access to the realm, or a policy grant.
+   */
+  async readHistory(
+    realmUrl: RealmIdentifier,
+    path = '/',
+    options: Omit<ReadHistoryOptions, 'profileManager'> = {},
+  ): Promise<HistoryCallResult<HistoryAnswer>> {
+    return readRealmHistory(realmUrl, path, {
+      ...options,
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * A file's content (UTF-8 text, or base64 when `binary`), or a directory's
+   * listing, as it was at `revision`.
+   */
+  async readAtRevision(
+    realmUrl: RealmIdentifier,
+    revision: string,
+    path: string,
+  ): Promise<HistoryCallResult<AtRevisionAnswer>> {
+    return coreReadAtRevision(realmUrl, revision, path, {
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * One revision of a realm, with its diffs, by its id or an abbreviation.
+   */
+  async findRevision(realmUrl: RealmIdentifier, revision: string) {
+    return findRealmRevision(realmUrl, revision, { profileManager: this.pm });
+  }
+
+  /**
+   * Preview reverting `path` to `revision`: the files it would write, create
+   * and delete, with diffs and warnings, and the `previewToken` that applies
+   * exactly this plan. Writes nothing.
+   */
+  async dryRunRevert(
+    realmUrl: RealmIdentifier,
+    revision: string,
+    path = '/',
+  ): Promise<HistoryCallResult<RevertPlanAnswer>> {
+    return dryRunRealmRevert(realmUrl, revision, path, {
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * Revert `path` to `revision` as one new revision, with the `previewToken`
+   * of a dry run, or `force` to revert over changes made since.
+   */
+  async revert(
+    realmUrl: RealmIdentifier,
+    revision: string,
+    path: string,
+    options: { previewToken: string; force?: false } | { force: true },
+  ): Promise<HistoryCallResult<RevertAnswer>> {
+    return revertRealmPath(realmUrl, revision, path, {
+      ...options,
+      profileManager: this.pm,
+    });
+  }
+
+  /**
    * Cancel all indexing jobs (running + pending) for a realm.
    */
   async cancelAllIndexingJobs(realmUrl: string): Promise<CancelIndexingResult> {
@@ -551,14 +658,12 @@ export class BoxelCLIClient {
    * the per-request 401 retries this getter cannot, and so keeps the shorter
    * lifetime.
    *
-   * Throws on a profile signed in with OAuth, which has no realm-server JWT
-   * to give. Such a profile reaches the realm server's routes, the ones that
-   * spend AI credits included, only through `authedServerFetch`.
+   * On a profile signed in with OAuth the realm server mints it for the
+   * profile's user, which needs the profile's connection to hold
+   * `boxel:sign-in-as-you`, and it lasts a day rather than the long lifetime.
+   * It outlives the OAuth connection: disconnecting the CLI doesn't end it.
    */
   async getServerToken(): Promise<string> {
-    if (this.pm.getActiveProfile()?.profile.oauth) {
-      throw new Error(OAUTH_REFUSALS.serverToken);
-    }
     return this.pm.mintExtendedServerToken();
   }
 

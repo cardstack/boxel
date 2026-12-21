@@ -36,7 +36,9 @@ MUST be to a commit whose only parent is the commit the branch names, or, in
 an empty repo, to a commit with no parent. Code MUST NOT rewrite or remove a
 commit that `refs/heads/main` reaches. A realm's history ends only when its
 whole repo is deleted. Deleting a realm MUST delete its repo, with no grace
-period. Archiving a realm MUST keep its repo.
+period, unless the realm's `delete-realm` change event failed to append. A
+deletion MUST NOT fail because that append failed, and the realm's repo is
+then kept until an operator removes it. Archiving a realm MUST keep its repo.
 
 ### 1.2. A realm's registry id never changes
 
@@ -158,6 +160,13 @@ attributed to people who may have no access to the new realm. For the same
 reason, deleting a realm deletes its repo at once. Archive is the state a
 realm comes back from.
 
+A deletion doesn't depend on the change journal, just as no other write does
+(`withChangeEvent` in `packages/runtime-common/realm-history.ts`). When a
+deletion's `delete-realm` event fails to append, the realm is deleted anyway
+and keeps its repo. Without the event, nothing tells a deleted realm apart
+from one whose registry row a migration or a rebuilt registry removed. A kept
+repo can still be removed later; a removed one can't be brought back.
+
 The id stays permanent only if nothing gives a realm a second row, and that
 has happened once already. Migration `1779100257124` moved local realms from
 `http` to `https` and rewrote their registry rows in place. Realm servers then
@@ -216,6 +225,9 @@ ADR 002 §1.2 and §1.3 when they turn those IDs into paths.
   backfill can't do that, so the realm would be left half-moved.
 - **Keeping a deleted realm's history for a grace period.** The repo would
   outlive the realm as the only copy of content its owner chose to destroy.
+- **Failing a deletion whose `delete-realm` event fails to append.** No repo
+  would outlive its realm, but a change journal outage would stop every
+  deletion, and no other write depends on the journal.
 - **A `.git` directory inside the realm.** Realm serving, indexing, listing,
   publish and copy would all see it.
 - **One repo for every realm, or one per owner.** Realms would contend for one

@@ -54,6 +54,7 @@ import {
   deleteSourceRealm,
   type SourceRealmDeletionDeps,
 } from './handle-delete-realm.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('realm-server');
 
@@ -447,7 +448,7 @@ export default function handleCreateRealmRequest(
           `could not add ${url} to ${ownerUserId}'s workspace list, so it is deleted again: ${e?.message ?? e}`,
         );
         Sentry.captureException(e);
-        let deleted = await deleteUnlistedRealm(requestDeps, url!);
+        let deleted = await deleteUnlistedRealm(requestDeps, url!, ownerUserId);
         // The add may have reached the list before Matrix stopped answering,
         // and the realm is gone, so it comes off the list again.
         if (
@@ -505,12 +506,12 @@ export default function handleCreateRealmRequest(
           'content-type': SupportedMimeType.JSONAPI,
         },
       },
-      requestContext: {
+      requestContext: withDisclosure({
         realm,
         permissions: {
           [ownerUserId]: DEFAULT_PERMISSIONS,
         },
-      },
+      }),
     });
     await setContextResponse(ctxt, response);
 
@@ -563,6 +564,7 @@ async function addOwnRealmToList(
 async function deleteUnlistedRealm(
   deps: CreateRealmRequestDeps,
   url: string,
+  ownerUserId: string,
 ): Promise<boolean> {
   try {
     let [row] = (await query(deps.dbAdapter, [
@@ -574,6 +576,7 @@ async function deleteUnlistedRealm(
         realmURL: url,
         registryId: row.id,
         diskId: row.disk_id,
+        deletedBy: ownerUserId,
       });
     }
     return true;

@@ -263,8 +263,13 @@ application/json`, and a form body `application/x-www-form-urlencoded`,
    token URL), key or no key, with `guard-refused` (502,
    `meta.reason: 'platform-only'`). A user's own OAuth client is never
    consulted: any user may store one with any token URL, and one user's must
-   not refuse another's requests. The check is made on the address the
-   operation declares.
+   not refuse another's requests. It refuses a request addressed to
+   OpenRouter's batch API (`isOpenRouterBatchURL` in
+   `lib/openrouter-batches.ts`) the same way, key or no key: a batch sent
+   from here would be paid for by whichever key it carried and recorded
+   nowhere, and the settle job would report it as unbilled. A script batches
+   AI requests through batched AI (`/_ai-batches`) instead. Both checks are
+   made on the address the operation declares.
 
 The same sender answers `readiness`: what a card learns from
 `@context.keyReadiness` before it calls, through a `_capabilities` pair that
@@ -330,7 +335,7 @@ Only these refuse the operation:
 
 | Code                  | Status                           | When                                                                                                                                                                                                                                                                                                     |
 | --------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `guard-refused`       | 502 (400 for a forbidden header) | the guard refused the destination or a redirect hop: not https (and not an allowlisted local host), a non-public address, too many redirects; the built request left its lowered destination; or it is addressed to a token endpoint (`meta.reason: 'platform-only'`)                                    |
+| `guard-refused`       | 502 (400 for a forbidden header) | the guard refused the destination or a redirect hop: not https (and not an allowlisted local host), a non-public address, too many redirects; the built request left its lowered destination; or it is addressed to a token endpoint or OpenRouter's batch API (`meta.reason: 'platform-only'`)          |
 | `upstream-timeout`    | 504                              | no connection within the connect timeout, or not finished within the total                                                                                                                                                                                                                               |
 | `response-too-large`  | 502                              | the response passed the `call-api` size cap: its declared length was over it (nothing was read), or its decompressed body passed it while streaming (`meta.measured`: `declared-length` / `stream-reached-cap`; `meta.cap` in bytes). The card never gets a cut-off body. See the `outbound-guard` skill |
 | `internal-error`      | 502                              | the connection broke before any response arrived                                                                                                                                                                                                                                                         |

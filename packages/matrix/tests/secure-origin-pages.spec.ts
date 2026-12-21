@@ -1,12 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import type { Page, TestInfo } from '@playwright/test';
-import { appURL, secureOriginURL } from '../support/isolated-realm-server.ts';
-import {
-  REGISTRATION_TOKEN,
-  createSubscribedUser,
-  getSharedSQLExecutor,
-  updateSynapseUser,
-} from '../helpers/index.ts';
+import { secureOriginURL } from '../support/isolated-realm-server.ts';
+import { createSubscribedUser, updateSynapseUser } from '../helpers/index.ts';
 import {
   fillRegistration,
   followEmailLink,
@@ -20,8 +15,8 @@ import {
 // The secure origin's sign-in, account creation and password reset pages:
 // the app's own screens, drawn from the same components, on an origin card
 // code can't reach. These drive them in a real browser against real Synapse,
-// with its email going to smtp4dev. That Synapse asks for an invite code;
-// creating an account where it asks for none is
+// with its email going to smtp4dev. That Synapse asks for an invite code, which
+// the register page doesn't take, so creating an account is
 // with-synapse/test-without-registration-token/secure-origin-open-registration.spec.ts.
 
 async function snapshot(testInfo: TestInfo, page: Page, name: string) {
@@ -110,125 +105,6 @@ test.describe('The secure origin’s pages', () => {
   test('a `mode` that names no page renders nothing', async ({ page }) => {
     let secure = await openSecurePage(page, '?mode=not-a-mode');
     await expect(secure.locator('#secure-shell')).toBeEmpty();
-  });
-
-  test('creates an account with an invite code, validating its email', async ({
-    page,
-  }, testInfo) => {
-    let username = uniqueName('secure-reg');
-    let email = `${username}@example.com`;
-    let secure = await openSecurePage(page, 'sign-in');
-    await secure.locator('[data-test-secure-register]').click();
-    await expect(secure).toHaveURL(/\/register(\?|#|$)/);
-    await expect(secure.getByLabel('Your Name')).toBeFocused();
-    await expect(secure.locator('[data-test-register-btn]')).toBeDisabled();
-    await expect(
-      secure.locator(
-        '[data-test-secure-field="username"] [data-test-input-group-suffix]',
-      ),
-    ).toHaveText('localhost');
-    await snapshot(testInfo, secure, 'secure-register-1-form');
-
-    await fillRegistration(secure, {
-      name: 'Secure Registrant',
-      email,
-      username,
-    });
-    await snapshot(testInfo, secure, 'secure-register-2-filled');
-    await secure.getByLabel('Confirm Password').press('Enter');
-
-    // Synapse requires an invite code here, as staging does.
-    let token = secure.getByLabel('Your invite code');
-    await expect(token).toBeVisible();
-    await expect(token).toBeFocused();
-    await snapshot(testInfo, secure, 'secure-register-3-invite');
-    await token.fill('not-an-invite-code');
-    await secure.keyboard.press('Enter');
-    await expect(
-      secure.locator(
-        '[data-test-secure-field="token"] [data-test-boxel-input-error-message]',
-      ),
-    ).toHaveText(
-      'This registration token does not exist or has exceeded its usage limit.',
-    );
-    await snapshot(testInfo, secure, 'secure-register-4-bad-invite');
-    await token.fill(REGISTRATION_TOKEN);
-    // The account's first sign-in fails once; trying again from the same page
-    // still records the invite code.
-    let failedOnce = false;
-    await secure.route(
-      new URL('/_secure-session', appURL).href,
-      async (route) => {
-        if (!failedOnce && route.request().method() === 'POST') {
-          failedOnce = true;
-          await route.fulfill({
-            status: 503,
-            contentType: 'application/vnd.api+json',
-            headers: { 'Access-Control-Allow-Origin': '*' },
-            json: {
-              errors: [
-                {
-                  status: '503',
-                  code: 'unavailable',
-                  detail:
-                    'signing in is unavailable right now; try again later',
-                },
-              ],
-            },
-          });
-          return;
-        }
-        await route.continue();
-      },
-    );
-    await secure.locator('[data-test-next-btn]').click();
-
-    await expect(secure.locator('[data-test-email-validation]')).toHaveText(
-      'Please check your email to complete registration',
-    );
-    await snapshot(testInfo, secure, 'secure-register-5-check-email');
-
-    let validated = await followEmailLink(secure, email, 'Verify Email');
-    // The link lands on the secure origin's own page.
-    expect(new URL(validated.url()).origin).toBe(
-      new URL(secureOriginURL).origin,
-    );
-    expect(new URL(validated.url()).pathname).toBe('/secure/verify-email');
-    await expect(
-      validated.locator('[data-test-email-validated]'),
-    ).toBeVisible();
-    await snapshot(testInfo, validated, 'secure-register-6-email-validated');
-
-    // The page that asked carries on by itself, and ends signed in, once the
-    // failed sign-in is tried again.
-    await expect(secure.locator('[data-test-secure-error]')).toHaveText(
-      'Signing in is unavailable right now; try again later.',
-      { timeout: 60000 },
-    );
-    await secure.locator('[data-test-secure-retry-sign-in]').click();
-    let user = await signedInUser(secure);
-    expect(user).toBe(`@${username}:localhost`);
-    await snapshot(testInfo, secure, 'secure-register-7-signed-in');
-
-    // Set up as the app's first sign-in sets an account up, with the invite
-    // code recorded against the new user.
-    let [record] = await getSharedSQLExecutor().executeSQL(
-      `SELECT matrix_registration_token, session_room_id FROM users WHERE matrix_user_id = '${user}'`,
-    );
-    expect(record?.matrix_registration_token).toBe(REGISTRATION_TOKEN);
-    expect(record?.session_room_id).toBeTruthy();
-
-    // The secure origin is signed in as the new account, so the app's sign-in
-    // goes there and comes straight back with the account's login token.
-    await page.goto(appURL);
-    await expect(
-      page.locator('[data-test-operator-mode-stack="0"]'),
-    ).toHaveCount(1, { timeout: 60_000 });
-    await expect(page.locator('[data-test-profile-icon-button]')).toBeVisible();
-    await page.locator('[data-test-profile-icon-button]').click();
-    await expect(page.locator('[data-test-profile-icon-handle]')).toHaveText(
-      user,
-    );
   });
 
   test('creating an account checks each field as the app’s form does', async ({

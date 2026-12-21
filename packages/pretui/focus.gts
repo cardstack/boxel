@@ -30,12 +30,55 @@ import { modifier } from 'ember-modifier';
 /** Focuses the element whenever the modifier runs with `should` true: when
  * it's inserted, and whenever `should` is computed again, even when it stays
  * true (a keyed list redrawn from new objects does this without inserting
- * anything). Clear the flag once focus has moved on. */
-export const focusWhen = modifier((el: HTMLElement, [should]: [boolean]) => {
-  if (should) {
-    el.focus();
+ * anything). Clear the flag once focus has moved on.
+ *
+ * `revealIn` names the element's own scrolling list (a menu panel) by a
+ * selector. Focus then scrolls nothing, and only that list scrolls, by the
+ * least amount that shows the element. A plain focus() scrolls every
+ * scrollable ancestor it can, which moves the page under a floating panel.
+ * An element that already has focus is left alone, as focus() leaves it, so
+ * a redraw doesn't pull a scrolled list back to it. */
+export const focusWhen = modifier(
+  (el: HTMLElement, [should]: [boolean], { revealIn }: { revealIn?: string }) => {
+    if (!should) {
+      return;
+    }
+    if (!revealIn) {
+      el.focus();
+      return;
+    }
+    // `:focus` stops matching while the window is in the background, so the
+    // active element is compared instead.
+    if ((el.getRootNode() as Document | ShadowRoot).activeElement === el) {
+      return;
+    }
+    el.focus({ preventScroll: true });
+    let list = el.closest<HTMLElement>(revealIn);
+    if (list) {
+      revealWithin(list, el);
+    }
+  },
+);
+
+/** Scrolls `list` by the least amount that shows `el` and its scroll margin
+ * inside the list's visible box. */
+function revealWithin(list: HTMLElement, el: HTMLElement) {
+  let box = list.getBoundingClientRect();
+  // Rects are measured after transforms, and a panel scales in as it opens;
+  // scrollTop and the client box are not.
+  let scale = list.offsetHeight ? box.height / list.offsetHeight : 1;
+  let viewTop = box.top + list.clientTop * scale;
+  let viewBottom = viewTop + list.clientHeight * scale;
+  let rect = el.getBoundingClientRect();
+  let style = getComputedStyle(el);
+  let top = rect.top - parseFloat(style.scrollMarginTop) * scale;
+  let bottom = rect.bottom + parseFloat(style.scrollMarginBottom) * scale;
+  if (top < viewTop) {
+    list.scrollTop -= (viewTop - top) / scale;
+  } else if (bottom > viewBottom) {
+    list.scrollTop += (bottom - viewBottom) / scale;
   }
-});
+}
 
 /** Roving tabindex, set as a property rather than an attribute: exactly one
  * member of a composite is in the tab sequence, the rest are -1. Set as a

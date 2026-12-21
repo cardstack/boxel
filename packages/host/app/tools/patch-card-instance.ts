@@ -57,6 +57,7 @@ export default class PatchCardInstanceTool extends HostBaseTool<
     let clientRequestId = this.toolService.trackAiAssistantCardRequest({
       action: 'patch-instance',
       roomId: input.roomId,
+      toolCallId: this.aiToolCall?.toolCallId,
       fileUrl: input.cardId.endsWith('.json')
         ? input.cardId
         : `${input.cardId}.json`,

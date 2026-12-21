@@ -1,6 +1,8 @@
 // Pretui — EmailInput: boxel-ui's validated email field in Pretui cloth.
 import Component from '@glimmer/component';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { EmailInput as BoxelEmailInput } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { EmailFormatValidationError } from '@cardstack/boxel-ui/helpers';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';

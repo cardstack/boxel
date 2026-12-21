@@ -3,10 +3,9 @@ import Component from '@glimmer/component';
 
 import { AgentQuestion } from '@cardstack/pretui/components/agent-question';
 import { Recommendation } from '@cardstack/pretui/components/recommendation';
+import { eq } from '@cardstack/pretui/helpers';
 import { resource, use } from 'ember-resources';
 import { TrackedObject } from 'tracked-built-ins';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import { isCardInstance } from '@cardstack/runtime-common';
 

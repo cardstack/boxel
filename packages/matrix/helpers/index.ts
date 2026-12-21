@@ -1498,10 +1498,8 @@ export async function waitForPublishedMarker(
 // above both. It is the cost of the failure path, not of a passing test.
 const READINESS_PROBE_TIMEOUT_MS = 15_000;
 
-// Index-only readiness: `awaitPrerenderHtml` would add its own, much longer
-// wait on top of the shared budget, and this runs on a path that is already out
-// of time. A 200 means the realm is still serving and the stale URL is the
-// anomaly; a 503 means readiness itself regressed after publish, and
+// Index-only readiness: a 200 means the realm is still serving and the stale
+// URL is the anomaly; a 503 means readiness itself regressed after publish, and
 // `X-Boxel-Not-Ready` carries which gate refused — the poll loops discard the
 // body, so that header is the only place the stage is readable.
 async function probeRealmReadiness(

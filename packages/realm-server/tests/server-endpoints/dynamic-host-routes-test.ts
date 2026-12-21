@@ -2,7 +2,15 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Test, SuperTest } from 'supertest';
-import { HostRoutesReadError, rri } from '@cardstack/runtime-common';
+import {
+  DefinitionReadScope,
+  HostRoutesReadError,
+  param,
+  parseSearchEntryQueryFromPayload,
+  query,
+  rri,
+  searchEntryWireQueryFromQuery,
+} from '@cardstack/runtime-common';
 import type {
   CachingDefinitionLookup,
   LooseSingleCardDocument,
@@ -291,6 +299,92 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function page(path: string) {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
+
+    test('a search that takes its total from a short page reports the total a count gives', async function (assert) {
+      let posts = (size: number, number: number) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                type: { module: rri(`${realmURL.href}site`), name: 'Post' },
+              },
+              page: { size, number },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      // The realm has five posts. A page that is full, or empty past the
+      // last match, does not say how many matches there are, so its total
+      // comes from a count.
+      for (let [size, number, rows, name] of [
+        [10, 0, 5, 'a short first page'],
+        [2, 2, 1, 'a short later page'],
+        [2, 0, 2, 'a full page'],
+        [5, 0, 5, 'a full page that holds every match'],
+        [2, 5, 0, 'an empty page past the last match'],
+      ] as const) {
+        let counted = await testRealm.searchEntries(posts(size, number));
+        let fromPage = await testRealm.searchEntries(posts(size, number), {
+          totalFromShortPage: true,
+        });
+        assert.strictEqual(fromPage.data.length, rows, `${name}: its rows`);
+        assert.strictEqual(
+          counted.meta?.page?.total,
+          5,
+          `${name}: the counted total`,
+        );
+        assert.strictEqual(
+          fromPage.meta?.page?.total,
+          5,
+          `${name}: the total from the page`,
+        );
+      }
+    });
+
+    test('the searches that share a definition read scope share its reads', async function (assert) {
+      let postsWhere = (...conditions: { eq: Record<string, string> }[]) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                every: conditions,
+              },
+              page: { size: 10 },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let slug = { eq: { slug: 'hello' } };
+      let status = { eq: { status: 'published' } };
+      let definitionReadScope = new DefinitionReadScope();
+
+      let oneField = await testRealm.searchEntries(postsWhere(slug), {
+        definitionReadScope,
+      });
+      assert.strictEqual(oneField.meta?.page?.total, 2, 'one field');
+      let contexts = definitionReadScope.contexts.size;
+      let entries = definitionReadScope.entries.size;
+      assert.ok(contexts > 0, 'the search keeps lookup contexts in the scope');
+      assert.ok(entries > 0, 'the search keeps definitions in the scope');
+
+      // A second field is more definition lookups, in the same realm and
+      // modules: the scope already has what they read.
+      let twoFields = await testRealm.searchEntries(postsWhere(slug, status), {
+        definitionReadScope,
+      });
+      assert.strictEqual(twoFields.meta?.page?.total, 2, 'two fields');
+      assert.strictEqual(
+        definitionReadScope.contexts.size,
+        contexts,
+        'the second search adds no lookup context',
+      );
+      assert.strictEqual(
+        definitionReadScope.entries.size,
+        entries,
+        'the second search adds no definitions',
+      );
+    });
 
     test('a card id template serves its card', async function (assert) {
       let response = await page('people/robin');
@@ -1155,6 +1249,215 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       let second = await page('p/trail2');
       assert.strictEqual(second.status, 200, 'the second card does not');
       assert.true(second.text.includes('Served Second Trail Runner'));
+    });
+  });
+
+  module('dynamic routes on a host URL with a path prefix', function (hooks) {
+    // A Boxel Space serves the realm under a path prefix of its host. The
+    // server routes the request in the realm's own terms, so each address it
+    // answers with must have the prefix again.
+    const SPACE_HOST = 'space.localhost';
+    const SPACE_PREFIX = '/shop/';
+    const SPACE_HOST_URL = `http://${SPACE_HOST}${SPACE_PREFIX}`;
+    let request: SuperTest<Test>;
+    let testRealm: Realm;
+    let definitionLookup: CachingDefinitionLookup;
+    let dbAdapter: PgAdapter;
+
+    // The site of the first module, with an alias in front of the posts
+    // route, and a card whose template links to a person and a post with
+    // `hrefTo`.
+    function makePrefixedSiteFixture(): Record<
+      string,
+      string | LooseSingleCardDocument
+    > {
+      let fixture = makeSiteFixture();
+      let config = fixture['realm.json'] as LooseSingleCardDocument;
+      (config.data.attributes!.hostRoutingRules as unknown[]).push({
+        path: '/p/:id',
+        card: './Post/:id',
+        statusCode: 301,
+      });
+      return {
+        ...fixture,
+        'directory.gts': `
+          import { CardDef, Component, field, linksTo } from "@cardstack/base/card-api";
+          import { hrefTo } from "@cardstack/base/href-to";
+          import { Person, Post } from "./site";
+          export class Directory extends CardDef {
+            @field person = linksTo(() => Person);
+            @field post = linksTo(() => Post);
+            static isolated = class Isolated extends Component<typeof this> {
+              <template>
+                <a data-link-person href={{hrefTo @model.person}}>Person</a>
+                <a data-link-post href={{hrefTo @model.post}}>Post</a>
+              </template>
+            };
+          }
+        `,
+        'Directory/main.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            relationships: {
+              person: { links: { self: '../Person/robin' } },
+              post: { links: { self: '../Post/a' } },
+            },
+            meta: {
+              adoptsFrom: { module: rri('../directory'), name: 'Directory' },
+            },
+          },
+        },
+      };
+    }
+
+    setupPermissionedRealmCached(hooks, {
+      realmURL,
+      permissions: { '*': ['read'] },
+      fileSystem: makePrefixedSiteFixture(),
+      onRealmSetup(args) {
+        request = args.request;
+        testRealm = args.testRealm;
+        definitionLookup = serverDefinitionLookup(args.testRealmServer);
+        dbAdapter = args.dbAdapter;
+      },
+    });
+
+    hooks.beforeEach(async function () {
+      await testRealm.indexing();
+      for (let name of TYPE_NAMES) {
+        await definitionLookup.forRealm(testRealm).lookupDefinition({
+          module: rri(`${realmURL.href}site`),
+          name,
+        });
+      }
+      let rows = (await query(dbAdapter, [
+        `SELECT id FROM realm_registry WHERE url =`,
+        param(realmURL.href),
+      ])) as { id: string }[];
+      let realmId = rows[0]?.id;
+      if (!realmId) {
+        rows = (await query(dbAdapter, [
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+          param(realmURL.href),
+          `, 'source', `,
+          param(`test/${realmURL.href}`),
+          `, 'test-owner') RETURNING id`,
+        ])) as { id: string }[];
+        realmId = rows[0].id;
+      }
+      await query(dbAdapter, [
+        `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
+        param(realmId),
+        `, 'boxel-space', `,
+        param(SPACE_HOST),
+        `, `,
+        param(SPACE_PREFIX),
+        `, true, '@test-owner:localhost')`,
+      ]);
+    });
+
+    function page(path: string) {
+      return request
+        .get(`${SPACE_PREFIX}${path}`)
+        .set('Host', SPACE_HOST)
+        .set('Accept', 'text/html');
+    }
+
+    function hostConfig(text: string) {
+      let match = text.match(
+        /<meta name="@cardstack\/host\/config\/environment" content="([^"]+)"/,
+      );
+      if (!match) {
+        throw new Error('the page has no config meta tag');
+      }
+      return JSON.parse(decodeURIComponent(match[1]));
+    }
+
+    function attr(html: string, tagPattern: RegExp, name: string) {
+      let tag = html.match(tagPattern)?.[0];
+      return tag?.match(new RegExp(`${name}="([^"]*)"`))?.[1];
+    }
+
+    test('a card id template, a field match and a nested route serve their cards', async function (assert) {
+      let person = await page('people/robin');
+      assert.strictEqual(person.status, 200, person.text.slice(0, 300));
+      assert.true(person.text.includes('Served Robin'), 'card id template');
+
+      let post = await page('posts/hello');
+      assert.strictEqual(post.status, 200, post.text.slice(0, 300));
+      assert.true(post.text.includes('Served Post A'), 'field match');
+
+      let product = await page('c/shoes/trail-runner');
+      assert.strictEqual(product.status, 200, product.text.slice(0, 300));
+      assert.true(product.text.includes('Served Trail Runner'), 'nested');
+
+      let missing = await page('posts/no-such-post');
+      assert.strictEqual(missing.status, 404);
+    });
+
+    test('the trailing-slash form 308-redirects to the canonical form under the prefix', async function (assert) {
+      let response = await page('posts/hello/?x=1');
+      assert.strictEqual(response.status, 308);
+      assert.strictEqual(
+        response.headers['location'],
+        `${SPACE_HOST_URL}posts/hello?x=1`,
+      );
+    });
+
+    test("an alias answers 301 to the card's canonical address under the prefix", async function (assert) {
+      let response = await page('p/a?utm_source=newsletter');
+      assert.strictEqual(response.status, 301);
+      assert.strictEqual(
+        response.headers['location'],
+        `${SPACE_HOST_URL}posts/hello?utm_source=newsletter`,
+      );
+    });
+
+    test('a dynamic redirect fills its target under the prefix', async function (assert) {
+      let response = await page('u/robin?utm_source=newsletter');
+      assert.strictEqual(response.status, 301);
+      assert.strictEqual(
+        response.headers['location'],
+        `${SPACE_HOST_URL}people/robin?utm_source=newsletter`,
+      );
+    });
+
+    test("hrefTo addresses in the stored HTML name the host URL's prefix", async function (assert) {
+      let response = await page('Directory/main');
+      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+      assert.strictEqual(
+        attr(response.text, /<a [^>]*data-link-person[^>]*>/, 'href'),
+        `${SPACE_HOST_URL}people/robin`,
+      );
+      assert.strictEqual(
+        attr(response.text, /<a [^>]*data-link-post[^>]*>/, 'href'),
+        `${SPACE_HOST_URL}posts/hello`,
+      );
+      assert.false(
+        response.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the page',
+      );
+    });
+
+    test("the injected dynamic routes and routing map name the host URL's prefix", async function (assert) {
+      let response = await page('posts/hello');
+      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+      let config = hostConfig(response.text);
+      assert.strictEqual(config.hostDynamicRoutes?.realmURL, SPACE_HOST_URL);
+      assert.false(
+        JSON.stringify(config.hostDynamicRoutes.routes).includes(realmURL.href),
+        "the routes don't name the realm URL",
+      );
+      assert.deepEqual(
+        config.hostRoutingMap.map((rule: { path: string }) => rule.path),
+        [
+          `${SPACE_PREFIX}fixed`,
+          `${SPACE_PREFIX}tos`,
+          `${SPACE_PREFIX}posts/hello`,
+        ],
+        'the routing map has the prefix, with the served path last',
+      );
     });
   });
 });

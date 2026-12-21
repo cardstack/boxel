@@ -22,10 +22,9 @@ import {
   visitOperatorMode,
   realmConfigCardJSON,
 } from '../helpers';
+import { assertAiToastButtonOnTop } from '../helpers/ai-assistant-toast';
 import {
   realmURL,
-  markHosted,
-  markPublishable,
   nameFromTip,
   setupDashboardTest,
 } from '../helpers/dashboard';
@@ -442,14 +441,12 @@ module('Acceptance | dashboard agents', function (hooks) {
         format: 'org.matrix.custom.html',
       });
       (getService('recent-cards-service') as any).add(`${realmURL}index`);
-      markPublishable(realmURL);
-      markHosted(realmURL);
       await click('[data-test-get-started-button]');
       await waitUntil(
         () =>
           find('[data-test-get-started-count]')
             ?.textContent?.replace(/\s+/g, ' ')
-            .trim() === '3 of 3 done',
+            .trim() === '2 of 2 done',
       );
 
       await click('[data-test-agent-describe-it]');
@@ -641,6 +638,36 @@ module('Acceptance | dashboard agents', function (hooks) {
         'no ancestor of the dashboard is scrolled',
       );
       assert.dom(ENTRY).hasAttribute('aria-current', 'location');
+    });
+  });
+
+  module('AI assistant toast', function () {
+    test("a reply's toast shows over the open dashboard, and View in chat opens its session", async function (assert) {
+      let roomId = mockMatrixUtils.createAndJoinRoom({
+        sender: '@testuser:localhost',
+        name: 'Planning Room',
+      });
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+        body: 'A reply that arrived while the dashboard was open.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      });
+
+      let hit = await assertAiToastButtonOnTop(assert);
+
+      await click(hit);
+      assert.dom('[data-test-ai-assistant-panel]').exists();
+      let matrixService = getService('matrix-service') as MatrixService;
+      await waitUntil(() => matrixService.currentRoomId === roomId, {
+        timeoutMessage: "the panel never entered the reply's session",
+      });
+      assert.strictEqual(
+        matrixService.currentRoomId,
+        roomId,
+        "the panel opens on the reply's session",
+      );
     });
   });
 });

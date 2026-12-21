@@ -362,6 +362,14 @@ module(basename(import.meta.filename), function () {
         },
         { outcome: 'written', paths: 1, partial: false },
       ]);
+      let timings = reported
+        .filter((record) => record.realm === realmHref)
+        .map((record) => record.durationMs);
+      assert.strictEqual(timings.length, 2);
+      assert.true(
+        timings.every((ms) => Number.isFinite(ms) && ms >= 0),
+        `each insert, failed or written, is timed: ${timings.join(', ')}`,
+      );
     });
 
     test('a write whose transaction fails to commit after the append reports no written event', async function (assert) {
@@ -454,6 +462,30 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(reports(), [
         { outcome: 'skipped', paths: 1, partial: false },
       ]);
+    });
+
+    test("a realm whose recording is off still gets its deletion's event, and no other", async function (assert) {
+      let realmId = await setRecording(false);
+      let event = (kind: 'scan' | 'delete-realm') => ({
+        realmURL: realmHref,
+        author: '@user:localhost',
+        channel: 'system' as const,
+        intent: { kind },
+        changes: [],
+      });
+      let written = await dbAdapter.withTransaction(async (querier) => ({
+        scan: await journal.append(querier, event('scan')),
+        deletion: await journal.append(querier, event('delete-realm')),
+      }));
+      assert.deepEqual(written, { scan: false, deletion: true });
+      let rows = await query(dbAdapter, [
+        "SELECT realm_id::text AS realm_id, intent->>'kind' AS kind FROM realm_change_events WHERE realm_url =",
+        param(realmHref),
+      ]);
+      assert.deepEqual(
+        rows.map(({ realm_id, kind }) => ({ realm_id, kind })),
+        [{ realm_id: realmId, kind: 'delete-realm' }],
+      );
     });
 
     test('every primitive that changes a file leaves exactly one event', async function (assert) {

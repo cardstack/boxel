@@ -313,7 +313,7 @@ export class Waveform extends Component<WaveformSignature> {
           border-radius: var(--radius);
         }
         .pretui-wave-veil--bad {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-wave-bar {
           display: flex;
@@ -358,7 +358,7 @@ export class Waveform extends Component<WaveformSignature> {
           color: var(--muted-foreground);
         }
         .pretui-wave-status[data-phase='error'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-wave-status[data-phase='ready'] {
           color: var(--pretui-primary-ink, var(--boxel-highlight-hover));

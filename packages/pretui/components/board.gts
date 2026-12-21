@@ -1,7 +1,10 @@
 // Pretui — Board: a kanban plane, a thin wrap of boxel-ui KanbanPlane.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { KanbanPlane as BoxelKanbanPlane } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { KanbanColumnConfig, KanbanPlacement } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
 // ── Board — WRAPS boxel-ui ───────────────────────────────────────────────

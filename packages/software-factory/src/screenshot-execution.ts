@@ -7,16 +7,17 @@
  * PNG with its native (image-capable) Read tool to critique and revise —
  * seconds per iteration, with no lint/index/realm round-trip in the loop.
  *
- * Uses `@playwright/test`'s bundled chromium (already a package dependency
- * for the QUnit runner path). Both the HTML input and the PNG output are
- * constrained to resolve inside the workspace directory.
+ * Uses `@playwright/test` (already a package dependency for the QUnit runner
+ * path) to drive the installed Chrome, or Playwright's bundled Chromium on a
+ * machine without one. Both the HTML input and the PNG output are constrained
+ * to resolve inside the workspace directory.
  */
 
 import { mkdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { chromeSandboxEnabled } from '@cardstack/runtime-common/chrome-sandbox';
+import { playwrightChromeLaunchOptions } from '@cardstack/runtime-common/installed-chrome';
 
 import { logger } from './logger.ts';
 
@@ -98,11 +99,10 @@ export async function captureHtmlScreenshot(
 
   let { chromium } = await import('@playwright/test');
   // The HTML is agent-written, so it may load script the agent was steered
-  // into adding. The sandbox is off only on Linux, for the reasons
-  // `chromeSandboxEnabled` gives.
-  let browser = await chromium.launch({
-    chromiumSandbox: chromeSandboxEnabled(),
-  });
+  // into adding. It renders in the installed Chrome when there is one, with
+  // the sandbox off only on Linux, for the reasons `chromeSandboxEnabled`
+  // gives.
+  let browser = await chromium.launch(playwrightChromeLaunchOptions());
   try {
     let page = await browser.newPage({ viewport: { width, height } });
     await page.goto(pathToFileURL(resolvedHtml).href, { waitUntil: 'load' });

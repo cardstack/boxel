@@ -1260,7 +1260,7 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(
         seen.detail,
-        'a definition this request needs is still being rendered; retry shortly',
+        'a definition this request needs could not be read just now; retry shortly',
         'the caller is told to wait for a definition, not for the index',
       );
       assert.deepEqual(seen.meta, {

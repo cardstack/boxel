@@ -144,6 +144,42 @@ export default defineConfig([
     },
   },
   {
+    // Truth and math helpers come from Pret UI (ADR 009 §1.3). externals.ts
+    // keeps shimming all of boxel-ui's helpers for card code.
+    files: ['app/**/*.{js,ts,gts,gjs}'],
+    ignores: ['app/lib/externals.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@cardstack/boxel-ui/helpers',
+              importNames: [
+                'eq',
+                'not',
+                'and',
+                'or',
+                'bool',
+                'coalesce',
+                'lt',
+                'lte',
+                'gt',
+                'gte',
+                'add',
+                'subtract',
+                'multiply',
+                'divide',
+              ],
+              message:
+                'Import truth and math helpers from @cardstack/pretui/helpers (ADR 009 §1.3).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.{js,ts,mts}'],
     extends: sharedBrowserExtends(withoutFiles(ember.configs.base)),
     languageOptions: {

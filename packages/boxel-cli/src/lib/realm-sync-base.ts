@@ -7,6 +7,7 @@ import {
   isBinaryContentType,
   isBinaryFilename,
 } from '@cardstack/runtime-common/infer-content-type';
+import { PUSH_FINAL_HEADER, PUSH_ID_HEADER } from './realm-fetch.ts';
 import {
   sendConfirmingPolicyAudit,
   type ConfirmPolicyAudit,
@@ -64,7 +65,7 @@ const OAUTH_POLICY_REFUSAL =
 export function describeOAuthPolicyRefusal(text: string): string | undefined {
   let refusal = text.match(OAUTH_POLICY_REFUSAL)?.[0];
   return refusal
-    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the app, or with a profile signed in with Matrix.`
+    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the Boxel app.`
     : undefined;
 }
 
@@ -93,8 +94,24 @@ async function throwUploadError(
 
 // Shared shape for per-file upload errors that need to bubble back to
 // callers (push.ts / sync.ts) so they can format hints and decide which
-// successes to persist alongside the failures.
-type UploadFailure = { path: string; status: number; title: string };
+// successes to persist alongside the failures. `detail` is the realm's
+// account of what went wrong, when it gave one.
+export type UploadFailure = {
+  path: string;
+  status: number;
+  title: string;
+  detail?: string;
+};
+
+// A failed file as push and sync print it: the file and the realm's title for
+// the failure, then the realm's account of it on the next line when that says
+// more than the title.
+export function formatUploadFailure(failure: UploadFailure): string {
+  let line = failure.path ? `${failure.path}: ${failure.title}` : failure.title;
+  return failure.detail && failure.detail !== failure.title
+    ? `${line}\n    ${failure.detail}`
+    : line;
+}
 
 export const SupportedMimeType = {
   CardSource: 'application/vnd.card+source',
@@ -152,6 +169,13 @@ export abstract class RealmSyncBase {
   protected normalizedRealmUrl: string;
   private ignoreCache = new Map<string, Promise<Ignore>>();
   protected remoteLimit = pLimit(REMOTE_CONCURRENCY);
+  // The id every write of one push carries, so the realm's history records
+  // the push as one revision. Unset for a write that is not part of a push.
+  protected pushId: string | undefined;
+  // Set once a write of this run got no answer. The realm may still apply
+  // it after the request marked final, which would start the push's history
+  // a second revision, so the push then closes on the realm's timeout instead.
+  private writeMayLandLate = false;
 
   constructor(options: SyncOptions, authenticator: RealmAuthenticator) {
     this.options = options;
@@ -193,13 +217,23 @@ export abstract class RealmSyncBase {
   }
 
   // Headers for a request that writes or removes a file, with the realm-event
-  // opt-out added when this sync asked for it.
+  // opt-out added when this sync asked for it, and the push id when the write
+  // is part of a push. `final` marks the push's last request, which closes
+  // its revision.
   protected writeHeaders(
     headers: Record<string, string>,
+    final = false,
   ): Record<string, string> {
-    return this.options.realmEvents === false
-      ? { ...headers, 'X-Boxel-Realm-Events': 'none' }
-      : headers;
+    return {
+      ...headers,
+      ...(this.options.realmEvents === false
+        ? { 'X-Boxel-Realm-Events': 'none' }
+        : {}),
+      ...(this.pushId ? { [PUSH_ID_HEADER]: this.pushId } : {}),
+      ...(this.pushId && final && !this.writeMayLandLate
+        ? { [PUSH_FINAL_HEADER]: 'true' }
+        : {}),
+    };
   }
 
   protected buildFileUrl(relativePath: string): string {
@@ -289,6 +323,31 @@ export abstract class RealmSyncBase {
     return files;
   }
 
+  // Keys a realm `_mtimes` body by relative path. The realm sends URL-encoded
+  // hrefs (spaces → %20) while local listings use decoded paths
+  // (`Knowledge Articles/foo.json`), so a key left encoded reads as a second
+  // file beside the decoded one, and a sync or watch would download a
+  // duplicate. A malformed escape keeps its raw form, so one bad entry doesn't
+  // fail the whole read. Files the remote listing ignores are left out.
+  protected relativeMtimes(
+    mtimesByUrl: Record<string, number>,
+  ): Map<string, number> {
+    const mtimes = new Map<string, number>();
+    for (const [fileUrl, mtime] of Object.entries(mtimesByUrl)) {
+      const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
+      let relativePath: string;
+      try {
+        relativePath = decodeURIComponent(rawRelativePath);
+      } catch {
+        relativePath = rawRelativePath;
+      }
+      if (!this.shouldIgnoreRemoteFile(relativePath)) {
+        mtimes.set(relativePath, mtime);
+      }
+    }
+    return mtimes;
+  }
+
   protected async getRemoteMtimes(): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
 
@@ -304,7 +363,7 @@ export abstract class RealmSyncBase {
       if (!response.ok) {
         if (response.status === 404) {
           console.log(
-            'Note: _mtimes endpoint not available, will upload all files',
+            "Note: the realm has no _mtimes endpoint, so changes made on the realm can't be detected",
           );
           return mtimes;
         }
@@ -333,27 +392,7 @@ export abstract class RealmSyncBase {
             );
           }
         }
-        for (const [fileUrl, mtime] of remoteMtimeEntries) {
-          const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
-          // Realm `_mtimes` keys are URL-encoded (e.g. spaces → %20).
-          // The local file listing uses decoded paths
-          // (`Knowledge Articles/foo.json`), so leaving the remote
-          // form encoded makes the diff treat the encoded and decoded
-          // variants as two separate files — sync then "downloads"
-          // the remote copy alongside the existing local one and
-          // duplicates the workspace.
-          let relativePath: string;
-          try {
-            relativePath = decodeURIComponent(rawRelativePath);
-          } catch {
-            // Malformed percent escape — fall back to the raw value
-            // so a single bad entry doesn't kill the whole sync.
-            relativePath = rawRelativePath;
-          }
-          if (!this.shouldIgnoreRemoteFile(relativePath)) {
-            mtimes.set(relativePath, mtime);
-          }
-        }
+        return this.relativeMtimes(data.data.attributes.mtimes);
       } else if (process.env.DEBUG) {
         console.log(
           'No mtimes in response:',
@@ -362,7 +401,7 @@ export abstract class RealmSyncBase {
       }
     } catch (error) {
       console.warn(
-        'Could not fetch remote mtimes, will upload all files:',
+        "Could not fetch remote mtimes, so changes made on the realm can't be detected:",
         error,
       );
     }
@@ -524,17 +563,27 @@ export abstract class RealmSyncBase {
   protected async uploadBinaryFile(
     relativePath: string,
     localPath: string,
+    final = false,
   ): Promise<void> {
     const bytes = await fs.readFile(localPath);
     const url = this.buildFileUrl(relativePath);
 
-    const response = await this.authenticator.authedRealmFetch(url, {
-      method: 'POST',
-      headers: this.writeHeaders({
-        'Content-Type': SupportedMimeType.OctetStream,
-      }),
-      body: bytes,
-    });
+    let response: Response;
+    try {
+      response = await this.authenticator.authedRealmFetch(url, {
+        method: 'POST',
+        headers: this.writeHeaders(
+          {
+            'Content-Type': SupportedMimeType.OctetStream,
+          },
+          final,
+        ),
+        body: bytes,
+      });
+    } catch (error) {
+      this.writeMayLandLate = true;
+      throw error;
+    }
 
     if (!response.ok) {
       await throwUploadError(response, relativePath);
@@ -549,9 +598,15 @@ export abstract class RealmSyncBase {
   // ones after it are not sent. Returns the paths the server reported as
   // written, the paths of a request that got no answer (they may or may not
   // have been written), and an error payload when the upload stopped.
+  //
+  // `final` asks for the upload's last request to carry the push's final
+  // mark. Binary uploads run concurrently with the text batches, so the
+  // marked request is held back until every other request has been answered:
+  // the last text batch, or the last binary file when there is no text.
   protected async uploadFilesAtomic(
     files: Map<string, string>,
     addPaths: Set<string>,
+    opts?: { final?: boolean },
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -593,10 +648,23 @@ export abstract class RealmSyncBase {
       }
     }
 
+    const final = Boolean(opts?.final);
+    const heldBinary =
+      final && textEntries.length === 0 ? binaryEntries.pop() : undefined;
+    const binaryUploads = this.uploadBinaryBatch(binaryEntries);
     const [binaryOutcome, textOutcome] = await Promise.all([
-      this.uploadBinaryBatch(binaryEntries),
-      this.uploadTextAtomic(textEntries, addPaths),
+      binaryUploads,
+      this.uploadTextAtomic(
+        textEntries,
+        addPaths,
+        final ? { finalAfter: binaryUploads } : undefined,
+      ),
     ]);
+    if (heldBinary) {
+      const held = await this.uploadBinaryBatch([heldBinary], true);
+      binaryOutcome.succeeded.push(...held.succeeded);
+      binaryOutcome.failed.push(...held.failed);
+    }
 
     const succeeded = [...textOutcome.succeeded, ...binaryOutcome.succeeded];
     const unanswered = textOutcome.unanswered;
@@ -636,6 +704,7 @@ export abstract class RealmSyncBase {
   // failure rather than silently aborting other in-flight uploads.
   private async uploadBinaryBatch(
     binaryEntries: Array<[string, string]>,
+    final = false,
   ): Promise<{ succeeded: string[]; failed: UploadFailure[] }> {
     if (binaryEntries.length === 0) {
       return { succeeded: [], failed: [] };
@@ -645,7 +714,7 @@ export abstract class RealmSyncBase {
       binaryEntries.map(([relativePath, localPath]) =>
         this.remoteLimit(async () => {
           try {
-            await this.uploadBinaryFile(relativePath, localPath);
+            await this.uploadBinaryFile(relativePath, localPath, final);
             console.log(`  Uploaded: ${relativePath}`);
             return { relativePath, ok: true as const };
           } catch (err) {
@@ -696,10 +765,12 @@ export abstract class RealmSyncBase {
   // files per request, one request at a time. Modules go first: the realm
   // indexes each request as it lands, and an instance that lands before the
   // module it adopts from indexes as an error. A rejected or unanswered
-  // request stops the upload.
+  // request stops the upload. With `finalAfter`, the last request waits for
+  // it to settle and carries the push's final mark.
   private async uploadTextAtomic(
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
+    last?: { finalAfter: Promise<unknown> },
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -714,7 +785,15 @@ export abstract class RealmSyncBase {
     const succeeded: string[] = [];
     for (let i = 0; i < ordered.length; i += batchSize) {
       const batch = ordered.slice(i, i + batchSize);
-      const outcome = await this.postTextAtomic(batch, addPaths);
+      const isLast = i + batchSize >= ordered.length;
+      if (isLast && last) {
+        await last.finalAfter;
+      }
+      const outcome = await this.postTextAtomic(
+        batch,
+        addPaths,
+        isLast && Boolean(last),
+      );
       succeeded.push(...outcome.succeeded);
       if (outcome.fatal) {
         const notSent = ordered.length - i - batch.length;
@@ -743,6 +822,7 @@ export abstract class RealmSyncBase {
   private async postTextAtomic(
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
+    final = false,
   ): Promise<{
     succeeded: string[];
     failed: UploadFailure[];
@@ -775,16 +855,20 @@ export abstract class RealmSyncBase {
         (confirmation) =>
           this.authenticator.authedRealmFetch(url, {
             method: 'POST',
-            headers: this.writeHeaders({
-              ...confirmation,
-              'Content-Type': 'application/vnd.api+json',
-              Accept: 'application/vnd.api+json',
-            }),
+            headers: this.writeHeaders(
+              {
+                ...confirmation,
+                'Content-Type': 'application/vnd.api+json',
+                Accept: 'application/vnd.api+json',
+              },
+              final,
+            ),
             body: JSON.stringify({ 'atomic:operations': operations }),
           }),
         this.options.confirmPolicyAudit,
       );
     } catch (err) {
+      this.writeMayLandLate = true;
       // fetch reports a timeout or a dropped connection as "fetch failed",
       // with what happened in its cause.
       const cause = err instanceof Error ? err.cause : undefined;
@@ -866,6 +950,7 @@ export abstract class RealmSyncBase {
         path: hrefToRelative.get(href) ?? href,
         status: e.status ?? response.status,
         title: e.title ?? 'Error',
+        ...(detail ? { detail } : {}),
       };
     });
 
@@ -925,7 +1010,10 @@ export abstract class RealmSyncBase {
     console.log(`  Downloaded: ${relativePath}`);
   }
 
-  protected async deleteFile(relativePath: string): Promise<void> {
+  protected async deleteFile(
+    relativePath: string,
+    final = false,
+  ): Promise<void> {
     if (isProtectedFile(relativePath)) {
       console.log(`  Skipped (protected): ${relativePath}`);
       return;
@@ -945,12 +1033,16 @@ export abstract class RealmSyncBase {
     try {
       response = await this.authenticator.authedRealmFetch(url, {
         method: 'DELETE',
-        headers: this.writeHeaders({
-          Accept: SupportedMimeType.CardSource,
-        }),
+        headers: this.writeHeaders(
+          {
+            Accept: SupportedMimeType.CardSource,
+          },
+          final,
+        ),
         signal: AbortSignal.timeout(DELETE_TIMEOUT_MS),
       });
     } catch (error) {
+      this.writeMayLandLate = true;
       let elapsedMs = Date.now() - startedAt;
       console.error(
         `  Delete request failed after ${elapsedMs}ms: ${relativePath}`,

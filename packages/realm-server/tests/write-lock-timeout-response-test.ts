@@ -6,6 +6,7 @@ import net from 'net';
 import Koa from 'koa';
 import {
   CardError,
+  rri,
   SupportedMimeType,
   type RequestContext,
   type Realm,
@@ -20,7 +21,15 @@ import {
   WriteLockTimeoutError,
 } from '@cardstack/runtime-common/card-operations';
 import { Router } from '@cardstack/runtime-common/router';
+import { FilterRefersToNonexistentTypeError } from '@cardstack/runtime-common/definition-lookup';
+import {
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '@cardstack/runtime-common/definition-not-ready';
+import { DefinitionNotReadyError } from '@cardstack/runtime-common/search-bounds';
 import { sendResponseForSystemError } from '../middleware/index.ts';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // How a write that gave up waiting for its write locks is answered over HTTP.
 // The adapter raises `WriteLockTimeoutError`; every surface a write reaches the
@@ -33,10 +42,10 @@ const REALM = 'http://localhost:4201/test/';
 // `responseWithError` and `createResponse` read only the realm's url and
 // permissions off the context.
 function requestContext(): RequestContext {
-  return {
+  return withDisclosure({
     realm: { url: REALM } as Realm,
     permissions: { '*': ['read'] },
-  };
+  });
 }
 
 function koaContext(): Koa.Context {
@@ -89,11 +98,17 @@ module(basename(import.meta.filename), function () {
     async function answer(thrown: unknown): Promise<Response> {
       let router = new Router(new URL(REALM));
       let request = new Request(`${REALM}thing`, { method: 'POST' });
-      return await router.handle(request, requestContext(), {
+      let answered = await router.handle(request, requestContext(), {
         handler: async () => {
           throw thrown;
         },
       } as unknown as Parameters<Router['handle']>[2]);
+      if (isRefusal(answered)) {
+        throw new Error(
+          `expected a response, got the refusal ${answered.reason.code}`,
+        );
+      }
+      return answered;
     }
 
     test('answers a write-lock timeout as 503 with Retry-After', async function (assert) {
@@ -103,6 +118,47 @@ module(basename(import.meta.filename), function () {
         response.headers.get('Retry-After'),
         String(WRITE_LOCK_RETRY_AFTER_SECONDS),
       );
+    });
+
+    test('answers a definition that could not be read as 503 definition-not-ready', async function (assert) {
+      let codeRef = {
+        module: rri('https://cardstack.com/base/card-api'),
+        name: 'CardInfoField',
+      };
+      for (let err of [
+        new FilterRefersToNonexistentTypeError(codeRef, { transient: true }),
+        new DefinitionNotReadyError(codeRef),
+      ]) {
+        let response = await answer(err);
+        assert.strictEqual(response.status, 503, err.name);
+        assert.strictEqual(
+          response.headers.get('Retry-After'),
+          String(DEFINITION_RETRY_AFTER_SECONDS),
+          err.name,
+        );
+        let body = await response.json();
+        assert.strictEqual(
+          body.errors[0].title,
+          DEFINITION_NOT_READY_TITLE,
+          err.name,
+        );
+        assert.strictEqual(
+          body.errors[0].meta?.retryAfterSeconds,
+          DEFINITION_RETRY_AFTER_SECONDS,
+          err.name,
+        );
+      }
+    });
+
+    test('still answers a type that does not exist as an unexpected exception', async function (assert) {
+      let response = await answer(
+        new FilterRefersToNonexistentTypeError({
+          module: rri('https://cardstack.com/base/card-api'),
+          name: 'Nope',
+        }),
+      );
+      assert.strictEqual(response.status, 500);
+      assert.strictEqual(response.headers.get('Retry-After'), null);
     });
 
     test('still answers any other refusal as an unexpected exception', async function (assert) {

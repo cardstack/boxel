@@ -2,10 +2,11 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 
+import { add, eq } from '@cardstack/pretui/helpers';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 
 import { CardContainer } from '@cardstack/boxel-ui/components';
-import { add, cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 import ModalContainer from '@cardstack/host/components/modal-container';

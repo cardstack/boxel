@@ -34,7 +34,7 @@ export class Delta extends Component<DeltaSignature> {
           color: var(--success-ink);
         }
         .pretui-delta[data-sign='down'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-delta[data-sign='flat'] {
           color: var(--muted-foreground);

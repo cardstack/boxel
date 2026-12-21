@@ -9,16 +9,16 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { not } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
 import FromElseWhere from 'ember-elsewhere/components/from-elsewhere';
 
+import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
 
 import stringify from 'safe-stable-stringify';
-
-import { not } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardContextName,
@@ -37,18 +37,22 @@ import SecureSignIn from '@cardstack/host/components/matrix/secure-sign-in';
 import CodeSubmode from '@cardstack/host/components/operator-mode/code-submode';
 import HostSubmode from '@cardstack/host/components/operator-mode/host-submode';
 import InteractSubmode from '@cardstack/host/components/operator-mode/interact-submode';
+import config from '@cardstack/host/config/environment';
 import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type MarkdownEmbedChooserService from '@cardstack/host/services/markdown-embed-chooser';
 import type MessageService from '@cardstack/host/services/message-service';
 
 import CardChooserModal from '../card-chooser/modal';
 import FileChooserModal from '../file-chooser/modal';
+import HostToaster from '../host-toaster';
 import MarkdownEmbedChooserModal from '../markdown-embed-chooser/modal';
 import CardContextSearchResults from '../search/card-context-search-results';
 import { Submodes } from '../submode-switcher';
 
+import CardHistory from './card-history';
 import CreateListingModal from './create-listing-modal';
 import PolicyAuditConfirmationModal from './policy-audit-confirmation-modal';
 
@@ -63,6 +67,29 @@ import type ToolService from '../../services/tool-service';
 import type { CardContext } from '@cardstack/base/card-api';
 const waiter = buildWaiter('operator-mode-container:saveCard-waiter');
 
+// Host chrome takes the theme contract from this stamp, not from :root, where
+// a card's page-wide style can reach. <body> also holds the dropdown and
+// tooltip containers (ADR 059 §1.1). Counted across containers, because a
+// remount installs the new stamp before the old one tears down.
+let chromeStampCount = 0;
+let unstampedTheme: string | null = null;
+const stampChromeTheme = modifier(() => {
+  if (chromeStampCount++ === 0) {
+    unstampedTheme = document.body.getAttribute('data-theme');
+  }
+  document.body.setAttribute('data-theme', 'light');
+  return () => {
+    if (--chromeStampCount > 0) {
+      return;
+    }
+    if (unstampedTheme === null) {
+      document.body.removeAttribute('data-theme');
+    } else {
+      document.body.setAttribute('data-theme', unstampedTheme);
+    }
+  };
+});
+
 interface Signature {
   Args: {
     onClose: () => void;
@@ -71,6 +98,7 @@ interface Signature {
 }
 
 export default class OperatorModeContainer extends Component<Signature> {
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare matrixService: MatrixService;
@@ -185,6 +213,7 @@ export default class OperatorModeContainer extends Component<Signature> {
       markdownEmbedChooser: this.markdownEmbedChooser,
       mode: 'operator',
       submode: this.operatorModeStateService.state?.submode,
+      hostModeV2: Boolean(config.featureFlags?.hostModeV2),
     };
   }
 
@@ -218,13 +247,19 @@ export default class OperatorModeContainer extends Component<Signature> {
   }
 
   <template>
-    <div class='operator-mode' ...attributes>
+    <div class='operator-mode' {{stampChromeTheme}} ...attributes>
       <FileChooserModal />
       <PolicyAuditConfirmationModal />
       <CreateListingModal />
+      <CardHistory />
       <CardChooserModal />
       <MarkdownEmbedChooserModal />
       <FromElseWhere @name='modal-elsewhere' />
+      <HostToaster
+        @store={{this.actionFailures.toasts}}
+        @label='Notifications'
+        data-test-action-failure-toaster
+      />
 
       {{#if
         this.operatorModeStateService.operatorModeController.accountSwitchFailed

@@ -226,6 +226,23 @@ export const MAX_TASK_CHARS = 200;
 export const FOUND_CARD_SHAPE =
   '{ id, path, type?, attributes, relationships }';
 
+// The memory the script's QuickJS runtime may use, on each surface. Its
+// compiled code, every value it holds and each realm call's JSON-encoded
+// arguments and answer all count. An automation run writes and reads files
+// as large as the realm holds (5 MiB by default), and a script that builds
+// such a file from parsed data holds about four times its size at once; one
+// run has its tab to itself, so the surface gives it room for that with
+// headroom. An interactive call writes far smaller files and shares the tab
+// with the person's session.
+const SANDBOX_MEMORY_BYTES: Record<RealmRunnerSurface, number> = {
+  interactive: 8 * 1024 * 1024,
+  automation: 64 * 1024 * 1024,
+};
+
+export function sandboxMemoryBytes(surface: RealmRunnerSurface): number {
+  return SANDBOX_MEMORY_BYTES[surface];
+}
+
 export function surfaceMethods(
   surface: RealmRunnerSurface,
 ): ReadonlySet<RealmRunnerCallMethod> {

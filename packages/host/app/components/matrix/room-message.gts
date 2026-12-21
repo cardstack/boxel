@@ -9,13 +9,14 @@ import { CollapsedTurn } from '@cardstack/pretui/components/collapsed-turn';
 import { ToolGroup } from '@cardstack/pretui/components/tool-group';
 
 import { humanizeToolName } from '@cardstack/pretui/components/tool-row';
+import { bool } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 
 import { consume } from 'ember-provide-consume-context';
 
 import { Avatar } from '@cardstack/boxel-ui/components';
 
-import { bool, cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   type getCardCollection,

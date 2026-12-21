@@ -26,6 +26,9 @@ export interface Config {
   activeRealms?: string[];
   activeRealmServers?: string[];
   realmPermissions?: Record<string, string[]>;
+  // Realms whose sessions carry the `policy` claim a realm mints when it
+  // names a policy.
+  realmsNamingPolicy?: string[];
   expiresInSec?: number;
   autostart?: boolean;
   now?: () => number;
@@ -81,6 +84,9 @@ export function setupMockMatrix(
       ) as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      // The boot leaves the system card loading. A test starts once it has
+      // loaded, so a card the test sets isn't replaced by the boot's.
+      await matrixService.systemCardReady();
     } else {
       console.warn(`auto starting of mock matrix is disabled`);
     }

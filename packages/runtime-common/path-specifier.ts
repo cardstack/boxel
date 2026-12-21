@@ -181,6 +181,21 @@ export function parsePathSpecifier(
     : { ok: true, specifier: { prefixes } };
 }
 
+/**
+ * The specifier when it limits paths, or undefined when it covers every path:
+ * when it has no prefixes, or one of them names the realm's root. A policy's
+ * compile, the search's path filter and the host's reading of a policy all
+ * decide "no path limit" here, so they agree on it.
+ */
+export function pathLimitOf(
+  specifier: PathSpecifier,
+): PathSpecifier | undefined {
+  return specifier.prefixes.length > 0 &&
+    !specifier.prefixes.some((prefix) => prefix.segments.length === 0)
+    ? specifier
+    : undefined;
+}
+
 // Whether a path names a file or a directory. A resolved path can't say:
 // `RealmPaths.local` strips a directory's trailing slash, so `blog/` and a
 // file named `blog` resolve alike.
@@ -225,6 +240,46 @@ export function pathPrefixMatches(
 ): boolean {
   let target = splitPath(path, kind);
   return target ? prefixCovers(prefix, target) : false;
+}
+
+/**
+ * Whether some path falls under both prefixes. A prefix's paths are the
+ * directory or file it names and, for a directory, everything in it, so two
+ * prefixes share a path exactly when one of them contains the other: `blog/`
+ * and `blog/drafts/` do, `blog/` and `news/` don't, and neither do `blog/` and
+ * a file named `blog`.
+ */
+export function pathPrefixesOverlap(a: PathPrefix, b: PathPrefix): boolean {
+  return prefixCovers(a, b) || prefixCovers(b, a);
+}
+
+/**
+ * Whether every path under `inner` falls under `outer`: `blog/` contains
+ * `blog/drafts/` and `blog/post-1.json`, and contains itself. A file prefix
+ * contains only itself.
+ */
+export function pathPrefixContains(
+  outer: PathPrefix,
+  inner: PathPrefix,
+): boolean {
+  return prefixCovers(outer, inner);
+}
+
+/**
+ * Whether some path matches both specifiers: whether any prefix of one
+ * overlaps any prefix of the other. A specifier with no prefixes has no path
+ * limit, so it overlaps every specifier.
+ */
+export function pathSpecifiersOverlap(
+  a: PathSpecifier,
+  b: PathSpecifier,
+): boolean {
+  if (a.prefixes.length === 0 || b.prefixes.length === 0) {
+    return true;
+  }
+  return a.prefixes.some((left) =>
+    b.prefixes.some((right) => pathPrefixesOverlap(left, right)),
+  );
 }
 
 interface SplitPath {

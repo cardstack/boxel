@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -11,6 +12,8 @@ import { join, resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
+
+import { factoryOpencodeConfigHome } from '../src/factory-agent/opencode.ts';
 
 import { expect, test } from './fixtures.ts';
 import {
@@ -55,15 +58,6 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     targetPassword,
   );
 
-  // CS-10725: profile manager now requires `matrixAccessToken` on
-  // the stored profile instead of `password`. Log in once here so we
-  // can write the post-swap shape into the temp profile below.
-  let matrixAuth = await loginToMatrix(
-    matrixURL,
-    targetUsername,
-    targetPassword,
-  );
-
   // Serve the brief from a local HTTP server since the harness source realm
   // uses a fixture that doesn't include Wiki cards
   let briefServer = createServer((request, response) => {
@@ -79,6 +73,22 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
   let briefPort = (briefServer.address() as AddressInfo).port;
   let briefUrl = `http://127.0.0.1:${briefPort}/brief/sticky-note`;
 
+  // Stands in for openrouter.ai, answering every call with the 401 it gives
+  // an invalid key, so the test never depends on the real service's answers.
+  let openRouterCalls = 0;
+  let openRouterServer = createServer((request, response) => {
+    openRouterCalls++;
+    request.resume();
+    response.writeHead(401, { 'content-type': SupportedMimeType.JSON });
+    response.end(
+      JSON.stringify({
+        error: { message: 'No auth credentials found', code: 401 },
+      }),
+    );
+  });
+  await new Promise<void>((r) => openRouterServer.listen(0, '127.0.0.1', r));
+  let openRouterBaseUrl = `http://127.0.0.1:${(openRouterServer.address() as AddressInfo).port}/api/v1`;
+
   let realmServerURL = realm.realmServerURL.href;
   let newEndpoint = `e2e-realm-${Date.now()}`;
   let targetRealm = new URL(`${targetUsername}/${newEndpoint}/`, realmServerURL)
@@ -86,7 +96,6 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
 
   let tempProfileHome = createTempProfileHome(
     targetUsername,
-    matrixAuth,
     matrixURL,
     realmServerURL,
   );
@@ -95,7 +104,7 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     // The factory always runs the issue loop after seed creation. We
     // force the OpenRouter path with an obviously-invalid API key so
     // opencode takes the direct path and fail-fasts on a 401 from
-    // openrouter.ai — this test is only validating seed-issue creation
+    // the stand-in above — this test is only validating seed-issue creation
     // and target-realm bootstrap, not the agent loop. Without the
     // explicit key, the openrouter path falls into passthrough mode and
     // opencode hangs trying to reach the realm-server proxy, which
@@ -122,6 +131,9 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
         env: {
           ...process.env,
           HOME: tempProfileHome,
+          // The profile signs in with the password in its environment.
+          BOXEL_PASSWORD: targetPassword,
+          OPENROUTER_BASE_URL: openRouterBaseUrl,
           ...playwrightBrowsersEnv,
         },
         // The failing-agent path runs up to five inner iterations, each
@@ -168,57 +180,47 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     };
     expect(issueJson.data.attributes.issueType).toBe('bootstrap');
     // The loop picks up the seed issue and starts it, the agent reports
-    // a hard backend error (401 from openrouter.ai because we passed an
+    // a hard backend error (401 from the stand-in because we passed an
     // invalid key on purpose), and the loop marks the issue blocked.
     expect(issueJson.data.attributes.status).toBe('blocked');
     expect(issueJson.data.attributes.summary).toContain(
       'Process brief and create project artifacts',
     );
+    expect(
+      openRouterCalls,
+      'the agent calls the OpenRouter stand-in, not openrouter.ai',
+    ).toBeGreaterThan(0);
+    // opencode skipped its startup install into the factory's config home.
+    // An install that stalls, as it does into an empty directory, overruns
+    // the timeout above and fails the status assertion first; this one
+    // catches an install that completes, which means opencode no longer
+    // accepts the seeded config home and would stall wherever the install
+    // can't finish.
+    expect(
+      readdirSync(
+        join(
+          factoryOpencodeConfigHome(tempProfileHome),
+          'opencode',
+          'node_modules',
+        ),
+      ),
+      'opencode installs nothing into the factory config home',
+    ).toEqual([]);
   } finally {
     rmSync(tempProfileHome, { recursive: true, force: true });
     await new Promise<void>((r, reject) =>
       briefServer.close((err) => (err ? reject(err) : r())),
     );
+    await new Promise<void>((r, reject) =>
+      openRouterServer.close((err) => (err ? reject(err) : r())),
+    );
   }
 });
 
-interface MatrixAuth {
-  accessToken: string;
-  userId: string;
-  deviceId: string;
-}
-
-async function loginToMatrix(
-  matrixURL: string,
-  username: string,
-  password: string,
-): Promise<MatrixAuth> {
-  let baseUrl = matrixURL.endsWith('/') ? matrixURL : `${matrixURL}/`;
-  let response = await fetch(`${baseUrl}_matrix/client/v3/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': SupportedMimeType.JSON },
-    body: JSON.stringify({
-      type: 'm.login.password',
-      identifier: { type: 'm.id.user', user: username },
-      password,
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(
-      `Failed to login to Matrix as ${username}: HTTP ${response.status} ${await response.text()}`,
-    );
-  }
-  let { access_token, user_id, device_id } = (await response.json()) as {
-    access_token: string;
-    user_id: string;
-    device_id: string;
-  };
-  return { accessToken: access_token, userId: user_id, deviceId: device_id };
-}
-
+// A password profile, as `boxel profile add -u` saves one: no Matrix token
+// is stored, and each command signs in with BOXEL_PASSWORD.
 function createTempProfileHome(
   username: string,
-  auth: MatrixAuth,
   matrixUrl: string,
   realmServerUrl: string,
 ): string {
@@ -234,9 +236,8 @@ function createTempProfileHome(
         [profileId]: {
           matrixUrl,
           realmServerUrl,
-          matrixAccessToken: auth.accessToken,
-          matrixUserId: auth.userId,
-          matrixDeviceId: auth.deviceId,
+          matrixUserId: profileId,
+          passwordFromEnv: true,
         },
       },
       activeProfile: profileId,

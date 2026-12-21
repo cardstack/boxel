@@ -3,6 +3,7 @@ import { cached, tracked } from '@glimmer/tracking';
 import {
   isOffScreen,
   nearestNavIndexInRow,
+  scrollNavItemIntoView,
 } from '@cardstack/host/lib/workspace-list';
 
 interface Walk {
@@ -84,7 +85,7 @@ export default class KeyboardCursor {
     let item =
       target.closest<HTMLElement>('[data-nav-index]') ??
       target
-        .closest('[data-workspace-tile], [data-catalog-story]')
+        .closest('[data-nav-frame]')
         ?.querySelector<HTMLElement>('[data-nav-index]');
     if (!item) {
       return;
@@ -177,7 +178,9 @@ export default class KeyboardCursor {
   // item into view, without moving the cursor.
   private showCursor(item: HTMLElement | null) {
     this.keyboardEngaged = true;
-    item?.scrollIntoView({ block: 'nearest' });
+    if (item) {
+      scrollNavItemIntoView(item);
+    }
   }
 
   private itemAt(container: HTMLElement, index: number) {

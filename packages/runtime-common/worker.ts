@@ -30,6 +30,7 @@ import type { MediaCacheAdapter } from './media-cache.ts';
 import type { MeteredCharges } from './metered-charges.ts';
 import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
+import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import * as Tasks from './tasks/index.ts';
 import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
@@ -58,6 +59,18 @@ export interface Stats extends JSONTypes.Object {
 export interface IndexPhaseTimings {
   // Whole-job wall, kickoff to return.
   totalMs?: number;
+  // From the job's enqueue to the commit that made the pass's rows queryable:
+  // the queue wait (`queueClaim.queueWaitMs`) plus the job's run up to its
+  // commit, so unlike `totalMs` it counts the wait and stops at the commit.
+  // On an `incremental-index` job a write published, it is that write's
+  // write-to-queryable latency. A pending job absorbs the writes that arrive
+  // while it waits, and it measures from its own enqueue, so it reports the
+  // earliest of them. On a `from-scratch-index` job it is the realm's
+  // full-reindex time: the realm is searchable on the new index from the
+  // commit, and its HTML follows on the spawned `prerender_html` job (see
+  // its `indexCommitToHtmlMs`). Absent when no queue claimed the job, and on
+  // a pass that handed its work on without committing.
+  enqueueToCommitMs?: number;
   // Batch setup before any phase below: `IndexWriter.createBatch` (generation
   // read + resumable pending-row scan). Non-trivial on a retry job or under DB
   // slowness, so it's bucketed rather than left as residue in `totalMs`.
@@ -72,7 +85,7 @@ export interface IndexPhaseTimings {
   orderMs?: number;
   // The whole serial visit loop wall. Equals Σ server render
   // (`boxel_index.diagnostics.totalElapsedMs`) + Σ per-visit
-  // `indexVisitClientMs` + `writeMs`.
+  // `indexVisitClientMs` `read`, `renderRpc` and `bookkeeping` + `writeMs`.
   visitLoopMs?: number;
   // Aggregate row-write time across the loop — the Σ of every
   // `batch.updateEntry` INSERT. Tracked here rather than per row because a row
@@ -118,6 +131,13 @@ export interface IndexPhaseTimings {
   // when the rounds ran out and peers still left rows stale. It re-indexes
   // what was left, in the pass's lane.
   followUpJobId?: number;
+  // The `incremental-index` job the commit enqueued in its own transaction
+  // to re-index the dependents this pass left to it, and how many it left.
+  // Present only when a pass in a writer's own lane reached more dependents
+  // than it indexes itself (`WRITER_PASS_DEPENDENTS_LIMIT`); that job runs in
+  // the writer's fan-out lane.
+  dependentsJobId?: number;
+  leftDependents?: number;
 }
 
 export interface StreamFileRef {
@@ -134,6 +154,21 @@ export interface ReadFileOptions {
   // status when it answers otherwise, such as an archived realm's 403 or a
   // redirect to another path.
   onNoFile?: (status: number) => void;
+  // Accumulates the read's HTTP timings: one count per request (each URL
+  // and each retried attempt), and, summed over those requests, the time
+  // spent waiting for response headers, then for the body, then dating the
+  // file from the response's metadata.
+  timings?: ReadFileTimings;
+}
+
+export interface ReadFileTimings {
+  requests: number;
+  headersMs: number;
+  bodyMs: number;
+  // Dating a served file from its response. A response with no
+  // last-modified header waits here on the realm's modification-time list,
+  // which the reader fetches at most once.
+  metadataMs: number;
 }
 
 export interface Reader {
@@ -219,6 +254,7 @@ export class Worker {
   #queue: QueueRunner;
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
+  #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -255,6 +291,7 @@ export class Worker {
     reportProgress,
     reportRealmEvent,
     prerenderer,
+    createIndexVisitProducer,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -278,6 +315,8 @@ export class Worker {
     realmServerMatrixUsername: string;
     secretSeed: string;
     prerenderer: Prerenderer;
+    // See `TaskArgs.createIndexVisitProducer`.
+    createIndexVisitProducer?: CreateIndexVisitProducer;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -315,6 +354,7 @@ export class Worker {
     this.#dbAdapter = dbAdapter;
     this.#queuePublisher = queuePublisher;
     this.#prerenderer = prerenderer;
+    this.#createIndexVisitProducer = createIndexVisitProducer;
     this.#createPrerenderAuth = createPrerenderAuth;
     this.#createOAuthTabAuth = createOAuthTabAuth;
     this.#mintRunToken = mintRunToken;
@@ -342,6 +382,7 @@ export class Worker {
       dbAdapter: this.#dbAdapter,
       indexWriter: this.#indexWriter,
       prerenderer: this.#prerenderer,
+      createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
@@ -801,61 +842,109 @@ export function getReader(
     await response.body?.cancel().catch(() => undefined);
   };
 
+  // The body half of a read: a response that serves the file at `url` is
+  // read to text; any other response reads as no file.
+  let readServedContent = async (
+    url: URL,
+    response: ResponseWithNodeStream,
+    watchdog: StallWatchdog,
+    progress: AttemptProgress,
+    opts: ReadFileOptions | undefined,
+  ): Promise<string | undefined> => {
+    if (!servesFileAt(url, response)) {
+      opts?.onNoFile?.(response.status);
+      await releaseBody(response);
+      return undefined;
+    }
+    let content: string;
+    try {
+      if ('nodeStream' in response && response.nodeStream) {
+        // An in-process realm's body is a local file stream with no
+        // network beneath it to stall.
+        watchdog.stop();
+        content = await fileContentToText({
+          content: response.nodeStream,
+        });
+      } else if (response.body) {
+        progress.phase = 'body';
+        let bytes: Uint8Array;
+        try {
+          bytes = await readBodyBytes(
+            response.body,
+            watchdog,
+            (count) => (progress.received += count),
+          );
+        } catch (error) {
+          progress.failedInTransfer = true;
+          throw error;
+        }
+        content = new TextDecoder().decode(bytes);
+      } else {
+        content = '';
+      }
+    } catch (err: any) {
+      // An in-process realm serves file bodies as lazy node streams: the
+      // realm checks existence when it builds the response, but the
+      // underlying open() happens only when we consume the body here. A
+      // file deleted in that window surfaces as an ENOENT on the body
+      // read even though the response itself was ok. That is a
+      // not-found, same as the !response.ok branch above — callers
+      // already treat undefined as "file no longer exists".
+      if (err?.code === 'ENOENT') {
+        readerLog.info(
+          `file ${url.href} disappeared while reading its body (ENOENT); treating as not found`,
+        );
+        return undefined;
+      }
+      throw err;
+    }
+    return content;
+  };
+
   let reader: Reader = {
     readFile: (url: URL, opts?: ReadFileOptions) =>
       withRetries('readFile', url, async (watchdog, progress) => {
-        let response = await fetchSource(url, watchdog, progress);
-        if (!servesFileAt(url, response)) {
-          opts?.onNoFile?.(response.status);
-          await releaseBody(response);
+        let timings = opts?.timings;
+        let requestStart = Date.now();
+        if (timings) {
+          timings.requests++;
+        }
+        let response: ResponseWithNodeStream;
+        try {
+          response = await fetchSource(url, watchdog, progress);
+        } finally {
+          if (timings) {
+            timings.headersMs += Date.now() - requestStart;
+          }
+        }
+        let bodyStart = Date.now();
+        let content: string | undefined;
+        try {
+          content = await readServedContent(
+            url,
+            response,
+            watchdog,
+            progress,
+            opts,
+          );
+        } finally {
+          if (timings) {
+            timings.bodyMs += Date.now() - bodyStart;
+          }
+        }
+        if (content === undefined) {
           return undefined;
         }
-        let content: string;
+        let metadataStart = Date.now();
+        let metadata: Awaited<ReturnType<typeof parseResponseMetadata>>;
         try {
-          if ('nodeStream' in response && response.nodeStream) {
-            // An in-process realm's body is a local file stream with no
-            // network beneath it to stall.
-            watchdog.stop();
-            content = await fileContentToText({
-              content: response.nodeStream,
-            });
-          } else if (response.body) {
-            progress.phase = 'body';
-            let bytes: Uint8Array;
-            try {
-              bytes = await readBodyBytes(
-                response.body,
-                watchdog,
-                (count) => (progress.received += count),
-              );
-            } catch (error) {
-              progress.failedInTransfer = true;
-              throw error;
-            }
-            content = new TextDecoder().decode(bytes);
-          } else {
-            content = '';
+          metadata = await parseResponseMetadata(response, url);
+        } finally {
+          if (timings) {
+            timings.metadataMs += Date.now() - metadataStart;
           }
-        } catch (err: any) {
-          // An in-process realm serves file bodies as lazy node streams: the
-          // realm checks existence when it builds the response, but the
-          // underlying open() happens only when we consume the body here. A
-          // file deleted in that window surfaces as an ENOENT on the body
-          // read even though the response itself was ok. That is a
-          // not-found, same as the !response.ok branch above — callers
-          // already treat undefined as "file no longer exists".
-          if (err?.code === 'ENOENT') {
-            readerLog.info(
-              `file ${url.href} disappeared while reading its body (ENOENT); treating as not found`,
-            );
-            return undefined;
-          }
-          throw err;
         }
-        let { lastModified, created, path } = await parseResponseMetadata(
-          response,
-          url,
-        );
+        let { lastModified, created, path } = metadata;
         return {
           content,
           lastModified,
@@ -863,7 +952,7 @@ export function getReader(
           path,
           ...(Symbol.for('shimmed-module') in response ||
           response.headers.get('X-Boxel-Shimmed-Module')
-            ? { isShimmed: true }
+            ? { isShimmed: true as const }
             : {}),
         };
       }),

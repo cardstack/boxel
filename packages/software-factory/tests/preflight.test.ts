@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 
+import { installedChromePath } from '@cardstack/runtime-common/installed-chrome';
+
 import {
+  boxelTestBrowserPresent,
   headlessShellDirNameFrom,
   playwrightHeadlessShellDirName,
   playwrightHeadlessShellPresent,
@@ -51,6 +54,17 @@ module('preflight > Playwright headless shell', function (hooks) {
     mkdirSync(join(browsersPath, expected));
 
     assert.true(playwrightHeadlessShellPresent(expected));
+  });
+
+  test("with no headless shell, an installed Chrome is what decides `boxel test`'s browser prerequisite", function (assert) {
+    let expected = playwrightHeadlessShellDirName()!;
+
+    assert.false(playwrightHeadlessShellPresent(expected));
+    assert.strictEqual(
+      boxelTestBrowserPresent(expected),
+      installedChromePath() !== undefined,
+      `installed Chrome: ${installedChromePath() ?? 'none'}`,
+    );
   });
 
   test('an entry with platform overrides names no single directory', function (assert) {

@@ -196,6 +196,14 @@ export class MockUtils {
     };
   };
 
+  // Whether the sessions this homeserver mints for `realmURL` carry the
+  // `policy` claim, as the realm's own session route does when it names one.
+  setRealmNamesPolicy = (realmURL: string, namesPolicy: boolean) => {
+    let opts = this.testState.opts!;
+    let others = (opts.realmsNamingPolicy ?? []).filter((r) => r !== realmURL);
+    opts.realmsNamingPolicy = namesPolicy ? [...others, realmURL] : others;
+  };
+
   setRealmPermissions = (permissions: Record<string, RealmAction[]>) => {
     this.testState.opts!.realmPermissions = permissions;
     (this.testState.owner!.lookup('service:realm') as RealmService).logout();

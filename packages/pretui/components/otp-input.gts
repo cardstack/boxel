@@ -3,6 +3,9 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
+import { schedule } from '@ember/runloop';
+import { modifier } from 'ember-modifier';
+import { rovingTabindex } from '../focus';
 
 // Transcribed from wa-otp-input: one-time passcodes, PINs, and other
 // fixed-length codes, one character per segment — auto-advance on entry,
@@ -21,9 +24,9 @@ import { fn } from '@ember/helper';
 // A11y per Spectrum's segmented-input notes: role='group' with a group
 // label, plus a per-digit label ('Digit N of L') on every segment.
 // Backspace on the empty fill-edge segment splices the previous character;
-// Home/End reach the first/last segment; the focus ring rides --ring and
-// carries a transparent outline so it survives forced-colors; and completion
-// is never conveyed by ring colour alone — a polite live region says so.
+// Home/End reach the first segment and the fill edge; the focus ring is a
+// --ring outline, so it survives forced-colors; and completion is never
+// conveyed by edge color alone — a polite live region says so.
 
 export type OtpInputType = 'numeric' | 'alpha' | 'alphanumeric';
 
@@ -77,12 +80,23 @@ export class OtpInput extends Component<OtpInputSignature> {
   get inputMode() {
     return this.type === 'numeric' ? 'numeric' : 'text';
   }
-  // Law 6 / a11y: `data-complete` paints a success-tinted ring, which is
-  // information carried by colour alone. The polite live region is the text
+  // Law 6 / a11y: `data-complete` paints a success-tinted edge, which is
+  // information carried by color alone. The polite live region is the text
   // affordance beside it — it says the word once the last slot lands.
   get statusText() {
     return this.complete ? `${this.label} complete` : '';
   }
+  // The slot the next character lands in.
+  get fillEdge() {
+    return Math.min(this.current.length, this.length - 1);
+  }
+  // Roving tabindex: the Tab stop follows focus inside the group and rests on
+  // the fill edge once focus leaves it.
+  // Kept out of `segments`, so a focus move updates only tabindex and doesn't
+  // re-render every slot's value.
+  @tracked private focusedIndex: number | null = null;
+  isStop = (index: number) =>
+    index === Math.min(this.focusedIndex ?? this.fillEdge, this.length - 1);
   get segments(): OtpSegment[] {
     let value = this.current;
     return Array.from({ length: this.length }, (_v, i) => ({
@@ -98,9 +112,9 @@ export class OtpInput extends Component<OtpInputSignature> {
     if (this.type === 'alpha') return raw.replace(/[^a-zA-Z]/g, '');
     return raw.replace(/[^a-zA-Z0-9]/g, '');
   }
-  // Overlay-write `chars` starting at `pos` (clamped to the fill edge so a
-  // click past the value appends instead of leaving a hole) — WA's paste
-  // overlay generalized to every write path.
+  // Overlay-write `chars` starting at `pos`, clamped to the fill edge so a
+  // write past the value (after a controlled reset, say) appends instead of
+  // leaving a hole — WA's paste overlay generalized to every write path.
   private writeAt(pos: number, chars: string): { next: string; caret: number } {
     let cur = this.current;
     let p = Math.min(pos, cur.length);
@@ -119,31 +133,81 @@ export class OtpInput extends Component<OtpInputSignature> {
     }
     this.args.onValueChange?.(next);
   }
-  private focusSegment(from: EventTarget | null, index: number) {
-    let root = (from as HTMLElement | null)?.closest('.pretui-otp');
-    let seg = root?.querySelectorAll<HTMLInputElement>('.pretui-otp-seg')[index];
-    seg?.focus();
+  // A controlled @value left as it was declines the edit. Case is ignored, so
+  // a parent that uppercases accepts a lowercase retype of the same character.
+  private declined(prev: string, next: string) {
+    return (
+      this.current === prev &&
+      this.current.toLowerCase() !== next.toLowerCase()
+    );
+  }
+  private segmentEls: (HTMLInputElement | undefined)[] = [];
+
+  registerSegment = modifier((el: HTMLInputElement, [index]: [number]) => {
+    this.segmentEls[index] = el;
+    return () => {
+      if (this.segmentEls[index] === el) {
+        this.segmentEls[index] = undefined;
+      }
+    };
+  });
+
+  private focusSegment(index: number) {
+    let el = this.segmentEls[index];
+    if (!el) return;
+    this.focusedIndex = index;
+    el.focus();
+    // An edit leaves the slot's caret collapsed and maxlength then blocks the
+    // next key, so select again after the render, unless focus has moved on
+    // (select() would pull it back).
+    schedule('afterRender', () => {
+      if ((el.getRootNode() as Document | ShadowRoot).activeElement === el) {
+        el.select();
+      }
+    });
   }
 
-  handleFocus = (ev: Event) => {
+  handleFocus = (index: number, ev: Event) => {
+    // A slot past the fill edge would write elsewhere, so focus goes where the
+    // next character lands.
+    if (index > this.fillEdge) {
+      this.focusSegment(this.fillEdge);
+      return;
+    }
+    this.focusedIndex = index;
     // Select the segment's character so typing replaces it (WA caret model).
     (ev.target as HTMLInputElement).select();
+  };
+  handleFocusOut = (ev: Event) => {
+    let group = ev.currentTarget as HTMLElement;
+    if (!group.contains((ev as FocusEvent).relatedTarget as Node | null)) {
+      this.focusedIndex = null;
+    }
   };
   handleInput = (index: number, ev: Event) => {
     let input = ev.target as HTMLInputElement;
     let filtered = this.filter(input.value);
-    if (!filtered) {
-      // Rejected character (or native clear) — restore the slot's display.
-      input.value = this.current[index] ?? '';
-      return;
+    let advanceTo: number | undefined;
+    if (filtered) {
+      // A multi-char burst (browser OTP autofill into the first input)
+      // distributes like a paste; a single keystroke writes one slot.
+      let chars = filtered.length > 1 ? filtered : filtered.slice(-1);
+      let prev = this.current;
+      let { next, caret } = this.writeAt(index, chars);
+      this.commit(next);
+      // a caret past a value the parent shortened is redirected in handleFocus
+      if (!this.declined(prev, next)) advanceTo = caret;
     }
-    // A multi-char burst (browser OTP autofill into the first input)
-    // distributes like a paste; a single keystroke writes one slot.
-    let chars = filtered.length > 1 ? filtered : filtered.slice(-1);
-    let { next, caret } = this.writeAt(index, chars);
-    this.commit(next);
-    input.value = next[index] ?? '';
-    this.focusSegment(input, caret);
+    // the kept value, which a rejected character or a declined edit leaves
+    input.value = this.current[index] ?? '';
+    if (advanceTo !== undefined) {
+      this.focusSegment(advanceTo);
+    } else if (
+      (input.getRootNode() as Document | ShadowRoot).activeElement === input
+    ) {
+      // stay on the slot, its character selected so the next key replaces it
+      input.select();
+    }
   };
   handleKeyDown = (index: number, ev: Event) => {
     let e = ev as KeyboardEvent;
@@ -153,31 +217,33 @@ export class OtpInput extends Component<OtpInputSignature> {
       if (index < cur.length) {
         // filled slot — splice it out, caret walks back
         this.commit(cur.slice(0, index) + cur.slice(index + 1));
-        this.focusSegment(e.target, Math.max(index - 1, 0));
+        this.focusSegment(Math.max(index - 1, 0));
       } else if (index > 0) {
         // empty slot at the fill edge — Backspace eats the character
         // BEFORE the caret (one press, not two)
         this.commit(cur.slice(0, index - 1) + cur.slice(index));
-        this.focusSegment(e.target, index - 1);
+        this.focusSegment(index - 1);
       }
     } else if (e.key === 'Delete') {
       e.preventDefault();
       if (index < cur.length) {
         this.commit(cur.slice(0, index) + cur.slice(index + 1));
+        this.focusSegment(index);
       }
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      this.focusSegment(e.target, Math.max(index - 1, 0));
+      this.focusSegment(Math.max(index - 1, 0));
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      this.focusSegment(e.target, Math.min(index + 1, this.length - 1));
+      // never left of the focused slot, which a controlled reset can leave past the fill edge
+      this.focusSegment(Math.min(index + 1, Math.max(index, this.fillEdge)));
     } else if (e.key === 'Home') {
       e.preventDefault();
-      this.focusSegment(e.target, 0);
+      this.focusSegment(0);
     } else if (e.key === 'End') {
       // the fill edge, not the last slot — where the next character lands
       e.preventDefault();
-      this.focusSegment(e.target, Math.min(cur.length, this.length - 1));
+      this.focusSegment(this.fillEdge);
     }
   };
   handlePaste = (index: number, ev: Event) => {
@@ -185,11 +251,10 @@ export class OtpInput extends Component<OtpInputSignature> {
     e.preventDefault();
     let filtered = this.filter(e.clipboardData?.getData('text/plain') ?? '');
     if (!filtered) return;
+    let prev = this.current;
     let { next, caret } = this.writeAt(index, filtered);
     this.commit(next);
-    let input = e.target as HTMLInputElement;
-    input.value = next[index] ?? '';
-    this.focusSegment(input, caret);
+    if (!this.declined(prev, next)) this.focusSegment(caret);
   };
 
   <template>
@@ -200,10 +265,12 @@ export class OtpInput extends Component<OtpInputSignature> {
       data-complete={{if this.complete 'true'}}
       data-masked={{if @masked 'true'}}
       data-disabled={{if @disabled 'true'}}
+      {{on 'focusout' this.handleFocusOut}}
       data-test-pretui-otp-input
       ...attributes
     >
-      {{#each this.segments as |s|}}
+      {{! segments are rebuilt on every recompute; keying by index keeps each input, and its focus, across commits }}
+      {{#each this.segments key='index' as |s|}}
         <input
           class='pretui-otp-seg'
           type={{this.inputType}}
@@ -216,10 +283,13 @@ export class OtpInput extends Component<OtpInputSignature> {
           aria-label={{s.ariaLabel}}
           value={{s.char}}
           disabled={{@disabled}}
-          {{on 'focus' this.handleFocus}}
+          {{on 'focus' (fn this.handleFocus s.index)}}
           {{on 'input' (fn this.handleInput s.index)}}
           {{on 'keydown' (fn this.handleKeyDown s.index)}}
           {{on 'paste' (fn this.handlePaste s.index)}}
+          {{rovingTabindex (this.isStop s.index)}}
+          {{this.registerSegment s.index}}
+          data-test-pretui-otp-segment
         />
       {{/each}}
       <span class='pretui-vh' role='status'>{{this.statusText}}</span>
@@ -230,14 +300,15 @@ export class OtpInput extends Component<OtpInputSignature> {
           display: inline-flex;
           gap: var(--pretui-otp-gap, 6px);
         }
-        /* each segment wears the Pretui Input dress: field face, hairline on
-           box-shadow, r(--radius), primary focus ring */
+        /* each segment wears the Pretui Input dress: field face, 1px --input
+           edge, a radius a step under --radius, and the 2px --ring focus ring */
         .pretui-otp-seg {
+          box-sizing: border-box;
           width: var(--pretui-otp-size, var(--control-h, 28px));
           height: var(--pretui-otp-size, var(--control-h, 28px));
           padding: 0;
-          border: 0;
-          border-radius: var(--radius);
+          border: 1px solid var(--input);
+          border-radius: calc(var(--radius) - 0.125rem);
           text-align: center;
           font-family: inherit;
           font-size: var(--text-ui-md, 12.5px);
@@ -245,18 +316,13 @@ export class OtpInput extends Component<OtpInputSignature> {
           font-variant-numeric: tabular-nums;
           color: var(--foreground);
           background: var(--field, var(--boxel-light));
-          box-shadow: 0 0 0 1px var(--input);
           caret-color: transparent;
         }
-        /* the ring rides --ring (falling back to --primary) so the theme's own
-           focus knob lands; the transparent outline is inert in normal render
-           and becomes THE focus indicator under forced-colors, where a
-           box-shadow ring is simply dropped */
+        /* the ring is an outline laid over the 1px edge, as on the other
+           fields, so it also shows under forced colors */
         .pretui-otp-seg:focus-visible {
-          outline: 2px solid transparent;
-          outline-offset: 1px;
-          box-shadow: 0 0 0 2px var(--ring),
-            var(--pretui-shadow-inset, inset 0 1px 2px rgb(0 0 0 / 0.16));
+          outline: 2px solid var(--ring);
+          outline-offset: -1px;
         }
         .pretui-otp-seg::selection {
           background: color-mix(in oklch, var(--ring) 25%, transparent);
@@ -265,11 +331,7 @@ export class OtpInput extends Component<OtpInputSignature> {
           opacity: 0.45;
         }
         .pretui-otp[data-complete] .pretui-otp-seg {
-          box-shadow: 0 0 0 1px color-mix(in oklch, var(--success, var(--boxel-success)) 55%, var(--input));
-        }
-        .pretui-otp[data-complete] .pretui-otp-seg:focus-visible {
-          box-shadow: 0 0 0 2px var(--ring),
-            var(--pretui-shadow-inset, inset 0 1px 2px rgb(0 0 0 / 0.16));
+          border-color: color-mix(in oklch, var(--success) 55%, var(--input));
         }
         .pretui-vh {
           position: absolute;

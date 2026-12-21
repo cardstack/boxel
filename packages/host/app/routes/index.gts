@@ -10,6 +10,7 @@ import stringify from 'safe-stable-stringify';
 
 import {
   HOST_APP_QUERY_PARAMS,
+  isCardErrorJSONAPI,
   isRedirectRoutingRule,
 } from '@cardstack/runtime-common';
 import { isFileDefInstance } from '@cardstack/runtime-common/code-ref';
@@ -191,8 +192,8 @@ export default class Card extends Route {
 
     let { operatorModeState, cardPath } = params;
 
-    // A link that names the account to sign in as (`?signInAs=`, from
-    // `boxel browse` on a profile with no Matrix token). Signed in as another
+    // A link that names the account to sign in as (`?signInAs=`, from an
+    // older boxel-cli's `boxel browse` on an OAuth profile). Signed in as another
     // account, the stored session isn't booted: <SecureSignIn> sends the user
     // to the secure origin to sign in as the named account, and the login
     // token it hands back switches accounts below. Signed out, or holding a
@@ -233,9 +234,13 @@ export default class Card extends Route {
       // through to booting the stored session — the behavior this block removes.
       await this.matrixService.ready;
     }
-    if (loginToken && this.matrixService.persistedUserId) {
-      // single-use: strip up front so a refresh can't retry
-      let handoff = consumeLoginTokenFromUrl() ?? { token: loginToken };
+    // Single-use: stripped up front so a refresh can't retry. A hand-off
+    // missing its account or device comes back null and switches nothing.
+    let handoff =
+      loginToken && this.matrixService.persistedUserId
+        ? consumeLoginTokenFromUrl()
+        : null;
+    if (handoff) {
       let didStart = this.didMatrixServiceStart;
       let controller = this.operatorModeStateService.operatorModeController;
       controller.accountSwitchFailed = false;
@@ -516,8 +521,19 @@ export default class Card extends Route {
     let stackItems = this.hostModeStateService.stackItems;
     let headCardId =
       stackItems.length > 0 ? stackItems[stackItems.length - 1] : primaryCardId;
+    // A page whose card is not found or failed shows the realm's 404 or
+    // 500 page, so the page's head, its title included, is that card's.
+    let statusCardId =
+      stackItems.length === 0 && model
+        ? this.hostModeService.statusCardIdFor(
+            primaryCardId,
+            isCardErrorJSONAPI(model) ? model : undefined,
+          )
+        : undefined;
 
-    await this.hostModeService.updateHeadTemplate(headCardId);
+    await this.hostModeService.updateHeadTemplate(statusCardId ?? headCardId, {
+      statusPage: Boolean(statusCardId),
+    });
   }
 
   private async resolvePathToStackItem(

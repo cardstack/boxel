@@ -4,6 +4,8 @@
 // can't parse before the call reaches the host. Both describe the error the
 // same way, so the model reads the same message from either.
 
+import { describeError } from './describe-error.ts';
+
 // The script runs inside `(async () => {\n … \n})()`, so its first line is
 // line 2 of what is evaluated.
 export function wrapRealmRunnerScript(code: string): string {
@@ -27,7 +29,8 @@ export function describeScriptError(dumped: unknown, code: string): string {
     message?: string;
     lineNumber?: number;
   };
-  let message = error.message ?? String(dumped);
+  let message =
+    typeof error.message === 'string' ? error.message : describeError(dumped);
   let name = error.name ?? 'Error';
   if (
     !['SyntaxError', 'TypeError', 'ReferenceError', 'RangeError'].includes(name)

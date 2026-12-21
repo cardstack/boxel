@@ -39,6 +39,7 @@ import {
   ToolRow,
   humanizeToolName,
 } from '@cardstack/pretui/components/tool-row';
+import { and, bool, eq, gt, not, or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
 import { consume, provide } from 'ember-provide-consume-context';
@@ -46,7 +47,7 @@ import { resource, use } from 'ember-resources';
 import { motion } from 'glimmer-motion';
 import { TrackedObject } from 'tracked-built-ins';
 
-import { and, bool, cn, eq, gt, not, or } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardContextName,
@@ -88,6 +89,7 @@ import { plainTitle, settledTitle } from '@cardstack/host/lib/tool-title';
 import type { ChangedFile } from '@cardstack/host/lib/turn-summary';
 
 import type { RoomResource } from '@cardstack/host/resources/room';
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type AssistantQuickLookService from '@cardstack/host/services/assistant-quick-look';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 
@@ -498,6 +500,7 @@ export default class RoomMessageTool extends Component<Signature> {
   @service declare private toolService: ToolService;
   @service declare private matrixService: MatrixService;
   @service declare private realm: RealmService;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service('assistant-quick-look')
   declare private quickLook: AssistantQuickLookService;
@@ -845,7 +848,11 @@ export default class RoomMessageTool extends Component<Signature> {
         },
         toolContext: this.toolService.toolContext,
       }) ?? [];
-    return cardMenuEntries(menuItems);
+    return cardMenuEntries(
+      this.actionFailures.menuItems(menuItems, {
+        subject: this.toolResultCard.card?.cardTitle,
+      }),
+    );
   }
 
   private get canEditActiveRealm() {

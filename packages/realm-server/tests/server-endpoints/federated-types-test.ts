@@ -307,6 +307,30 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       );
     });
 
+    test('QUERY /_federated-types refuses a malformed searchKey or page with 400', async function (assert) {
+      for (let [extra, names] of [
+        [{ searchKey: 5 }, '`searchKey`'],
+        [{ searchKey: ['x'] }, '`searchKey`'],
+        [{ page: { number: 'a', size: 2 } }, '`page`'],
+        [{ page: { number: 0, size: 0 } }, '`page`'],
+        [{ page: { number: -1, size: 2 } }, '`page`'],
+      ] as const) {
+        let response = await makeAuthenticatedRequest(
+          [testRealm.url],
+          extra as Record<string, unknown>,
+        );
+        assert.strictEqual(
+          response.status,
+          400,
+          `HTTP 400 for ${JSON.stringify(extra)}`,
+        );
+        assert.ok(
+          response.body.errors?.[0]?.includes(names),
+          `the error names ${names} for ${JSON.stringify(extra)}`,
+        );
+      }
+    });
+
     test('QUERY /_federated-types returns type summaries for public realm without auth', async function (assert) {
       let response = await request
         .post('/_federated-types')

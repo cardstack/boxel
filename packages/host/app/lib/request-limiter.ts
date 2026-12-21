@@ -282,12 +282,22 @@ export class RequestLimiter {
     });
     // A constructed response has no url, type or redirect flag of its own,
     // and the fetcher treats a response with no url as one it must still
-    // resolve redirects for. Carry the network's values over.
-    Object.defineProperty(wrapped, 'url', { value: response.url });
+    // resolve redirects for. Carry the network's values over. They stay
+    // configurable because the layers between here and the caller set them
+    // again: the virtual network gives a URL-mapped request's response the
+    // URL the caller asked for, and the fetcher flags a followed redirect.
+    Object.defineProperty(wrapped, 'url', {
+      value: response.url,
+      configurable: true,
+    });
     Object.defineProperty(wrapped, 'redirected', {
       value: response.redirected,
+      configurable: true,
     });
-    Object.defineProperty(wrapped, 'type', { value: response.type });
+    Object.defineProperty(wrapped, 'type', {
+      value: response.type,
+      configurable: true,
+    });
     queueTimes.set(wrapped.headers, queueMs);
     return wrapped;
   }

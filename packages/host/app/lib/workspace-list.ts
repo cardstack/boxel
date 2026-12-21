@@ -1,7 +1,16 @@
-import { ri, type RealmIdentifier } from '@cardstack/runtime-common';
+import {
+  ri,
+  type RealmHostURL,
+  type RealmIdentifier,
+} from '@cardstack/runtime-common';
+import { smallBackgroundURL } from '@cardstack/runtime-common/realm-display-defaults';
 
 import config from '@cardstack/host/config/environment';
-import { catalogRealmURL, leadWith } from '@cardstack/host/lib/utils';
+import {
+  catalogRealmURL,
+  leadWith,
+  publishedRealmURLsFromInfo,
+} from '@cardstack/host/lib/utils';
 
 // How the dashboard lists workspaces and catalogs and navigates their tiles.
 
@@ -10,20 +19,35 @@ interface RealmDates {
   lastPublishedAt?: string | Record<string, string> | null;
 }
 
-export function isHostedRealm(info: RealmDates): boolean {
-  return !!(
-    info.lastPublishedAt &&
-    typeof info.lastPublishedAt === 'object' &&
-    Object.keys(info.lastPublishedAt).length > 0
-  );
+interface RealmSites {
+  hostURLs?: RealmHostURL[];
+  lastPublishedAt?: string | Record<string, string> | null;
+}
+
+// Where a workspace is on the web (ADR 033 §1.9): its host URLs, the
+// canonical one first, then its published copies, most recently published
+// first. A copy at the same address as a host URL is listed once.
+export function siteURLs(info: RealmSites): string[] {
+  let hostURLs = [...(info.hostURLs ?? [])]
+    .sort((a, b) => Number(b.isCanonical) - Number(a.isCanonical))
+    .map(({ url }) => url);
+  return [...new Set([...hostURLs, ...publishedRealmURLsFromInfo(info)])];
+}
+
+// Hosted: mounted at a host URL, or published.
+export function isHostedRealm(info: RealmSites): boolean {
+  return siteURLs(info).length > 0;
 }
 
 // A workspace's wallpaper as a CSS background image, for the dashboard's tiles
-// and the rail's favorites alike.
+// and the rail's favorites alike. These draw it far smaller than 4K, so a
+// default wallpaper comes from its 1280px copy, not the original.
 export function wallpaperImage(
   backgroundURL: string | null | undefined,
 ): string | undefined {
-  return backgroundURL ? `url("${backgroundURL}")` : undefined;
+  return backgroundURL
+    ? `url("${smallBackgroundURL(backgroundURL)}")`
+    : undefined;
 }
 
 // Newest first. Realms without a valid createdAt (e.g. a broken/orphaned realm
@@ -71,7 +95,7 @@ export function orderedCatalogRealmURLs<T extends string>(
 ): T[] {
   return leadWith(
     sortByCreatedAtDesc(listedCatalogRealmURLs(urls), infoFor),
-    catalogRealmURL,
+    catalogRealmURL(),
   );
 }
 
@@ -124,20 +148,34 @@ export function favoritesTileWidth(
   return (rowWidth - (slots - 1) * gap) / slots;
 }
 
-// From the tile at `currentIndex`, finds the nearest row of `[data-nav-index]`
-// tiles in `direction` and returns the index of the tile whose horizontal
-// center is closest. Undefined when there is no row that way.
+// What an item in the keyboard walk shows as: the `[data-nav-frame]` around
+// its stop, as a story's card is around its headline, or else the stop itself.
+// Scrolling and measuring the item go by its frame.
+export function navFrame(stop: HTMLElement): HTMLElement {
+  return stop.closest<HTMLElement>('[data-nav-frame]') ?? stop;
+}
+
+// Brings the whole item into view, then its stop, so the stop still shows
+// when the item is taller than the view.
+export function scrollNavItemIntoView(stop: HTMLElement) {
+  navFrame(stop).scrollIntoView({ block: 'nearest' });
+  stop.scrollIntoView({ block: 'nearest' });
+}
+
+// From the item at `currentIndex`, finds the nearest row of items in
+// `direction`, each measured by its frame, and returns the index of the one
+// whose horizontal center is closest. Undefined when there is no row that way.
 export function nearestNavIndexInRow(
   container: HTMLElement,
   currentIndex: number,
   direction: 1 | -1,
 ): number | undefined {
-  let tiles = [...container.querySelectorAll('[data-nav-index]')].map(
-    (element) => ({
-      index: Number((element as HTMLElement).dataset.navIndex),
-      rect: element.getBoundingClientRect(),
-    }),
-  );
+  let tiles = [
+    ...container.querySelectorAll<HTMLElement>('[data-nav-index]'),
+  ].map((element) => ({
+    index: Number(element.dataset.navIndex),
+    rect: navFrame(element).getBoundingClientRect(),
+  }));
   let current = tiles.find((tile) => tile.index === currentIndex);
   if (!current) {
     return undefined;

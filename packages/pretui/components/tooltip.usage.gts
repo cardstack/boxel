@@ -14,6 +14,8 @@ class TooltipUsage extends GlimmerComponent {
   @tracked side = 'top';
   @tracked disabled = false;
   setDisabled = (v: boolean) => (this.disabled = v);
+  @tracked hover = true;
+  setHover = (v: boolean) => (this.hover = v);
   setContent = (v: string) => (this.content = v);
   setSide = (v: string) => (this.side = v);
   get sideVal() {
@@ -23,6 +25,7 @@ class TooltipUsage extends GlimmerComponent {
     let bits = [`@content='${this.content}'`];
     if (this.side !== 'top') bits.push(`@side='${this.side}'`);
     if (this.disabled) bits.push('@disabled={{true}}');
+    if (!this.hover) bits.push('@hover={{false}}');
     return `<Tooltip ${bits.join(' ')}>\n  <Button>…</Button>\n</Tooltip>`;
   }
   <template>
@@ -36,6 +39,7 @@ class TooltipUsage extends GlimmerComponent {
           @content={{this.content}}
           @side={{this.sideVal}}
           @disabled={{this.disabled}}
+          @hover={{this.hover}}
         >
           <Button @tone='neutral' @appearance='outlined'>Button With Tooltip</Button>
         </Tooltip>
@@ -63,8 +67,15 @@ class TooltipUsage extends GlimmerComponent {
           @defaultValue={{false}}
           @onInput={{this.setDisabled}}
         />
+        <Args.Bool
+          @name='hover'
+          @description='False opens the tip on keyboard focus alone.'
+          @value={{this.hover}}
+          @defaultValue={{true}}
+          @onInput={{this.setHover}}
+        />
         <Args.Yield
-          @description='The element the tooltip is attached to; the tooltip opens on its hover and keyboard focus.'
+          @description='The element the tooltip is attached to; the tooltip opens on its keyboard focus, and on its hover unless @hover is false.'
           @hideControls={{true}}
         />
       </:api>

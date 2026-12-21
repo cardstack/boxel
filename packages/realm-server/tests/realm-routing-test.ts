@@ -693,6 +693,50 @@ module(basename(import.meta.filename), function () {
         'a module change validates the routes again',
       );
     });
+
+    test('a route type module saved with an error keeps its route on the definition the index read before', async function (assert) {
+      let paths = (await testRealm.getHostRoutes()).routes.map(
+        (route) => route.fullPath,
+      );
+
+      await testRealm.write(
+        'person.gts',
+        `
+          import { CardDef } from "@cardstack/base/card-api";
+          throw new Error('this module fails on purpose');
+          export class Person extends CardDef {}
+        `,
+      );
+      await testRealm.incrementalIndexing();
+      testRealm.clearRealmIndexCaches();
+
+      assert.deepEqual(
+        (await testRealm.getHostRoutes()).routes.map((route) => route.fullPath),
+        paths,
+        'the routes are as they were, so the commit hands no card on to render again',
+      );
+    });
+
+    test('a route type module that is removed drops its route, whatever definition the index read before', async function (assert) {
+      await testRealm.delete('person.gts');
+      await testRealm.incrementalIndexing();
+      testRealm.clearRealmIndexCaches();
+
+      let { routes, warnings } = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        routes.map((route) => route.fullPath),
+        ['/', '/old', '/people/:person_id'],
+        'the field-match route is gone, and its child routes with it',
+      );
+      assert.true(
+        warnings.some(
+          (w) => w.code === 'type-unavailable' && w.path === '/:person_slug',
+        ),
+        `the route is dropped as a type that could not be read (warnings: ${JSON.stringify(
+          warnings.map((w) => [w.code, w.path]),
+        )})`,
+      );
+    });
   });
 
   module(

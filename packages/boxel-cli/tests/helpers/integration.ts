@@ -38,6 +38,7 @@ import type {
   Prerenderer,
   LooseSingleCardDocument,
   Realm,
+  RealmHistory,
   RealmPermissions,
 } from '@cardstack/runtime-common';
 import type { Server } from 'http';
@@ -185,6 +186,12 @@ export interface RealmConfig {
   realmURL: URL;
   fileSystem?: Record<string, string | LooseSingleCardDocument>;
   permissions: RealmPermissions;
+  /**
+   * The change journal and history reader the realm records its writes with
+   * and reads its history from (see `tests/helpers/realm-history.ts`).
+   * Absent, the realm records no history.
+   */
+  history?: RealmHistory;
 }
 
 export interface StartTestRealmServerOptions {
@@ -397,6 +404,15 @@ export function getTestDbAdapter(): PgAdapter | undefined {
   return dbAdapter;
 }
 
+/**
+ * The directory the test realm server keeps its realms' files under, one
+ * `realm_<index>` directory per realm in the order `startTestRealmServer` was
+ * given them. Undefined before the server starts.
+ */
+export function getTestRealmsRootPath(): string | undefined {
+  return realmsRootDir ? path.join(realmsRootDir, 'realm_server_1') : undefined;
+}
+
 // The two budgeted steps below both wait on the same thing: index work this
 // suite started and stopped caring about. A suite whose assertions finish
 // before the from-scratch index does is asking teardown to sit through a whole
@@ -561,15 +577,19 @@ export async function registerCliTestUser(): Promise<void> {
 }
 
 /**
- * Set up a test profile that authenticates via Matrix login (the CLI's
- * production path). Pairs with `registerCliTestUser` / `startTestRealmServer`'s
- * default Matrix-registration step.
+ * Set up a password profile that signs in to Matrix with the test user's
+ * password whenever it needs a sign-in (the CLI's path for unattended jobs).
+ * Pairs with `registerCliTestUser` / `startTestRealmServer`'s default
+ * Matrix-registration step. The password goes in `BOXEL_PASSWORD` for this
+ * process and every `runBoxel` it starts, since a password profile stores
+ * none.
  */
 export async function setupTestProfile(
   pm: ProfileManager,
   realmServerUrl: string = `${TEST_REALM_SERVER_URL}/`,
 ): Promise<string> {
   let matrixId = `@${TEST_USERNAME}:localhost`;
+  process.env.BOXEL_PASSWORD = TEST_PASSWORD;
   // Synapse hashes the password on every login, so this is a real cost in the
   // setup hook rather than a local write — it belongs in the phase list beside
   // the server boot.
@@ -603,19 +623,6 @@ export async function setupJwtTestProfile(
     sessionRoom?: string;
   },
 ): Promise<void> {
-  // Use addProfileWithAuth so we skip the real Matrix login round-trip — the
-  // injected realm-server JWT means we never need a working Matrix token.
-  await pm.addProfileWithAuth(
-    opts.user,
-    {
-      accessToken: 'test-access-token',
-      userId: opts.user,
-      deviceId: 'CLI_TEST_DEVICE',
-      matrixUrl: matrixURL.href,
-    },
-    'CLI Test User',
-    opts.realmServerUrl,
-  );
   let jwt = createRealmServerJWT(
     {
       user: opts.user,
@@ -623,7 +630,12 @@ export async function setupJwtTestProfile(
     },
     realmSecretSeed,
   );
-  pm.setRealmServerToken(jwt);
+  pm.addPasswordProfile(
+    opts.user,
+    { matrixUrl: matrixURL.href, realmServerUrl: opts.realmServerUrl },
+    'CLI Test User',
+    jwt,
+  );
 }
 
 export function uniqueRealmName(): string {

@@ -1,23 +1,35 @@
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
+import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
+import { buildWaiter } from '@ember/test-waiters';
 import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 
 import HistoryIcon from '@cardstack/boxel-icons/history';
+import { eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
+import { trackedFunction } from 'reactiveweb/function';
 
 import { Button, GridContainer } from '@cardstack/boxel-ui/components';
-import { cn, eq, type FittedFormatId } from '@cardstack/boxel-ui/helpers';
+import { cn, type FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
-import type { RenderableSearchEntryLike } from '@cardstack/runtime-common';
+import {
+  ensureTrailingSlash,
+  isResolvedCodeRef,
+  type RenderableSearchEntryLike,
+} from '@cardstack/runtime-common';
+import { codeRefWithAbsoluteIdentifier } from '@cardstack/runtime-common/code-ref';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
+import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
 import { UNKNOWN_REALM_NAME } from '@cardstack/host/services/realm';
+import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 
 import type {
   OfferToCreate,
@@ -41,6 +53,58 @@ import SearchSheetSectionHeader from './section-header';
 import type { RealmSectionPager } from './realm-section-pager';
 
 import type { ModifierLike } from '@glint/template';
+
+// Reports how many tiles fit in a row of the grid view, on insert and
+// whenever the grid is resized, so "Show More" can page by rows. Only a
+// section laid out as a grid reports: the sections share one count, so one
+// that falls back to a strip (no rows to show) or is collapsed must not
+// overwrite what a grid measured.
+const measureColumnsWaiter = buildWaiter('result-section:measure-columns');
+const measureColumnsModifier = modifier(
+  (
+    element: HTMLElement,
+    [isGrid, onColumnsChange]: [boolean, ((columns: number) => void)?],
+  ) => {
+    if (!isGrid || !onColumnsChange) return;
+    let token: unknown = measureColumnsWaiter.beginAsync();
+    let observer = new ResizeObserver(() => {
+      let style = getComputedStyle(element);
+      if (style.display === 'grid') {
+        onColumnsChange(gridColumnCount(element));
+      }
+      if (token) {
+        measureColumnsWaiter.endAsync(token);
+        token = undefined;
+      }
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      if (token) {
+        measureColumnsWaiter.endAsync(token);
+      }
+    };
+  },
+);
+
+// Reports that a section's grid shows one cell before its results (the
+// create-new tile) while the element is rendered, so whole-row rounding
+// counts it.
+const leadingCellModifier = modifier(
+  (
+    _element: HTMLElement,
+    [sectionId, onLeadingCellsChange]: [
+      string | undefined,
+      ((sectionId: string, cells: number) => void)?,
+    ],
+  ) => {
+    if (!sectionId || !onLeadingCellsChange) return;
+    // The count it changes was read in this render, so it's written after.
+    schedule('afterRender', () => onLeadingCellsChange(sectionId, 1));
+    return () =>
+      schedule('afterRender', () => onLeadingCellsChange(sectionId, 0));
+  },
+);
 
 // Tracks which realm URLs we've already warned about to keep the diagnostic
 // to one-per-realm-per-test-run. Only populated under `isTesting()` (the
@@ -84,6 +148,11 @@ interface Signature {
     onFocusSection?: (sectionId: string | null) => void;
     getDisplayedCount?: (sectionId: string, totalCount: number) => number;
     onShowMore?: (sectionId: string, totalCount: number) => void;
+    // How many results "Show More" reveals; it ends on a whole row in the
+    // grid view.
+    showMoreStep?: (sectionId: string, totalCount: number) => number;
+    onColumnsChange?: (columns: number) => void;
+    onLeadingCellsChange?: (sectionId: string, cells: number) => void;
     // Loads a realm section's rows past the first page the main search
     // returned.
     pager?: RealmSectionPager;
@@ -121,6 +190,8 @@ interface Signature {
 // fallback).
 export default class ResultSection extends Component<Signature> {
   @service declare realm: RealmService;
+  @service declare private capabilities: CapabilitiesService;
+  @service declare private network: NetworkService;
 
   recentsIcon = HistoryIcon;
 
@@ -265,7 +336,12 @@ export default class ResultSection extends Component<Signature> {
   }
 
   get nextShowMoreCount() {
-    return Math.min(SECTION_SHOW_MORE_INCREMENT, this.remainingCount);
+    const section = this.args.section;
+    const step =
+      section.sid && section.type !== 'url' && this.args.showMoreStep
+        ? this.args.showMoreStep(section.sid, section.totalCount)
+        : SECTION_SHOW_MORE_INCREMENT;
+    return Math.min(step, this.remainingCount);
   }
 
   get isMini(): boolean {
@@ -275,9 +351,20 @@ export default class ResultSection extends Component<Signature> {
   // Recents rows go through FittedCardContainer, which writes an inline
   // `width: <single-strip width>px` unless @fullWidthItem is set. The mini
   // variant wants every row to fill the chooser's narrow envelope, same
-  // as strip-view does in the full search sheet.
+  // as strip-view does in the full search sheet, and a grid-view tile fills
+  // its column.
   get useFullWidthItem(): boolean {
-    return this.viewClass === 'strip-view' || this.isMini;
+    return this.viewClass === 'strip-view' || this.isMini || this.isGridView;
+  }
+
+  get isGridView(): boolean {
+    return this.viewClass === 'grid-view';
+  }
+
+  // GridContainer's own grid columns have a fixed width, so the grid view
+  // leaves @size off and sizes its columns in the `.grid-view` rule below.
+  get containerSize(): FittedFormatId | undefined {
+    return this.isGridView ? undefined : this.cardSize;
   }
 
   get viewClass() {
@@ -304,8 +391,64 @@ export default class ResultSection extends Component<Signature> {
   }
 
   showCreateForRealm = (realmUrl: string): boolean => {
-    return !!this.args.offerToCreate && this.realm.canWrite(realmUrl);
+    return (
+      !!this.args.offerToCreate &&
+      (this.realm.canWrite(realmUrl) ||
+        this.policyCreateDirectory.value != null)
+    );
   };
+
+  // For a workspace this session may read but not write, the directory its
+  // grants let it create the offered type in: the first one `grantedPaths`
+  // names that the realm agrees to a create aimed at, relative to the realm
+  // with a trailing slash, or '' for the root. Undefined where no grant
+  // reaches, and where the realm doesn't answer, since then nothing says the
+  // create could land anywhere.
+  private policyCreateDirectory = trackedFunction(
+    this,
+    async (): Promise<string | undefined> => {
+      let realmUrl = this.realmSection?.realmUrl;
+      let offer = this.args.offerToCreate;
+      if (
+        !offer ||
+        !realmUrl ||
+        this.realm.canWrite(realmUrl) ||
+        !this.realm.canRead(realmUrl)
+      ) {
+        return undefined;
+      }
+      let type = codeRefWithAbsoluteIdentifier(
+        offer.ref,
+        offer.relativeTo,
+        undefined,
+        this.network.virtualNetwork,
+      );
+      if (!isResolvedCodeRef(type)) {
+        return undefined;
+      }
+      let realmURL = ensureTrailingSlash(realmUrl);
+      let directories = this.capabilities.grantedCreateDirectories(
+        await this.capabilities.grantedPaths(realmURL, type, 'create'),
+        type,
+      );
+      if (directories.length === 0) {
+        return undefined;
+      }
+      try {
+        let answers = await this.capabilities.check(
+          realmURL,
+          directories.map((directory) => ({
+            target: { module: type.module, name: type.name },
+            operation: 'create',
+            ...(directory ? { directory } : {}),
+          })),
+        );
+        return directories.find((_, index) => answers[index]?.allowed);
+      } catch {
+        return undefined;
+      }
+    },
+  );
 
   isCardSelected = (cardUrl: string): boolean => {
     const selected = this.args.selectedCards;
@@ -338,10 +481,16 @@ export default class ResultSection extends Component<Signature> {
       );
     }
     const { ref, relativeTo } = this.args.offerToCreate;
+    // In a workspace this session may not write, the card is created where
+    // a grant lets it be, which the store names without a trailing slash.
+    let directory = this.realm.canWrite(realmUrl)
+      ? undefined
+      : this.policyCreateDirectory.value?.replace(/\/$/, '');
     return {
       ref,
       relativeTo: relativeTo ? relativeTo.href : undefined,
       realmURL: realmUrl,
+      ...(directory ? { localDir: directory } : {}),
     };
   };
 
@@ -388,11 +537,14 @@ export default class ResultSection extends Component<Signature> {
         <GridContainer
           class='cards {{this.viewClass}}'
           @viewFormat={{this.viewFormat}}
-          @size={{this.cardSize}}
+          @size={{this.containerSize}}
+          {{measureColumnsModifier this.isGridView @onColumnsChange}}
           data-test-search-cards-result
         >
           {{#if (this.showCreateForRealm this.realmSection.realmUrl)}}
             <ResultTile
+              class='result-tile'
+              {{leadingCellModifier @section.sid @onLeadingCellsChange}}
               @newCard={{this.newCardArgs this.realmSection.realmUrl}}
               @newCardRealmName={{this.realmSection.realmInfo.name}}
               @isSelected={{this.isCreateNewSelected}}
@@ -407,6 +559,7 @@ export default class ResultSection extends Component<Signature> {
           {{#each this.displayedRealmCards as |card i|}}
             {{#unless card.isError}}
               <ResultTile
+                class='result-tile'
                 @entry={{card}}
                 @isSelected={{this.isCardSelected card.id}}
                 @showSelectedCheckmark={{this.showSelectedCheckmark card.id}}
@@ -455,9 +608,10 @@ export default class ResultSection extends Component<Signature> {
         <GridContainer
           class='cards {{this.viewClass}}'
           @viewFormat={{this.viewFormat}}
-          @size={{this.cardSize}}
+          @size={{this.containerSize}}
         >
           <ResultTile
+            class='result-tile'
             @card={{this.urlSection.card}}
             @isSelected={{this.isCardSelected this.urlSection.card.id}}
             @multiSelect={{@multiSelect}}
@@ -492,16 +646,22 @@ export default class ResultSection extends Component<Signature> {
 
         {{#if (eq this.recentsSection.kind 'prerendered')}}
           <GridContainer
-            class='cards {{this.viewClass}}'
+            class='cards recent-cards {{this.viewClass}}'
             @items={{this.displayedPrerenderedRecents}}
             @viewFormat={{this.viewFormat}}
-            @size={{this.cardSize}}
+            @size={{this.containerSize}}
             @fullWidthItem={{this.useFullWidthItem}}
+            {{measureColumnsModifier this.isGridView @onColumnsChange}}
+            data-test-recent-cards-result
             as |card GridItem|
           >
-            <GridItem class={{if @isCompact 'recent-card-item--compact'}}>
+            <GridItem
+              class={{if @isCompact 'recent-card-item--compact'}}
+              @size={{this.cardSize}}
+            >
               <:default>
                 <ResultTile
+                  class='result-tile'
                   @entry={{card}}
                   @isSelected={{this.isCardSelected card.id}}
                   @multiSelect={{@multiSelect}}
@@ -541,16 +701,22 @@ export default class ResultSection extends Component<Signature> {
           </GridContainer>
         {{else}}
           <GridContainer
-            class='cards {{this.viewClass}}'
+            class='cards recent-cards {{this.viewClass}}'
             @items={{this.displayedLiveRecents}}
             @viewFormat={{this.viewFormat}}
-            @size={{this.cardSize}}
+            @size={{this.containerSize}}
             @fullWidthItem={{this.useFullWidthItem}}
+            {{measureColumnsModifier this.isGridView @onColumnsChange}}
+            data-test-recent-cards-result
             as |card GridItem|
           >
-            <GridItem class={{if @isCompact 'recent-card-item--compact'}}>
+            <GridItem
+              class={{if @isCompact 'recent-card-item--compact'}}
+              @size={{this.cardSize}}
+            >
               <:default>
                 <ResultTile
+                  class='result-tile'
                   @card={{card}}
                   @isSelected={{this.isCardSelected card.id}}
                   @multiSelect={{@multiSelect}}
@@ -617,6 +783,9 @@ export default class ResultSection extends Component<Signature> {
     </div>
     <style scoped>
       .search-result-block {
+        /* The cardsgrid-tile fitted format's size (170px × 250px). */
+        --_tile-width: 10.625rem;
+        --_tile-height: 15.625rem;
         display: flex;
         flex-direction: column;
         margin-bottom: var(--boxel-sp-lg);
@@ -632,6 +801,23 @@ export default class ResultSection extends Component<Signature> {
       .search-result-block--collapsed .cards,
       .search-result-block--collapsed .show-more {
         display: none;
+      }
+      /* Columns grow from the tile width to share the leftover width, so
+         each row reaches the right edge. Recents rows carry a realm caption
+         under the tile, so their height stays auto. */
+      .grid-view {
+        grid-template-columns: repeat(
+          auto-fill,
+          minmax(min(var(--_tile-width), 100%), 1fr)
+        );
+      }
+      .grid-view:not(.recent-cards) {
+        grid-auto-rows: var(--_tile-height);
+      }
+      /* A tile's 1px border sits outside its 100% size, so in the grid it
+         would spill 2px past its cell and past the grid's edge. */
+      .grid-view .result-tile {
+        box-sizing: border-box;
       }
       .grid-view :deep(.create-new-button) {
         flex-direction: column;

@@ -13,7 +13,12 @@
 // the launch configuration, a second task waits for the first to release or
 // to expire.
 
-import { logger, type DBAdapter } from '@cardstack/runtime-common';
+import {
+  logger,
+  param,
+  type DBAdapter,
+  type Querier,
+} from '@cardstack/runtime-common';
 
 const log = logger('realm-historian:lease');
 
@@ -55,6 +60,27 @@ export function shardOf(realmId: string, shardCount: number): number {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash % shardCount;
+}
+
+// Locks the shard's lease row for the rest of the transaction, and throws
+// `LeaseLostError` unless `holder` holds it. Every write a task makes for a
+// realm checks this first, in the write's own transaction, so a task that has
+// lost the shard writes nothing more for its realms.
+export async function checkLease(
+  query: Querier,
+  shard: number,
+  holder: string,
+): Promise<void> {
+  let lease = await query([
+    'SELECT 1 FROM realm_historian_leases WHERE shard =',
+    param(String(shard)),
+    'AND holder =',
+    param(holder),
+    'AND expires_at > now() FOR SHARE',
+  ]);
+  if (lease.length === 0) {
+    throw new LeaseLostError([shard]);
+  }
 }
 
 export class LeaseManager {

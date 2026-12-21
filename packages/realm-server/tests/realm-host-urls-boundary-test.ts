@@ -165,6 +165,13 @@ module(basename(import.meta.filename), function () {
         'a URL the realm URL without its slash only begins is left as it is',
       );
       assert.strictEqual(
+        translator.outbound(
+          'let a = `https://realms.example.test/owner/store`; let b = https://realms.example.test/owner/store;',
+        ),
+        'let a = `https://site.example.test/shop`; let b = https://site.example.test/shop;',
+        'the realm root in a template literal or before a semicolon of a module',
+      );
+      assert.strictEqual(
         translator.inbound('{"href":"https://site.example.test/shop"}'),
         '{"href":"https://realms.example.test/owner/store"}',
       );
@@ -201,6 +208,33 @@ module(basename(import.meta.filename), function () {
         other.outboundETag('"abc"'),
         translator.outboundETag('"abc"'),
         'another canonical host URL gives another ETag',
+      );
+    });
+
+    test('an ETag without quotes, as a module has, is marked and read back the same way', function (assert) {
+      let realmETag = 'abc:module-v4-https://realms.example.test/owner/store/';
+      let etag = translator.outboundHeader('ETag', realmETag);
+      assert.notStrictEqual(etag, realmETag, 'the ETag names the translation');
+      assert.strictEqual(
+        translator.inboundConditional(etag),
+        realmETag,
+        'a tag of this translation is the realm ETag',
+      );
+      assert.strictEqual(
+        translator.inboundConditional(realmETag),
+        `${realmETag}.stale`,
+        "the realm's own ETag matches none",
+      );
+      assert.strictEqual(
+        translator.inboundConditional(`${etag}, ${realmETag}`),
+        `${realmETag}, ${realmETag}.stale`,
+        'each tag of a list is read back on its own',
+      );
+      let date = 'Wed, 21 Oct 2026 07:28:00 GMT';
+      assert.strictEqual(
+        translator.inboundConditional(date),
+        date,
+        'an If-Range date is left as it is',
       );
     });
 
@@ -545,8 +579,54 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("a module names the host URL as its exports' module, and revalidates with its own ETag", async function (assert) {
+      let response = await get(`${SPACE_PREFIX}person`, '*/*');
+
+      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+      assert.true(
+        response.headers['content-type'].startsWith('text/javascript'),
+        response.headers['content-type'],
+      );
+      assert.true(
+        response.text.includes(`"${SPACE_HOST_URL}person"`),
+        'the module names its exports by the host URL',
+      );
+      assert.false(
+        response.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the module',
+      );
+
+      let realmResponse = await request
+        .get(`${realmURL.pathname}person`)
+        .set('Accept', '*/*');
+      assert.true(
+        realmResponse.text.includes(`"${realmURL.href}person"`),
+        'on the realm URL the module names the realm URL',
+      );
+      let etag = response.headers.etag;
+      assert.ok(etag, 'the module has an ETag on the host URL');
+      assert.notStrictEqual(etag, realmResponse.headers.etag);
+
+      let revalidated = await get(`${SPACE_PREFIX}person`, '*/*').set(
+        'If-None-Match',
+        etag,
+      );
+      assert.strictEqual(revalidated.status, 304, 'its own ETag revalidates');
+      let withRealmETag = await get(`${SPACE_PREFIX}person`, '*/*').set(
+        'If-None-Match',
+        realmResponse.headers.etag,
+      );
+      assert.strictEqual(
+        withRealmETag.status,
+        200,
+        "the realm's own ETag does not revalidate the translated module",
+      );
+    });
+
     test('a page names the host URL, and the canonical host URL in its canonical link and og:url', async function (assert) {
-      let response = await get(`${SPACE_PREFIX}person-1`, 'text/html');
+      // person-1 is served at its routed address; its own path redirects
+      // there.
+      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let html = response.text;
@@ -586,6 +666,19 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(redirect?.path, `${SPACE_PREFIX}tos`);
       assert.strictEqual(redirect?.redirectTo, `${SPACE_PREFIX}terms`);
+
+      // The browser's link code reads the routes and their realm from here,
+      // so they must name the host URL too.
+      let dynamicRoutes = hostConfig(response.text).hostDynamicRoutes;
+      assert.strictEqual(dynamicRoutes?.realmURL, SPACE_HOST_URL);
+      assert.ok(
+        JSON.stringify(dynamicRoutes.routes).includes(SPACE_HOST_URL),
+        'the routes name the host URL',
+      );
+      assert.notOk(
+        JSON.stringify(dynamicRoutes.routes).includes(realmURL.href),
+        "the routes don't name the realm URL",
+      );
     });
 
     test('a redirect names the host URL in its Location', async function (assert) {
@@ -868,7 +961,9 @@ module(basename(import.meta.filename), function () {
     test('a page on a host URL is translated from a URL its HTML was rendered against', async function (assert) {
       await renderAgainst(OLD_HOST_URL);
 
-      let response = await get(`${SPACE_PREFIX}person-1`, 'text/html');
+      // person-1 is served at its routed address; its own path redirects
+      // there.
+      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let html = response.text;
@@ -1081,6 +1176,199 @@ module(basename(import.meta.filename), function () {
         item?.attributes.website,
         `${CANONICAL_HOST_URL}about`,
         "a card's data is served as the realm holds it",
+      );
+    });
+
+    function federatedSearch(realm: string, module: string) {
+      return request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .send({
+          filter: { 'item.on': { module, name: 'Person' } },
+          fields: { entry: ['html', 'item'] },
+          realms: [realm],
+        });
+    }
+
+    test('a federated search naming a host URL answers as the realm URL does, in the host URL', async function (assert) {
+      await renderAgainst(CANONICAL_HOST_URL);
+
+      let atRealm = await federatedSearch(
+        realmURL.href,
+        `${realmURL.href}person`,
+      );
+      let atHost = await federatedSearch(
+        SPACE_HOST_URL,
+        `${SPACE_HOST_URL}person`,
+      );
+
+      assert.strictEqual(atRealm.status, 200, atRealm.text);
+      assert.strictEqual(atHost.status, 200, atHost.text);
+      let entryIds = (text: string) =>
+        JSON.parse(text)
+          .included.filter(
+            (resource: { type: string }) => resource.type === 'card',
+          )
+          .map((resource: { id: string }) => resource.id)
+          .sort();
+      assert.deepEqual(
+        entryIds(atRealm.text),
+        [`${realmURL.href}person-1`, `${realmURL.href}person-2`],
+        'the realm URL finds both cards of the type',
+      );
+      assert.deepEqual(
+        entryIds(atHost.text),
+        [`${SPACE_HOST_URL}person-1`, `${SPACE_HOST_URL}person-2`],
+        'the host URL, with the type named by its host URL, finds the same cards by their host URLs',
+      );
+      assert.false(
+        atHost.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the response',
+      );
+      assert.strictEqual(
+        attr(
+          htmlResource(atHost.text, `${SPACE_HOST_URL}person-1`),
+          /<a [^>]*data-person-fitted[^>]*>/,
+          'href',
+        ),
+        `${SPACE_HOST_URL}person-1`,
+        'a rendering against the canonical host URL links to the host URL',
+      );
+      let item = JSON.parse(atHost.text).included.find(
+        (resource: { type: string; id: string }) =>
+          resource.type === 'card' &&
+          resource.id === `${SPACE_HOST_URL}person-1`,
+      );
+      assert.strictEqual(
+        item?.attributes.website,
+        `${SPACE_HOST_URL}about`,
+        "a card's data names the host URL, as the realm's own search on it does",
+      );
+
+      // A page on any other host URL redirects to the canonical one, so a
+      // site's app names the canonical host URL.
+      let atCanonical = await federatedSearch(
+        CANONICAL_HOST_URL,
+        `${CANONICAL_HOST_URL}person`,
+      );
+      assert.strictEqual(atCanonical.status, 200, atCanonical.text);
+      assert.deepEqual(
+        entryIds(atCanonical.text),
+        [`${CANONICAL_HOST_URL}person-1`, `${CANONICAL_HOST_URL}person-2`],
+        'the canonical host URL finds the same cards by their canonical host URLs',
+      );
+      assert.strictEqual(
+        attr(
+          htmlResource(atCanonical.text, `${CANONICAL_HOST_URL}person-1`),
+          /<a [^>]*data-person-fitted[^>]*>/,
+          'href',
+        ),
+        `${CANONICAL_HOST_URL}person-1`,
+        'a rendering links to the canonical host URL',
+      );
+      assert.false(
+        atCanonical.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the response',
+      );
+
+      let unnormalized = await federatedSearch(
+        `HTTP://Space.Localhost:80${SPACE_PREFIX.replace(/\/$/, '')}`,
+        `${SPACE_HOST_URL}person`,
+      );
+      assert.strictEqual(unnormalized.status, 200, unnormalized.text);
+      assert.deepEqual(
+        entryIds(unnormalized.text),
+        [`${SPACE_HOST_URL}person-1`, `${SPACE_HOST_URL}person-2`],
+        'a host URL written in another form names the same host URL',
+      );
+    });
+
+    test('a federated search naming a host URL inside another host URL translates each one once', async function (assert) {
+      // The realm is also mounted at the root of the host its Space host URL
+      // is under, so one host URL names a path inside the other.
+      let spaceRootURL = `http://${SPACE_HOST}/`;
+      await query(dbAdapter, [
+        `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) SELECT realm_id, 'site-name', `,
+        param(SPACE_HOST),
+        `, '/', false, '@test-owner:localhost' FROM realm_host_urls WHERE host =`,
+        param(SPACE_HOST),
+      ]);
+      await notifyHostURLsChanged(dbAdapter, SPACE_HOST);
+
+      let search = () =>
+        request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .send({
+            filter: {
+              'item.on': { module: `${SPACE_HOST_URL}person`, name: 'Person' },
+            },
+            fields: { entry: ['item'] },
+            realms: [spaceRootURL, SPACE_HOST_URL],
+          });
+      // Until the change is heard, the root of the host is no host URL.
+      let response = await search();
+      for (
+        let attempt = 0;
+        attempt < 50 && response.status === 404;
+        attempt++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        response = await search();
+      }
+
+      assert.strictEqual(response.status, 200, response.text);
+      let ids = JSON.parse(response.text)
+        .included.filter(
+          (resource: { type: string }) => resource.type === 'card',
+        )
+        .map((resource: { id: string }) => resource.id)
+        .sort();
+      assert.deepEqual(
+        ids,
+        [`${spaceRootURL}person-1`, `${spaceRootURL}person-2`],
+        'the realm is searched once, and its cards are named by the first host URL the search names',
+      );
+      assert.false(
+        response.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the response',
+      );
+    });
+
+    test('a federated search too deep to rewrite is refused, not translated', async function (assert) {
+      // An upper-case host is a host URL in another form, which the boundary
+      // writes back into the body as the host URL before translating it.
+      // Written as text: serializing a value this deep overflows the stack.
+      let depth = 50000;
+      let response = await request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .send(
+          `{"realms":${JSON.stringify([SPACE_HOST_URL.replace(SPACE_HOST, SPACE_HOST.toUpperCase())])},"filter":${'{"not":'.repeat(depth)}{"eq":{"item.name":"x"}}${'}'.repeat(depth)}}`,
+        );
+      assert.strictEqual(response.status, 400, response.text);
+      assert.true(
+        response.text.includes('Request body may nest at most 64 levels deep'),
+        response.text,
+      );
+    });
+
+    test('a federated search naming an address below a host URL finds no realm', async function (assert) {
+      let response = await federatedSearch(
+        `${SPACE_HOST_URL}person-1/`,
+        `${SPACE_HOST_URL}person`,
+      );
+
+      assert.strictEqual(response.status, 404, response.text);
+      assert.true(
+        response.text.includes(`Realms not found: ${SPACE_HOST_URL}person-1/`),
+        response.text,
       );
     });
 

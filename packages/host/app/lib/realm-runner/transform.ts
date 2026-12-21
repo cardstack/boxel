@@ -1,6 +1,6 @@
 import { isTesting } from '@embroider/macros';
 
-import { SKILLS_REALM_PREFIX } from '@cardstack/runtime-common';
+import { describeError, SKILLS_REALM_PREFIX } from '@cardstack/runtime-common';
 import { isPlainObject } from '@cardstack/runtime-common/is-plain-object';
 
 import { jsonBytes } from './research';
@@ -347,7 +347,7 @@ export class RealmTransformer {
     } catch (error) {
       return Promise.reject(
         new Error(
-          `realm.transform could not send its input to the worker: ${error instanceof Error ? error.message : String(error)}`,
+          `realm.transform could not send its input to the worker: ${describeError(error)}`,
         ),
       );
     }

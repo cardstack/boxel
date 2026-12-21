@@ -1,6 +1,7 @@
 import type { Path } from './utils.ts';
 import {
   access,
+  elementIndex,
   isSliceAccessor,
   normalizeLeadingSliceAccessors,
   setOwn,
@@ -17,7 +18,16 @@ export function setPath(input: any, path: Path, value: any) {
     type === Type.array ? input.length : 0,
     path,
   );
-  const accessor = normalizedPath[0];
+  let accessor = normalizedPath[0];
+  if (
+    typeof accessor === 'number' &&
+    (type === Type.array || input === null || input === undefined)
+  ) {
+    accessor = elementIndex(type === Type.array ? input.length : 0, accessor);
+    if (accessor < 0) {
+      throw new JqEvaluateError('Out of bounds negative array index');
+    }
+  }
   const clone =
     input === undefined || input === null
       ? typeOf(accessor) === Type.string

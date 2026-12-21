@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import { writeFileSync } from 'fs';
+import { statSync, utimesSync, writeFileSync } from 'fs';
 import { createHmac, randomUUID } from 'crypto';
 import type { SuperTest, Test } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -37,13 +37,22 @@ import type {
   AutomationKeyApprovalStatus,
   SlotKeyApprovalStatus,
 } from '@cardstack/runtime-common/automation-key-approval-status';
-import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
+import {
+  AUTOMATION_CAP_NAMES,
+  MANUAL_RUN_TRIGGER,
+  type AutomationCaps,
+} from '@cardstack/runtime-common/automation-declaration';
+import {
+  versionKeyOf,
+  type CurrentAutomationVersionKey,
+} from '@cardstack/runtime-common/automation-key-approval';
 import {
   recordAutomationRunVersion,
   startAutomationRunAttempt,
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import { pendingDecidedRunCommits } from '@cardstack/runtime-common/run-overlay';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { MAX_WEBHOOK_PAYLOAD_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import {
@@ -86,6 +95,9 @@ import {
   testPricingEnv,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { mintOAuthToken } from './helpers/oauth-provider-flow.ts';
+import { testOAuthProviderConfig } from './helpers/oauth-provider.ts';
+import { oauthIssuer } from '../lib/oauth-provider/registry.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import {
   keyApprovalNoticeSendsSettled,
@@ -373,6 +385,8 @@ module(basename(import.meta.filename), function (hooks) {
       }),
       [`${HOOKED}-script.js`]: `return 'ok';`,
     },
+    // A Boxel API token reads the automation status as its user does.
+    oauthProvider: testOAuthProviderConfig(),
     onRealmSetup(args) {
       realm = args.testRealm;
       dbAdapter = args.dbAdapter;
@@ -605,6 +619,15 @@ module(basename(import.meta.filename), function (hooks) {
     let doc = JSON.parse(keyedFixture()[`${path}.json`]);
     change(doc.data.attributes);
     await realm.write(`${path}.json`, JSON.stringify(doc, null, 2));
+  }
+
+  // An edit that asks the key's owner again: the automation calls one more
+  // operation. `editCard(KEYED, () => {})` reverts it.
+  function callsOneMore(attributes: Record<string, unknown>) {
+    attributes.operations = [
+      { targetType: INBOX, operation: 'list' },
+      { targetType: INBOX, operation: 'shared' },
+    ];
   }
 
   // Waits for the automation's row to reach `state`, as an index pass over
@@ -852,10 +875,11 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test("a session that isn't the user's own is refused", async function (assert) {
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await post(
@@ -998,6 +1022,52 @@ module(basename(import.meta.filename), function (hooks) {
       let ranAs = await ended(run.id);
       assert.strictEqual(ranAs.state, 'error');
       assert.strictEqual(ranAs.errorReason, 'webhook-payload-too-large');
+    });
+
+    test("a delivery whose body is too large ends saying so while an earlier run's commit is still landing", async function (assert) {
+      await switchOnHooked();
+      let first = await deliver('delivery-earlier', { attempt: 1 });
+      assert.strictEqual(first.body.automationRunsStarted, 1, first.text);
+      let [earlier] = await runsOfHooked();
+      let earlierEnded = await ended(earlier.id);
+      // The earlier run decided a commit to a realm that can't be reached,
+      // so the commit is still landing when the next run starts.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET state = 'error', committed_at = NULL WHERE id = $1`,
+        { bind: [earlier.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_realm_commits (run_id, realm_url, attempt, decided_at) VALUES ($1, $2, $3, now())`,
+        {
+          bind: [
+            earlier.id,
+            'http://127.0.0.1:1/unreachable/',
+            earlierEnded.attempt,
+          ],
+        },
+      );
+      assert.strictEqual(
+        (
+          await pendingDecidedRunCommits(dbAdapter, {
+            automationId: automationId(HOOKED),
+            limit: 5,
+          })
+        ).length,
+        1,
+        "the earlier run's commit is still landing",
+      );
+
+      let payload = { blob: 'x'.repeat(MAX_WEBHOOK_PAYLOAD_CHARS) };
+      let response = await deliver('delivery-too-large-behind', payload);
+      assert.strictEqual(response.body.automationRunsStarted, 1, response.text);
+      let run = (await runsOfHooked()).find(({ id }) => id !== earlier.id)!;
+      let ranAs = await ended(run.id);
+      assert.strictEqual(ranAs.state, 'error');
+      assert.strictEqual(
+        ranAs.errorReason,
+        'webhook-payload-too-large',
+        'the run says the body was too large, not that it waited on the earlier commit',
+      );
     });
 
     test('a redelivery joins the run the first delivery started', async function (assert) {
@@ -1373,13 +1443,14 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // A run of the automation at `path` acting as `actsAs`, whose attempt
-    // read the automation at `version` (`<versionKey>.<callApiCalls>`, as
-    // switch-on answers it), and the operations its card declares now, and
-    // recorded them. `manual` makes it a Preview's or a Run now's.
+    // read the automation at `version` (the current version, or a
+    // confirmation as switch-on answers it, `versionOfConfirmation`), and the
+    // operations its card declares now, and recorded them. `manual` makes it
+    // a Preview's or a Run now's.
     async function runReading(
       path: string,
       actsAs: string,
-      version: string,
+      version: string | CurrentAutomationVersionKey,
       { manual = false }: { manual?: boolean } = {},
     ) {
       let { token, run } = await createAutomationRunToken(
@@ -1403,15 +1474,53 @@ module(basename(import.meta.filename), function (hooks) {
       if (!read.ok) {
         throw new Error(`the card doesn't read: ${read.message}`);
       }
-      let [versionKey, callApiCalls] = version.split('.');
       let recorded = await recordAutomationRunVersion(
         dbAdapter,
         run.id,
         run.attempt!,
-        { versionKey, callApiCalls: Number(callApiCalls) },
+        typeof version === 'string' ? versionOfConfirmation(version) : version,
         read.declaration.operations,
       );
       return { token, run: recorded! };
+    }
+
+    // The version a confirmation names (`confirmationOf`): its capability
+    // key and each cap, in `AUTOMATION_CAP_NAMES` order.
+    function versionOfConfirmation(
+      confirmation: string,
+    ): CurrentAutomationVersionKey {
+      let [key, ...caps] = confirmation.split('.');
+      let ceilings = Object.fromEntries(
+        AUTOMATION_CAP_NAMES.map((name, i) => [
+          name,
+          caps[i] === 'none' ? null : Number(caps[i]),
+        ]),
+      ) as unknown as AutomationCaps;
+      // A confirmation names only the scope key; the run records it for
+      // the previous release too.
+      return { capability: { key, caps: ceilings }, legacyCapabilityKey: key };
+    }
+
+    // The automation at `path` as the realm reads it now, with `payer` as
+    // its payer.
+    async function versionRead(
+      path: string,
+      payer: string,
+    ): Promise<CurrentAutomationVersionKey> {
+      let read = await readRunDeclaration({
+        dbAdapter,
+        definitionLookup: {} as DefinitionLookup,
+        virtualNetwork,
+        automationId: automationId(path),
+      });
+      if (!read.ok) {
+        throw new Error(`the card doesn't read: ${read.message}`);
+      }
+      let version = await realm.automationVersionOf({
+        declaration: read.declaration,
+        payer,
+      });
+      return await versionKeyOf(version!);
     }
 
     // The realm's answer to the run's admission request.
@@ -1734,6 +1843,171 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(approved.status, 201, approved.text);
       await reachesState(SHARED, 'active');
+    });
+
+    test('one batch holds several automations’ missing approvals once, and one confirmation approves them all', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      await switchOn(OWNER, KEYED_AND_SHARED);
+      let authorization = await secureSessionAuth(dbAdapter, WRITER);
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', authorization)
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: {
+              automations: [cardURL(SHARED), cardURL(KEYED_AND_SHARED)],
+            },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let batch = asked.body.data.attributes;
+      let operations = batch.groups.flatMap(
+        (g: { operations: { name: string }[] }) => g.operations,
+      );
+      assert.deepEqual(
+        operations.map((o: { name: string }) => o.name),
+        ['shared'],
+        'the operation both automations declare is shown once, and the payer’s own key is left out',
+      );
+      assert.strictEqual(batch.automation, undefined);
+      assert.deepEqual(
+        batch.automations.map((a: { id: string }) => a.id).sort(),
+        [cardURL(KEYED_AND_SHARED), cardURL(SHARED)].sort(),
+      );
+      assert.true(
+        batch.automations.every(
+          (a: { changes: { first: boolean } }) => a.changes.first,
+        ),
+        'neither was approved by the share owner before',
+      );
+      assert.strictEqual(batch.changes.first, 2);
+      assert.true(/^[2-9A-Z]{2}-[2-9A-Z]{3}$/.test(batch.changes.code));
+
+      let waiting = await request
+        .get('/_key-bindings/waiting')
+        .query({ realm: realmURL.href })
+        .set('Authorization', auth(WRITER));
+      assert.strictEqual(waiting.status, 200, waiting.text);
+      assert.strictEqual(
+        waiting.body.data.attributes.changes.code,
+        batch.changes.code,
+        'the app’s read of what waits shows the code the approve page shows',
+      );
+      let elsewhere = await request
+        .get('/_key-bindings/waiting')
+        .query({ realm: realmURL.href })
+        .set('Authorization', auth(OWNER));
+      assert.strictEqual(elsewhere.status, 200, elsewhere.text);
+      assert.deepEqual(
+        elsewhere.body.data.attributes.operations.map(
+          (o: { label: string; status: string }) => o.status,
+        ),
+        ['new'],
+        'the payer is asked only for the keyed operation, their own key',
+      );
+      // One waiting automation whose card or script can't be read leaves
+      // the others to be asked about.
+      let check = realm.checkAutomationKeyApprovals.bind(realm);
+      realm.checkAutomationKeyApprovals = async (args) =>
+        args.automationId === automationId(SHARED) ? undefined : check(args);
+      try {
+        let unreadable = await request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href })
+          .set('Authorization', auth(WRITER));
+        assert.strictEqual(unreadable.status, 200, unreadable.text);
+        assert.deepEqual(
+          unreadable.body.data.attributes.automations.map(
+            (a: { id: string }) => a.id,
+          ),
+          [cardURL(KEYED_AND_SHARED)],
+        );
+      } finally {
+        realm.checkAutomationKeyApprovals = check;
+      }
+      let notAWriter = await request
+        .get('/_key-bindings/waiting')
+        .query({ realm: realmURL.href })
+        .set('Authorization', auth(READER));
+      assert.strictEqual(notAWriter.status, 404, notAWriter.text);
+
+      let shown = (
+        await request
+          .get('/_key-bindings/preview')
+          .query({
+            realm: realmURL.href,
+            module: INBOX.module,
+            name: INBOX.name,
+            operation: 'shared',
+          })
+          .set('Authorization', authorization)
+      ).body.data.attributes;
+      let confirm = (changes: string | undefined) =>
+        request
+          .post('/_key-bindings')
+          .set('Authorization', authorization)
+          .set('Origin', secureOriginURL.origin)
+          .set('Content-Type', 'application/json')
+          .send({
+            data: {
+              type: 'key-binding-approval',
+              attributes: {
+                realm: realmURL.href,
+                operations: [
+                  {
+                    codeRef: INBOX,
+                    operation: 'shared',
+                    expectedDestination: shown.destination,
+                    slots: {
+                      [shown.slots[0].slot]: {
+                        shareId: share.id,
+                        expectedFingerprint: shown.slots[0].fingerprint,
+                      },
+                    },
+                  },
+                ],
+                automations: batch.automations.map(
+                  (a: { id: string; version: string }) => ({
+                    id: a.id,
+                    version: a.version,
+                  }),
+                ),
+                changes,
+              },
+            },
+          });
+      let unnamed = await confirm(undefined);
+      assert.strictEqual(
+        unnamed.status,
+        400,
+        'several automations are approved only on the summary shown for them',
+      );
+      let stale = await confirm('0'.repeat(64));
+      assert.strictEqual(
+        stale.status,
+        409,
+        'a summary other than the one shown is refused',
+      );
+      let approved = await confirm(batch.changes.digest);
+      assert.strictEqual(approved.status, 201, approved.text);
+      await reachesState(SHARED, 'active');
+      let [{ n }] = await dbAdapter.execute(
+        `SELECT COUNT(*)::int AS n FROM automation_key_approvals WHERE automation_id = $1 AND approved_by = $2`,
+        { bind: [automationId(KEYED_AND_SHARED), WRITER] },
+      );
+      assert.strictEqual(
+        n,
+        1,
+        'the automation still waiting on the payer has the share owner’s approval too',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED_AND_SHARED)))?.state,
+        'waiting-for-key-approval',
+        'and waits only on the payer’s own key',
+      );
     });
 
     test('a share owner’s batch for an automation leaves out an operation on a card type in a realm the share owner can’t read and keeps the ones the owner can read', async function (assert) {
@@ -2139,6 +2413,24 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(n, 0, 'no approval is recorded at a cap never shown');
     });
 
+    test('an approval shown before a change to the schedule still lands', async function (assert) {
+      await fund(OWNER);
+      let shown = (await switchOn(OWNER, KEYED)).body.meta.keyApprovals;
+      await editCard(KEYED, (attributes) => {
+        attributes.triggers = [
+          {
+            kind: 'cron',
+            label: 'daily',
+            expression: '0 10 * * *',
+            timeZone: 'UTC',
+          },
+        ];
+      });
+      await approveOwnKey(OWNER, shown.version);
+      await reachesState(KEYED, 'active');
+      assert.true((await keyApprovalsOf(KEYED)).approved);
+    });
+
     test('an approval lasts for the life of the automation: a pause and a resume by the same payer need no approval again', async function (assert) {
       await fund(OWNER);
       await switchOnApproved();
@@ -2159,45 +2451,43 @@ module(basename(import.meta.filename), function (hooks) {
         async () => realm.write(`${KEYED}-script.js`, `return 'changed';`),
       ],
       [
-        'a trigger',
-        async () =>
-          editCard(KEYED, (attributes) => {
-            attributes.triggers = [
-              {
-                kind: 'cron',
-                label: 'daily',
-                expression: '0 10 * * *',
-                timeZone: 'UTC',
-              },
-            ];
-          }),
-      ],
-      [
         'the params',
         async () =>
           editCard(KEYED, (attributes) => {
             attributes.params = [{ name: 'city', value: 'Paris' }];
           }),
       ],
-      [
-        'the operations',
-        async () =>
-          editCard(KEYED, (attributes) => {
-            attributes.operations = [
-              { targetType: INBOX, operation: 'list' },
-              { targetType: INBOX, operation: 'shared' },
-            ];
-          }),
-      ],
     ] as const) {
-      test(`an edit to ${what} moves the automation back to waiting for key approval`, async function (assert) {
+      test(`an edit to ${what} keeps the automation running, and asks the key’s owner nothing`, async function (assert) {
         await switchOnApproved();
         await edit();
-        let row = await reachesState(KEYED, 'waiting-for-key-approval');
-        assert.strictEqual(row.nextRun, null);
-        assert.false((await keyApprovalsOf(KEYED)).approved);
+        await realm.indexing();
+        // The realm's own follow, run here so the assertion doesn't race the
+        // pass's.
+        await realm.followAutomationKeyApprovals([automationId(KEYED)]);
+        let row = await getAutomation(dbAdapter, automationId(KEYED));
+        assert.strictEqual(
+          row?.state,
+          'active',
+          'the automation keeps running',
+        );
+        assert.true((await keyApprovalsOf(KEYED)).approved);
+        let listed = await request
+          .get('/_key-approval-notices')
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(listed.status, 200, listed.text);
+        assert.deepEqual(listed.body.data, [], 'no notice');
+        assert.strictEqual(listed.body.meta.unread, 0);
       });
     }
+
+    test('an edit to the operations moves the automation back to waiting for key approval', async function (assert) {
+      await switchOnApproved();
+      await editCard(KEYED, callsOneMore);
+      let row = await reachesState(KEYED, 'waiting-for-key-approval');
+      assert.strictEqual(row.nextRun, null);
+      assert.false((await keyApprovalsOf(KEYED)).approved);
+    });
 
     test('an edit to the caps that asks for no more keeps the approval', async function (assert) {
       await switchOnApproved();
@@ -2222,21 +2512,79 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a change to a trigger’s run count moves the automation back to waiting for key approval', async function (assert) {
+    for (let [what, raise] of [
+      [
+        'callApiCalls',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          callApiCalls: Number(caps.callApiCalls) + 1,
+        }),
+      ],
+      [
+        'writes',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          writes: Number(caps.writes) + 1,
+        }),
+      ],
+      [
+        'seconds',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          seconds: Number(caps.seconds) + 1,
+        }),
+      ],
+      [
+        'monthlyCredits',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          monthlyCredits: Number(caps.monthlyCredits) + 1,
+        }),
+      ],
+    ] as const) {
+      test(`raising the ${what} cap ends the approval's match`, async function (assert) {
+        await switchOnApproved();
+        await editCard(KEYED, (attributes) => {
+          attributes.caps = raise(
+            attributes.caps as Record<string, number | null>,
+          );
+        });
+        await syncAfterEdit();
+        let approvals = await keyApprovalsOf(KEYED);
+        assert.false(
+          approvals.approved,
+          'the key’s owner is asked to approve the higher cap',
+        );
+        assert.notStrictEqual(
+          (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+          'active',
+          'the automation stops running at the higher cap',
+        );
+      });
+    }
+
+    test('a change to the schedule keeps the approval', async function (assert) {
       await switchOnApproved();
       await editCard(KEYED, (attributes) => {
         attributes.triggers = [
           {
             kind: 'cron',
-            label: 'daily',
-            expression: '0 9 * * *',
-            timeZone: 'UTC',
+            label: 'twice daily',
+            expression: '0 9,21 * * *',
+            timeZone: 'America/Denver',
             count: 3,
           },
         ];
       });
-      let row = await reachesState(KEYED, 'waiting-for-key-approval');
-      assert.strictEqual(row.nextRun, null);
+      let synced = await syncAfterEdit();
+      assert.strictEqual(synced?.kind, 'recomputed');
+      let row = await getAutomation(dbAdapter, automationId(KEYED));
+      assert.strictEqual(row?.state, 'active', 'the automation keeps running');
+      assert.notStrictEqual(row?.nextRun, null, 'on its new schedule');
+      assert.true(
+        (await keyApprovalsOf(KEYED)).approved,
+        'a new timing, label and run count still match the approval',
+      );
     });
 
     test('an approval a former payer gave with their own key doesn’t hold the automation back once a new payer approves theirs', async function (assert) {
@@ -2464,38 +2812,170 @@ module(basename(import.meta.filename), function (hooks) {
 
       test('a run’s call is served only by an approval that matches the version the run read', async function (assert) {
         await switchOnApproved();
-        let { version } = await keyApprovalsOf(KEYED);
-        let [versionKey, cap] = version.split('.');
-        let { run: other } = await runReading(
-          KEYED,
-          OWNER,
-          `${'0'.repeat(versionKey.length)}.${cap}`,
-        );
+        let approved = await versionRead(KEYED, OWNER);
+        let reading = async (
+          change: (version: CurrentAutomationVersionKey) => void,
+        ) => {
+          let version = structuredClone(approved);
+          change(version);
+          return (await runReading(KEYED, OWNER, version)).run;
+        };
+        let other = await reading((version) => {
+          version.capability.key = '0'.repeat(version.capability.key.length);
+        });
         assert.strictEqual(
           await refusalOf(fillFor(other, 'list')),
           'key-approval-ended',
-          'a run that read another version is refused',
+          'a run that read another capability is refused',
         );
-        let { run: lower } = await runReading(
-          KEYED,
-          OWNER,
-          `${versionKey}.${Number(cap) - 1}`,
+        let raised = await reading((version) => {
+          version.capability.caps.writes += 1;
+        });
+        assert.strictEqual(
+          await refusalOf(fillFor(raised, 'list')),
+          'key-approval-ended',
+          'a run that read a higher cap is refused',
         );
+        let unbounded = await reading((version) => {
+          version.capability.caps.monthlyCredits = null;
+        });
+        assert.strictEqual(
+          await refusalOf(fillFor(unbounded, 'list')),
+          'key-approval-ended',
+          'a run that read no credit limit where one was approved is refused',
+        );
+        let lower = await reading((version) => {
+          version.capability.caps.callApiCalls -= 1;
+          version.capability.caps.seconds -= 1;
+        });
         assert.strictEqual(
           (await fillFor(lower, 'list')).length,
           1,
-          'a run that read a lower callApiCalls cap is served',
+          'a run that read lower caps is served',
         );
-        let { run: unrecorded } = await createAutomationRunToken(
-          dbAdapter,
-          realm,
-          OWNER,
-          { automation: KEYED },
+        let legacy = await reading(() => {});
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_scope_key = NULL WHERE id = $1`,
+          { bind: [legacy.id] },
         );
         assert.strictEqual(
-          await refusalOf(fillFor(unrecorded, 'list')),
+          (await fillFor(legacy, 'list')).length,
+          1,
+          'a run that recorded only the capability key, as the previous release records it, is served',
+        );
+        let noCapability = await reading(() => {});
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_scope_key = NULL, version_capability_key = NULL, version_caps = NULL WHERE id = $1`,
+          { bind: [noCapability.id] },
+        );
+        assert.strictEqual(
+          await refusalOf(fillFor(noCapability, 'list')),
           'key-approval-ended',
-          'a run whose attempt recorded no version is refused',
+          'a run whose recorded version has no capability is refused',
+        );
+      });
+
+      test('an approved automation waiting on a changed request lists that request in its summary, with a code', async function (assert) {
+        await switchOnApproved();
+        await dbAdapter.execute(
+          `UPDATE key_bindings SET state = 'needs-reapproval' WHERE realm_url = $1 AND operation_name = 'list'`,
+          { bind: [realmURL.href] },
+        );
+        await dbAdapter.execute(
+          `UPDATE automations SET state = 'waiting-for-key-approval' WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let waiting = await request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href })
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(waiting.status, 200, waiting.text);
+        let { changes, operations } = waiting.body.data.attributes;
+        assert.deepEqual(
+          operations.map((o: { status: string }) => o.status),
+          ['changed'],
+        );
+        assert.deepEqual(changes.lines, ['Request changed: Inbox list']);
+        assert.true(/^[2-9A-Z]{2}-[2-9A-Z]{3}$/.test(changes.code));
+      });
+
+      test('an approved automation whose approval has no scope key lists the calls it waits on in its summary, though its version is unchanged', async function (assert) {
+        await switchOnApproved();
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals SET scope_key = NULL WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        await dbAdapter.execute(
+          `UPDATE automations SET state = 'waiting-for-key-approval' WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let waiting = await request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href })
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(waiting.status, 200, waiting.text);
+        let { changes } = waiting.body.data.attributes;
+        assert.deepEqual(changes.lines, ['Not approved yet: Inbox list']);
+        assert.true(/^[2-9A-Z]{2}-[2-9A-Z]{3}$/.test(changes.code));
+      });
+
+      test('an approval moved to a version with the same scope keeps its scope key, and one moved to another scope loses it', async function (assert) {
+        await switchOnApproved();
+        let scopeKey = async () =>
+          (
+            await dbAdapter.execute(
+              `SELECT scope_key FROM automation_key_approvals WHERE automation_id = $1`,
+              { bind: [automationId(KEYED)] },
+            )
+          )[0].scope_key;
+        let approvedKey = await scopeKey();
+        assert.strictEqual(typeof approvedKey, 'string');
+        // An approval of a version that adds a schedule, whose trigger names
+        // no webhook path, re-written with the same scope key.
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals
+              SET version = jsonb_set(version, '{triggers}',
+                    coalesce(version->'triggers', '[]'::jsonb) || '[{"cron":"0 9 * * *","webhookPath":null}]'::jsonb)
+            WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.strictEqual(
+          await scopeKey(),
+          approvedKey,
+          'a trigger with no webhook path changes no scope',
+        );
+        // The previous release moves the approval to a version with a new
+        // webhook, leaving the scope key as it was.
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals
+              SET version = jsonb_set(version, '{triggers}',
+                    version->'triggers' || '[{"webhookPath":"new-hook"}]'::jsonb)
+            WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.strictEqual(
+          await scopeKey(),
+          null,
+          'a new webhook clears the scope key nobody approved',
+        );
+      });
+
+      test('an approval recorded with no capability matches no version', async function (assert) {
+        await switchOnApproved();
+        let approved = await versionRead(KEYED, OWNER);
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals SET scope_key = NULL, caps = NULL WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.false(
+          (await keyApprovalsOf(KEYED)).approved,
+          'the version the approval was given at doesn’t match it',
+        );
+        let { run } = await runReading(KEYED, OWNER, approved);
+        assert.strictEqual(
+          await refusalOf(fillFor(run, 'list')),
+          'key-approval-ended',
+          'and a run that read that version is refused',
         );
       });
 
@@ -2503,12 +2983,7 @@ module(basename(import.meta.filename), function (hooks) {
         await switchOnApproved();
         let { version } = await keyApprovalsOf(KEYED);
         let { token } = await runReading(KEYED, OWNER, version);
-        await editCard(KEYED, (attributes) => {
-          attributes.operations = [
-            { targetType: INBOX, operation: 'list' },
-            { targetType: INBOX, operation: 'shared' },
-          ];
-        });
+        await editCard(KEYED, callsOneMore);
         assert.deepEqual(await admit(token), {
           refusal: null,
           operations: 1,
@@ -2537,13 +3012,45 @@ module(basename(import.meta.filename), function (hooks) {
         assert.strictEqual(row?.nextRun, null);
       });
 
+      test('a call refused for a key approval puts a run that has waited on a batch back to waiting, and moves the automation to waiting for key approval', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token, run } = await runReading(KEYED, OWNER, version);
+        // This pass is a later one: an earlier pass's batch left its base, and
+        // its wait left the job input the next pass starts from.
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `DELETE FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let body = await invokeAs(token, 'list');
+        assert.strictEqual(
+          body.errors?.[0]?.code,
+          'key-approval-ended',
+          JSON.stringify(body),
+        );
+        let held = await getAutomationRun(dbAdapter, run.id);
+        assert.deepEqual(
+          [held?.state, held?.errorReason, held?.overlayBaseAttempt],
+          ['waiting', null, run.attempt],
+          'the run waits with the base its batch left',
+        );
+        let row = await getAutomation(dbAdapter, automationId(KEYED));
+        assert.strictEqual(row?.state, 'waiting-for-key-approval');
+      });
+
       test('an edit between the attempt’s read and the realm’s check is compared against the attempt’s read', async function (assert) {
         await switchOnApproved();
         let { version } = await keyApprovalsOf(KEYED);
         let { token: readBefore } = await runReading(KEYED, OWNER, version);
-        await editCard(KEYED, (attributes) => {
-          attributes.params = [{ name: 'place', value: 'elsewhere' }];
-        });
+        await editCard(KEYED, callsOneMore);
         let edited = (await keyApprovalsOf(KEYED)).version;
         assert.notStrictEqual(edited, version, 'the edit changed the version');
         assert.deepEqual(
@@ -2562,6 +3069,31 @@ module(basename(import.meta.filename), function (hooks) {
           refused?.shareId,
           undefined,
           'a refusal of the payer’s own key names no share',
+        );
+      });
+
+      test('a params edit keeps the automation’s approvals matching, and its runs are served', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        await editCard(KEYED, (attributes) => {
+          attributes.params = [{ name: 'place', value: 'elsewhere' }];
+        });
+        let edited = await keyApprovalsOf(KEYED);
+        assert.true(edited.approved, 'the approvals still match');
+        assert.strictEqual(
+          edited.version,
+          version,
+          'the version a confirmation names is unchanged',
+        );
+        let { token } = await runReading(
+          KEYED,
+          OWNER,
+          await versionRead(KEYED, OWNER),
+        );
+        assert.deepEqual(
+          await admit(token),
+          { refusal: null, operations: 1 },
+          'a run that read the edited card is admitted',
         );
       });
 
@@ -2617,11 +3149,11 @@ module(basename(import.meta.filename), function (hooks) {
           );
           let before = await getAutomation(dbAdapter, automationId(SHARED));
           assert.strictEqual(before?.state, 'active');
-          let [versionKey, cap] = shown.version.split('.');
+          let [capabilityKey, ...caps] = shown.version.split('.');
           let { token, run } = await runReading(
             SHARED,
             WRITER,
-            `${'0'.repeat(versionKey.length)}.${cap}`,
+            ['0'.repeat(capabilityKey.length), ...caps].join('.'),
             { manual: true },
           );
           let body = await invokeAs(token, 'shared');
@@ -2739,7 +3271,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     async function approvalRowsOf(path: string) {
       return await dbAdapter.execute(
-        `SELECT binding_id, approved_by, version_key, updated_at FROM automation_key_approvals WHERE automation_id = $1 ORDER BY binding_id`,
+        `SELECT binding_id, approved_by, capability_key, caps, updated_at FROM automation_key_approvals WHERE automation_id = $1 ORDER BY binding_id`,
         { bind: [automationId(path)] },
       );
     }
@@ -2747,9 +3279,10 @@ module(basename(import.meta.filename), function (hooks) {
     test('an edit and its revert leave the automation active, with nobody asked to approve it again', async function (assert) {
       await switchOnApproved();
       let approvals = await approvalRowsOf(KEYED);
-      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await editCard(KEYED, callsOneMore);
       await reachesState(KEYED, 'waiting-for-key-approval');
-      await realm.write(`${KEYED}-script.js`, `return 'ok';`);
+      // The fixture as it was, which is the version its key owner approved.
+      await editCard(KEYED, () => {});
       let row = await reachesState(KEYED, 'active');
       assert.notStrictEqual(row.nextRun, null, 'its schedule starts again');
       assert.deepEqual(
@@ -2881,8 +3414,15 @@ module(basename(import.meta.filename), function (hooks) {
     // server watched the files does: no incremental pass indexes it, and the
     // realm holds none of its earlier bytes, so a from-scratch pass is the
     // first to index it.
+    // A from-scratch pass finds the files that changed by their modified
+    // time, which the index holds to the second, so the edit moves the
+    // file's time past the one indexed even when it lands in the same second.
     function editUnwatched(path: string, content: string) {
-      writeFileSync(join(testRealmPath, path), content);
+      let file = join(testRealmPath, path);
+      let indexed = statSync(file).mtimeMs;
+      writeFileSync(file, content);
+      let modified = new Date(Math.max(Date.now(), indexed + 1000));
+      utimesSync(file, modified, modified);
       realm.clearLocalSourceCaches();
     }
 
@@ -2911,12 +3451,12 @@ module(basename(import.meta.filename), function (hooks) {
     test('a revert a from-scratch pass is the first to index runs a waiting automation again, with nobody asked to approve it again', async function (assert) {
       await switchOnApproved();
       let approvals = await approvalRowsOf(KEYED);
-      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await editCard(KEYED, callsOneMore);
       await reachesState(KEYED, 'waiting-for-key-approval');
-      // The realm's own check after that pass reads the script as the realm
+      // The realm's own check after that pass reads the card as the realm
       // holds it, so it settles before the file changes under it.
       await realm.incrementalIndexing();
-      editUnwatched(`${KEYED}-script.js`, `return 'ok';`);
+      editUnwatched(`${KEYED}.json`, keyedFixture()[`${KEYED}.json`]);
 
       assert.strictEqual(
         await fromScratchPass({ realmChecks: false }),
@@ -2972,7 +3512,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a from-scratch pass leaves a paused automation paused', async function (assert) {
       await switchOnApproved();
-      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await editCard(KEYED, callsOneMore);
       await reachesState(KEYED, 'waiting-for-key-approval');
       await realm.incrementalIndexing();
       assert.strictEqual(
@@ -2980,7 +3520,7 @@ module(basename(import.meta.filename), function (hooks) {
           .status,
         200,
       );
-      editUnwatched(`${KEYED}-script.js`, `return 'ok';`);
+      editUnwatched(`${KEYED}.json`, keyedFixture()[`${KEYED}.json`]);
 
       assert.strictEqual(
         await fromScratchPass(),
@@ -3061,17 +3601,17 @@ module(basename(import.meta.filename), function (hooks) {
     test("a revert a worker's incremental pass is the first to index runs a waiting automation again, with nobody asked to approve it again", async function (assert) {
       await switchOnApproved();
       let approvals = await approvalRowsOf(KEYED);
-      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await editCard(KEYED, callsOneMore);
       await reachesState(KEYED, 'waiting-for-key-approval');
-      // The realm's own check after that pass reads the script as the realm
+      // The realm's own check after that pass reads the card as the realm
       // holds it, so it settles before the file changes under it.
       await realm.incrementalIndexing();
-      editUnwatched(`${KEYED}-script.js`, `return 'ok';`);
+      editUnwatched(`${KEYED}.json`, keyedFixture()[`${KEYED}.json`]);
 
       assert.deepEqual(
-        await workerPass([`${KEYED}-script.js`], { realmChecks: false }),
+        await workerPass([`${KEYED}.json`], { realmChecks: false }),
         [[automationId(KEYED)]],
-        'the worker asks the realm once, naming the automation whose script the pass touched',
+        'the worker asks the realm once, naming the automation whose card the pass touched',
       );
       assert.strictEqual(
         (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
@@ -3079,7 +3619,7 @@ module(basename(import.meta.filename), function (hooks) {
         "the worker's index hook alone leaves it waiting",
       );
 
-      await workerPass([`${KEYED}-script.js`]);
+      await workerPass([`${KEYED}.json`]);
       let row = await reachesState(KEYED, 'active');
       assert.notStrictEqual(row.nextRun, null, 'its schedule starts again');
       assert.deepEqual(
@@ -3141,7 +3681,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     test("an incremental pass the realm awaits is checked by the realm and at its worker's request, and the second check moves and reports nothing", async function (assert) {
       await switchOnApproved();
-      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await editCard(KEYED, callsOneMore);
       await reachesState(KEYED, 'waiting-for-key-approval');
       await realm.incrementalIndexing();
 
@@ -3157,7 +3697,7 @@ module(basename(import.meta.filename), function (hooks) {
       let sent: string[];
       try {
         sent = await automationEventsDuring(async () => {
-          await realm.write(`${KEYED}-script.js`, `return 'ok';`);
+          await realm.write(`${KEYED}.json`, keyedFixture()[`${KEYED}.json`]);
           await realm.incrementalIndexing();
         });
       } finally {
@@ -3325,11 +3865,11 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a revert written with no realm events runs the automation again and sends no automation event', async function (assert) {
       await switchOnApproved();
-      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await editCard(KEYED, callsOneMore);
       await reachesState(KEYED, 'waiting-for-key-approval');
       await realm.incrementalIndexing();
       let sent = await automationEventsDuring(async () => {
-        await realm.write(`${KEYED}-script.js`, `return 'ok';`, {
+        await realm.write(`${KEYED}.json`, keyedFixture()[`${KEYED}.json`], {
           broadcastRealmEvents: false,
         });
         await realm.incrementalIndexing();
@@ -3451,6 +3991,49 @@ module(basename(import.meta.filename), function (hooks) {
         'a status read that does not ask checks nothing',
       );
       assert.false((await statusKeyApprovals(KEYED)).approved);
+    });
+
+    test('a boxel:read token reads the key approvals its user’s session reads, and a non-writer’s token none', async function (assert) {
+      async function boxelReadToken(user: string) {
+        await ensureTestUser(dbAdapter, user);
+        let { id: userId } = (await getUserByMatrixUserId(dbAdapter, user))!;
+        let { token } = await mintOAuthToken(dbAdapter, {
+          userId,
+          resource: oauthIssuer(realmURL.origin),
+          scope: 'boxel:read',
+        });
+        return `Bearer ${token}`;
+      }
+      let status = `${new URL(realm.url).pathname}_automation-status?${new URLSearchParams(
+        { automation: cardURL(KEYED), keyApprovals: 'true' },
+      )}`;
+      await switchOn(OWNER, KEYED);
+      let response = await request
+        .get(status)
+        .set('Accept', 'application/json')
+        .set('Authorization', await boxelReadToken(OWNER));
+      assert.strictEqual(response.status, 200, response.text);
+      let { keyApprovals } = response.body.data.attributes;
+      assert.false(keyApprovals.approved, 'the owner’s key isn’t approved yet');
+      assert.deepEqual(
+        keyApprovals,
+        await statusKeyApprovals(KEYED),
+        'the token reads what its user’s session reads',
+      );
+      let reader = await request
+        .get(status)
+        .set('Accept', 'application/json')
+        .set('Authorization', await boxelReadToken(READER));
+      assert.strictEqual(reader.status, 200, reader.text);
+      assert.false(
+        reader.body.meta.directWriter,
+        'the reader is told they aren’t a direct writer',
+      );
+      assert.strictEqual(
+        reader.body.data,
+        null,
+        'the reader is shown no status, so no key approvals',
+      );
     });
 
     test('every key approved: each slot names its key and when its owner approved the automation', async function (assert) {
@@ -4163,7 +4746,9 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refused.status, 422, refused.text);
       assert.strictEqual(refused.body.meta.code, 'insufficient-credits');
       assert.true(
-        refused.body.errors[0].includes(`${minimum(true)} credits`),
+        refused.body.errors[0].includes(
+          `${minimum(true).toLocaleString('en-US')} credits`,
+        ),
         'the refusal names the doubled minimum',
       );
       await assertStillPaused(assert, BATCHED, OWNER);
@@ -4664,10 +5249,11 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body.errors[0].detail,
       );
 
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await request

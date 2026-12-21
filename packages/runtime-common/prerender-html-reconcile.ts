@@ -154,6 +154,9 @@ function unwrittenAttemptsJoin(
               AND j.id > (${alias}.diagnostics ->> 'transientRenderFailureJobId')::int
               AND j.job_type = '${jobType}'
               AND j.status IN ('resolved', 'rejected')
+              -- A pass that handed its work to another ended without
+              -- rendering anything; the pass it handed to is the attempt.
+              AND j.result->>'handedOffTo' IS NULL
               AND j.args->>'realmURL' = ${alias}.realm_url
               AND EXISTS (
                 SELECT 1 FROM jsonb_array_elements(j.args->'changes') AS c
@@ -418,6 +421,7 @@ export async function findTransientIndexRetryRows(
              SELECT 1 FROM jobs j
              WHERE j.job_type = 'incremental-index'
                AND j.status IN ('resolved', 'rejected')
+               AND j.result->>'handedOffTo' IS NULL
                AND j.created_at > to_timestamp(i.indexed_at / 1000.0)
                AND j.args->>'realmURL' = i.realm_url
                AND EXISTS (

@@ -12,6 +12,7 @@ import type { PgAdapter } from '@cardstack/postgres';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import { LeaseLostError, LeaseManager, shardOf } from '../src/lease.ts';
+import type { BackgroundKind } from '../src/background.ts';
 import {
   insertEvent,
   insertRealm,
@@ -57,12 +58,14 @@ module('historian', (hooks) => {
       db = database.another(),
       heartbeat = new Heartbeat(),
       record = async (event: ChangeEvent) => void recorded.push(event),
+      background,
     }: {
       shardCount?: number;
       taskCount?: number;
       db?: PgAdapter;
       heartbeat?: Heartbeat;
       record?: (event: ChangeEvent, beat: () => void) => Promise<void>;
+      background?: BackgroundKind[];
     } = {},
   ): Historian {
     let created = new Historian({
@@ -80,7 +83,18 @@ module('historian', (hooks) => {
       },
       recorderFor: (_realm, beat) => ({
         record: (event) => record(event, beat),
+        runBackground: async (job) => {
+          await job.run({
+            gitDir: '',
+            head: undefined,
+            signal: new AbortController().signal,
+            sweep: async () => {},
+            recordUnattributed: async () => ({ outcome: 'unchanged' }),
+          });
+          return 'ran';
+        },
       }),
+      ...(background ? { background: { kinds: background } } : {}),
     });
     historians.push(created);
     created.run().catch(() => {});
@@ -172,6 +186,100 @@ module('historian', (hooks) => {
     });
     assert.strictEqual(recorded[0].seq, seq);
     assert.true(task.realms.has(realm.id));
+  });
+
+  test('only the holder of shard 0 expires the journal', async (assert) => {
+    let realm = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/off-realm/',
+      enabled: false,
+    });
+    let old = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    let seq = await insertEvent(dbAdapterQuerier(database.db), realm);
+    await database.db.execute(
+      `UPDATE realm_change_events SET occurred_at = $2::timestamptz
+       WHERE seq = $1`,
+      { bind: [seq, old] },
+    );
+    async function events() {
+      return (await database.db.execute(`SELECT seq FROM realm_change_events`))
+        .length;
+    }
+
+    let other = await otherHolder(2);
+    assert.deepEqual(other.held, [0], 'the other task holds shard 0');
+    let task = historian('task', { shardCount: 2, taskCount: 2 });
+    await waitUntil(() => task.held.length > 0, { what: 'the lease' });
+    await sleep(300);
+    assert.strictEqual(await events(), 1, 'a task without shard 0 keeps it');
+
+    await task.stop();
+    await other.abandon();
+    let holder = historian('holder', { shardCount: 2, taskCount: 1 });
+    await waitUntil(() => holder.held.includes(0), {
+      what: 'shard 0',
+      timeoutMs: 5000,
+    });
+    await waitUntil(async () => (await events()) === 0, {
+      what: 'the expired event to be deleted',
+    });
+    assert.strictEqual(await events(), 0);
+  });
+
+  test("turning a realm's recording back on records its gap with no write to bring it in", async (assert) => {
+    let realm = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/gap-realm/',
+    });
+    await database.db.execute(
+      `UPDATE realm_history_state SET head = $2 WHERE realm_id = $1`,
+      { bind: [realm.id, 'a'.repeat(40)] },
+    );
+    let reconciled: string[] = [];
+    let task = historian('task', {
+      background: [
+        {
+          name: 'reconcile',
+          run: async (target) => void reconciled.push(target.id),
+        },
+      ],
+    });
+    await waitUntil(() => task.realms.has(realm.id), {
+      what: 'the realm to load',
+    });
+    await sleep(200);
+    assert.deepEqual(reconciled, [], 'no pass is due before the gap');
+
+    // Loaded: the gap asks for a pass at once.
+    await database.db.execute(
+      `UPDATE realm_history_state SET enabled = false WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    await database.db.execute(
+      `UPDATE realm_history_state SET enabled = true WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    await waitUntil(() => reconciled.length === 1, {
+      timeoutMs: 1000,
+      what: 'a reconcile pass for the gap',
+    });
+
+    // Not loaded: the gap loads it, with no event.
+    let other = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/gap-realm-2/',
+      enabled: false,
+    });
+    await database.db.execute(
+      `UPDATE realm_history_state SET head = $2 WHERE realm_id = $1`,
+      { bind: [other.id, 'b'.repeat(40)] },
+    );
+    await database.db.execute(
+      `UPDATE realm_history_state SET enabled = true WHERE realm_id = $1`,
+      { bind: [other.id] },
+    );
+    await waitUntil(() => task.realms.has(other.id), {
+      timeoutMs: 1000,
+      what: 'the realm turned back on to load',
+    });
+    assert.deepEqual(recorded, [], 'no event brought either realm in');
   });
 
   test("a wakeup for another task's shard is ignored", async (assert) => {

@@ -736,3 +736,79 @@ test('the catalog rules refuse without their skills', () => {
   }
   assert.equal(bash('gh pr create --title x --body y').decision, 'allow');
 });
+
+test('a host test module that builds a realm needs host-test-setup', () => {
+  let dir = fixture([]);
+  let tests = join(dir, 'packages', 'host', 'tests', 'acceptance');
+  mkdirSync(tests, { recursive: true });
+  let builds = join(tests, 'builds-test.gts');
+  writeFileSync(
+    builds,
+    'hooks.beforeEach(async () => {\n  await setupAcceptanceTestRealm({ contents });\n});\n',
+  );
+  let plain = join(tests, 'plain-test.gts');
+  writeFileSync(plain, "test('x', () => {});\n");
+  let helper = join(dir, 'packages', 'host', 'tests', 'helpers', 'index.gts');
+  mkdirSync(dirname(helper), { recursive: true });
+  writeFileSync(
+    helper,
+    'export async function setupIntegrationTestRealm({ contents }) {}\n',
+  );
+  let outside = join(dir, 'packages', 'host', 'app', 'foo.ts');
+
+  let cases = [
+    // The file already builds a realm.
+    ['Edit', { file_path: builds, old_string: 'x', new_string: 'y' }, 'deny'],
+    // The edit adds one.
+    [
+      'Edit',
+      {
+        file_path: plain,
+        old_string: 'x',
+        new_string: 'await setupIntegrationTestRealm({ contents });',
+      },
+      'deny',
+    ],
+    [
+      'Write',
+      {
+        file_path: join(tests, 'new-test.gts'),
+        content: 'await setupIntegrationTestRealm ({ contents });',
+      },
+      'deny',
+    ],
+    [
+      'MultiEdit',
+      {
+        file_path: plain,
+        edits: [{ old_string: 'x', new_string: 'setupAcceptanceTestRealm(' }],
+      },
+      'deny',
+    ],
+    // No realm, a definition rather than a call, or not a host test.
+    ['Edit', { file_path: plain, old_string: 'x', new_string: 'y' }, 'allow'],
+    ['Edit', { file_path: helper, old_string: 'x', new_string: 'y' }, 'allow'],
+    [
+      'Write',
+      { file_path: outside, content: 'setupAcceptanceTestRealm({})' },
+      'allow',
+    ],
+  ];
+  for (let [toolName, toolInput, expected] of cases) {
+    let { decision, reason } = invoke(dir, {
+      tool_name: toolName,
+      tool_input: toolInput,
+    });
+    assert.equal(decision, expected, JSON.stringify(toolInput));
+    if (expected === 'deny') {
+      assert.match(reason, /skill: "host-test-setup"/);
+    }
+  }
+
+  writeTranscript(join(dir, 'session.jsonl'), [loadedSkill('host-test-setup')]);
+  let { decision } = invoke(dir, {
+    tool_name: 'Edit',
+    tool_input: { file_path: builds, old_string: 'x', new_string: 'y' },
+  });
+  assert.equal(decision, 'allow');
+});

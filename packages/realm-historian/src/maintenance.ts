@@ -22,7 +22,8 @@
 //    Bloom filters, so a path-filtered `git log` reads one file instead of a
 //    tree per commit. It also runs on its own after every
 //    `COMMIT_GRAPH_EVERY` revisions, so a busy realm's graph stays current
-//    between passes.
+//    between passes. The filters are version 2, and a chain with a layer of
+//    another version is rewritten whole (`writeCommitGraph`).
 // 3. `git prune --expire=<prune expiry>` removes the loose objects HEAD
 //    doesn't reach that are older than the expiry. The expiry protects an
 //    object another task is writing for a commit it hasn't made yet, as two
@@ -61,16 +62,29 @@
 //
 // Each pass logs one line of `key=value` fields (`passLogLine`): the realm,
 // what made it due, how it ended, each step's duration, and the object
-// counts before and after.
+// counts before and after. It also writes a `maintenance` record
+// (`telemetry.ts`) with the same durations, the repo's object counts and
+// sizes after the pass, and the revisions the commit-graph lacked before it.
 
-import { readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import {
+  open,
+  readdir,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { promisify } from 'node:util';
 import { logger } from '@cardstack/runtime-common';
 import { MAIN_REF, readMain, repoPath, runGit } from './repo-format.ts';
 import type { BackgroundKind } from './background.ts';
+import { emitRealmHistory } from './telemetry.ts';
 
 const log = logger('realm-historian:maintenance');
+const execFileAsync = promisify(execFile);
 
 // How old an object HEAD doesn't reach must be before prune removes it.
 export const DEFAULT_PRUNE_EXPIRY_MS = 60 * 60_000;
@@ -100,6 +114,19 @@ const STALE_AFTER_MS = 60 * 60_000;
 // doesn't copy it.
 const PRUNE_AFTER_FILE = 'realm-historian-prune-after';
 
+// The changed-path Bloom filter version the commit-graph is written with.
+export const BLOOM_FILTER_VERSION = 2;
+
+// The files of a pack other than its index, which repack renames to their
+// final names before the index.
+const INDEXED_PACK_EXTENSIONS = [
+  '.pack',
+  '.rev',
+  '.mtimes',
+  '.bitmap',
+  '.promisor',
+];
+
 const COMMIT_GRAPH_LOCK = [
   'objects',
   'info',
@@ -109,9 +136,9 @@ const COMMIT_GRAPH_LOCK = [
 
 export interface MaintenanceOptions {
   // Aborting it ends the pass with an `AbortError`, and leaves a repo the
-  // next pass maintains. The step in progress stops, unless it is the
-  // repack, which runs to its end first: SIGTERM stops `git repack` but not
-  // the `git pack-objects` it runs.
+  // next pass maintains. The step in progress stops at once, a repack with
+  // the `git pack-objects` it runs (`runGit`). The temporary files a stopped
+  // `pack-objects` leaves are pruned once they pass the prune expiry.
   signal?: AbortSignal;
   pruneExpiryMs?: number;
   consolidateAtPacks?: number;
@@ -133,6 +160,9 @@ export interface MaintenanceResult {
   consolidated: boolean;
   // The loose objects HEAD doesn't reach that the pass removed.
   pruned: number;
+  // Whether the pass left captures or temporary files younger than the
+  // prune expiry, which a later pass removes once they pass it.
+  pruneRerun: boolean;
   // How long each step took, in milliseconds.
   durations: {
     repack: number;
@@ -181,6 +211,15 @@ export function maintenanceKinds({
             ? 'prune-rerun'
             : 'head-moved';
         let result: MaintenanceResult;
+        // For the record only, so failing to count leaves the pass to run.
+        let pastCommitGraph: number | undefined;
+        try {
+          pastCommitGraph = await revisionsPastCommitGraph(gitDir, signal);
+        } catch (error) {
+          log.warn(
+            `couldn't count the revisions past the commit-graph of ${realm.url}: ${String(error)}`,
+          );
+        }
         try {
           result = await maintainRepo(gitDir, {
             signal,
@@ -188,17 +227,41 @@ export function maintenanceKinds({
             consolidateAtPacks,
           });
         } catch (error) {
+          let outcome: PassOutcome = signal.aborted ? 'aborted' : 'failed';
           log.warn(
-            passLogLine({
-              realm: realm.url,
-              head,
-              trigger,
-              outcome: signal.aborted ? 'aborted' : 'failed',
-              error,
-            }),
+            passLogLine({ realm: realm.url, head, trigger, outcome, error }),
           );
+          emitRealmHistory({
+            kind: 'maintenance',
+            realm: realm.url,
+            trigger,
+            outcome,
+            ...(pastCommitGraph !== undefined
+              ? { revisionsPastCommitGraph: pastCommitGraph }
+              : {}),
+            error: error instanceof Error ? error.message : String(error),
+          });
           throw error;
         }
+        let { after, durations } = result;
+        emitRealmHistory({
+          kind: 'maintenance',
+          realm: realm.url,
+          trigger,
+          outcome: 'done',
+          totalMs: Math.round(durations.total),
+          repackMs: Math.round(durations.repack),
+          commitGraphMs: Math.round(durations.commitGraph),
+          pruneMs: Math.round(durations.prune),
+          updateServerInfoMs: Math.round(durations.updateServerInfo),
+          pruned: result.pruned,
+          consolidated: result.consolidated,
+          looseObjects: after.looseObjects,
+          looseBytes: after.looseBytes,
+          packs: after.packs,
+          packBytes: after.packBytes,
+          revisionsPastCommitGraph: pastCommitGraph,
+        });
         log.info(
           passLogLine({
             realm: realm.url,
@@ -208,9 +271,7 @@ export function maintenanceKinds({
             result,
           }),
         );
-        return result.after.looseObjects > 0
-          ? { againAfterMs: pruneExpiryMs }
-          : undefined;
+        return result.pruneRerun ? { againAfterMs: pruneExpiryMs } : undefined;
       },
     },
     {
@@ -315,26 +376,48 @@ export async function maintainRepo(
     leftBehind.some((name) => name.endsWith('.idx'));
 
   let step = performance.now();
-  await runGit(gitDir, [
-    'repack',
-    '-d',
-    ...(consolidated ? ['-a'] : []),
-    '-q',
-    // Repack runs `update-server-info` itself unless told not to. Only the
-    // pass's last step may write `info/refs`, so it names a HEAD only once
-    // every step has run.
-    '-n',
-    // A bare repo writes a bitmap with every `-a` repack by default. It
-    // speeds up serving fetches, which history doesn't do, and adds a file.
-    '--no-write-bitmap-index',
-  ]);
+  await runGit(
+    gitDir,
+    [
+      'repack',
+      '-d',
+      ...(consolidated ? ['-a'] : []),
+      '-q',
+      // Repack runs `update-server-info` itself unless told not to. Only the
+      // pass's last step may write `info/refs`, so it names a HEAD only once
+      // every step has run.
+      '-n',
+      // A bare repo writes a bitmap with every `-a` repack by default. It
+      // speeds up serving fetches, which history doesn't do, and adds a file.
+      '--no-write-bitmap-index',
+    ],
+    { signal },
+  );
   let repack = performance.now() - step;
-  signal?.throwIfAborted();
+  let packDir = join(gitDir, 'objects', 'pack');
   for (let name of leftBehind) {
     log.warn(
-      `removing ${join(gitDir, 'objects', 'pack', name)}, left by a git that didn't finish`,
+      `removing ${join(packDir, name)}, left by a git that didn't finish`,
     );
-    await ifPresent(unlink(join(gitDir, 'objects', 'pack', name)), undefined);
+    await ifPresent(unlink(join(packDir, name)), undefined);
+    // Repack renames a pack's index last, so a repack stopped between its
+    // renames leaves the pack under its final name with no index. Git can't
+    // read a pack without one, and its objects are still where they were
+    // before the repack. The repack above wrote the index when it wrote the
+    // same pack again.
+    let pack = /^\.tmp-\d+-(pack-[0-9a-f]+)\.idx$/.exec(name)?.[1];
+    if (
+      pack &&
+      (await ifPresent(stat(join(packDir, `${pack}.idx`)), undefined)) ===
+        undefined
+    ) {
+      for (let extension of INDEXED_PACK_EXTENSIONS) {
+        let path = join(packDir, `${pack}${extension}`);
+        if ((await ifPresent(unlink(path), false)) !== false) {
+          log.warn(`removed ${path}, whose index a git didn't finish writing`);
+        }
+      }
+    }
   }
 
   step = performance.now();
@@ -357,12 +440,19 @@ export async function maintainRepo(
   let prune = performance.now() - step;
 
   // Loose objects left after the prune are captures younger than the
-  // expiry. The time they pass it is recorded in the repo, so the pass that
-  // removes them runs whichever task records the realm then, across a
-  // restart. It is written before `info/refs`, which marks the pass done.
+  // expiry, and temporary pack files are a stopped `pack-objects`'. The time
+  // they pass it is recorded in the repo, so the pass that removes them runs
+  // whichever task records the realm then, across a restart. It is written
+  // before `info/refs`, which marks the pass done.
   let after = await countObjects(gitDir, signal);
   let pruneAfter = join(gitDir, PRUNE_AFTER_FILE);
-  if (after.looseObjects > 0) {
+  let pruneRerun =
+    after.looseObjects > 0 ||
+    (await youngTemporaryFiles(
+      join(gitDir, 'objects', 'pack'),
+      Date.now() - pruneExpiryMs,
+    ));
+  if (pruneRerun) {
     await writeFile(pruneAfter, `${Date.now() + pruneExpiryMs}\n`);
   } else {
     await ifPresent(unlink(pruneAfter), undefined);
@@ -377,6 +467,7 @@ export async function maintainRepo(
     after,
     consolidated,
     pruned,
+    pruneRerun,
     durations: {
       repack,
       commitGraph,
@@ -390,23 +481,235 @@ export async function maintainRepo(
 // Adds the commits HEAD reaches that the commit-graph lacks, as a new layer
 // with changed-path Bloom filters, merging layers as git's split strategy
 // decides.
+//
+// The filters are version 2, which hash a non-ASCII path the same way on
+// every git build and CPU, so the realm server's git reads the filters this
+// git writes (git 2.46 and later; an older git writes version 1 whatever it
+// is asked). Git disables the filters of every layer whose version differs
+// from the newest layer's, so a chain holding an older layer is rewritten
+// whole, as one version 2 layer. So is a chain that names a layer file that
+// is gone or can't be read, which git otherwise only warns about.
+//
+// With a git before 2.46 a chain is rewritten only for a layer that is gone
+// or can't be read: a rewrite for its version would leave version 1 behind
+// and repeat on every write.
 export async function writeCommitGraph(
   gitDir: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<void> {
-  await removeStaleLock(join(gitDir, ...COMMIT_GRAPH_LOCK));
-  await runGit(
-    gitDir,
-    [
-      'commit-graph',
-      'write',
-      '--reachable',
-      '--split',
-      '--changed-paths',
-      '--no-progress',
-    ],
-    { signal },
+  let lock = join(gitDir, ...COMMIT_GRAPH_LOCK);
+  await removeStaleLock(lock);
+  let writesVersion = await gitWritesBloomFilterVersion();
+  let rewrite = (await bloomFilterVersions(gitDir)).some(
+    (version) =>
+      version === 0 || (writesVersion && version !== BLOOM_FILTER_VERSION),
   );
+  // Whole seconds, for a file system that records them.
+  let started = Math.floor(Date.now() / 1000) * 1000;
+  try {
+    await runGit(
+      gitDir,
+      [
+        '-c',
+        `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
+        'commit-graph',
+        'write',
+        '--reachable',
+        rewrite ? '--split=replace' : '--split',
+        '--changed-paths',
+        '--no-progress',
+      ],
+      { signal },
+    );
+  } catch (error: any) {
+    // A git that SIGTERM didn't stop is sent SIGKILL, which leaves its lock,
+    // and the lock would fail every write until it is an hour old. The
+    // pass is the repo's only writer, so a lock taken since this write
+    // started is its own.
+    if (error?.name === 'AbortError') {
+      let modified = (await ifPresent(stat(lock), undefined))?.mtimeMs;
+      if (modified !== undefined && modified >= started) {
+        log.warn(`removing ${lock}, left by an aborted commit-graph write`);
+        await ifPresent(unlink(lock), undefined);
+      }
+    }
+    throw error;
+  }
+}
+
+// Whether the git on PATH writes `BLOOM_FILTER_VERSION` filters, from its
+// version: git 2.46 added `commitGraph.changedPathsVersion`. Asked once per
+// process.
+let writesBloomFilterVersion: Promise<boolean> | undefined;
+
+function gitWritesBloomFilterVersion(): Promise<boolean> {
+  return (writesBloomFilterVersion ??= (async () => {
+    let { stdout } = await execFileAsync('git', ['--version']);
+    let [, major, minor] = /(\d+)\.(\d+)/.exec(stdout) ?? [];
+    let writes =
+      Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 46);
+    if (!writes) {
+      log.warn(
+        `${stdout.trim()} writes only version 1 Bloom filters; commit-graphs need git 2.46 or later for version ${BLOOM_FILTER_VERSION}`,
+      );
+    }
+    return writes;
+  })());
+}
+
+// The Bloom filter version of each commit-graph file that has filters: a
+// non-split `objects/info/commit-graph` first, then each layer of the chain,
+// oldest first. A file that is gone, when the chain names it, or that can't
+// be read as a commit-graph reads as version 0.
+export async function bloomFilterVersions(gitDir: string): Promise<number[]> {
+  let info = join(gitDir, 'objects', 'info');
+  let directory = join(info, 'commit-graphs');
+  let chain = await ifPresent(
+    readFile(join(directory, 'commit-graph-chain'), 'utf8'),
+    '',
+  );
+  let versions: number[] = [];
+  let single = await graphBloomFilterVersion(join(info, 'commit-graph'));
+  if (single !== undefined && single !== null) {
+    versions.push(single);
+  }
+  for (let layer of chain.split('\n').filter(Boolean)) {
+    let version = await graphBloomFilterVersion(
+      join(directory, `graph-${layer}.graph`),
+    );
+    if (version !== null) {
+      versions.push(version ?? 0);
+    }
+  }
+  return versions;
+}
+
+// The version in the header of a commit-graph file's Bloom Data chunk
+// (`BDAT`): undefined when the file is gone, null when it has no Bloom
+// filters, and 0 when its header, chunk table or chunk lies outside the file
+// or isn't a commit-graph's.
+async function graphBloomFilterVersion(
+  path: string,
+): Promise<number | null | undefined> {
+  let data = await readGraphChunk(path, 'BDAT', 4);
+  return data === undefined || data === null
+    ? data
+    : data === 'invalid'
+      ? 0
+      : data.readUInt32BE(0);
+}
+
+// How many commits a commit-graph file holds: the last entry of its OID
+// Fanout chunk (`OIDF`). Undefined for a file that is gone or can't be read.
+async function graphCommitCount(path: string): Promise<number | undefined> {
+  let fanout = await readGraphChunk(path, 'OIDF', 256 * 4);
+  return fanout instanceof Buffer ? fanout.readUInt32BE(255 * 4) : undefined;
+}
+
+// The first `length` bytes of chunk `id` of a commit-graph file, read
+// without reading the rest of the file: undefined when the file is gone,
+// null when it has no such chunk, and `invalid` when its header, chunk table
+// or chunk lies outside the file or isn't a commit-graph's.
+async function readGraphChunk(
+  path: string,
+  id: string,
+  length: number,
+): Promise<Buffer | null | undefined | 'invalid'> {
+  let file = await ifPresent(open(path, 'r'), undefined);
+  if (!file) {
+    return undefined;
+  }
+  try {
+    let { size } = await file.stat();
+    let read = async (position: number, length: number) => {
+      if (position + length > size) {
+        return undefined;
+      }
+      let buffer = Buffer.alloc(length);
+      let { bytesRead } = await file.read(buffer, 0, length, position);
+      return bytesRead === length ? buffer : undefined;
+    };
+    // The signature, versions, chunk count and base graph count, then one
+    // 12-byte entry (id, offset) per chunk and a terminating entry.
+    let header = await read(0, 8);
+    if (!header || header.toString('latin1', 0, 4) !== 'CGPH') {
+      return 'invalid';
+    }
+    let chunkCount = header[6];
+    let table = await read(8, (chunkCount + 1) * 12);
+    if (!table) {
+      return 'invalid';
+    }
+    for (let i = 0; i < chunkCount; i++) {
+      if (table.toString('latin1', i * 12, i * 12 + 4) === id) {
+        return (
+          (await read(Number(table.readBigUInt64BE(i * 12 + 4)), length)) ??
+          'invalid'
+        );
+      }
+    }
+    return null;
+  } finally {
+    await file.close();
+  }
+}
+
+// The revisions HEAD reaches that the commit-graph doesn't hold. History is
+// never rewritten, so every commit the graph holds is one HEAD reaches. The
+// graph git reads is counted: a non-split `objects/info/commit-graph` when
+// it can be read, else the chain's layers up to the first that can't be.
+export async function revisionsPastCommitGraph(
+  gitDir: string,
+  signal?: AbortSignal,
+): Promise<number> {
+  let head = await readMain(gitDir);
+  if (!head) {
+    return 0;
+  }
+  let reachable = Number(
+    (await runGit(gitDir, ['rev-list', '--count', head], { signal }))
+      .toString()
+      .trim(),
+  );
+  let info = join(gitDir, 'objects', 'info');
+  let directory = join(info, 'commit-graphs');
+  let chain = await ifPresent(
+    readFile(join(directory, 'commit-graph-chain'), 'utf8'),
+    '',
+  );
+  let held = await graphCommitCount(join(info, 'commit-graph'));
+  if (held === undefined) {
+    held = 0;
+    for (let layer of chain.split('\n').filter(Boolean)) {
+      let count = await graphCommitCount(
+        join(directory, `graph-${layer}.graph`),
+      );
+      if (count === undefined) {
+        break;
+      }
+      held += count;
+    }
+  }
+  return Math.max(0, reachable - held);
+}
+
+// Whether `packDir` holds a stopped `pack-objects`' temporary files
+// written after `since`: older ones the prune just ran would have removed,
+// and a rerun can't remove one it couldn't.
+async function youngTemporaryFiles(
+  packDir: string,
+  since: number,
+): Promise<boolean> {
+  for (let name of await ifPresent(readdir(packDir), [])) {
+    if (!name.startsWith('tmp_')) {
+      continue;
+    }
+    let stats = await ifPresent(stat(join(packDir, name)), undefined);
+    if (stats && stats.mtimeMs > since) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Whether the repo needs a pass: HEAD has moved since the last complete

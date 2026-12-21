@@ -6,7 +6,7 @@ import { fn } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import { guidFor } from '@ember/object/internals';
 import { cssNumber, cssStyle } from '../pretui-css';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, resolveTone } from '../pretui-primitives';
 import { Menu } from './menu';
 import type { MenuEntry } from '../internal/menu';
 
@@ -63,6 +63,10 @@ export interface FilterChipsSignature {
     /** the '+N' trigger's name after its visible '+N', and the overflow
      * menu's name when @label is absent (default 'more filters') */
     moreLabel?: string;
+    /** 'plain' (default) only the selected chip has a frame; 'outlined' every
+     * chip and the '+N' trigger wear a hairline edge, for a row that sits
+     * beside bordered controls */
+    appearance?: 'plain' | 'outlined';
   };
   Element: HTMLDivElement;
 }
@@ -117,6 +121,9 @@ export class FilterChips extends Component<FilterChipsSignature> {
   get few() {
     return this.args.display === 'few';
   }
+  get appearance(): 'plain' | 'outlined' {
+    return resolveTone(this.args.appearance, ['plain', 'outlined'], 'plain');
+  }
   private shown = (option: FilterChipOption, index: number) =>
     index < (this.args.visibleCount ?? 3) || this.isActive(option);
   get visibleOptions(): FilterChipOption[] {
@@ -166,6 +173,7 @@ export class FilterChips extends Component<FilterChipsSignature> {
       aria-label={{@label}}
       style={{this.rowStyle}}
       data-display={{if this.few 'few'}}
+      data-appearance={{this.appearance}}
       data-test-pretui-filter-chips
       ...attributes
     >
@@ -287,6 +295,17 @@ export class FilterChips extends Component<FilterChipsSignature> {
              shadow survive greyscale, and no width changes, so the row never
              re-flows on a pick */
           box-shadow: var(--pretui-shadow-control, 0 0 0 1px var(--border));
+        }
+        /* an inset ring, not a border, so no chip changes size; the edge is
+           decoration — each chip still reads by its label without it */
+        .pretui-filterchips[data-appearance='outlined'] .pretui-filterchip {
+          box-shadow: inset 0 0 0 1px var(--pretui-filterchip-border, var(--border));
+        }
+        /* selected is a thicker ink ring on the card face, so it differs from
+           a bordered rest chip by weight, not by color alone */
+        .pretui-filterchips[data-appearance='outlined']
+          .pretui-filterchip[data-state='active'] {
+          box-shadow: inset 0 0 0 2px var(--foreground);
         }
         .pretui-filterdot {
           width: 0.375rem;

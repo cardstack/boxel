@@ -35,16 +35,16 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
 
   static actionVerb = 'Create';
 
-  private getDefaultModelConfiguration() {
-    let systemCard = this.matrixService.systemCard;
+  private async getDefaultModelConfiguration() {
+    let systemCard = await this.matrixService.systemCardReady();
     return (
       systemCard?.defaultModelConfiguration ??
       systemCard?.modelConfigurations?.[0]
     );
   }
 
-  private getDefaultLLMDetails() {
-    let configuration = this.getDefaultModelConfiguration();
+  private async getDefaultLLMDetails() {
+    let configuration = await this.getDefaultModelConfiguration();
     let model = configuration?.modelId ?? DEFAULT_FALLBACK_MODEL_ID;
     let fallback = DEFAULT_FALLBACK_MODELS.find((m) => m.modelId === model);
     return {
@@ -169,6 +169,8 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
       );
     }
 
+    let defaultLLMDetails = await this.getDefaultLLMDetails();
+
     // Run room creation and module loading in parallel
     const [roomResult, commandModule] = await Promise.all([
       matrixService.createRoom({
@@ -191,7 +193,7 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
           {
             type: APP_BOXEL_ACTIVE_LLM,
             content: {
-              ...this.getDefaultLLMDetails(),
+              ...defaultLLMDetails,
             },
           },
           {

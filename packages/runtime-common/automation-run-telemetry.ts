@@ -118,6 +118,11 @@ export interface AutomationRunScriptEvent extends AutomationRunIds {
   tabQueueMs?: number;
   tabStartupMs?: number;
   tabReused?: boolean;
+  // Set on a call that got no tab before the run's time limit: true when
+  // another run of the same realm and identity held the run's tab, and false
+  // when the prerender server had no tab free. Only a wait behind another run
+  // counts in `tabQueueMs`.
+  tabWaitHeldByAnotherRun?: boolean;
   // The tab time added to the run (what its compute charge prices).
   tabMs: number;
   // The prerender request's correlation id, which the prerender server's
@@ -132,6 +137,9 @@ export interface AutomationRunScriptEvent extends AutomationRunIds {
 
 export interface AutomationRunCommitEvent extends AutomationRunIds {
   kind: 'commit';
+  // Another realm the run writes (ADR 026 §1.6), whose batch this commit
+  // sent; absent for the automation's own realm.
+  realm?: string;
   outcome: 'committed' | 'refused' | 'failed';
   code?: string;
   status?: number;

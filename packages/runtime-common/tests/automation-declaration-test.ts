@@ -220,6 +220,55 @@ const tests = Object.freeze({
     assert.deepEqual(none.ok && none.declaration.realms, []);
   },
 
+  'reads each realm’s access, read when the card gives none': async (
+    assert,
+  ) => {
+    let result = read(
+      entry({
+        attributes: {
+          realms: [
+            { realm: 'https://realm.example/roster/' },
+            { realm: 'https://realm.example/attendance/', access: 'write' },
+            { realm: 'https://realm.example/calendar/', access: 'read' },
+            { realm: 'https://realm.example/staff/', access: ' ' },
+          ],
+        },
+      }),
+    );
+    assert.true(result.ok, JSON.stringify(codes(result)));
+    assert.deepEqual(
+      result.ok &&
+        result.declaration.realms.map(({ realm, access }) => [
+          realm as string,
+          access,
+        ]),
+      [
+        ['https://realm.example/roster/', 'read'],
+        ['https://realm.example/attendance/', 'write'],
+        ['https://realm.example/calendar/', 'read'],
+        ['https://realm.example/staff/', 'read'],
+      ],
+    );
+  },
+
+  'refuses an access other than read or write': async (assert) => {
+    let result = read(
+      entry({
+        attributes: {
+          realms: [
+            { realm: 'https://realm.example/roster/', access: 'admin' },
+            { realm: 'https://realm.example/calendar/', access: 'write' },
+            { realm: 'https://realm.example/staff/', access: 1 },
+          ],
+        },
+      }),
+    );
+    assert.deepEqual(codes(result), [
+      ['invalid-realm-access', 'realms.0.access'],
+      ['invalid-realm-access', 'realms.2.access'],
+    ]);
+  },
+
   'keeps each realm as its canonical identifier, so a URL and its prefix are one realm':
     async (assert) => {
       let rosterURL = 'https://roster.example.test/';

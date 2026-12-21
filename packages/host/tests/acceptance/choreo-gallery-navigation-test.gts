@@ -23,10 +23,12 @@ import {
   setupAuthEndpoints,
   setupLocalIndexing,
   setupOnSave,
+  setupRealmCacheTeardown,
   setupUserSubscription,
   testHostModeRealmURL,
   testRealmURL,
   visitOperatorMode,
+  withCachedRealmSetup,
 } from '../helpers';
 import { choreoGalleryRealmOf } from '../helpers/choreo-gallery';
 import { setupMockMatrix } from '../helpers/mock-matrix';
@@ -56,6 +58,7 @@ module(
     setupApplicationTest(hooks);
     setupLocalIndexing(hooks);
     setupOnSave(hooks);
+    setupRealmCacheTeardown(hooks);
 
     let mockMatrixUtils = setupMockMatrix(hooks, {
       loggedInAs: '@testuser:localhost',
@@ -69,10 +72,14 @@ module(
       });
       setupUserSubscription();
       setupAuthEndpoints();
-      await setupAcceptanceTestRealm({
-        mockMatrixUtils,
-        contents: choreoGalleryRealmOf(DEMOS),
-      });
+      // the realm is the same for every test, so it is indexed once and
+      // restored from a snapshot for the tests after the first
+      await withCachedRealmSetup(() =>
+        setupAcceptanceTestRealm({
+          mockMatrixUtils,
+          contents: choreoGalleryRealmOf(DEMOS),
+        }),
+      );
     });
 
     const gallery = `${testRealmURL}index`;
@@ -191,6 +198,7 @@ module(
     setupApplicationTest(hooks);
     setupLocalIndexing(hooks);
     setupOnSave(hooks);
+    setupRealmCacheTeardown(hooks);
 
     let mockMatrixUtils = setupMockMatrix(hooks, {
       loggedInAs: '@testuser:localhost',
@@ -210,12 +218,14 @@ module(
       });
       setupUserSubscription();
       setupAuthEndpoints();
-      await setupAcceptanceTestRealm({
-        realmURL: testHostModeRealmURL,
-        mockMatrixUtils,
-        permissions: { '*': ['read'] },
-        contents: choreoGalleryRealmOf(DEMOS),
-      });
+      await withCachedRealmSetup(() =>
+        setupAcceptanceTestRealm({
+          realmURL: testHostModeRealmURL,
+          mockMatrixUtils,
+          permissions: { '*': ['read'] },
+          contents: choreoGalleryRealmOf(DEMOS),
+        }),
+      );
       mockMatrixUtils.setActiveRealms([testHostModeRealmURL]);
     });
 

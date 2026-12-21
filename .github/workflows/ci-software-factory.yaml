@@ -18,6 +18,8 @@ on:
       - "packages/matrix/support/**"
       - "packages/postgres/**"
       - "packages/realm-server/**"
+      # The realm server is this package's consumer (ADR 053 §1.5).
+      - "packages/mcp-server/**"
       - "packages/realm-test-harness/**"
       - "packages/software-factory/**"
       # The skill loader reads the boxel-skills release the marketplace pins,
@@ -109,16 +111,16 @@ jobs:
         # A healthy fetch is well under a minute. The ceiling is here so that a
         # wedged download fails this job instead of holding a runner.
         timeout-minutes: 5
-        # Every launch in this job is headless and sets no channel — the
-        # Playwright specs, `boxel test`, and screenshot execution — and
-        # Playwright resolves that combination to `chromium-headless-shell`
-        # rather than to the full browser. `--only-shell` fetches the shell
-        # alone, which is what scripts/factory-setup.ts installs and what
-        # src/preflight.ts requires, so CI and the factory's own setup name the
-        # same target. Naming a browser also stops Playwright's host validation
-        # warning about Firefox's and WebKit's libraries (libgtk-4, libgst*,
-        # libflite*), which reads like a broken install rather than browsers
-        # nothing here launches.
+        # The Playwright specs launch headless with no channel, and Playwright
+        # resolves that combination to `chromium-headless-shell` rather than to
+        # the full browser. `boxel test` and screenshot execution launch the
+        # runner's installed Chrome instead, and fall back to the same shell
+        # only on a machine without one, which is what scripts/factory-setup.ts
+        # installs there and what src/preflight.ts accepts. `--only-shell`
+        # fetches the shell alone. Naming a browser also stops Playwright's
+        # host validation warning about Firefox's and WebKit's libraries
+        # (libgtk-4, libgst*, libflite*), which reads like a broken install
+        # rather than browsers nothing here launches.
         run: pnpm exec playwright install --only-shell chromium
         working-directory: packages/software-factory
       - name: Run Node tests

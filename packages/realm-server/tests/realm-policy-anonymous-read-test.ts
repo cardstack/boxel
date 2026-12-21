@@ -16,6 +16,8 @@ import type {
   QueueRunner,
   Realm,
 } from '@cardstack/runtime-common';
+import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import { isRefused } from '@cardstack/runtime-common/realm';
 import { grantExpressionPreparations } from '@cardstack/runtime-common/card-operations/grant-expressions';
 import {
   setAnonymousRequestSink,
@@ -945,6 +947,35 @@ module(basename(import.meta.filename), function (hooks) {
       newsroom.__testOnlyPolicyGateStats().predicateEvaluations,
       before,
       'no grant was evaluated for any of them',
+    );
+  });
+
+  test('Clear refuses an address over its limit as unauthenticated, for want of budget, without a response', async function (assert) {
+    await setNewsroomConfig({
+      ...limitOf(1),
+    });
+    assert.strictEqual((await readCard(PUBLISHED)).status, 200);
+    let cleared = await newsroom.clearRequest(
+      new Request(PUBLISHED, {
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          [CLIENT_IP_HEADER]: VISITOR,
+        },
+      }),
+      { isLocal: false },
+    );
+    if (!isRefused(cleared)) {
+      throw new Error('expected Clear to turn the address away');
+    }
+    let { kind, reason } = cleared.outcome;
+    assert.strictEqual(kind, 'unauthenticated');
+    if (reason.code !== 'rate-limited') {
+      throw new Error(`expected rate-limited, got ${reason.code}`);
+    }
+    assert.true(reason.retryAfterSeconds > 0, 'it names when to try again');
+    assert.false(
+      'response' in reason,
+      'the refusal is a value the mapper words',
     );
   });
 

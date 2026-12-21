@@ -632,6 +632,39 @@ module('Integration | realm policy', function (hooks) {
         'Remove grant 1 (read)',
         'each remove button names the grant it removes',
       );
+    // Each rule is a group named by its position, so the groups inside it
+    // ("Rule paths", "Grant 1 (read)") are unique in context.
+    assert
+      .dom(`${ruleEditor(1)} > [role="group"]`)
+      .hasAttribute('aria-label', 'Rules, item 2');
+    assert
+      .dom(`${ruleEditor(1)} > [data-test-remove="1"]`)
+      .hasAttribute(
+        'aria-label',
+        'Remove Rules, item 2',
+        'the button that removes a rule names it',
+      );
+    // Every path editor names its controls alike ("Path prefix 1"), so each
+    // sits in a group named for the rule or the grant it edits.
+    assert
+      .dom(
+        `${ruleEditor(0)} [role="group"][aria-label="Rule paths"] [data-test-path-specifier-edit]`,
+      )
+      .exists("the rule's path editor is in a group named for the rule");
+    assert
+      .dom(
+        `${ruleEditor(1)} [data-test-policy-rule-grant="0"] > [role="group"]`,
+      )
+      .hasAttribute(
+        'aria-label',
+        'Grant 1 (read)',
+        'each grant is a group named by its position and operation',
+      );
+    assert
+      .dom(
+        `${ruleEditor(1)} [data-test-policy-rule-grant="0"] > [role="group"] [data-test-field="paths"] [data-test-path-specifier-edit]`,
+      )
+      .exists("and holds the grant's path editor");
 
     let studentPredicate = '.studentIds | any(. == actor())';
     await fillIn(
@@ -1086,6 +1119,85 @@ module('Integration | realm policy', function (hooks) {
     assert
       .dom('[data-test-field="paths"]')
       .exists({ count: 2 }, 'each grant can be given paths while editing');
+  });
+
+  test('a rule limited to some paths shows them in its views and in an explanation', async function (assert) {
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      permissions: {
+        '*': ['read'],
+        '@testuser:localhost': ['read', 'write', 'realm-owner'],
+      },
+      contents: {
+        'realm.json': realmConfigCardJSON({
+          policy: `${testRealmURL}policies/archive`,
+        }),
+        'classroom.gts': classroomModule,
+        'classrooms/room-204.json': classroom([TEACHER]),
+        'policies/archive.json': policyDocument([
+          {
+            targetType: { module: '../classroom', name: 'Classroom' },
+            paths: ['archive/'],
+            grants: [{ operation: 'delete' }],
+          },
+          {
+            targetType: { module: '../classroom', name: 'Classroom' },
+            paths: ['../outside/'],
+            grants: [{ operation: 'read' }],
+          },
+        ]),
+      },
+    });
+    await getService('realm').login(testRealmURL);
+    getService('operations');
+    let policy = await loadPolicy('policies/archive');
+
+    await renderCard(loader, policy, 'isolated');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(1) [data-test-policy-rule-paths] [data-test-path-specifier-prefix]',
+      )
+      .hasText('archive/', 'the rule lists its paths');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(1) [data-test-path-specifier-invalid]',
+      )
+      .doesNotExist('a valid prefix is not marked');
+    assert
+      .dom('[data-test-operation-grant-paths]')
+      .doesNotExist('its grant has no paths of its own');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(2) [data-test-policy-rule-paths] [data-test-path-specifier-invalid]',
+      )
+      .exists('a rule prefix the path specifier refuses is marked invalid');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(2) [data-test-policy-rule-inactive]',
+      )
+      .exists('and its rule is out of force');
+
+    await ask(TEACHER, `${testRealmURL}classrooms/room-204`, 'delete');
+    assert.dom('[data-test-explanation-decision]').hasText('denied');
+    assert
+      .dom('[data-test-explanation-reason]')
+      .includesText("both its own paths and its rule's include it");
+    assert
+      .dom('[data-test-explanation-rule-path]')
+      .hasText('archive/', 'the rule is shown with the paths that missed');
+    assert
+      .dom('[data-test-explanation-grant="outside-paths"]')
+      .exists('and its grant as set aside by them');
+
+    await renderCard(loader, policy, 'embedded');
+    assert
+      .dom('[data-test-policy-rule-paths]')
+      .includesText('archive/', 'the rule’s one-line view lists its paths');
+
+    await renderCard(loader, policy, 'edit');
+    assert
+      .dom('[data-test-policy-rule-paths-field]')
+      .exists({ count: 2 }, 'each rule can be given paths while editing');
   });
 
   test('a grant that does not compile is marked inactive among the live ones, and its issue names its rule and grant', async function (assert) {

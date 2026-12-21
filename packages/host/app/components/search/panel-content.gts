@@ -3,10 +3,11 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   type Filter,
@@ -350,11 +351,10 @@ export default class PanelContent extends Component<Signature> {
         cardUrls: this.recentCardUrls,
       });
     }
-    // No selected realm hosts a recent card. The search treats an empty
-    // `realms` array as "search every realm", which — with the `cardUrls`
-    // constraint still matching them — would resurface recents from realms the
-    // user filtered out. Suppress the recents query instead, so a filtered-out
-    // realm's recents never reappear.
+    // No selected realm hosts a recent card. With an empty `realms` array the
+    // search reads each of the `cardUrls` in its own realm, which would
+    // resurface recents from realms the user filtered out. Suppress the
+    // recents query instead, so a filtered-out realm's recents never reappear.
     if (this.recentsSearchRealms.length === 0) {
       return undefined;
     }
@@ -516,6 +516,12 @@ export default class PanelContent extends Component<Signature> {
       </AdornContext>
     </div>
     <style scoped>
+      /* The grid view's column count sets how many results show, so the
+         width must not change when a scrollbar appears, or the two would
+         keep flipping each other. Compact and mini have no grid view. */
+      .search-sheet-content:not(.compact, .mini) {
+        scrollbar-gutter: stable;
+      }
       .search-sheet-content {
         display: flex;
         flex-direction: column;

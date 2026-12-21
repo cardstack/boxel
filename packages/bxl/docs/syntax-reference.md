@@ -214,7 +214,7 @@ BXL keeps canonical jq valid and adds a schema-aware readable layer. Labels, one
 
 > **Legacy row shortcuts.** `[row N]` and `[item N]` still parse but solidify rewrites them to `[#N]`. Keep `[0]` / `[0:3]` (zero-based, jq-native) as the escape hatch when you need it.
 
-> **Range translation is intentional.** The preferred readable spelling is `[#4..#6]`: inclusive, one-based rows `4, 5, 6`. jq slices are zero-based and the end is exclusive, so the correct lowering is `[3:6]`, not `[3:5]`. Shorter `[#4..6]` remains accepted as an alias.
+> **Range translation is intentional.** The preferred readable spelling is `[#4..#6]`: inclusive, one-based rows `4, 5, 6`. jq slices are zero-based and the end is exclusive, so the correct lowering is `[3:6]`, not `[3:5]`. Shorter `[#4..6]` remains accepted as an alias. A range or slice keeps the type of what it slices, as in jq: on text, `Customer.Name[#1..#4]` and `Customer.Name[0:4]` are both the first four characters. Text is counted in UTF-16 code units, so a character outside the Basic Multilingual Plane, such as an emoji, counts as two.
 
 ### Predicates: first-match and filter-all
 
@@ -237,13 +237,13 @@ BXL keeps canonical jq valid and adds a schema-aware readable layer. Labels, one
 | `"Line Item"[#last]."Line Total"`      | `.lineItems[-1].lineTotal`                                                                                                                                                                           | Last item.                                                                        |
 | `"Line Item"[#last-1].SKU`             | `.lineItems[-2].sku`                                                                                                                                                                                 | Second from the end.                                                              |
 | `"Line Item"[#4].Quantity`             | `.lineItems[3].quantity`                                                                                                                                                                             | Positive selectors are 1-based.                                                   |
-| `"Line Item"[#2..#last-1].SKU`         | `[(.lineItems) as $__seq \| $__seq[1:(($__seq \| length) - 1)][].sku]`                                                                                                                               | Forward anchored range from the front to the back.                                |
-| `"Line Item"[#last-3..#last-1].SKU`    | `[(.lineItems) as $__seq \| $__seq[(($__seq \| length) - 4):(($__seq \| length) - 1)][].sku]`                                                                                                        | Forward anchored range fully from the back.                                       |
+| `"Line Item"[#2..#last-1].SKU`         | `[((.lineItems) as $__seq \| $__seq[1:(($__seq \| length) - 1)])[].sku]`                                                                                                                             | Forward anchored range from the front to the back.                                |
+| `"Line Item"[#last-3..#last-1].SKU`    | `[((.lineItems) as $__seq \| $__seq[(($__seq \| length) - 4):(($__seq \| length) - 1)])[].sku]`                                                                                                      | Forward anchored range fully from the back.                                       |
 | `"Line Item"[#1, #2, #7..#9, #11].SKU` | `[(.lineItems) as $__seq \| ($__seq \| length) as $__len \| range(0; $__len) as $__idx \| select($__idx == 0 or $__idx == 1 or ($__idx >= 6 and $__idx < 9) or $__idx == 10) \| $__seq[$__idx].sku]` | Selector union. Output stays in collection order and overlaps collapse naturally. |
 | `"Line Item"[#-1].SKU`                 | `.lineItems[-1].sku`                                                                                                                                                                                 | jq-native alias for the last item.                                                |
 | `"Line Item"[#odd]`                    | `[.lineItems \| .[range(0; length; 2)]]`                                                                                                                                                             | Positions 1, 3, 5 (1-based).                                                      |
 | `"Line Item"[#even]`                   | `[.lineItems \| .[range(1; length; 2)]]`                                                                                                                                                             | Positions 2, 4, 6.                                                                |
-| `Shipment[0:1][#only].Carrier`         | `(([.shipments[0:1][]]) as $__seq \| ($__seq \| length) as $__len \| if $__len == 1 then $__seq[0] else error(...) end).carrier`                                                                     | The only element, error unless length is exactly 1.                               |
+| `Shipment[0:1][#only].Carrier`         | `((((.shipments) as $__seq \| $__seq[0:1])) as $__seq \| ($__seq \| length) as $__len \| if $__len == 1 then $__seq[0] else error(...) end).carrier`                                                 | The only element, error unless length is exactly 1.                               |
 
 > **Indexing asymmetry is intentional.** Positive selectors are 1-based (`[#1]` is the first row) because they are for human-authored row access. The preferred end-relative form is `[#last-N]`: `[#last]` is the last row, `[#last-1]` second-to-last, `[#last-3]` fourth-from-last. jq-native `[#-N]` aliases are still accepted (`[#-1]` = `[#last]`, `[#-2]` = `[#last-1]`) but the readable formatter prefers the `last-N` spelling.
 
@@ -991,6 +991,15 @@ _Multi-arg (semicolons required at both sides):_
 def clamp(lo; hi; x): (x | if . < lo then lo elif . > hi then hi else . end);
 clamp(0; 100; .score)
 ```
+
+_Parameters shadow field labels._ Inside a helper's body, a parameter name takes precedence over a field label of the same name, so a helper reads the same on every card that calls it. Labels that aren't parameters still read the record:
+
+```
+def netOf(subtotal; discount): subtotal - subtotal * discount / 100;
+netOf(Subtotal; "Discount Percent")
+```
+
+Here `subtotal` and `discount` inside the body are the arguments, even on a card with Subtotal and Discount fields; the call site's `Subtotal` and `"Discount Percent"` are the fields. A multi-word label that starts with a parameter's name, such as `Discount Percent` beside a parameter `discount`, is still the field. A `$x` parameter binds only the variable `$x`. A zero-arity helper's own name takes precedence over a label the same way, in its body and in the rest of the expression: `def qty: 5; qty + 1` is `6` even on a card with a Qty field. A helper with several parameters can't take the name of a variadic builtin such as `sum`, `max` or `concat`: calls to those pack their arguments into one array, so the definition is refused with an error naming the builtin.
 
 Helpers are **scoped to the expression**. There is no module system, and that's deliberate: a BXL expression is a self-contained, serializable piece of data, not a program that imports from other files. If you need the same helper in ten expressions, prepend the `def` to each one at build time, or materialize a single larger expression that holds them together.
 

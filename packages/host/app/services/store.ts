@@ -20,6 +20,7 @@ import { merge, mergeWith } from 'lodash-es';
 import { TrackedObject, TrackedMap, TrackedSet } from 'tracked-built-ins';
 
 import {
+  combineSearchEntryResults,
   baseFileRef,
   baseRef,
   CardError,
@@ -59,6 +60,7 @@ import {
   SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
   RealmPaths,
+  ensureTrailingSlash,
   type CardAPIForMatching,
   clearReplacedArrayFieldMeta,
   type ElementForScope,
@@ -79,6 +81,7 @@ import {
   type LooseSingleCardDocument,
   type LooseCardResource,
   type CardErrorJSONAPI,
+  type RenderErrorSummary,
   type CardErrorsJSONAPI,
   type ErrorEntry,
   type RenderError,
@@ -95,6 +98,7 @@ import {
   type PrerenderedHtmlFormat,
   type ResolvedCodeRef,
   humanReadable,
+  resolveRRIReference,
   now,
   nowDate,
   type RealmIdentifier,
@@ -127,6 +131,7 @@ import {
   isRetryableUnavailable,
   MAX_UNAVAILABLE_RETRY_AFTER_SECONDS,
   retryAfterDelayMs,
+  unavailableReadRetryDelayMs,
 } from '../lib/retry-after';
 import { searchCacheKey } from '../lib/search-cache-key';
 import { searchInFlightKey } from '../lib/search-in-flight-key';
@@ -140,6 +145,7 @@ import {
 } from '../utils/render-timer-stub';
 
 import type { SearchResource } from '../resources/search';
+import type BoxelConnectService from './boxel-connect';
 import type { CardSaveSubscriber } from './card-service';
 import type CardService from './card-service';
 import type ClientTelemetryService from './client-telemetry';
@@ -306,7 +312,7 @@ type TrackedCreateOptions = CreateOptions &
   HydrateTimingOptions;
 type TrackedAddOptions = AddOptions &
   DependencyTrackingOptions &
-  HydrateTimingOptions;
+  HydrateTimingOptions & { clientRequestId?: string };
 
 // How many times a search the realm-server shed (a 429 from its search
 // admission gate) is retried before the shed surfaces as an error. Three
@@ -394,6 +400,7 @@ export default class StoreService extends Service implements StoreInterface {
   @service declare private session: SessionService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realmServer: RealmServerService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
   private subscriptions: Map<string, { unsubscribe: () => void }> = new Map();
   private cardInvalidationSubscribers: Map<string, Set<() => void>> = new Map();
   private cardReloadSubscribers: Set<(instance: CardDef) => void> = new Set();
@@ -404,6 +411,10 @@ export default class StoreService extends Service implements StoreInterface {
   // files such a read's instance and error under file-meta, so an untyped read
   // of one of these ids is served from that bucket (see `readTypeFor`).
   private fileReadIds = new TrackedSet<string>();
+  // The cards whose document, as the realm last served it, reports a current
+  // render error: the card's data is intact, and its prerendered output is
+  // not. Keyed as the store keys its instances.
+  private renderErrors = new TrackedMap<string, RenderErrorSummary>();
   // Bumped whenever a hydrated card instance's fields change (edit / save).
   // Adds and deletes are already observable through the tracked identity map
   // (see `allCardInstances`); this signal covers the in-place mutations that
@@ -667,6 +678,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.newReferencePromises = [];
     this.autoSaveStates = new TrackedMap();
     this.fileReadIds.clear();
+    this.renderErrors.clear();
     this.inflightGetCards = new Map();
     this.#builtFromSource.clear();
     this.inflightGetFileMeta = new Map();
@@ -761,6 +773,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.cardApiCache = undefined;
     this.autoSaveStates = new TrackedMap();
     this.fileReadIds.clear();
+    this.renderErrors.clear();
     this.newReferencePromises = [];
     this.inflightGetCards = new Map();
     this.#builtFromSource.clear();
@@ -1088,7 +1101,7 @@ export default class StoreService extends Service implements StoreInterface {
   // This method creates a new instance in the store and return the new card ID
   async create(
     doc: LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<string | CardErrorJSONAPI> {
     let adoptsFrom = doc.data.meta?.adoptsFrom;
     let waiterLabel = `create ${
@@ -1108,6 +1121,7 @@ export default class StoreService extends Service implements StoreInterface {
         opts: {
           localDir: opts?.localDir,
           dependencyTrackingContext: opts?.dependencyTrackingContext,
+          clientRequestId: opts?.clientRequestId,
         },
       });
       if (isCardInstance(cardOrError)) {
@@ -1125,7 +1139,9 @@ export default class StoreService extends Service implements StoreInterface {
   // that can answer with a persistence error.
   async add<T extends CardDef>(
     instanceOrDoc: T | LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    // `clientRequestId` names the save's request, as the AI assistant's tools
+    // do to mark their writes as the assistant's.
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<T | CardErrorJSONAPI> {
     return await this.addInternal<T>(instanceOrDoc, opts);
   }
@@ -1155,6 +1171,25 @@ export default class StoreService extends Service implements StoreInterface {
     let api = await this.cardService.getAPI();
     await api.updateFromSerialized(instance, doc, this.store);
     return await this.addWithoutPersisting(instance);
+  }
+
+  // An instance of a card document that is not the card it was read from: a
+  // revision of a card from its history, shown beside the live card. It is
+  // created without its id (or local id) and never saved. The store holds one instance per
+  // id, so a snapshot carrying the live id would replace the live card
+  // wherever it renders, and its autosave would write the old state back.
+  // Links resolve as they do for any card, to the linked cards as they are
+  // now.
+  async createDetached<T extends CardDef>(
+    doc: LooseSingleCardDocument,
+    relativeTo: URL,
+  ): Promise<T> {
+    let { id: _id, lid: _lid, ...resource } = doc.data;
+    return await this.createFromSerialized<T>(
+      resource,
+      { ...doc, data: resource },
+      relativeTo,
+    );
   }
 
   // Hydrates and starts the write without waiting for it. The outcome lands on
@@ -1254,6 +1289,7 @@ export default class StoreService extends Service implements StoreInterface {
         realm: opts?.realm,
         localDir: opts?.localDir,
         skipIndexWait: opts?.skipIndexWait,
+        clientRequestId: opts?.clientRequestId,
       });
     } else if (!opts?.doNotPersist) {
       // An existing card in a realm the user cannot write to is left alone:
@@ -1281,11 +1317,14 @@ export default class StoreService extends Service implements StoreInterface {
       // too. Bypassing the autosave queue would otherwise leave `lastSaved` and
       // `lastSaveError` reporting only whatever the queue last did.
       let stateKey = instance.id ?? instance[localIdSymbol];
+      // Nothing waits before this save, so it is saving from here.
+      this.initOrGetAutoSaveState(instance).isSaving = true;
       return (await this.trackingSaveState(instance, stateKey, () =>
         this.persistAndUpdate(instance, {
           realm: opts?.realm,
           localDir: opts?.localDir,
           skipIndexWait: opts?.skipIndexWait,
+          clientRequestId: opts?.clientRequestId,
         }),
       )) as T | CardErrorJSONAPI;
     }
@@ -1352,6 +1391,31 @@ export default class StoreService extends Service implements StoreInterface {
   readTypeFor(id: string): StoreReadType {
     let url = asURL(id, this.network.virtualNetwork);
     return url && this.fileReadIds.has(url) ? 'file-meta' : 'card';
+  }
+
+  // The error the card's current render recorded, as the realm's document
+  // for the card last reported it. The card itself loads: its index visit
+  // succeeded, so it has no card error.
+  peekRenderError(id: string): RenderErrorSummary | undefined {
+    return this.renderErrors.get(asURL(id, this.network.virtualNetwork));
+  }
+
+  private noteRenderError(
+    doc: SingleCardDocument,
+    ...ids: (string | undefined)[]
+  ) {
+    let renderError = doc.meta?.renderError;
+    for (let id of [doc.data.id, ...ids]) {
+      if (!id) {
+        continue;
+      }
+      let key = asURL(id, this.network.virtualNetwork);
+      if (renderError) {
+        this.renderErrors.set(key, renderError);
+      } else if (this.renderErrors.has(key)) {
+        this.renderErrors.delete(key);
+      }
+    }
   }
 
   // peekError will always return the current server state regarding errors for this id
@@ -2246,48 +2310,136 @@ export default class StoreService extends Service implements StoreInterface {
     realms: string[],
     opts?: { linksOnly?: boolean },
   ): Promise<SearchEntryResults> {
-    let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
-    // TODO remove this assertion after multi-realm server/federated identity is supported
-    this.realmServer.assertOwnRealmServer(realmServerURLs);
-    let [realmServerURL] = realmServerURLs;
-    let searchURL = new URL('_federated-search', realmServerURL);
-    let response: Response;
-    for (let attempt = 0; ; attempt++) {
-      response = await this.realmServer.maybeAuthedFetchForRealms(
-        searchURL.href,
-        realms,
-        {
-          method: 'QUERY',
-          headers: {
-            Accept: SupportedMimeType.CardJson,
-            'Content-Type': 'application/json',
-            ...duringPrerenderHeaders(),
-            ...consumingRealmHeader(),
-            ...jobIdHeader(),
-            ...jobPriorityHeader(),
-            ...loggingCorrelationIdHeader(),
-            ...(opts?.linksOnly
-              ? { [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only' }
-              : {}),
-          },
-          body: JSON.stringify({ ...query, realms }),
-        },
+    // A site's visitor connected to its realm searches that realm's own
+    // `_search` with their connect session, which no realm-server route
+    // takes. The authorization middleware attaches it. A search that reaches
+    // other realms too is split: each realm answers its own part, the
+    // connected realm's with the session and the others' as they would be
+    // signed out, and the parts are merged as the realm server merges a
+    // federated search: concatenated in realm order (`combineSearchEntryResults`).
+    // Another realm's failure leaves its part out and marks the result
+    // incomplete, as the realm server's fan-out does; the connected realm's
+    // failure, a refused session among them, fails the search.
+    if (this.boxelConnect.splitsSearch(realms)) {
+      let settled = await Promise.allSettled(
+        realms.map((realm) =>
+          this.fetchSearchEntryPart(query, [realm], opts, true),
+        ),
       );
+      let docs: SearchEntryResults[] = [];
+      settled.forEach((result, index) => {
+        let realm = realms[index]!;
+        if (result.status === 'fulfilled') {
+          docs.push({
+            ...result.value,
+            meta: {
+              ...result.value.meta,
+              realmTotals: {
+                [ensureTrailingSlash(realm)]:
+                  result.value.meta?.page?.total ?? 0,
+              },
+            },
+          });
+        } else if (this.boxelConnect.searchesOwnRealm([realm])) {
+          throw result.reason;
+        } else {
+          console.error(`search of ${realm} failed`, result.reason);
+        }
+      });
+      return combineSearchEntryResults(docs, realms.length);
+    }
+    return await this.fetchSearchEntryPart(
+      query,
+      realms,
+      opts,
+      this.boxelConnect.searchesOwnRealm(realms),
+    );
+  }
+
+  private async fetchSearchEntryPart(
+    query: SearchEntryWireQuery,
+    realms: string[],
+    opts: { linksOnly?: boolean } | undefined,
+    // Whether the one realm answers at its own `_search`, not through the
+    // realm server's federated one.
+    ownRealmSearch: boolean,
+  ): Promise<SearchEntryResults> {
+    let ownRealm = ownRealmSearch ? ensureTrailingSlash(realms[0]!) : undefined;
+    let searchURL: string;
+    if (ownRealm) {
+      // The realm may be spelled in prefix form, which `new URL` rejects; the
+      // network resolves a registered prefix when it sends the request.
+      searchURL = resolveRRIReference('_search', rri(ownRealm));
+    } else {
+      let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
+      // TODO remove this assertion after multi-realm server/federated identity is supported
+      this.realmServer.assertOwnRealmServer(realmServerURLs);
+      let [realmServerURL] = realmServerURLs;
+      searchURL = new URL('_federated-search', realmServerURL).href;
+    }
+    let send = (init: RequestInit) =>
+      ownRealm
+        ? this.network.authedFetch(searchURL, init)
+        : this.realmServer.maybeAuthedFetchForRealms(searchURL, realms, init);
+    let response: Response;
+    let firstSentAt = Date.now();
+    let shedRetries = 0;
+    let unavailableRetries = 0;
+    let inRender =
+      (globalThis as { __boxelRenderContext?: boolean })
+        .__boxelRenderContext === true;
+    for (;;) {
+      response = await send({
+        method: 'QUERY',
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          'Content-Type': 'application/json',
+          ...duringPrerenderHeaders(),
+          ...consumingRealmHeader(),
+          ...jobIdHeader(),
+          ...jobPriorityHeader(),
+          ...loggingCorrelationIdHeader(),
+          ...(opts?.linksOnly
+            ? { [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only' }
+            : {}),
+        },
+        body: JSON.stringify(ownRealm ? query : { ...query, realms }),
+      });
       // A 429 is the realm-server shedding load: it is running its maximum
       // number of concurrent searches and turned this one away before doing
       // any work on it. The condition is transient by construction (slots free
       // as searches finish), so wait the interval it names and try again,
       // rather than surfacing a burst as a broken query field. Bounded so a
       // server that stays saturated still fails, just later.
-      if (response.status !== 429 || attempt >= MAX_SHED_SEARCH_RETRIES) {
-        break;
+      if (response.status === 429 && shedRetries < MAX_SHED_SEARCH_RETRIES) {
+        shedRetries++;
+        await timeout(
+          retryAfterDelayMs(
+            response.headers.get('Retry-After'),
+            MAX_SHED_RETRY_AFTER_SECONDS,
+          ),
+        );
+        continue;
       }
-      await timeout(
-        retryAfterDelayMs(
+      // A 503 that says when to come back is a search the realm could not
+      // answer for now: a type definition the query needs could not be read
+      // (`definition-not-ready`). It is sent again after the interval named,
+      // within the bounds `unavailableReadRetryDelayMs` sets, as a card read
+      // is. A render tab does not wait: it holds a prerender slot, which the
+      // definition render it would be waiting on may need.
+      if (response.status === 503 && !inRender) {
+        let delayMs = unavailableReadRetryDelayMs(
           response.headers.get('Retry-After'),
-          MAX_SHED_RETRY_AFTER_SECONDS,
-        ),
-      );
+          unavailableRetries,
+          Date.now() - firstSentAt,
+        );
+        if (delayMs !== undefined) {
+          unavailableRetries++;
+          await timeout(delayMs);
+          continue;
+        }
+      }
+      break;
     }
     if (!response.ok) {
       let responseText = await response.text();
@@ -3691,7 +3843,7 @@ export default class StoreService extends Service implements StoreInterface {
     // A code-change flush landing *during* the re-fetch below writes fresh
     // records against the new loader, so the invalidation still to come for
     // that write finds them.
-    this.loaderService.resetLoader();
+    this.loaderService.resetLoader({ reason: 'store rebuild for code change' });
     this.#resetIdentityInPlace();
     let cardsReloaded: number | undefined;
     try {
@@ -4181,6 +4333,8 @@ export default class StoreService extends Service implements StoreInterface {
       noCache?: boolean;
       localDir?: string;
       dependencyTrackingContext?: RuntimeDependencyTrackingContext;
+      // Sent with the save of a new card.
+      clientRequestId?: string;
       // Answer a card the realm cannot serve right now with the realm's answer
       // (the awaiting-index error, or the 503 it turns a read away with)
       // rather than an instance built from its stored source. For a caller
@@ -4219,6 +4373,7 @@ export default class StoreService extends Service implements StoreInterface {
           let maybeError = await this.persistAndUpdate(newInstance, {
             realm,
             localDir: opts?.localDir,
+            clientRequestId: opts?.clientRequestId,
           });
           if (!isCardInstance(maybeError)) {
             return maybeError;
@@ -4350,6 +4505,9 @@ export default class StoreService extends Service implements StoreInterface {
           // collide with the canonical URL form during re-deserialization
           // (card-api.gts's "cannot change the id" guard).
           json.data.id = rri(url);
+        }
+        if (!builtFromSource) {
+          this.noteRenderError(json, url, id);
         }
         if (!json.data.meta?.realmURL) {
           // Source-mode loads in render context don't include realm metadata.
@@ -4575,17 +4733,35 @@ export default class StoreService extends Service implements StoreInterface {
   // only use-case for this function is determining if a preview instance in
   // catalog realm (which is a read-only), st a card can be mutable without
   // persisting to the server
+  //
+  // A saved card in a realm the user may not write is still saved where the
+  // realm's policy grants an `update` on it: the answer that decides whether
+  // the host offers an edit form for it (`canEditCard`). The realm judges
+  // each save against the grant. An edit made before the realm has answered
+  // stays in memory, as in any realm the user may not write. A card the realm
+  // builds from its own records, such as an automation run, is never saved,
+  // whatever the user may write, since the realm refuses every write to it.
   private useEphemeralState(instance: CardDef | undefined): boolean {
     if (!instance) {
       return false;
+    }
+    if (
+      instance.id &&
+      this.operatorModeStateService.isServedByRealm(instance.id)
+    ) {
+      return true;
     }
     let realmURL = instance[realmURLSymbol];
     if (!realmURL) {
       // if a proper cannot derived, I just revert to the default behavior of auto-save
       return false;
     }
-    let permissionToWrite = this.realm.permissions(realmURL.href).canWrite;
-    return !permissionToWrite;
+    if (this.realm.permissions(realmURL.href).canWrite) {
+      return false;
+    }
+    return !(
+      instance.id && this.operatorModeStateService.hasUpdateGrant(instance.id)
+    );
   }
 
   private doAutoSave(
@@ -4805,7 +4981,8 @@ export default class StoreService extends Service implements StoreInterface {
   // factored out, only the queue updated the indicator.
   //
   // `isSaving` is set by the caller: the autosave path sets it as its save
-  // starts, after any wait for typing to pause.
+  // starts, after any wait for typing to pause, and `add()` just before it
+  // persists.
   private async trackingSaveState(
     instance: CardDef,
     stateKey: string,
@@ -5500,6 +5677,7 @@ export default class StoreService extends Service implements StoreInterface {
         ${JSON.stringify(incomingDoc, null, 2)}`,
         );
       }
+      this.noteRenderError(incomingDoc, instance.id);
 
       // Scenario: a saved card instance changes its type — its JSON
       // `meta.adoptsFrom` is edited to point at a different card definition

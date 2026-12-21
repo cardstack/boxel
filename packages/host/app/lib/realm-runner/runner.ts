@@ -4,6 +4,8 @@
 // exactly, and they move together.
 import QuickJSWasmURL from '@jitl/quickjs-wasmfile-release-sync/wasm?url';
 
+import { describeError } from '@cardstack/runtime-common/describe-error';
+
 import { UNJOURNALED_METHODS, type RunJournal } from './run-journal';
 import WorkerURL from './worker?worker&url';
 
@@ -201,7 +203,15 @@ export default function runRealmCode(
       );
     }, BOOT_TIMEOUT_MS);
 
-    let answer = (message: RealmRunnerRequest) => worker.postMessage(message);
+    // The `callResult` messages posted to the worker, which hands them to
+    // the script in the order they were posted.
+    let answersPosted = 0;
+    let answer = (message: RealmRunnerRequest) => {
+      if (message.type === 'callResult') {
+        answersPosted++;
+      }
+      worker.postMessage(message);
+    };
     // The host's backstop for the script's time limit, re-armed when a
     // question to a person paused it.
     let scriptEndsAt = 0;
@@ -229,8 +239,20 @@ export default function runRealmCode(
     // The pass has made a call its journal doesn't hold, so it is past where
     // the last pass stopped.
     let pastJournal = false;
-    let replaying = () =>
-      !!journal && !pastJournal && journal.untakenEntries > 0;
+    // How many answers had been posted when the journal answered its latest
+    // call. The script has every journaled answer once the worker has handed
+    // it that many (`settled`).
+    let journalAnsweredThrough = 0;
+    // Whether a call or one-way call the script made with `settled` answers
+    // in hand comes before the point the last pass stopped at: the journal
+    // holds calls the script hasn't made, or the script hasn't yet been
+    // handed every answer the journal gave. A line the script makes in the
+    // same turn as its last journaled call is still a replayed one, since it
+    // made it before it had that call's answer (ADR 030 §1.6).
+    let replaying = (settled: number) =>
+      !!journal &&
+      !pastJournal &&
+      (journal.untakenEntries > 0 || settled < journalAnsweredThrough);
     let held = new Map<number, HeldCall>();
     let stuck = false;
     let answerHeld = (
@@ -284,7 +306,9 @@ export default function runRealmCode(
         },
         (error: unknown) => {
           settle(() =>
-            reject(error instanceof Error ? error : new Error(String(error))),
+            reject(
+              error instanceof Error ? error : new Error(describeError(error)),
+            ),
           );
         },
       );
@@ -313,6 +337,7 @@ export default function runRealmCode(
                 ? { error: entry.error }
                 : { value: entry.value }),
             });
+            journalAnsweredThrough = answersPosted;
             return;
           }
           pastJournal = true;
@@ -321,7 +346,7 @@ export default function runRealmCode(
             return;
           }
         }
-        if (method === 'activity' && replaying()) {
+        if (method === 'activity' && replaying(message.settled)) {
           answer({ type: 'callResult', id, value: 'null' });
           return;
         }
@@ -331,6 +356,9 @@ export default function runRealmCode(
           window.clearTimeout(timer);
         }
         let askedAt = Date.now();
+        let recordAnswer = journaled
+          ? journal!.reserve(method, argsJSON)
+          : undefined;
         let done = () => {
           if (asksPerson) {
             waitingOnPerson--;
@@ -348,9 +376,7 @@ export default function runRealmCode(
             let text = JSON.stringify(
               (extension ? extension.value : value) ?? null,
             );
-            if (journaled) {
-              journal!.record({ method, args: argsJSON, value: text });
-            }
+            recordAnswer?.({ value: text });
             answer({
               type: 'callResult',
               id,
@@ -360,10 +386,8 @@ export default function runRealmCode(
           },
           (error: unknown) => {
             done();
-            let text = error instanceof Error ? error.message : String(error);
-            if (journaled) {
-              journal!.record({ method, args: argsJSON, error: text });
-            }
+            let text = realmCallFailureText(method, args, error);
+            recordAnswer?.({ error: text });
             answer({
               type: 'callResult',
               id,
@@ -375,7 +399,7 @@ export default function runRealmCode(
         return;
       }
       if (message.type === 'notify') {
-        if (!replaying()) {
+        if (!replaying(message.settled)) {
           onCall(message.method, message.args).catch(() => undefined);
         } else {
           replay?.observe?.(message.method, message.args);
@@ -432,4 +456,56 @@ export default function runRealmCode(
       wasmURL: resolveAssetURL(QuickJSWasmURL).href,
     });
   });
+}
+
+// The longest path a failed call's message quotes; the rest is cut.
+const MAX_QUOTED_PATH_CHARS = 200;
+
+// What the script reads when a realm call fails: which call, on which path
+// for a file call, and why, whatever the call rejected with. A rejection
+// that isn't an Error, such as a realm's error document, is described from
+// what it holds (`describeError`).
+export function realmCallFailureText(
+  method: RealmRunnerCallMethod,
+  args: unknown[],
+  error: unknown,
+): string {
+  let reason = describeError(error);
+  // A reason that names the call already says which call it is, and names
+  // its path where that matters.
+  if (!method.startsWith('fs.') || namesCall(reason, method)) {
+    return reason;
+  }
+  // `fs.copy` takes two paths; `fs.download` takes a URL to fetch, which can
+  // carry a credential in its query, and then the path it saves to.
+  let paths = (
+    method === 'fs.copy'
+      ? args.slice(0, 2)
+      : method === 'fs.download'
+        ? args.slice(1, 2)
+        : args.slice(0, 1)
+  )
+    .filter((arg): arg is string => typeof arg === 'string')
+    .map((path) =>
+      JSON.stringify(
+        path.length > MAX_QUOTED_PATH_CHARS
+          ? `${path.slice(0, MAX_QUOTED_PATH_CHARS)}…`
+          : path,
+      ),
+    );
+  return `realm.${method}(${paths.join(', ')}) failed: ${reason}`;
+}
+
+// Whether `text` names `realm.<method>` itself, not a longer name it begins
+// (`realm.fs.write` in `realm.fs.writeText`).
+function namesCall(text: string, method: RealmRunnerCallMethod): boolean {
+  let name = `realm.${method}`;
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    if (
+      !/^(\w|\.\w)/.test(text.slice(at + name.length, at + name.length + 2))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

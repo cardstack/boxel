@@ -657,6 +657,14 @@ export default function handlePublishRealm({
         );
       }
 
+      // Publishing copies index state from the source realm, so it waits for
+      // the source's indexing to settle, a module's fan-out included. That
+      // can run for many minutes, so the wait comes before the published
+      // realm's write lock rather than under it, where it would hold every
+      // other publish of this URL for as long. The lock waits again, which
+      // costs nothing unless indexing started in between.
+      await sourceRealm.indexing();
+
       // Acquire the per-realm write lock early — before the existing-realm
       // check, Matrix user registration, and permissions insert — so that
       // two concurrent publishes for the same publishedRealmURL cannot
@@ -729,8 +737,9 @@ export default function handlePublishRealm({
               `Could not determine filesystem path for source realm ${sourceRealmURL}`,
             );
           }
-          // Publishing copies index state from the source realm, so we need to
-          // wait for any in-flight indexing/update propagation to settle first.
+          // Publishing copies index state from the source realm, so any
+          // indexing or update propagation that started since the wait above
+          // settles first.
           await sourceRealm.indexing();
           await sourceRealm.flushUpdateEvents();
           let sourceRealmPath = sourceRealm.dir;

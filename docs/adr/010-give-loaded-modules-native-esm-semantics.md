@@ -22,6 +22,7 @@ scope:
   - packages/host/app/services/network.ts
   - packages/host/app/services/operations.ts
   - packages/host/app/lib/externals.ts
+  - packages/host/app/lib/bundled-scoped-css.ts
   - packages/host/app/lib/visual-capture.ts
   - packages/host/app/tools/index.ts
   - packages/host/app/tools/capture.ts

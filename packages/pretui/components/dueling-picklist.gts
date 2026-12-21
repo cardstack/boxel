@@ -941,7 +941,7 @@ export class DuelingPicklist extends Component<DuelingPicklistSignature> {
           color: var(--foreground);
         }
         .pretui-dueling-req {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           text-decoration: none;
           margin-left: 2px;
         }

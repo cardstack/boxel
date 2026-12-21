@@ -3,6 +3,7 @@ import {
   RUN_LOG_MAX_REQUEST_BYTES,
   RUN_LOG_PATH,
 } from '@cardstack/runtime-common/automation-run-log';
+import { describeError } from '@cardstack/runtime-common/describe-error';
 
 import type { FlushableRunProgressSink, RunProgressEvent } from './automation';
 
@@ -226,7 +227,7 @@ export class RunLogSink implements FlushableRunProgressSink {
       this.#onError(
         controller.signal.aborted
           ? `${events.length} lines were given up on: the run's log did not answer within ${this.#timeoutMs} ms`
-          : `${events.length} lines could not reach the run's log: ${error instanceof Error ? error.message : String(error)}`,
+          : `${events.length} lines could not reach the run's log: ${describeError(error)}`,
       );
     } finally {
       clearTimeout(timer);

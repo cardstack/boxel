@@ -13,6 +13,7 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 
+import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
 import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
 
@@ -62,6 +63,7 @@ export interface Model {
 export default class RenderHtmlRoute extends Route<Model> {
   @service declare network: NetworkService;
   @service declare router: RouterService;
+  @service declare private hostRouteLinks: HostRouteLinksService;
   @service declare realm: RealmService;
 
   // `refreshModel: true` so a batch capture can re-transition to a
@@ -138,6 +140,10 @@ export default class RenderHtmlRoute extends Route<Model> {
       this.#isDefaultRealmIndexCard(instance, types);
 
     let envelope = parseEnvelope(envelopeWidth, envelopeHeight);
+
+    // The links that don't resolve in this render are recorded under its
+    // format.
+    this.hostRouteLinks.noteRenderFormat(format);
 
     return { format, instance, Component, useRealmIndexBoilerplate, envelope };
   }

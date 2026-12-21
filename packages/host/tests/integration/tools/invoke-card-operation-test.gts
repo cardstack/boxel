@@ -702,21 +702,8 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
     assert.strictEqual(sent.length, 0, 'and nothing was sent to any realm');
   });
 
-  test('a call reaches its operation through a card or a type, not both and not neither', async function (assert) {
+  test('a call reaches its operation through a card or a type, and is refused naming neither', async function (assert) {
     let { sent } = recordingTransport();
-
-    let both = await refusal({
-      cardId: `${testRealmURL}report-commented`,
-      type: MEMBER,
-      operation: 'join',
-      payload: { handle: 'both' },
-      realm: testRealmURL,
-    });
-    assert.true(
-      both.includes('exactly one of "cardId"'),
-      `naming both is refused: ${both}`,
-    );
-    assert.true(both.includes('not both'), `and says why: ${both}`);
 
     let neither = await refusal({
       operation: 'join',
@@ -724,11 +711,26 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
       realm: testRealmURL,
     });
     assert.true(
-      neither.includes('exactly one of "cardId"'),
+      neither.includes('reached through "cardId"'),
       `naming neither is refused: ${neither}`,
     );
     assert.true(neither.includes('give one'), `and says why: ${neither}`);
     assert.strictEqual(sent.length, 0, 'and nothing was sent to the realm');
+  });
+
+  test('a card that loads is read as its own type, whatever type is named beside it', async function (assert) {
+    let result = await invoke({
+      cardId: `${testRealmURL}report-commented`,
+      type: MEMBER,
+      operation: 'addComment',
+      payload: { body: 'Beside another type' },
+    });
+
+    assert.strictEqual(
+      result.cardId,
+      `${testRealmURL}report-commented`,
+      'the operation its own type declares ran on the card',
+    );
   });
 
   test('a blank type is read as no type, so a call through a card still runs', async function (assert) {

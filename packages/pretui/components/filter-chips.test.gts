@@ -198,6 +198,20 @@ module('Pretui | components/filter-chips', function (hooks) {
     assert.deepEqual(activeLabels(), ['Blocked 3'], 'exactly one chip is active in single-select');
   });
 
+  test("@appearance 'outlined' marks the row so every chip and the '+N' trigger wear the edge", async function (assert) {
+    await render(<template><FilterChips @options={{STATES}} /></template>);
+    assert.strictEqual(root().dataset['appearance'], 'plain', 'the default look is unchanged');
+
+    // a value copied from Chip, which FilterChips doesn't have
+    const UNKNOWN_APPEARANCE = 'soft' as unknown as 'outlined';
+    await render(<template><FilterChips @options={{STATES}} @appearance={{UNKNOWN_APPEARANCE}} /></template>);
+    assert.strictEqual(root().dataset['appearance'], 'plain', 'an unknown value falls back to plain');
+
+    await render(<template><FilterChips @options={{STATES}} @appearance='outlined' @display='few' @visibleCount={{1}} /></template>);
+    assert.strictEqual(root().dataset['appearance'], 'outlined');
+    assert.dom('[data-test-pretui-filter-chips-more]').hasClass('pretui-filterchip', 'the +N trigger wears the chip dress, edge included');
+  });
+
   test("@display 'few' shows the first chips and the selected one, the rest in a menu", async function (assert) {
     const MORE: FilterChipOption[] = [
       ...STATES,

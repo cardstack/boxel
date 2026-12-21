@@ -250,7 +250,7 @@ async function oauthSecureToken(ctx: Context): Promise<string> {
   if (!interactive) {
     throw new Error(
       'On a profile signed in with OAuth, every `boxel keys` command signs in through the browser, so it needs a terminal. ' +
-        'Run it in a terminal, or use a profile signed in with Matrix.',
+        'Run it in a terminal.',
     );
   }
   say(
@@ -389,7 +389,7 @@ function printKey(key: UserKeyMetadata): void {
       console.log('  grants:');
       for (let grant of key.grants) {
         console.log(
-          `    ${grant.destination}: ${grant.state}, approved ${grant.approvedAt} in the ${grant.approvedVia === 'cli' ? 'CLI' : 'secure window'}`,
+          `    ${grant.destination}: ${grant.state}, approved ${grant.approvedAt} in the ${grant.approvedVia === 'cli' ? 'CLI' : 'browser'}`,
         );
       }
     }
@@ -1114,8 +1114,8 @@ export async function keysSwap(
     if (!after || after.state !== 'active' || after.keyId !== key.id) {
       throw new Error(
         outcome === 'cancelled'
-          ? `Not swapped: the secure window was closed without putting ${key.name} into ${label}`
-          : `The secure window closed without putting ${key.name} into ${label}`,
+          ? `Not swapped: the Boxel page was closed without putting ${key.name} into ${label}`
+          : `The Boxel page closed without putting ${key.name} into ${label}`,
       );
     }
     share = after;

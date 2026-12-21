@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { plan } from '../../src/commands/keys/approve.ts';
+import { keyNamedForShareSlot, plan } from '../../src/commands/keys/approve.ts';
 import {
   approvalBatch,
   type ApprovalBatch,
@@ -233,6 +233,64 @@ describe('boxel keys approve: which slots a named key fills', () => {
     );
     expect(() => plan(batch, 'mine', { use: 'interactive' })).toThrow(
       /isn't good at every one of api\.vendor\.test, other\.vendor\.test, where/,
+    );
+  });
+});
+
+describe('boxel keys approve: a key named where a slot takes a share', () => {
+  const shareSlotOnly = [
+    {
+      host: 'api.vendor.test',
+      operations: [operationOf('list', [slotOf('apiKey:snow', 'apiKey')])],
+    },
+  ];
+  function withShares(shares: ApprovalBatch['shares']): ApprovalBatch {
+    return {
+      ...batchOf({ automations: {}, interactive: {} }, shareSlotOnly),
+      shares,
+    };
+  }
+  function shareOf(label: string, keyName: string) {
+    return {
+      id: `share-${label}`,
+      label,
+      keyId: `key-${keyName}`,
+      keyName,
+      covers: [],
+      interactive: false,
+      dailyBudget: 100,
+    };
+  }
+
+  it("names the key's shares in the realm by their labels", () => {
+    let message = keyNamedForShareSlot(
+      withShares([
+        shareOf('Snow model', 'snow-model'),
+        shareOf('Other', 'other-key'),
+      ]),
+      'snow-model',
+      {},
+    );
+    expect(message).toBe(
+      'snow-model is one of your keys, but the slot apiKey:snow of Service takes a share in https://realms.example.test/r/, which approve names by the share\'s label (the --as of `boxel keys share`), not by the key\'s name. Your share of snow-model there is labelled "Snow model": name it instead',
+    );
+  });
+
+  it('lists every share of the key when it has several', () => {
+    expect(
+      keyNamedForShareSlot(
+        withShares([shareOf('A', 'snow-model'), shareOf('B', 'snow-model')]),
+        'snow-model',
+        { operation: 'list' },
+      ),
+    ).toMatch(
+      /of list takes a share .* Your shares of snow-model there are labelled "A", "B": name one of those instead$/,
+    );
+  });
+
+  it('says how to share the key when it has no share in the realm', () => {
+    expect(keyNamedForShareSlot(withShares([]), 'snow-model', {})).toMatch(
+      /snow-model has no share there: `boxel keys share snow-model --realm https:\/\/realms\.example\.test\/r\/ --as <label>` makes one, and approve then names that label$/,
     );
   });
 });

@@ -1,8 +1,11 @@
 // Pretui — Notification: a persistent notification item — title, message, tone, action, dismiss.
+import XIcon from '@cardstack/boxel-icons/x';
 import Component from '@glimmer/component';
 import { on } from '@ember/modifier';
+import { Button } from './button';
+import { IconButton } from './icon-button';
 import { Spinner } from './spinner';
-import { toastLive, toastRole } from './toaster';
+import { toastLive, toastRole, toneIcon } from './toaster';
 import type { ToastTone } from './toaster';
 import { resolveTone } from '../pretui-primitives';
 import type { PretuiToneArg } from '../pretui-primitives';
@@ -16,8 +19,10 @@ export interface NotificationSignature {
     message?: string;
     /** Alias of `@message` — the Sonner / shadcn / Mantine name. */
     description?: string;
-    /** Severity: paints the stripe and, with `@live`, picks the politeness. Accepts the kit's tone spellings. */
+    /** Severity: picks the tone's glyph and, with `@live`, the politeness. Accepts the kit's tone spellings. */
     tone?: ToastTone | PretuiToneArg;
+    /** false drops the tone's glyph. A toned notification shows it by default, since the glyph is where its tone shows. */
+    icon?: boolean;
     /** Replace the icon with a spinner while the thing it reports is still happening. */
     busy?: boolean;
     /** Announce the notification when it appears: `alert` for warning and danger, `status` otherwise. */
@@ -39,15 +44,18 @@ export interface NotificationSignature {
 }
 
 /**
- * The item a notification centre lists and a Toaster stacks, without the
+ * The item a notification center lists and a Toaster stacks, without the
  * clock: it stays until someone dismisses it. It wears the Toaster's face —
- * the tone stripe, the title and message, the inline action, the dismiss
+ * the tone glyph, the title and message, the inline action, the dismiss
  * button — so a toast that ages out and the notification it leaves behind
  * read as the same object. Toast is the slimmer transient card.
  */
 export class Notification extends Component<NotificationSignature> {
   get tone(): ToastTone {
     return resolveTone(this.args.tone, TONES, 'neutral');
+  }
+  get toneIcon() {
+    return this.args.icon === false ? undefined : toneIcon(this.tone);
   }
   get message(): string | undefined {
     return this.args.message ?? this.args.description;
@@ -79,161 +87,184 @@ export class Notification extends Component<NotificationSignature> {
       data-test-pretui-notification
       ...attributes
     >
-      {{#if @busy}}
-        <span class='pretui-notification-icon'><Spinner @size='s' aria-hidden='true' role='presentation' /></span>
-      {{else if (has-block 'icon')}}
-        <span class='pretui-notification-icon' aria-hidden='true'>{{yield to='icon'}}</span>
-      {{/if}}
-      <div class='pretui-notification-text'>
-        <span class='pretui-notification-title' data-test-pretui-notification-title>{{@title}}</span>
-        {{#if (has-block)}}
-          <div class='pretui-notification-msg'>{{yield}}</div>
-        {{else if this.message}}
-          <span class='pretui-notification-msg' data-test-pretui-notification-message>{{this.message}}</span>
+      <div class='pretui-notification-head'>
+        {{#if @busy}}
+          <span class='pretui-notification-icon'><Spinner @size='s' aria-hidden='true' role='presentation' /></span>
+        {{else if (has-block 'icon')}}
+          <span class='pretui-notification-icon' aria-hidden='true'>{{yield to='icon'}}</span>
+        {{else if this.toneIcon}}
+          {{#let this.toneIcon as |Icon|}}
+            <span class='pretui-notification-icon' aria-hidden='true' data-test-pretui-notification-icon><Icon
+                width='1.25rem'
+                height='1.25rem'
+              /></span>
+          {{/let}}
         {{/if}}
+        <span class='pretui-notification-title' data-test-pretui-notification-title>{{@title}}</span>
       </div>
+      {{#if (has-block)}}
+        <div class='pretui-notification-msg'>{{yield}}</div>
+      {{else if this.message}}
+        <span class='pretui-notification-msg' data-test-pretui-notification-message>{{this.message}}</span>
+      {{/if}}
       {{#if (has-block 'action')}}
         <div class='pretui-notification-action'>{{yield to='action'}}</div>
       {{else if @actionLabel}}
-        <button
-          type='button'
+        <Button
+          @tone={{this.tone}}
+          @appearance='outlined'
+          @shape='pill'
+          @size='xs'
           class='pretui-notification-do'
-          data-test-pretui-notification-action
           {{on 'click' this.onAction}}
-        >{{@actionLabel}}</button>
+          data-test-pretui-notification-action
+        >{{@actionLabel}}</Button>
       {{/if}}
+      {{! Last in reading and focus order; the grid places it beside the title. }}
       {{#if @onDismiss}}
-        <button
-          type='button'
+        <IconButton
+          @label={{this.dismissLabel}}
+          @icon={{XIcon}}
+          @iconWidth='1rem'
+          @iconHeight='1rem'
+          @tone='neutral'
+          @appearance='plain'
+          @size='xs'
           class='pretui-notification-x'
-          aria-label={{this.dismissLabel}}
-          data-test-pretui-notification-dismiss
           {{on 'click' this.onDismiss}}
-        >
-          <svg width='10' height='10' viewBox='0 0 12 12' aria-hidden='true'><path
-              d='M2 2l8 8M10 2l-8 8'
-              fill='none'
-              stroke='currentColor'
-              stroke-width='1.6'
-              stroke-linecap='round'
-            /></svg>
-        </button>
+          data-test-pretui-notification-dismiss
+        />
       {{/if}}
     </div>
     <style scoped>
+      @layer PretComponent, PretComposite;
       @layer PretComponent {
+        /* A Toaster item's face, so the two read as the same object. */
         .pretui-notification {
-          position: relative;
-          overflow: hidden;
-          display: flex;
-          align-items: flex-start;
-          gap: var(--space-3, 0.5rem);
-          padding: var(--space-4, 0.6875rem);
-          padding-inline-start: calc(var(--space-4, 0.6875rem) + 3px);
+          /* the header row's height: the dismiss target, and the box the
+             glyph and the title's first line center in */
+          --_notification-row: 1.5rem;
+          --_notification-action-h: 1.5rem;
+          /* the hit area the dismiss control grows to on touch */
+          --_notification-hit: 2.75rem;
+          /* Buttons read a LayoutControl's row height ahead of their own */
+          --pretui-row-h: initial;
+
+          /* The header row is the glyph and title beside the dismiss
+             control, which comes last in the DOM; the message and the
+             action span the width below it. */
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          row-gap: var(--boxel-sp-xs);
+          padding: var(--boxel-sp);
           min-inline-size: 0;
           max-inline-size: var(--pretui-notification-width, 26rem);
-          background: var(--popover);
-          color: var(--popover-foreground);
-          border-radius: var(--radius-surface, 10px);
-          box-shadow: var(--pretui-shadow-raised, 0 0 0 1px var(--border), 0 6px 20px rgb(16 24 40 / 0.12));
+          background-color: var(--background);
+          color: var(--foreground);
+          border-radius: var(--boxel-border-radius);
+          box-shadow:
+            0 0 0 1px var(--border),
+            var(--shadow-lg);
+          /* the edge forced-colors mode keeps, since it drops box-shadow */
+          outline: 1px solid transparent;
+          outline-offset: -1px;
           font-family: var(--font-sans);
-          font-size: var(--text-ui-md, 0.78rem);
+          font-size: var(--boxel-body-font-size);
+          line-height: var(--boxel-body-line-height);
+          letter-spacing: var(--boxel-body-letter-spacing);
         }
-        /* The stripe is the only place a tone paints, as in Toaster, so a
-           neutral notification is genuinely neutral. */
-        .pretui-notification::before {
-          content: '';
-          position: absolute;
-          inset-block: 0;
-          inset-inline-start: 0;
-          inline-size: 3px;
-          background: var(--pretui-notification-tone, var(--muted-foreground));
+        /* The tone shows in the glyph and the action, both painted in the
+           tone's ink, so a neutral notification is genuinely neutral. */
+        .pretui-notification[data-tone='neutral'] {
+          --_notification-ink: var(--foreground);
         }
         .pretui-notification[data-tone='info'] {
-          --pretui-notification-tone: var(--pretui-info, var(--boxel-blue));
+          --_notification-ink: var(--info-ink);
         }
         .pretui-notification[data-tone='success'] {
-          --pretui-notification-tone: var(--success, var(--boxel-success));
+          --_notification-ink: var(--success-ink);
         }
         .pretui-notification[data-tone='warning'] {
-          --pretui-notification-tone: var(--warning, var(--boxel-warning));
+          --_notification-ink: var(--warning-ink);
         }
         .pretui-notification[data-tone='danger'] {
-          --pretui-notification-tone: var(--destructive);
+          --_notification-ink: var(--destructive-ink);
+        }
+        .pretui-notification-head {
+          grid-row: 1;
+          grid-column: 1;
+          display: flex;
+          align-items: flex-start;
+          gap: var(--boxel-sp-xs);
         }
         .pretui-notification-icon {
           flex: none;
           display: grid;
           place-items: center;
-          min-block-size: 1.25rem;
-          color: var(--pretui-notification-tone, var(--muted-foreground));
-        }
-        .pretui-notification-text {
-          display: grid;
-          gap: 2px;
-          flex: 1;
-          min-inline-size: 0;
+          /* the tone glyph's width, so a spinner or a narrower icon keeps
+             the title where a glyph puts it */
+          min-inline-size: 1.25rem;
+          min-block-size: var(--_notification-row);
+          color: var(--_notification-ink);
         }
         .pretui-notification-title {
+          flex: 1;
+          min-inline-size: 0;
+          /* centers the first line on the row, however the title wraps */
+          padding-block: calc((var(--_notification-row) - 1lh) / 2);
           font-weight: 600;
-          overflow-wrap: anywhere;
+          overflow-wrap: break-word;
         }
         .pretui-notification-msg {
-          color: var(--muted-foreground);
-          font-size: var(--text-ui-sm, 0.72rem);
-          line-height: 1.5;
+          grid-column: 1 / -1;
+          overflow-wrap: break-word;
         }
         .pretui-notification-action {
-          flex: none;
+          grid-column: 1 / -1;
+          justify-self: end;
         }
-        .pretui-notification-do {
-          flex: none;
-          border: 0;
-          background: transparent;
-          color: var(--pretui-notification-tone, var(--primary));
-          font: inherit;
-          font-weight: 600;
-          padding: 2px 4px;
-          border-radius: var(--radius-control, 6px);
-          cursor: pointer;
+        /* Touch: the row grows so the dismiss control does. */
+        @media (any-pointer: coarse) {
+          .pretui-notification {
+            --_notification-row: 1.75rem;
+          }
         }
-        .pretui-notification[data-tone='neutral'] .pretui-notification-do {
-          color: var(--primary);
-        }
-        .pretui-notification-do:hover,
-        .pretui-notification-x:hover {
-          background: var(--hover, color-mix(in oklch, currentColor 10%, transparent));
-        }
+      }
+
+      /* The dismiss and action controls are Pret UI buttons, tuned through
+         their own knobs. */
+      @layer PretComposite {
         .pretui-notification-x {
-          position: relative;
-          flex: none;
-          display: grid;
-          place-items: center;
-          inline-size: 1.25rem;
-          block-size: 1.25rem;
-          border: 0;
-          border-radius: var(--radius-control, 6px);
-          background: transparent;
-          color: var(--muted-foreground);
-          cursor: pointer;
+          --pretui-button-h: var(--_notification-row);
+          grid-row: 1;
+          grid-column: 2;
+          align-self: start;
+          margin-inline-start: var(--boxel-sp-xs);
         }
-        .pretui-notification-x:hover {
-          color: var(--foreground);
+        /* The label and its outline take the tone's ink, the glyph's color
+           and the theme's text color for that tone, rather than Button's own
+           mix. */
+        .pretui-notification-do {
+          --pretui-button-fg: var(--_notification-ink);
+          --pretui-button-edge: var(--_notification-ink);
+          --pretui-size-xs: var(--boxel-ui-label-font-size);
+          --pretui-button-h: var(--_notification-action-h);
+          --pretui-button-px: var(--boxel-sp-xs);
+          grid-column: 1 / -1;
+          justify-self: end;
         }
-        .pretui-notification-do:focus-visible,
-        .pretui-notification-x:focus-visible {
-          outline: 2px solid var(--ring);
-          outline-offset: 1px;
-        }
-        /* Touch: grow the hit area, not the ink. */
+        /* Touch: the dismiss control, a small square, grows its hit area
+           to 44px, not its ink. The action is a wide 24px pill that already
+           clears the 24px target, and a grown hit area on it would overlap
+           the dismiss control's when it sits right under the header. */
         @media (any-pointer: coarse) {
           .pretui-notification-x::after {
             content: '';
             position: absolute;
             inset: 50% auto auto 50%;
             translate: -50% -50%;
-            min-inline-size: 44px;
-            min-block-size: 44px;
+            min-inline-size: var(--_notification-hit);
+            min-block-size: var(--_notification-hit);
           }
         }
       }

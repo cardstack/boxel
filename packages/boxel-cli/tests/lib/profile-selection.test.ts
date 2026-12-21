@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -18,13 +18,30 @@ const BOB = '@bob:example.test';
 const ALICE_SERVER = 'https://alice-realms.example.test/';
 const BOB_SERVER = 'https://bob-realms.example.test/';
 
+const MATRIX_URL = 'https://matrix.example.test/';
+
 function auth(matrixId: string, accessToken = `token-for-${matrixId}`) {
   return {
     accessToken,
     userId: matrixId,
     deviceId: 'DEVICE',
-    matrixUrl: 'https://matrix.example.test/',
+    matrixUrl: MATRIX_URL,
   } satisfies MatrixAuth;
+}
+
+function addPasswordProfile(
+  pm: ProfileManager,
+  matrixId: string,
+  name: string,
+  realmServerUrl: string,
+  realmServerToken?: string,
+) {
+  pm.addPasswordProfile(
+    matrixId,
+    { matrixUrl: MATRIX_URL, realmServerUrl },
+    name,
+    realmServerToken,
+  );
 }
 
 let configDir: string;
@@ -39,11 +56,12 @@ beforeEach(async () => {
   configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-select-'));
   let seed = new ProfileManager(configDir);
   // The first profile added becomes the active one.
-  await seed.addProfileWithAuth(ALICE, auth(ALICE), 'Alice', ALICE_SERVER);
-  await seed.addProfileWithAuth(BOB, auth(BOB), 'Bob', BOB_SERVER);
+  addPasswordProfile(seed, ALICE, 'Alice', ALICE_SERVER);
+  addPasswordProfile(seed, BOB, 'Bob', BOB_SERVER);
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(configDir, { recursive: true, force: true });
 });
 
@@ -54,7 +72,7 @@ describe('selectProfile', () => {
 
     expect(pm.getActiveProfile()?.id).toBe(BOB);
     expect(pm.getActiveProfile()?.profile.realmServerUrl).toBe(BOB_SERVER);
-    expect(pm.getStoredMatrixAuth().userId).toBe(BOB);
+    expect(pm.getActiveProfile()?.profile.matrixUserId).toBe(BOB);
     expect(readStore().activeProfile).toBe(ALICE);
     expect(new ProfileManager(configDir).getActiveProfileId()).toBe(ALICE);
   });
@@ -115,22 +133,23 @@ describe('selectProfile', () => {
     );
   });
 
-  it('leaves the active profile alone when it re-signs the selected profile in', async () => {
+  it('signs in as the selected profile, leaving the active one alone', async () => {
+    vi.stubEnv('BOXEL_PASSWORD', 'bob-password');
+    let logins: string[] = [];
     let pm = new ProfileManager(configDir, {
-      isTty: () => true,
-      promptPassword: async () => 'bob-password',
-      matrixLogin: async (_matrixUrl, username) =>
-        auth(`@${username}:example.test`, 'fresh-bob-token'),
+      matrixLogin: async (_matrixUrl, username, password) => {
+        logins.push(`${username}:${password}`);
+        return auth(`@${username}:example.test`, 'fresh-bob-token');
+      },
+      matrixLogout: async () => {},
     });
     pm.selectProfile(BOB);
 
-    let fresh = await pm.reAuthenticate();
+    let userId = await pm.withMatrixAuth(async (a) => a.userId);
 
-    expect(fresh.accessToken).toBe('fresh-bob-token');
-    let store = readStore();
-    expect(store.activeProfile).toBe(ALICE);
-    expect(store.profiles[BOB].matrixAccessToken).toBe('fresh-bob-token');
-    expect(store.profiles[ALICE].matrixAccessToken).toBe(`token-for-${ALICE}`);
+    expect(userId).toBe(BOB);
+    expect(logins).toEqual(['bob:bob-password']);
+    expect(readStore().activeProfile).toBe(ALICE);
   });
 
   it('replaces the profiles file whole, leaving no temporary file behind', () => {
@@ -156,9 +175,10 @@ describe('selectProfile', () => {
     expect(() => pm.selectProfile('bob')).toThrow(/No profile named "bob"/);
   });
 
-  it('refuses a profile with no stored session', () => {
+  it('refuses a profile signed in with Matrix, saying to sign in again', () => {
     let store = readStore();
-    store.profiles[BOB].matrixAccessToken = '';
+    delete store.profiles[BOB].passwordFromEnv;
+    store.profiles[BOB].matrixAccessToken = 'stored-matrix-token';
     fs.writeFileSync(
       path.join(configDir, 'profiles.json'),
       JSON.stringify(store),
@@ -166,9 +186,30 @@ describe('selectProfile', () => {
     let pm = new ProfileManager(configDir);
 
     expect(() => pm.selectProfile(BOB)).toThrow(
-      `Profile "${BOB}" has no stored Matrix access token. Run \`boxel profile add\` to re-authenticate.`,
+      `Profile "${BOB}" was signed in with Matrix, which the CLI no longer supports. Sign in again with \`boxel profile add --realm-server-url ${BOB_SERVER} --matrix-url ${MATRIX_URL}\`.`,
     );
     expect(pm.getActiveProfileId()).toBe(ALICE);
+  });
+
+  it('refuses an active profile signed in with Matrix before serving the tokens it cached', async () => {
+    let store = readStore();
+    delete store.profiles[ALICE].passwordFromEnv;
+    store.profiles[ALICE].matrixAccessToken = 'stored-matrix-token';
+    store.profiles[ALICE].realmServerToken = 'cached-server-token';
+    store.profiles[ALICE].realmTokens = {
+      'https://alice-realms.example.test/alice/realm/': 'cached-realm-token',
+    };
+    fs.writeFileSync(
+      path.join(configDir, 'profiles.json'),
+      JSON.stringify(store),
+    );
+    let pm = new ProfileManager(configDir);
+    let refusal = `Profile "${ALICE}" was signed in with Matrix, which the CLI no longer supports.`;
+
+    await expect(pm.getOrRefreshServerToken()).rejects.toThrow(refusal);
+    await expect(
+      pm.getRealmTokenForUrl('https://alice-realms.example.test/alice/realm/'),
+    ).rejects.toThrow(refusal);
   });
 
   it('refuses when the profiles file cannot be read', () => {
@@ -187,18 +228,19 @@ describe('saving alongside other processes', () => {
     let running = new ProfileManager(configDir);
 
     let other = new ProfileManager(configDir);
-    await other.addProfileWithAuth(
+    addPasswordProfile(
+      other,
       ALICE,
-      auth(ALICE, 'fresh-alice-token'),
       'Alice',
       ALICE_SERVER,
+      'Bearer fresh-alice-server',
     );
     other.setRealmToken(`${ALICE_SERVER}realm2/`, 'Bearer realm2-token');
 
     running.setRealmToken(`${ALICE_SERVER}realm1/`, 'Bearer realm1-token');
 
     let alice = readStore().profiles[ALICE];
-    expect(alice.matrixAccessToken).toBe('fresh-alice-token');
+    expect(alice.realmServerToken).toBe('Bearer fresh-alice-server');
     expect(alice.realmTokens).toEqual({
       [`${ALICE_SERVER}realm1/`]: 'Bearer realm1-token',
       [`${ALICE_SERVER}realm2/`]: 'Bearer realm2-token',
@@ -214,23 +256,26 @@ describe('saving alongside other processes', () => {
     expect(Object.keys(alice.realmTokens!)).toHaveLength(3);
   });
 
-  it('keeps a re-sign-in from overwriting what else was saved for the profile', async () => {
-    let pm = new ProfileManager(configDir, {
-      isTty: () => true,
-      promptPassword: async () => 'alice-password',
-      matrixLogin: async () => auth(ALICE, 'fresh-alice-token'),
-    });
+  it('keeps the realm tokens and secure session another process saved when the profile signs in again', () => {
+    let pm = new ProfileManager(configDir);
 
     let other = new ProfileManager(configDir);
-    other.updateDisplayName(ALICE, 'Alice (renamed)');
-    other.setRealmServerToken('Bearer other-server');
+    other.setRealmToken(`${ALICE_SERVER}realm1/`, 'Bearer realm1-token');
+    other.setSecureSession({
+      token: 'held',
+      userId: ALICE,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
 
-    await pm.reAuthenticate();
+    addPasswordProfile(pm, ALICE, 'Alice', ALICE_SERVER, 'Bearer fresh-server');
 
     let alice = readStore().profiles[ALICE];
-    expect(alice.matrixAccessToken).toBe('fresh-alice-token');
-    expect(alice.displayName).toBe('Alice (renamed)');
-    expect(alice.realmServerToken).toBe('Bearer other-server');
+    expect(alice.realmServerToken).toBe('Bearer fresh-server');
+    expect(alice.realmTokens).toEqual({
+      [`${ALICE_SERVER}realm1/`]: 'Bearer realm1-token',
+    });
+    expect(alice.secureSession?.token).toBe('held');
+    expect(alice.matrixAccessToken).toBeUndefined();
   });
 
   it('leaves a profile another process removed removed', async () => {
@@ -251,14 +296,14 @@ describe('saving alongside other processes', () => {
     let emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-add-'));
     try {
       let early = new ProfileManager(emptyDir);
-      await new ProfileManager(emptyDir).addProfileWithAuth(
+      addPasswordProfile(
+        new ProfileManager(emptyDir),
         ALICE,
-        auth(ALICE),
         'Alice',
         ALICE_SERVER,
       );
 
-      await early.addProfileWithAuth(BOB, auth(BOB), 'Bob', BOB_SERVER);
+      addPasswordProfile(early, BOB, 'Bob', BOB_SERVER);
 
       let store = JSON.parse(
         fs.readFileSync(path.join(emptyDir, 'profiles.json'), 'utf-8'),

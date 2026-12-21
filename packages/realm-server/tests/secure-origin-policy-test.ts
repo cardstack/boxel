@@ -646,15 +646,14 @@ module(basename(import.meta.filename), function (hooks) {
         // The sandbox is off only on Linux, for the reasons
         // `chromeSandboxEnabled` gives.
         ...(chromeSandboxEnabled() ? [] : CHROME_NO_SANDBOX_ARGS),
-        // Keeps the framed credential fields in the page's own process, so
-        // the violation listener is installed in that frame too.
-        '--disable-features=IsolateOrigins,site-per-process',
       ],
       ...(process.env.PUPPETEER_EXECUTABLE_PATH
         ? { executablePath: process.env.PUPPETEER_EXECUTABLE_PATH }
         : {}),
     });
     page = await browser.newPage();
+    // Puppeteer installs this in every frame, the cross-site credential fields
+    // included, though site isolation puts them in a process of their own.
     await page.evaluateOnNewDocument(recordViolations);
   });
 
@@ -1793,6 +1792,38 @@ module(basename(import.meta.filename), function (hooks) {
         `${label}: rgb(${rgb.join(', ')}) on rgb(${background.join(', ')}) is ${ratio.toFixed(2)}:1`,
       );
     }
+  });
+
+  test('a violation in the framed credential fields is seen', async function (assert) {
+    await page.goto(`${appOrigin}/?form=${CREDENTIAL_FORMS[0]}`, {
+      waitUntil: 'networkidle0',
+    });
+    let frame = (await (await page.$('#fields'))!.contentFrame())!;
+    await frame.waitForSelector('#credential-fields input', { timeout: 10000 });
+    // The fields' own target shows they run out of the page's process, so the
+    // listener below is the one Puppeteer installed across that boundary.
+    assert.ok(
+      browser
+        .targets()
+        .some((target) =>
+          target.url().startsWith(`${secureOrigin}/secure/credentials`),
+        ),
+      'the fields run in a process of their own, as site isolation puts them',
+    );
+    await frame.evaluate(() => {
+      let div = document.createElement('div');
+      div.setAttribute('style', 'color: red');
+      document.body.append(div);
+    });
+    await frame.waitForFunction(
+      () => (window as any).__securePolicyViolations?.length > 0,
+      { timeout: 5000 },
+    );
+    let [violation] = await violationsIn(frame);
+    assert.ok(
+      violation.startsWith('style-src-attr refused inline'),
+      `a style attribute in the frame is refused and recorded (${violation})`,
+    );
   });
 
   test('each credential form runs under the policy, framed by the app', async function (assert) {

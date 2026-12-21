@@ -49,6 +49,80 @@ export interface UnresolvedHostRouteLink {
   realmURL: string;
 }
 
+// A link that doesn't resolve, as an HTML visit stores it in the
+// `unresolvedHostRouteLinks` list of the `diagnostics` of the
+// `prerendered_html` row of the card it renders. The row is the card's
+// `instance` row, so the card's type comes from that row's index entry, and
+// the link may be in the template of a card the card shows.
+export interface UnresolvedHostRouteLinkRecord extends UnresolvedHostRouteLink {
+  // The formats whose renders had the link: `isolated`, `embedded`,
+  // `fitted`, `atom`, `head` or `markdown`. Empty when no format render had
+  // it.
+  formats: string[];
+}
+
+// The links that don't resolve in one card's renders: one entry for each
+// distinct link (form, target, reason and route), and how many distinct
+// links were left out because the list was full.
+export interface UnresolvedHostRouteLinkRecords {
+  links: UnresolvedHostRouteLinkRecord[];
+  dropped: number;
+}
+
+// An HTML visit keeps at most this many distinct links that don't resolve
+// for one card, so a card that lists many such links keeps a small row. The
+// links past it are counted, not kept.
+export const MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS = 50;
+
+// The page global an HTML visit keeps its `UnresolvedHostRouteLinkRecords`
+// on, for the prerender server to read after the card's format renders.
+// Absent outside an HTML visit.
+export const UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL =
+  '__boxelUnresolvedHostRouteLinks';
+
+// Adds a link that doesn't resolve to a card's record. A link renders again
+// each time a card it reads loads, and in each format, so a link already in
+// the record only gains the format. `droppedKeys` holds the links left out,
+// so that a left-out link that renders again is counted once.
+export function recordUnresolvedHostRouteLink(
+  record: UnresolvedHostRouteLinkRecords,
+  droppedKeys: Set<string>,
+  link: UnresolvedHostRouteLink,
+  format: string | undefined,
+): void {
+  let key = JSON.stringify([
+    link.form,
+    link.target,
+    link.reason,
+    link.routePath ?? null,
+    link.realmURL,
+  ]);
+  let known = record.links.find(
+    (entry) =>
+      JSON.stringify([
+        entry.form,
+        entry.target,
+        entry.reason,
+        entry.routePath ?? null,
+        entry.realmURL,
+      ]) === key,
+  );
+  if (known) {
+    if (format && !known.formats.includes(format)) {
+      known.formats.push(format);
+    }
+    return;
+  }
+  if (record.links.length >= MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS) {
+    if (!droppedKeys.has(key)) {
+      droppedKeys.add(key);
+      record.dropped = droppedKeys.size;
+    }
+    return;
+  }
+  record.links.push({ ...link, formats: format ? [format] : [] });
+}
+
 export interface HostRouteLinkOptions {
   // `undefined` when the render has no routes to give addresses from: the
   // render is in the app, or none were read yet. Links then fall back as for
@@ -324,9 +398,12 @@ export interface HostRouteLinks {
   // The URL for a link, from the routes of the realm the render is for.
   // `api` is the card API of the caller's own loader, without the virtual
   // network, which the app supplies.
+  // With `recordUnresolved: false`, a link that doesn't resolve is not
+  // recorded in the HTML visit's record of such links.
   link(
     target: HostRouteAddressTarget,
     api: Omit<CardAPIForMatching, 'virtualNetwork'>,
+    options?: { recordUnresolved?: boolean },
   ): string | undefined;
 }
 

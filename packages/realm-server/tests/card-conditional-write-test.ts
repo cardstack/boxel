@@ -547,11 +547,14 @@ module(basename(import.meta.filename), function () {
       // `jobType` is the point of the fixture rather than a detail of it: the
       // gate is scoped to the job types that can leave a row describing bytes
       // the realm no longer stores, so which kind of work occupies the lane is
-      // what decides whether a conditional write may proceed.
+      // what decides whether a conditional write may proceed. So is the file
+      // the job names: only a pass indexing the card's own bytes can leave its
+      // row behind them.
       function wedgeIndexingLane(jobType = 'incremental-index') {
         return holdIndexingLane(dbAdapter, realmURL.href, {
           jobType,
           workerId: 'conditional-write-test-worker',
+          changedURLs: [new URL('person-1.json', realmURL).href],
         });
       }
 

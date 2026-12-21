@@ -216,7 +216,7 @@ export class FormFooter extends Component<FormFooterSignature> {
           font-weight: 500;
         }
         .pretui-formfooter[data-state='error'] .pretui-formfooter-status {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: 500;
         }
         .pretui-formfooter-icon {

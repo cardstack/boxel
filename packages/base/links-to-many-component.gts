@@ -66,6 +66,7 @@ import {
 } from '@cardstack/boxel-ui/modifiers';
 
 import { action } from '@ember/object';
+import { removeItemLabel, sortItemLabel } from './contains-many-component';
 import { initSharedState } from './shared-state';
 
 interface Signature {
@@ -316,7 +317,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
                   @width='18px'
                   @height='18px'
                   class='sort'
-                  aria-label='Sort'
+                  aria-label={{sortItemLabel @field entry.index}}
                   data-test-sort-card
                   data-test-sort={{entry.index}}
                 />
@@ -326,7 +327,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
                   @height='20px'
                   class='remove'
                   {{on 'click' (fn @remove entry.index)}}
-                  aria-label='Remove'
+                  aria-label={{removeItemLabel @field entry.index}}
                   data-test-remove-card
                   data-test-remove={{entry.index}}
                 />
@@ -518,7 +519,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
                   @height='10px'
                   class='remove-item-button'
                   {{on 'click' (fn @remove i)}}
-                  aria-label='Remove'
+                  aria-label={{removeItemLabel @field i}}
                   data-test-remove-card
                   data-test-remove={{i}}
                 />
@@ -538,7 +539,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
                     @height='10px'
                     class='remove-item-button'
                     {{on 'click' (fn @remove i)}}
-                    aria-label='Remove'
+                    aria-label={{removeItemLabel @field i}}
                     data-test-remove-card
                     data-test-remove={{i}}
                   />

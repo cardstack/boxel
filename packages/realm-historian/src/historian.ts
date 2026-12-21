@@ -21,11 +21,26 @@
 // recorder with nothing uncommitted and no sweep under way is dropped once it
 // has been idle for a while.
 //
+// The holder of shard 0 also deletes the journal's expired events, once an
+// hour (`journal-retention.ts`).
+//
+// The task writes a `start` record when it starts and, once a minute, a
+// `sample` of its realms' journal backlog and the visibility horizon's age
+// (`telemetry.ts`).
+//
 // Background work, such as reconcile passes and maintenance, is scheduled
 // per realm by `background.ts` over the realms the task loaded, and runs in
 // each realm's recorder at its own, lower concurrency. After every turn the
 // loop starts whatever work has come due; a realm with work due and no
 // recorder gets one.
+//
+// A realm's `delete-realm` event goes to the task rather than to a recorder.
+// The task forgets the realm, stops its recorder and removes its history
+// (`deletion.ts`). A group the recorder still had open is dropped with it,
+// not committed: its revision would go with the repo a moment later, and its
+// files may already have gone with the realm's directory. Each load of the
+// realms also removes the history of a realm deleted while no task read its
+// event, such as while the task was down.
 //
 // The loop exits rather than run degraded: a lost lease or a query that fails
 // ends `run()` with the error, and the process exits non-zero. A lost
@@ -43,8 +58,18 @@ import {
   type DBAdapter,
 } from '@cardstack/runtime-common';
 import type { PgAdapter, NotificationSubscription } from '@cardstack/postgres';
-import { LeaseManager, shardOf, type LeaseOptions } from './lease.ts';
-import { Consumer, currentHorizon, positionOfCursors } from './consumer.ts';
+import {
+  LeaseLostError,
+  LeaseManager,
+  shardOf,
+  type LeaseOptions,
+} from './lease.ts';
+import {
+  Consumer,
+  currentHorizon,
+  positionOfCursors,
+  type RealmRecorder,
+} from './consumer.ts';
 import { cursorsOf, loadRecordedRealms, type RecordedRealm } from './realms.ts';
 import type { Heartbeat } from './health.ts';
 import {
@@ -53,10 +78,23 @@ import {
   type ManagedRecorder,
 } from './recorder.ts';
 import { Semaphore } from './semaphore.ts';
+import { emitRealmHistory } from './telemetry.ts';
+import { horizonAgeMs, unrecordedEvents } from './liveness.ts';
 import type { GroupingLimits } from './grouper.ts';
 import { BackgroundScheduler, type BackgroundOptions } from './background.ts';
+import { findUnregisteredHistories, removeRealmHistory } from './deletion.ts';
+import {
+  DEFAULT_RETENTION_EVERY_MS,
+  expireJournal,
+  RETENTION_SHARD,
+} from './journal-retention.ts';
 
 const log = logger('realm-historian');
+
+// The journal channel's payload for a realm whose recording was turned back
+// on with a gap to record, before its id: the trigger that sets
+// `gap_pending` sends it.
+const GAP_NOTIFICATION_PREFIX = 'gap:';
 
 export interface HistorianOptions {
   db: PgAdapter;
@@ -69,6 +107,12 @@ export interface HistorianOptions {
   recording?: RecordingOptions;
   // The kinds of background work and how many jobs run at once.
   background?: BackgroundOptions;
+  // Journal retention, which the holder of shard 0 runs every `everyMs`
+  // (`journal-retention.ts`); `false` runs none.
+  retention?: false | JournalRetentionSettings;
+  // How often the task writes its `sample`, `backlog` and `due` records
+  // (`telemetry.ts`); `false` writes none.
+  sampleEveryMs?: false | number;
   // The recorder for a realm this task records, in place of the default
   // `Recorder`. `beat` beats the heartbeat: a recorder whose work can outlast
   // the health endpoint's stale threshold calls it as it makes progress,
@@ -103,19 +147,29 @@ export interface RecordingOptions {
   walkConcurrency?: number;
 }
 
+export interface JournalRetentionSettings {
+  retentionMs?: number;
+  everyMs?: number;
+  batchSize?: number;
+}
+
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_WALK_CONCURRENCY = 2;
 const DEFAULT_CLOCK_GRACE_MS = 1000;
 const DEFAULT_IDLE_AFTER_MS = 5 * 60_000;
+const DEFAULT_SAMPLE_EVERY_MS = 60_000;
+// How long a background kind is due on a realm before the sample writes a
+// `due` record for it.
+const DUE_SAMPLE_AFTER_MS = 5 * 60_000;
 
 export class Historian {
   #options: HistorianOptions;
   #lease: LeaseManager;
   #realms = new Map<string, RecordedRealm>();
   #recorders = new Map<string, ManagedRecorder>();
-  // The stops of recorders dropped while the task runs, which shutdown waits
-  // for too.
-  #stopping = new Set<Promise<void>>();
+  // The stops of recorders dropped while the task runs, with their realms'
+  // ids, which shutdown waits for too, and so does a realm's removal.
+  #stopping = new Map<Promise<void>, string>();
   #io: Semaphore;
   #walks: Semaphore;
   #background: BackgroundScheduler;
@@ -124,6 +178,10 @@ export class Historian {
   // The horizon taken before the realms were last loaded: every event below
   // it had committed when they were read.
   #loadedBelow = 0n;
+  // The ids of the realms the last load found keeping history with no
+  // explanation, joined, so a load that finds the same ones doesn't log them
+  // again.
+  #unexplained = '';
   #realmsStale = true;
   #consumer: Consumer | undefined;
   #stopped = false;
@@ -132,6 +190,12 @@ export class Historian {
   // A wakeup that came while the loop was busy, so the next sleep is skipped.
   #wakePending = false;
   #done: Promise<void> | undefined;
+  // The retention run in progress, and when the next is due.
+  #retention: Promise<void> | undefined;
+  #retentionAbort = new AbortController();
+  #retentionDueAt = -Infinity;
+  #sampleDueAt = -Infinity;
+  #sample: Promise<void> | undefined;
 
   constructor(options: HistorianOptions) {
     this.#options = options;
@@ -207,6 +271,13 @@ export class Historian {
       log.info(
         `${lease.holder} running, ${lease.shardCount} shard(s) across ${lease.taskCount} task(s)`,
       );
+      emitRealmHistory({
+        kind: 'start',
+        holder: lease.holder,
+        pid: process.pid,
+        shardCount: lease.shardCount,
+        taskCount: lease.taskCount,
+      });
       while (this.#running()) {
         this.#options.heartbeat.beat();
         this.#wakePending = false;
@@ -227,6 +298,8 @@ export class Historian {
           }
           if (this.#running()) {
             this.#background.dispatch();
+            this.#expireJournalIfDue();
+            this.#sampleIfDue();
           }
         }
         if (this.#running()) {
@@ -240,11 +313,17 @@ export class Historian {
       // Each recorder finishes the commit in progress while the task still
       // holds the lease its cursor update checks. Stopping a recorder aborts
       // its background job, which the scheduler waits for.
+      this.#retentionAbort.abort();
       let background = this.#background.stop();
       for (let [id, recorder] of this.#recorders) {
         this.#drop(id, recorder);
       }
-      await Promise.all([background, ...this.#stopping]);
+      await Promise.all([
+        background,
+        this.#retention,
+        this.#sample,
+        ...this.#stopping.keys(),
+      ]);
       // An unsubscribe that fails, as it can when the database is gone, is
       // logged rather than thrown: the lease is released either way, and the
       // failure that ended the loop stays the one `run()` reports.
@@ -256,6 +335,102 @@ export class Historian {
         );
       }
       await this.#lease.stop();
+    }
+  }
+
+  // Starts a retention run, without waiting for it, when this task holds
+  // shard 0 and the last run was long enough ago. A run that fails is tried
+  // again at the next interval; a lost lease ends the task.
+  #expireJournalIfDue(): void {
+    let { retention } = this.#options;
+    if (
+      retention === false ||
+      this.#retention ||
+      Date.now() < this.#retentionDueAt ||
+      !this.#lease.holds(RETENTION_SHARD)
+    ) {
+      return;
+    }
+    this.#retentionDueAt =
+      Date.now() + (retention?.everyMs ?? DEFAULT_RETENTION_EVERY_MS);
+    let { db, lease, heartbeat } = this.#options;
+    this.#retention = expireJournal({
+      db,
+      holder: lease.holder,
+      retentionMs: retention?.retentionMs,
+      batchSize: retention?.batchSize,
+      signal: this.#retentionAbort.signal,
+      beat: () => heartbeat.beat(),
+    })
+      .then(
+        () => undefined,
+        (error) => {
+          if (error instanceof LeaseLostError) {
+            this.#fail(error);
+          } else if (!this.#retentionAbort.signal.aborted) {
+            log.warn(`expiring the journal failed: ${String(error)}`);
+          }
+        },
+      )
+      .finally(() => {
+        this.#retention = undefined;
+      });
+  }
+
+  // Writes the task's `sample` record, and a `backlog` record per realm it
+  // records with unrecorded events and a `due` record per background kind
+  // long due, when the last sample was long enough ago. A sample that fails
+  // is logged and taken at the next interval. The loop doesn't wait for it,
+  // and a sample still running when the next comes due is the one taken.
+  #sampleIfDue(): void {
+    let { sampleEveryMs = DEFAULT_SAMPLE_EVERY_MS } = this.#options;
+    if (
+      sampleEveryMs === false ||
+      this.#sample ||
+      Date.now() < this.#sampleDueAt
+    ) {
+      return;
+    }
+    this.#sampleDueAt = Date.now() + sampleEveryMs;
+    this.#sample = this.#takeSample().finally(() => {
+      this.#sample = undefined;
+    });
+  }
+
+  async #takeSample(): Promise<void> {
+    let { db, lease } = this.#options;
+    try {
+      let backlog = (
+        await unrecordedEvents(db, [...this.#realms.keys()])
+      ).filter((row) => this.#realms.has(row.realmId));
+      let horizonAge = await horizonAgeMs(db);
+      emitRealmHistory({
+        kind: 'sample',
+        holder: lease.holder,
+        realms: this.#realms.size,
+        realmsWithBacklog: backlog.length,
+        backlogEvents: backlog.reduce((sum, row) => sum + row.events, 0),
+        oldestUnrecordedMs: Math.max(
+          0,
+          ...backlog.map((row) => row.oldestUnrecordedMs),
+        ),
+        horizonAgeMs: horizonAge,
+      });
+      for (let row of backlog) {
+        emitRealmHistory({
+          kind: 'backlog',
+          realm: row.url,
+          events: row.events,
+          oldestUnrecordedMs: row.oldestUnrecordedMs,
+        });
+      }
+      for (let { realm, job, dueMs } of this.#background.overdue(
+        DUE_SAMPLE_AFTER_MS,
+      )) {
+        emitRealmHistory({ kind: 'due', realm: realm.url, job, dueMs });
+      }
+    } catch (error) {
+      log.warn(`sampling the task's telemetry failed: ${String(error)}`);
     }
   }
 
@@ -296,6 +471,7 @@ export class Historian {
       }
     }
     this.#background.setRealms(this.#realms);
+    await this.#removeDeletedHistories(held);
     this.#realmsStale = false;
     if (!this.#consumer) {
       let cursors = cursorsOf(this.#realms.values());
@@ -304,7 +480,13 @@ export class Historian {
           ? positionOfCursors(cursors)
           : { xid: horizon, seq: 0 };
       this.#consumer = new Consumer(
-        { db, recorderFor: (event) => this.#recorderFor(event) },
+        {
+          db,
+          recorderFor: (event) =>
+            event.intent?.kind === 'delete-realm'
+              ? this.#removerFor(event)
+              : this.#recorderFor(event),
+        },
         position,
       );
       log.info(
@@ -414,7 +596,79 @@ export class Historian {
         );
       })
       .finally(() => this.#stopping.delete(stopping));
-    this.#stopping.add(stopping);
+    this.#stopping.set(stopping, id);
+  }
+
+  // The removal of a deleted realm's history, for its `delete-realm` event,
+  // when the task holds the realm's shard. The task that holds it otherwise
+  // removes it.
+  #removerFor(event: ChangeEvent): RealmRecorder | undefined {
+    let shard = shardOf(event.realmId, this.#options.lease.shardCount);
+    if (!this.#lease.holds(shard)) {
+      return undefined;
+    }
+    return { record: () => this.#removeHistory(event.realmId, shard) };
+  }
+
+  // Removes a deleted realm's history once its registry row is gone. The
+  // realm is forgotten first, so nothing starts a recorder or background
+  // work for it, and then its recorder is stopped, so nothing writes to the
+  // repo or the rows after they go.
+  async #removeHistory(realmId: string, shard: number): Promise<void> {
+    let { db, historyRoot, lease } = this.#options;
+    await removeRealmHistory({
+      db,
+      historyRoot,
+      holder: lease.holder,
+      realmId,
+      shard,
+      beforeRemoval: async () => {
+        if (this.#realms.delete(realmId)) {
+          this.#background.setRealms(this.#realms);
+        }
+        let recorder = this.#recorders.get(realmId);
+        if (recorder) {
+          this.#drop(realmId, recorder);
+        }
+        await Promise.all(
+          [...this.#stopping]
+            .filter(([, id]) => id === realmId)
+            .map(([stopping]) => stopping),
+        );
+      },
+    });
+  }
+
+  // Removes the history of each realm in the held shards that was deleted
+  // while no task read its `delete-realm` event: while this task was down,
+  // or before the realm's shard moved here from a task that had read past
+  // the event. A realm whose registry row is gone with no such event keeps
+  // its history, since nothing says it was deleted, and is logged for an
+  // operator to look into. A realm's first event loads the realms again, so
+  // the list is logged only when it differs from the one last logged.
+  async #removeDeletedHistories(held: Set<number>): Promise<void> {
+    let { db, lease, heartbeat } = this.#options;
+    let unexplained: string[] = [];
+    for (let { realmId, deleted } of await findUnregisteredHistories(db)) {
+      let shard = shardOf(realmId, lease.shardCount);
+      if (!held.has(shard)) {
+        continue;
+      }
+      if (deleted) {
+        await this.#removeHistory(realmId, shard);
+      } else {
+        unexplained.push(realmId);
+      }
+      heartbeat.beat();
+    }
+    heartbeat.beat();
+    let ids = unexplained.join(', ');
+    if (unexplained.length > 0 && ids !== this.#unexplained) {
+      log.error(
+        `${unexplained.length} realm(s) have history but neither a realm_registry row nor a delete-realm event, so their history is kept: ${ids}`,
+      );
+    }
+    this.#unexplained = ids;
   }
 
   #mayBeUnloaded(event: ChangeEvent): boolean {
@@ -428,13 +682,27 @@ export class Historian {
   }
 
   // An empty payload wakes the task. A payload naming a realm wakes it only
-  // when the realm's shard is held.
+  // when the realm's shard is held. A gap's names a realm whose recording was
+  // turned back on, which may write nothing to bring it in: a realm not
+  // loaded makes the next turn load the realms again, and a loaded one gets
+  // a reconcile pass now, either of which records the gap.
   #onNotification(payload: string): void {
+    let gapOf = payload.startsWith(GAP_NOTIFICATION_PREFIX)
+      ? payload.slice(GAP_NOTIFICATION_PREFIX.length)
+      : undefined;
+    let realmId = gapOf ?? payload;
     if (
-      payload !== '' &&
-      !this.#lease.holds(shardOf(payload, this.#options.lease.shardCount))
+      realmId !== '' &&
+      !this.#lease.holds(shardOf(realmId, this.#options.lease.shardCount))
     ) {
       return;
+    }
+    if (gapOf !== undefined) {
+      if (this.#realms.has(gapOf)) {
+        this.#background.request(gapOf, 'reconcile');
+      } else {
+        this.#realmsStale = true;
+      }
     }
     this.#wakeUp();
   }

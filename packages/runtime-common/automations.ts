@@ -32,8 +32,8 @@
 // payer, and their caps are snapshotted. Two changes pause it without a
 // person asking: a card edit that raises a cap above the snapshot, turns on
 // `batchedAI` (`checkAutomationCaps`), names an incoming webhook the
-// snapshot doesn't (`webhooksChangedFrom`) or names another realm to read
-// that the snapshot doesn't (`readRealmsWidenedFrom`), and the payer no
+// snapshot doesn't (`webhooksChangedFrom`) or names another realm, or asks to
+// write one, that the snapshot doesn't (`readRealmsWidenedFrom`), and the payer no
 // longer being a direct writer of the automation's realm
 // (`checkAutomationPayer`) or of a realm its runs read
 // (`pauseForUnreadableRealm`). Archiving the automation's realm pauses it
@@ -106,7 +106,10 @@ import {
   type TriggerRunState,
 } from './automation-schedule.ts';
 import {
+  archivedRealmProblem,
   declaredReadRealms,
+  deletedRealmProblem,
+  declaredWriteRealms,
   lockRealmReaders,
   readRealmsWidenedFrom,
   unadministeredRealmProblems,
@@ -211,10 +214,10 @@ export type SpendingRefusalReason = (typeof SPENDING_REFUSAL_REASONS)[number];
 
 // The error reasons of runs the platform failed, rather than the automation:
 // the worker couldn't ask Matrix or the realm whether the run may start, the
-// run's tab or its runner failed or never answered, a realm call failed while
-// the platform was failing the run's requests, the commit couldn't be sent or
-// its outcome is unknown, the run's job was lost, or its job and row
-// disagreed. A Matrix, prerender, realm or worker outage fails every
+// run's tab or its runner failed or never answered, the run got no tab before
+// its time limit passed, a realm call failed while the platform was failing
+// the run's requests, the commit couldn't be sent or its outcome is unknown,
+// the run's job was lost, or its job and row disagreed. A Matrix, prerender, realm or worker outage fails every
 // automation's runs this way, and counting them would pause every automation
 // that runs during it, each waiting on a person to resume it. A realm call
 // that fails on its own terms ends its run as `call-failed`, which counts.
@@ -224,8 +227,17 @@ export const PLATFORM_FAILURE_REASONS = [
   'run-failed',
   'commit-failed',
   'commit-interrupted',
+  // A commit decided for every realm together that hasn't landed in every
+  // realm yet; it lands later, and the run becomes complete.
+  'commit-pending',
+  // An earlier run's decided commit hadn't landed, so the run didn't start.
+  'earlier-commit-pending',
   'job-lost',
   'dry-run-mismatch',
+  // The tab answered how the script ended without the host's report to
+  // confirm it. A run channel read that failed, or a prerender server that
+  // doesn't send the report, ends every run this way.
+  'script-end-unconfirmed',
 ] as const;
 
 // Failed runs that neither extend nor break a failure streak.
@@ -237,14 +249,17 @@ const UNCOUNTED_FAILURE_REASONS: readonly string[] = [
 
 // The caps the payer agreed to pay for when they switched the automation on
 // or resumed it, whether it used batched AI then, the incoming webhooks its
-// triggers named (`declaredWebhookPaths`), and the other realms its runs
-// read (`declaredReadRealms`). The payer agreed to those webhooks and realms
-// and no others: a stored snapshot without `webhookPaths` or `readRealms`
-// reads as agreeing to none (`capsSnapshotFromJSON`).
+// triggers named (`declaredWebhookPaths`), the other realms its runs reach
+// (`declaredReadRealms`, every one whatever its access) and those of them the
+// runs may write (`declaredWriteRealms`). The payer agreed to those webhooks
+// and realms and no others: a stored snapshot without `webhookPaths`,
+// `readRealms` or `writeRealms` reads as agreeing to none
+// (`capsSnapshotFromJSON`).
 export type AutomationCapsSnapshot = AutomationCaps & {
   batchedAI: boolean;
   webhookPaths: string[];
   readRealms: string[];
+  writeRealms: string[];
 };
 
 // A trigger's run state as the row keeps it: what the schedule reads, plus
@@ -901,32 +916,34 @@ export function webhooksChangedFrom(
 // The reason a switched-on automation pauses for a card that asks for more
 // than its payer agreed to (`capsRaisedAbove`, `webhooksChangedFrom`,
 // `readRealmsWidenedFrom`), or undefined when the card asks for no more.
-function agreementExceededBy(
+export type AgreementExceededReason = Extract<
+  AutomationPauseReason,
+  'caps-raised' | 'batched-ai-enabled' | 'webhook-changed' | 'realms-changed'
+>;
+
+export function agreementExceededBy(
   snapshot: AutomationCapsSnapshot,
   declaration: Pick<
     AutomationDeclaration,
     'caps' | 'batchedAI' | 'triggers' | 'realms'
   >,
-):
-  | Extract<
-      AutomationPauseReason,
-      | 'caps-raised'
-      | 'batched-ai-enabled'
-      | 'webhook-changed'
-      | 'realms-changed'
-    >
-  | undefined {
+): AgreementExceededReason | undefined {
   return (
     capsRaisedAbove(snapshot, declaration) ??
     (webhooksChangedFrom(snapshot, declaration)
       ? 'webhook-changed'
       : undefined) ??
-    (readRealmsWidenedFrom(snapshot.readRealms, declaration)
+    (readRealmsWidenedFrom(snapshot, declaration)
       ? 'realms-changed'
       : undefined)
   );
 }
 
+// Tests' way to check a card against its caps snapshot. The card's index
+// hook pauses for the same reasons inside its own transaction
+// (`syncAutomationWithCard`), the tick and a webhook delivery through
+// `pauseForExceededAgreement` and `takeWebhookDelivery`.
+//
 // Checks the automation's card, as just indexed, against its caps snapshot,
 // and pauses it when the card asks for more (`capsRaisedAbove`,
 // `webhooksChangedFrom` when `card` carries its triggers, and
@@ -941,25 +958,16 @@ export async function checkAutomationCaps(
     Partial<Pick<AutomationDeclaration, 'triggers' | 'realms'>>,
   reporters: AutomationReporters = {},
 ): Promise<AutomationRow | undefined> {
-  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
-    let row = await selectAutomation(txQuery, automationId, { lock: true });
-    if (!row) {
-      return undefined;
-    }
-    let automation = automationFromRow(row);
-    if (automation.state === 'paused') {
-      return automation;
-    }
-    let reason = agreementExceededBy(automation.capsSnapshot, {
+  return await pauseForExceededAgreement(
+    dbAdapter,
+    automationId,
+    async () => ({
       ...card,
       triggers: card.triggers ?? [],
       realms: card.realms ?? [],
-    });
-    if (!reason) {
-      return automation;
-    }
-    return await pause(txQuery, changes, automationId, reason);
-  });
+    }),
+    reporters,
+  );
 }
 
 // Checks that the automation's payer is still a direct writer of its realm,
@@ -1107,18 +1115,8 @@ export async function pauseReadersOfRealm(
     ]);
     let problem: AutomationProblem =
       stop.reason === 'read-realm-archived'
-        ? {
-            code: 'archived-realm',
-            path: 'realms',
-            realm,
-            message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
-          }
-        : {
-            code: 'unknown-realm',
-            path: 'realms',
-            realm,
-            message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
-          };
+        ? archivedRealmProblem('realms', realm)
+        : deletedRealmProblem('realms', realm);
     let paused: AutomationRow[] = [];
     for (let row of rows) {
       paused.push(
@@ -1148,7 +1146,9 @@ export async function forgetDeletedReadRealm(
 ): Promise<RealmResourceIdentifier[]> {
   realm = ri(ensureTrailingSlash(realm));
   let rows = await txQuery([
-    "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}', (caps_snapshot->'readRealms') -",
+    "UPDATE automations SET caps_snapshot = jsonb_set(jsonb_set(caps_snapshot, '{readRealms}', (caps_snapshot->'readRealms') -",
+    param(realm),
+    "::text), '{writeRealms}', COALESCE(caps_snapshot->'writeRealms', '[]'::jsonb) -",
     param(realm),
     "::text), updated_at = now() WHERE caps_snapshot->'readRealms' @> jsonb_build_array(",
     param(realm),
@@ -1293,32 +1293,46 @@ export async function pauseAfterRepeatedFailures(
 // - `started`: the automation takes the delivery. `runs` holds a run for each
 //   of the triggers named, acting as the payer, with the delivery's slot. A run is `created` by this call, or found: a redelivery finds the
 //   run the first delivery made, whatever its state.
-// - `paused`: the webhook's owner is no longer a direct writer of the
-//   automation's realm, so the automation paused with
-//   `webhook-owner-lost-access` and the delivery starts no run.
+//   `declaration` is the card the runs were made from.
+// - `paused`: the automation paused and the delivery starts no run: with
+//   `webhook-owner-lost-access` when the webhook's owner is no longer a direct
+//   writer of the automation's realm, or with the reason the index hook gives
+//   when the card asks for more than the caps snapshot agreed to (ADR 028
+//   §1.3), so the pause holds even where the hook's sync of the edit failed.
+//   The row carries the reason.
 // - `skipped`: the automation takes no delivery. It isn't switched
-//   on (`not-switched-on`); it is paused, waiting for key approval or *done*
-//   (`not-active`); or its card asks for more than the caps snapshot agreed
-//   to (`agreement-exceeded`), which the card's index hook pauses it for.
+//   on (`not-switched-on`), it is paused, waiting for key approval or
+//   *done* (`not-active`), its card doesn't read as a declaration
+//   (`unreadable`), or its card names the webhook in no trigger
+//   (`not-named`).
 export type WebhookDeliveryTaken =
   | {
       kind: 'started';
       automation: AutomationRow;
+      declaration: AutomationDeclaration;
       runs: { run: AutomationRun; created: boolean }[];
     }
   | { kind: 'paused'; automation: AutomationRow }
   | {
       kind: 'skipped';
-      reason: 'not-switched-on' | 'not-active' | 'agreement-exceeded';
+      reason: 'not-switched-on' | 'not-active' | 'unreadable' | 'not-named';
       automation: AutomationRow | undefined;
     };
 
-// Takes a delivery to an incoming webhook, which `owner` made, for the
-// automation, whose card names the webhook in the triggers labeled
-// `triggers`. Only an automation that is active or *waiting for credits*,
-// and whose card asks for no more than its caps snapshot agreed to, takes a
-// delivery; the run's admission then decides whether the run goes ahead, as
-// it does for a scheduled run.
+// Takes a delivery to the incoming webhook at `webhookPath`, which `owner`
+// made, for the automation, making a run for each trigger on its card that
+// names the webhook. Only an automation that is active or *waiting for
+// credits*, and whose card asks for no more than its caps snapshot agreed
+// to, takes a delivery; the run's admission then decides whether the run
+// goes ahead, as it does for a scheduled run.
+//
+// The card is read under the automation's lock, after its state is known,
+// so the pause, the triggers and the runs all follow the card as it stands
+// against the row as it stands: a card edited back within the snapshot, and
+// resumed, while the delivery waited for the lock is no reason to pause.
+// `readDeclaration` reads the index on a connection of its own, outside
+// this transaction, and a plain read waits on no row lock, so it never waits
+// on the rows this transaction holds.
 //
 // The webhook must be one the realm can use, which switch-on and resume
 // check (`unusableWebhookProblems`) and which can stop being true while the
@@ -1336,19 +1350,18 @@ export async function takeWebhookDelivery(
   {
     automationId,
     owner,
-    declaration,
-    triggers,
+    webhookPath,
+    readDeclaration,
     slot,
   }: {
     automationId: RealmResourceIdentifier;
     // Who made the incoming webhook the delivery came to.
     owner: string;
-    // The automation's card, as the caller read it.
-    declaration: Pick<
-      AutomationDeclaration,
-      'caps' | 'batchedAI' | 'triggers' | 'realms'
+    webhookPath: string;
+    // Reads the automation's card from the index.
+    readDeclaration: () => Promise<
+      { ok: true; declaration: AutomationDeclaration } | { ok: false }
     >;
-    triggers: string[];
     // Each run's slot: the delivery's (`webhookDeliverySlot`).
     slot: string;
   },
@@ -1380,8 +1393,26 @@ export async function takeWebhookDelivery(
     ) {
       return { kind: 'skipped', reason: 'not-active', automation };
     }
-    if (agreementExceededBy(automation.capsSnapshot, declaration)) {
-      return { kind: 'skipped', reason: 'agreement-exceeded', automation };
+    let read = await readDeclaration();
+    if (!read.ok) {
+      return { kind: 'skipped', reason: 'unreadable', automation };
+    }
+    let { declaration } = read;
+    let triggers = declaration.triggers
+      .filter(
+        (trigger) =>
+          trigger.kind === 'webhook' && trigger.webhookPath === webhookPath,
+      )
+      .map(({ label }) => label);
+    if (triggers.length === 0) {
+      return { kind: 'skipped', reason: 'not-named', automation };
+    }
+    let exceeded = agreementExceededBy(automation.capsSnapshot, declaration);
+    if (exceeded) {
+      return {
+        kind: 'paused',
+        automation: await pause(txQuery, changes, automationId, exceeded),
+      };
     }
     if (!ownerWrites) {
       return {
@@ -1412,14 +1443,17 @@ export async function takeWebhookDelivery(
         param(automationId),
       ]);
     }
-    return { kind: 'started', automation, runs };
+    return { kind: 'started', automation, declaration, runs };
   });
 }
 
 // Moves an active automation to *waiting for credits* (`waiting: true`), or a
 // waiting one back to active (`waiting: false`), when `payer` is still its
 // payer. A run's admission makes both moves: a run of the payer's that the
-// balance check refuses, and the next one it admits. An automation that is
+// balance check refuses, and the next one it admits. The tick makes the move
+// back too, once the payer's available credits cover a run
+// (`endCoveredCreditWaits`).
+// An automation that is
 // paused or *done*, or whose payer a resume changed, is left alone, so neither
 // move can undo a pause or a schedule that has ended. It is one conditional
 // UPDATE, so a pause or a *done* that commits first wins, and the move then
@@ -1455,6 +1489,74 @@ export async function setAutomationWaitingForCredits(
     realm: automation.realm,
   });
   return automation;
+}
+
+// Ends the waits for credits that a payer's available credits now cover.
+// Credits come back in ways a waiting automation never hears of: a purchase,
+// a grant, another run's hold ending or a batch settling. Without this, a wait
+// would stand until the automation's next run reached admission.
+//
+// The waiting automations are grouped by payer, oldest wait first, and each
+// payer's group goes to `endCreditWaits` once. It checks them in order against
+// the payer's available credits under the payer's cost lock, and calls `end`
+// for each while their minimum balances fit together, so one run's worth of
+// credits never ends several waits at once. `end` makes the move
+// (`setAutomationWaitingForCredits`) inside that lock, so admission can't
+// refuse a run for credits between the check and the move. A pause or a
+// change of payer that commits first still wins, and `end` then answers
+// false. A payer whose check throws is listed in `failed`, and the other
+// payers are still checked. Each automation that moved is reported to
+// `reporters` once the locks are released.
+export async function endCoveredCreditWaits(
+  dbAdapter: DBAdapter,
+  endCreditWaits: (
+    payer: string,
+    automations: AutomationRow[],
+    end: (automation: AutomationRow) => Promise<boolean>,
+  ) => Promise<void>,
+  reporters: AutomationReporters = {},
+): Promise<{
+  ended: AutomationRow[];
+  failed: { payer: string; error: unknown }[];
+}> {
+  let rows = await query(dbAdapter, [
+    'SELECT * FROM automations WHERE state =',
+    param('waiting-for-credits'),
+    'ORDER BY updated_at, automation_id',
+  ]);
+  let byPayer = new Map<string, AutomationRow[]>();
+  for (let row of rows) {
+    let automation = automationFromRow(row);
+    let group = byPayer.get(automation.payer) ?? [];
+    group.push(automation);
+    byPayer.set(automation.payer, group);
+  }
+  let ended: AutomationRow[] = [];
+  let failed: { payer: string; error: unknown }[] = [];
+  for (let [payer, automations] of byPayer) {
+    try {
+      await endCreditWaits(payer, automations, async (automation) => {
+        let active = await setAutomationWaitingForCredits(
+          dbAdapter,
+          automation.automationId,
+          { payer, waiting: false },
+        );
+        if (active) {
+          ended.push(active);
+        }
+        return active !== undefined;
+      });
+    } catch (error) {
+      failed.push({ payer, error });
+    }
+  }
+  for (let automation of ended) {
+    await reporters.reportAutomationChange?.({
+      automationId: automation.automationId,
+      realm: automation.realm,
+    });
+  }
+  return { ended, failed };
 }
 
 // The states an approval that stops matching moves to *waiting for key
@@ -1793,14 +1895,25 @@ export async function syncAutomationWithCard(
     // to there: the snapshot keeps only the realms the card still names, so a
     // later edit that names the realm again pauses the automation, and the
     // realm no longer lists the automation as one that reads it.
+    // The same goes for a realm whose access the card lowers to `read`: the
+    // snapshot stops agreeing to the runs writing it.
     let stillRead = new Set(declaredReadRealms(declaration));
+    let stillWritten = new Set(declaredWriteRealms(declaration));
     let keptRealms = automation.capsSnapshot.readRealms.filter((realm) =>
       stillRead.has(realm),
     );
-    if (keptRealms.length < automation.capsSnapshot.readRealms.length) {
+    let keptWrites = automation.capsSnapshot.writeRealms.filter((realm) =>
+      stillWritten.has(realm),
+    );
+    if (
+      keptRealms.length < automation.capsSnapshot.readRealms.length ||
+      keptWrites.length < automation.capsSnapshot.writeRealms.length
+    ) {
       let [updated] = await txQuery([
-        "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}',",
+        "UPDATE automations SET caps_snapshot = jsonb_set(jsonb_set(caps_snapshot, '{readRealms}',",
         param(JSON.stringify(keptRealms)),
+        "::jsonb), '{writeRealms}',",
+        param(JSON.stringify(keptWrites)),
         '::jsonb), updated_at = now() WHERE automation_id =',
         param(automationId),
         'RETURNING *',
@@ -1930,6 +2043,43 @@ export async function pauseForInvalidDeclaration(
       problems,
       keepRunning: true,
     });
+  });
+}
+
+// Pauses a switched-on automation whose card asks for more than its payer
+// agreed to, with the reason `agreementExceededBy` gives, as the card's index
+// hook does (ADR 028 §1.3). The tick calls it for a due automation, so the
+// pause holds even where the hook's sync of the edit failed. It locks the row
+// and reads the card again under the lock, so an edit back within the
+// snapshot meanwhile is no reason to pause. An automation already paused
+// keeps its reason. Returns the row, or undefined when the automation isn't
+// switched on.
+export async function pauseForExceededAgreement(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  readDeclaration: () => Promise<
+    | Pick<AutomationDeclaration, 'caps' | 'batchedAI' | 'triggers' | 'realms'>
+    | undefined
+  >,
+  reporters: AutomationReporters = {},
+): Promise<AutomationRow | undefined> {
+  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
+    let row = await selectAutomation(txQuery, automationId, { lock: true });
+    if (!row) {
+      return undefined;
+    }
+    let automation = automationFromRow(row);
+    if (automation.state === 'paused') {
+      return automation;
+    }
+    let declaration = await readDeclaration();
+    let reason = declaration
+      ? agreementExceededBy(automation.capsSnapshot, declaration)
+      : undefined;
+    if (!reason) {
+      return automation;
+    }
+    return await pause(txQuery, changes, automationId, reason);
   });
 }
 
@@ -2422,6 +2572,7 @@ function snapshotCaps(
     batchedAI: declaration.batchedAI,
     webhookPaths: declaredWebhookPaths(declaration),
     readRealms: declaredReadRealms(declaration),
+    writeRealms: declaredWriteRealms(declaration),
   } as AutomationCapsSnapshot;
 }
 
@@ -2448,19 +2599,23 @@ async function webhookProblems(
 // any webhook its card names pauses the automation with `webhook-changed`,
 // and no delivery starts its run (`startWebhookAutomationRuns`). One without
 // `readRealms` agreed to no other realm, so any realm its card names for its
-// runs to read pauses the automation with `realms-changed`.
+// runs to reach pauses the automation with `realms-changed`. One without
+// `writeRealms` agreed to the runs writing no other realm, so a realm its
+// card gives `write` pauses the automation the same way.
 function capsSnapshotFromJSON(value: PgPrimitive): AutomationCapsSnapshot {
   let snapshot = json(value) as Omit<
     AutomationCapsSnapshot,
-    'webhookPaths' | 'readRealms'
+    'webhookPaths' | 'readRealms' | 'writeRealms'
   > & {
     webhookPaths?: string[];
     readRealms?: string[];
+    writeRealms?: string[];
   };
   return {
     ...snapshot,
     webhookPaths: snapshot.webhookPaths ?? [],
     readRealms: snapshot.readRealms ?? [],
+    writeRealms: snapshot.writeRealms ?? [],
   };
 }
 

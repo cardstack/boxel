@@ -17,6 +17,12 @@ export {
   type WaitForFileOptions,
   type AtomicResult,
   type CancelIndexingResult,
+  type AtRevisionAnswer,
+  type HistoryAnswer,
+  type HistoryCallResult,
+  type ReadHistoryOptions,
+  type RevertAnswer,
+  type RevertPlanAnswer,
 } from './src/lib/boxel-cli-client.ts';
 
 export {
@@ -26,10 +32,9 @@ export {
 
 export { setQuiet, isQuiet } from './src/lib/cli-log.ts';
 
-export {
-  AiCreditsNotAllowedError,
-  OAUTH_REFUSALS,
-} from './src/lib/oauth-refusals.ts';
+export { AiCreditsNotAllowedError } from './src/lib/oauth-refusals.ts';
+
+export { SignInAsYouNotAllowedError } from './src/lib/auth.ts';
 
 export { OAuthConnectionEndedError } from './src/lib/oauth-login.ts';
 

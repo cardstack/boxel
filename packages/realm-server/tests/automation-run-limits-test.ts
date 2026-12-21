@@ -14,6 +14,7 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { HIT_A_CAP_REASON } from '@cardstack/runtime-common/automation-runs';
+import { DEFAULT_RESOLVE_MODEL } from '@cardstack/runtime-common/automation-resolve-models';
 import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import {
   addToCreditsLedger,
@@ -24,7 +25,9 @@ import {
   ROOMY_AUTOMATION_CAPS,
   automationFixture,
   createAutomationRunToken,
+  insertAutomationModels,
   insertPlan,
+  localCatalogRealm,
   insertProxyEndpoints,
   insertUser,
   setupPermissionedRealmCached,
@@ -55,6 +58,8 @@ const OWNER = '@limits-owner:localhost';
 const REALM_USER = '@node-test_realm:localhost';
 const FEED = { module: rri(`${realmURL.href}feed`), name: 'Feed' };
 const MODEL = 'anthropic/claude-limits-test';
+// A model with a listed price that the AI assistant doesn't offer.
+const NOT_OFFERED_MODEL = 'anthropic/claude-not-offered';
 // What the stubbed OpenRouter reports each generation cost: a whole number of
 // credits, so its spend shows on the ledger.
 const GENERATION_COST_USD = 0.003;
@@ -63,6 +68,7 @@ const GENERATION_COST_USD = 0.003;
 const ROOMY = 'automation/roomy';
 const TIGHT = 'automation/tight';
 const NO_AI = 'automation/no-ai';
+const SHARED = 'automation/shared';
 
 const feedModule = `
   import { CardDef } from "@cardstack/base/card-api";
@@ -80,6 +86,13 @@ const feedModule = `
       params: { bytes: StringField },
       url: '${VENDOR}/large',
       query: { bytes: params('bytes') },
+    };
+
+    @operation static slowLarge = {
+      base: 'callApi',
+      params: { bytes: StringField },
+      url: '${VENDOR}/large',
+      query: { bytes: params('bytes'), ms: '300' },
     };
 
     @operation static streamed = {
@@ -120,7 +133,9 @@ module(basename(import.meta.filename), function (hooks) {
     AllowedProxyDestinations.reset();
   });
 
-  const declared = [{ type: FEED, names: ['latest', 'large', 'streamed'] }];
+  const declared = [
+    { type: FEED, names: ['latest', 'large', 'slowLarge', 'streamed'] },
+  ];
 
   // Proxy endpoints' keys are sealed as they are written.
   setupSecretsKeyring(hooks);
@@ -138,6 +153,11 @@ module(basename(import.meta.filename), function (hooks) {
         operations: declared,
         path: TIGHT,
         caps: { callApiCalls: 1, responseBytes: 200, resolveCalls: 1 },
+      }),
+      ...automationFixture({
+        operations: declared,
+        path: SHARED,
+        caps: { callApiCalls: 5, responseBytes: 200, resolveCalls: 1 },
       }),
       ...automationFixture({
         operations: declared,
@@ -327,6 +347,35 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('calls a run has out at once share its responseBytes cap', async function (assert) {
+    let { token, run } = await runOf(SHARED);
+    // Each response fits the cap alone, and both are admitted before either
+    // is read, so only the bytes counted as they are read can refuse one.
+    let answers = await Promise.all([
+      callApi(token, 'slowLarge', { bytes: '150' }),
+      callApi(token, 'slowLarge', { bytes: '150' }),
+    ]);
+    assert.strictEqual(vendor.requests.length, 2, 'both calls were sent');
+    let refused = answers.filter(
+      (answer) => errorOf(answer.body).code === 'run-cap-reached',
+    );
+    assert.strictEqual(
+      refused.length,
+      1,
+      `one response passes the cap: ${JSON.stringify(answers)}`,
+    );
+    assert.strictEqual(errorOf(refused[0]!.body).meta?.cap, 'responseBytes');
+
+    let row = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.strictEqual(row.state, 'error');
+    assert.strictEqual(row.errorReason, HIT_A_CAP_REASON);
+    assert.strictEqual(
+      row.callApiResponseBytes,
+      300,
+      'each byte read is counted once',
+    );
+  });
+
   test("a run is held to its automation's caps snapshot when the card's caps are higher", async function (assert) {
     let automationId = rri(`${realmURL.href}${ROOMY}`);
     // The payer agreed to one call a run; the card asks for far more.
@@ -397,6 +446,8 @@ module(basename(import.meta.filename), function (hooks) {
         subscriptionCycleId: null,
       });
       await insertModelListing(MODEL, 0.000002, 0.00001);
+      await insertModelListing(NOT_OFFERED_MODEL, 0.000002, 0.00001);
+      await insertAutomationModels(dbAdapter, [MODEL]);
 
       forwarded = [];
       upstreamAnswer = {
@@ -438,8 +489,8 @@ module(basename(import.meta.filename), function (hooks) {
          VALUES ($1, $2, 'instance', 1, $3, $4)`,
         {
           bind: [
-            `${MODELS_REALM_URL}OpenRouterModel/limits-test.json`,
-            `${MODELS_REALM_URL}OpenRouterModel/limits-test`,
+            `${MODELS_REALM_URL}OpenRouterModel/${slugOf(modelId)}.json`,
+            `${MODELS_REALM_URL}OpenRouterModel/${slugOf(modelId)}`,
             MODELS_REALM_URL,
             JSON.stringify({
               attributes: {
@@ -456,12 +507,16 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
 
+    function slugOf(modelId: string) {
+      return modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    }
+
     // The ledger entries charged for the run's AI requests.
     async function aiChargesOf(runId: string) {
       return await getLedgerEntries(dbAdapter, { runId, chargeKind: 'ai' });
     }
 
-    async function resolve(token: string) {
+    async function resolve(token: string, model = MODEL) {
       return await request
         .post('/_request-forward')
         .set('Accept', 'application/json')
@@ -471,7 +526,7 @@ module(basename(import.meta.filename), function (hooks) {
           url: OPENROUTER_CHAT_COMPLETIONS_URL,
           method: 'POST',
           requestBody: JSON.stringify({
-            model: MODEL,
+            model,
             max_tokens: 100,
             messages: [{ role: 'user', content: 'Summarize the feed' }],
           }),
@@ -622,6 +677,32 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a later pass of a run that waited on a batch, whose person loses direct write, is refused its next resolve, which puts the run back to waiting', async function (assert) {
+      let { token, run } = await runOf(ROOMY);
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+        { bind: [run.id] },
+      );
+      await dbAdapter.execute(
+        `UPDATE realm_user_permissions SET write = false WHERE realm_url = $1 AND username = $2`,
+        { bind: [realmURL.href, OWNER] },
+      );
+
+      let refused = await resolve(token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.deepEqual(
+        [row.state, row.errorReason, row.overlayBaseAttempt],
+        ['waiting', null, run.attempt],
+        'the run waits with the base its batch left',
+      );
+    });
+
     test('a resolve past the aiCredits cap is refused and ends the run', async function (assert) {
       let { token, run } = await runOf(NO_AI);
       let response = await resolve(token);
@@ -657,6 +738,46 @@ module(basename(import.meta.filename), function (hooks) {
         response.status,
         401,
         `refused as unauthenticated, not answered about the allowlist: ${response.text}`,
+      );
+      assert.strictEqual(forwarded.length, 0);
+    });
+
+    test('a resolve to a model the AI assistant does not offer is refused, naming the models it does, and nothing is sent or counted', async function (assert) {
+      let { token, run } = await runOf(ROOMY);
+      let response = await resolve(token, NOT_OFFERED_MODEL);
+      assert.strictEqual(response.status, 422, JSON.stringify(response.body));
+      let message = JSON.stringify(response.body);
+      assert.true(message.includes(NOT_OFFERED_MODEL), message);
+      assert.true(message.includes(MODEL), 'it lists the models offered');
+      assert.strictEqual(forwarded.length, 0, 'nothing is sent');
+
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.strictEqual(row.state, 'running', 'the run goes on');
+      assert.strictEqual(row.resolveCalls, 0);
+      assert.strictEqual(row.aiCreditsReserved, 0);
+    });
+
+    test('a resolve to a model the AI assistant offers is forwarded', async function (assert) {
+      let { token } = await runOf(ROOMY);
+      let response = await resolve(token, MODEL);
+      assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+      assert.strictEqual(
+        JSON.parse(forwarded[0]).model,
+        MODEL,
+        'the request goes to the model the script named',
+      );
+    });
+
+    test("with the AI assistant's list of models unreadable, a run may ask only the default model", async function (assert) {
+      await dbAdapter.execute(`DELETE FROM boxel_index WHERE file_alias = $1`, {
+        bind: [`${localCatalogRealm}SystemCard/default`],
+      });
+      let { token } = await runOf(ROOMY);
+      let response = await resolve(token, MODEL);
+      assert.strictEqual(response.status, 503, JSON.stringify(response.body));
+      assert.true(
+        JSON.stringify(response.body).includes(DEFAULT_RESOLVE_MODEL),
+        JSON.stringify(response.body),
       );
       assert.strictEqual(forwarded.length, 0);
     });

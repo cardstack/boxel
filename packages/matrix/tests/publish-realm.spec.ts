@@ -12,6 +12,34 @@ import {
 
 let serverIndexUrl = new URL(appURL).origin;
 
+// The publishability report waits for indexing for at most 10 s, and the
+// dialog asks again while the report says the workspace is still indexing. A
+// slow pass therefore takes a few reports to show its violations.
+const PUBLISHABILITY_SETTLE_TIMEOUT_MS = 60_000;
+
+// Logs every publishability report the page receives, with the time since the
+// call, so a failure shows what the dialog was answered and when.
+function logPublishabilityResponses(page: Page) {
+  let startedAt = Date.now();
+  page.on('response', async (response) => {
+    if (!new URL(response.url()).pathname.endsWith('/_publishability')) {
+      return;
+    }
+    let body = await response.json().catch(() => null);
+    let attributes = body?.data?.attributes;
+    let warningTypes: string[] = attributes?.warningTypes ?? [];
+    let violationKinds: string[] = (attributes?.violations ?? []).map(
+      (violation: { kind: string }) => violation.kind,
+    );
+    console.log(
+      `[publishability-dialog] sinceMs=${Date.now() - startedAt}` +
+        ` status=${response.status()}` +
+        ` warningTypes=${warningTypes.join(',') || 'none'}` +
+        ` violations=${violationKinds.join(',') || 'none'}`,
+    );
+  });
+}
+
 test.describe('Publish realm', () => {
   let user: { username: string; password: string; credentials: any };
 
@@ -268,6 +296,7 @@ test.describe('Publish realm', () => {
       ),
     );
     let dependentCardURL = `${defaultRealmURL}index.json`;
+    logPublishabilityResponses(page);
 
     await enterWorkspace(page, '1New Workspace');
     await page.locator('[data-test-submode-switcher] button').click();
@@ -276,7 +305,7 @@ test.describe('Publish realm', () => {
 
     await expect(
       page.locator('[data-test-private-dependency-warning]'),
-    ).toBeVisible();
+    ).toBeVisible({ timeout: PUBLISHABILITY_SETTLE_TIMEOUT_MS });
 
     await expect(
       page.locator(

@@ -49,7 +49,11 @@ export interface OAuthScope {
   // The most a realm lets a token holding this scope do, whatever its user
   // may (a ceiling, never a grant: the user's own permissions still decide).
   // A scope without one admits nothing in a realm, and no scope ever admits
-  // administering one.
+  // administering one. A resource whose access tokens no realm accepts, such
+  // as `/mcp`, uses it as the most its own controllers may do in a realm for
+  // the caller, and as the ceiling of a tab token its grant bounds: realms
+  // look an access token up for their own audience only, so that check, not
+  // this field, keeps such a token out of them.
   realmPermission?: 'read' | 'write';
 }
 
@@ -67,6 +71,23 @@ export function realmPermissionCeiling(
     : allowed.includes('read')
       ? 'read'
       : undefined;
+}
+
+// The scopes each scope includes, by name: a scope whose realm permission is
+// `write` includes each scope whose realm permission is `read`, since a
+// `write` ceiling reads as well (ADR 021 §1.3). A scope with no realm
+// permission includes none and is included by none.
+export function includedScopes(
+  scopes: readonly OAuthScope[],
+): Record<string, string[]> {
+  let reading = scopes
+    .filter(({ realmPermission }) => realmPermission === 'read')
+    .map(({ name }) => name);
+  return Object.fromEntries(
+    scopes
+      .filter(({ realmPermission }) => realmPermission === 'write')
+      .map(({ name }) => [name, reading]),
+  );
 }
 
 // The route a request reached, as its router registered it, after any method
@@ -98,6 +119,24 @@ export function admitsRoute(
   return { admitted: false, scopes: admitting };
 }
 
+// Whether `level`, what a call asks of a realm, is more than `ceiling`, the
+// most the caller's scopes allow there (`realmPermissionCeiling`, capped for
+// a tab token by `oauthTabPermissionCeiling`). Nothing allows administering a
+// realm, and a caller whose scopes allow nothing is over every ceiling. The
+// one statement of the ceiling: Clear decides it here, and a re-ask after
+// Clear reads the ceiling Clear recorded through it rather than deciding
+// again (ADR 056 §1.3, §1.4).
+export function exceedsCeiling(
+  ceiling: 'read' | 'write' | undefined,
+  level: 'read' | 'write' | 'administer',
+): boolean {
+  return (
+    level === 'administer' ||
+    !ceiling ||
+    (level === 'write' && ceiling !== 'write')
+  );
+}
+
 function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {
   let method = route.method.toUpperCase() as OAuthRouteMethod;
   if (route.on === 'realm') {
@@ -114,6 +153,40 @@ function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {
   return (
     mapped.method === method || (method === 'HEAD' && mapped.method === 'GET')
   );
+}
+
+// What a `403 insufficient_scope` challenge names (§1.3): the scopes the
+// caller holds as well as the ones that would admit the route (any one of
+// them), held first, without duplicates. When no scope would admit the
+// route, `needed` is empty and nothing is named: a client reads an empty
+// list as "no OAuth token can do this".
+export function stepUpScopes(
+  held: readonly string[],
+  needed: readonly string[],
+): string[] {
+  if (needed.length === 0) {
+    return [];
+  }
+  return [...new Set([...held, ...needed])];
+}
+
+// The scopes whose realm permission covers what a route requires: the ones a
+// caller refused at the realm's permission ceiling would need. Empty for
+// `administer`, which no scope gives.
+export function realmPermissionScopes(
+  scopes: readonly OAuthScope[],
+  requiredPermission: 'read' | 'write' | 'administer',
+): string[] {
+  if (requiredPermission === 'administer') {
+    return [];
+  }
+  return scopes
+    .filter(
+      ({ realmPermission }) =>
+        realmPermission === 'write' ||
+        (realmPermission === 'read' && requiredPermission === 'read'),
+    )
+    .map(({ name }) => name);
 }
 
 // The scopes of a resource with only the routes a realm reaches, which the
@@ -169,7 +242,10 @@ export type OAuthCallerRefusal =
 // resource's controllers (§1.3, §1.5): the resource's identifier, its scopes
 // with only their realm routes, the `WWW-Authenticate` challenge to answer a
 // refusal with, and the shared lookup, which the realm calls at most once per
-// request.
+// request. A tab token may name another resource's grant
+// (`oauth-tab-token.ts`), so the realm also gets, for each resource a tab
+// token may name, its scopes with only their realm routes: such a token meets
+// the route map and ceiling of the resource it names.
 export interface RealmOAuthResource {
   resource: string;
   scopes: readonly OAuthScope[];
@@ -178,18 +254,31 @@ export interface RealmOAuthResource {
     scope?: string[];
   }): string;
   resolve(token: string): Promise<OAuthLookupResult>;
+  // For each resource a tab token may name, by identifier, its scopes with
+  // only their realm routes. `resource` is one of them. A tab token naming
+  // any other is no credential here.
+  tabResources: Readonly<Record<string, readonly OAuthScope[]>>;
   // The grant check for a tab token the realm has verified
   // (`oauth-tab-token.ts`): the same grant checks the lookup makes, by the
-  // grant the token names. Called at most once per request, in place of
-  // `resolve`.
+  // grant the token names, against the resource it names. Called at most
+  // once per request, in place of `resolve`.
   resolveGrant(tabToken: {
     grantId: string;
     user: string;
     scopes: readonly string[];
+    resource: string;
   }): Promise<OAuthLookupResult>;
   // Records a verified caller the realm refused, for the provider's
-  // telemetry. The realm logs its own line with the route as well. A hook
-  // that throws doesn't change the refusal: the realm logs the error and
-  // answers as it would without the hook.
-  refused?(caller: OAuthCaller, reason: OAuthCallerRefusal): void;
+  // telemetry, with the resource whose route map or ceiling refused it and
+  // the route the realm's router selected: its method, and the path pattern
+  // it registered, which is undefined for a dispatch on the request's path
+  // alone (it has no route). The realm logs its own line with the URL as
+  // well. A hook that throws doesn't change the refusal: the realm logs the
+  // error and answers as it would without the hook.
+  refused?(
+    caller: OAuthCaller,
+    reason: OAuthCallerRefusal,
+    resource: string,
+    route: { method: string; path: string | undefined },
+  ): void;
 }

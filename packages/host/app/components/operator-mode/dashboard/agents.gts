@@ -16,10 +16,11 @@ import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { RadioCard } from '@cardstack/pretui/components/radio-card';
 import { Select } from '@cardstack/pretui/components/select';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
+import { add } from '@cardstack/pretui/helpers';
 import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
-import { add, cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { logger } from '@cardstack/runtime-common';
 
@@ -323,9 +324,12 @@ export default class Agents extends Component<Signature> {
   }
 
   @action private async describeIt() {
-    await this.aiAssistantPanelService.openNewSessionWithPrompt(
-      aiStarterPrompt(this.realm, this.operatorModeStateService),
+    let prompt = await aiStarterPrompt(
+      this.realm,
+      this.realmServer,
+      this.operatorModeStateService,
     );
+    await this.aiAssistantPanelService.openNewSessionWithPrompt(prompt);
   }
 
   <template>

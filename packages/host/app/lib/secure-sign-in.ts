@@ -32,7 +32,8 @@ export function withFragment(url: URL, fragment: Record<string, string>) {
 }
 
 // The account a link into the app asks it to be signed in as, such as the
-// one `boxel browse` names for its profile: `?signInAs=<Matrix user ID>`.
+// one an older boxel-cli's `boxel browse` names for an OAuth profile:
+// `?signInAs=<Matrix user ID>`.
 // Signed in as another account, or not at all, the app sends the user to the
 // secure origin to sign in as that one, which hands a sign-in back only once
 // its session is that account's. It names an account, never a credential.
@@ -154,11 +155,40 @@ export function secureSignInURL(
   });
 }
 
+// Where the app sends a signed-in user to switch to `user`, an account the
+// browser keeps (ADR 060): the secure origin sets this account aside, makes
+// `user` its own, asking for its password when its kept session has ended,
+// and hands it back to `returnTo` with a hand-off token.
+export function secureSwitchAccountURL(
+  user: string,
+  returnTo = currentAppPage(),
+): string {
+  return withFragment(pageURL('sign-in'), {
+    return: returnTo,
+    user,
+    switch: '1',
+  });
+}
+
+// Where the app sends a signed-in user to add another account: the secure
+// origin sets this account aside, to switch back to, and shows its sign-in
+// form, whose sign-in hands back to `returnTo`.
+export function secureAddAccountURL(returnTo = currentAppPage()): string {
+  return withFragment(pageURL('sign-in'), { return: returnTo, switch: 'add' });
+}
+
 // Where the app sends the user once it has signed out of its own session, so
 // the secure origin ends its session too and goes on to its sign-in page,
-// whose next sign-in hands back to `returnTo`.
-export function secureSignOutURL(returnTo: string): string {
-  return withFragment(pageURL('sign-out'), { return: returnTo });
+// whose next sign-in hands back to `returnTo`. `allAccounts` also signs out
+// of every other account the browser keeps (ADR 005 §1.6).
+export function secureSignOutURL(
+  returnTo: string,
+  { allAccounts = false }: { allAccounts?: boolean } = {},
+): string {
+  return withFragment(pageURL('sign-out'), {
+    return: returnTo,
+    ...(allAccounts ? { all: '1' } : {}),
+  });
 }
 
 // Where a `boxel` CLI that sends the browser to the app's `/cli-auth` signs

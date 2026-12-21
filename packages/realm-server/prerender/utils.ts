@@ -31,9 +31,11 @@ import {
   type RenderError,
   type BuildModelStagesMs,
   type RenderTimeoutDiagnostics,
+  type RenderSettleReport,
   type CaptureRequestSpec,
 } from '@cardstack/runtime-common';
 import {
+  BROWSER_PROTOCOL_TIMEOUT_MS,
   prerenderRenderTimeoutMs,
   resolveRenderTimeoutDiagnosticsBudgetMs,
 } from './prerender-constants.ts';
@@ -66,6 +68,7 @@ import {
 } from './artifact-sink.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
+import { rendererCrash } from './renderer-crash.ts';
 import { probePageResponsive } from './page-responsiveness.ts';
 import {
   browserPidOf,
@@ -75,7 +78,7 @@ import {
   readChromeProcessMemory,
 } from './chrome-memory.ts';
 
-import type { CDPSession, ElementHandle, Page } from 'puppeteer';
+import type { CDPSession, ElementHandle, EvaluateFunc, Page } from 'puppeteer';
 
 const log = logger('prerenderer');
 
@@ -196,6 +199,35 @@ export async function transitionTo(
   );
 }
 
+// `transitionTo` for the call that starts a timed render step: the same
+// evaluate also stamps the page's clock on `__boxelRenderStepStartedAt`, so
+// the route the step lands on can measure the router's share of the step
+// (the meta route reports it as `routerToModelMs`) without another CDP round
+// trip.
+export async function transitionToStartingStep(
+  page: Page,
+  routeName: string,
+  ...params: TransitionParam[]
+): Promise<void> {
+  await page.evaluate(
+    (routeName, params) => {
+      (globalThis as any).__boxelRenderStepStartedAt = performance.now();
+      (globalThis as any).boxelTransitionTo(routeName, ...params);
+    },
+    routeName,
+    params,
+  );
+}
+
+// The `render.meta` step's sub-step timings, filled by `renderMeta` as each
+// sub-step completes so a step that fails part-way still reports the ones it
+// finished. `stepMs` is persisted as `diagnostics.metaStepMs`.
+export interface MetaStepRecord {
+  stepMs: NonNullable<RenderTimeoutDiagnostics['metaStepMs']>;
+  payloadBytes?: number;
+  settle?: RenderSettleReport;
+}
+
 export function buildCommandRunnerURL(
   page: Page,
   nonce: string,
@@ -277,16 +309,47 @@ export async function renderIcon(
   return cleanCapturedHTML(result.value);
 }
 
+// `startsStep` says this call's transition is the first of the meta step,
+// so it carries the step's start stamp; a caller that already requested the
+// step's transition passes false. `record` receives the sub-step timings.
 export async function renderMeta(
   page: Page,
   opts: CaptureOptions,
+  {
+    startsStep = true,
+    record,
+  }: { startsStep?: boolean; record?: MetaStepRecord } = {},
 ): Promise<PrerenderMeta | RenderError> {
   log.debug(`renderMeta start url=${page.url()}`);
-  await transitionTo(page, 'render.meta');
+  let stepMs = record?.stepMs ?? {};
+  let mark = performance.now();
+  let lap = () => {
+    let now = performance.now();
+    let ms = Math.round(now - mark);
+    mark = now;
+    return ms;
+  };
+  if (startsStep) {
+    await transitionToStartingStep(page, 'render.meta');
+  } else {
+    await transitionTo(page, 'render.meta');
+  }
+  stepMs.transition2 = lap();
   await waitForRoutePathSuffix(page, '/meta', opts);
-  await waitForPrerenderSettle(page);
+  stepMs.routeWait = lap();
+  let settle = await waitForPrerenderSettle(page);
+  stepMs.settle = lap();
+  if (record && settle) {
+    record.settle = settle;
+  }
   log.debug(`renderMeta capture url=${page.url()}`);
-  let result = await captureResult(page, 'textContent', opts);
+  let captureTimings: CaptureResultTimings = {};
+  let result = await captureResult(page, 'textContent', opts, captureTimings);
+  stepMs.captureWait = captureTimings.waitMs;
+  stepMs.captureRead = captureTimings.readMs;
+  if (record) {
+    record.payloadBytes = Buffer.byteLength(result.value);
+  }
   log.debug(
     `renderMeta captured status=${result.status} id=${result.id} nonce=${result.nonce}`,
   );
@@ -312,7 +375,10 @@ export async function renderMeta(
     );
   }
   try {
-    return JSON.parse(result.value) as PrerenderMeta;
+    let parseStart = performance.now();
+    let parsed = JSON.parse(result.value) as PrerenderMeta;
+    stepMs.parse = Math.round(performance.now() - parseStart);
+    return parsed;
   } catch {
     await page.evaluate(() => {
       let el = document.querySelector('[data-prerender]') as HTMLElement;
@@ -542,9 +608,12 @@ function effectiveRouteWaitTimeoutMs(opts?: CaptureOptions): number {
   return Math.max(1, Math.min(cardRenderTimeout, withGrace));
 }
 
-async function waitForPrerenderSettle(page: Page): Promise<void> {
+// Resolves with the host's settle report when its settle hook produced one.
+async function waitForPrerenderSettle(
+  page: Page,
+): Promise<RenderSettleReport | undefined> {
   log.debug(`waitForPrerenderSettle start url=${page.url()}`);
-  let settleState = await page.evaluate(async () => {
+  let { state: settleState, report } = await page.evaluate(async () => {
     let hasTerminalPrerenderState = () => {
       let elements = Array.from(
         document.querySelectorAll('[data-prerender]'),
@@ -581,14 +650,14 @@ async function waitForPrerenderSettle(page: Page): Promise<void> {
     };
 
     if (hasTerminalPrerenderState()) {
-      return 'terminal-before-settle';
+      return { state: 'terminal-before-settle', report: undefined };
     }
 
     let settle = (globalThis as any).__waitForRenderLoadStability;
     if (typeof settle === 'function') {
       let stopPolling = false;
       let settleOutcome = settle()
-        .then(() => ({ type: 'settled' as const }))
+        .then((report: unknown) => ({ type: 'settled' as const, report }))
         .catch((error: unknown) => ({
           type: 'settle-rejected' as const,
           error,
@@ -611,7 +680,7 @@ async function waitForPrerenderSettle(page: Page): Promise<void> {
       let winner = await Promise.race([settleOutcome, waitForTerminal()]);
 
       if (winner === 'terminal-during-settle') {
-        return 'terminal-during-settle';
+        return { state: 'terminal-during-settle', report: undefined };
       }
 
       let finalOutcome = winner;
@@ -620,18 +689,32 @@ async function waitForPrerenderSettle(page: Page): Promise<void> {
       }
 
       if (finalOutcome.type === 'settled') {
-        return 'settled';
+        return { state: 'settled', report: finalOutcome.report };
       }
 
       if (hasTerminalPrerenderState()) {
-        return 'settle-rejected-terminal';
+        return { state: 'settle-rejected-terminal', report: undefined };
       }
       throw finalOutcome.error;
     }
-    return 'missing-settle-hook';
+    return { state: 'missing-settle-hook', report: undefined };
   });
   log.debug(
     `waitForPrerenderSettle done url=${page.url()} state=${settleState}`,
+  );
+  return isRenderSettleReport(report) ? report : undefined;
+}
+
+function isRenderSettleReport(value: unknown): value is RenderSettleReport {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  let report = value as Record<string, unknown>;
+  return (
+    typeof report.passes === 'number' &&
+    typeof report.storeLoadMs === 'number' &&
+    typeof report.frameWaitMs === 'number' &&
+    typeof report.totalMs === 'number'
   );
 }
 
@@ -962,6 +1045,13 @@ export function buildInvalidFileExtractResponseError(
   };
 }
 
+// The two halves of a capture: waiting for the result element to reach a
+// terminal status, and the call that reads its content out of the page.
+export interface CaptureResultTimings {
+  waitMs?: number;
+  readMs?: number;
+}
+
 // captureResult is only used by card prerenders. Cards surface their id/nonce
 // through `[data-prerender]` elements, but those attributes can appear after
 // the DOM has settled so we tolerate them being absent while waiting. Module
@@ -971,8 +1061,10 @@ export async function captureResult(
   page: Page,
   capture: 'textContent' | 'innerHTML' | 'outerHTML',
   opts: CaptureOptions,
+  timings?: CaptureResultTimings,
 ): Promise<RenderCapture> {
   const statuses: RenderStatus[] = ['ready', 'error', 'unusable'];
+  let waitStart = performance.now();
   await page.waitForFunction(
     (
       statuses: string[],
@@ -1072,6 +1164,10 @@ export async function captureResult(
     opts.expectedId,
     opts?.expectedNonce ?? null,
   );
+  let readStart = performance.now();
+  if (timings) {
+    timings.waitMs = Math.round(readStart - waitStart);
+  }
   let result = await page.evaluate(
     (
       capture: 'textContent' | 'innerHTML' | 'outerHTML',
@@ -1307,6 +1403,9 @@ export async function captureResult(
     opts.expectedId,
     opts?.expectedNonce ?? null,
   );
+  if (timings) {
+    timings.readMs = Math.round(performance.now() - readStart);
+  }
   if (opts?.simulateTimeoutMs) {
     await delay(opts.simulateTimeoutMs);
   }
@@ -3221,6 +3320,96 @@ async function captureTimeoutPathDiagnostics(
   }
 }
 
+// The longest any one `waitForFunction` in `waitForFunctionUntil` runs: well
+// inside the browser's protocol timeout, so the protocol call that carries
+// the wait always ends before Chrome is taken to have stopped answering.
+export const WAIT_SLICE_MS = 60_000;
+
+// `page.waitForFunction` for a wait that may run longer than the browser's
+// protocol timeout (`BROWSER_PROTOCOL_TIMEOUT_MS`). One `waitForFunction` holds
+// a single protocol call open until its predicate passes, and Puppeteer fails
+// that call, as a bare "Waiting failed", once the protocol timeout has gone
+// by. So the wait is made of waits no longer than `WAIT_SLICE_MS`, each
+// starting where the last one timed out, until the predicate passes or
+// `timeoutMs` has gone by; then it throws Puppeteer's `TimeoutError`, as a
+// single wait would. Any other failure is thrown with what caused it (see
+// `describeWaitFailure`).
+export async function waitForFunctionUntil<
+  Params extends unknown[],
+  Func extends EvaluateFunc<Params> = EvaluateFunc<Params>,
+>(
+  page: Pick<Page, 'waitForFunction'>,
+  pageFunction: Func,
+  options: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    // Tests shrink it along with the browser's protocol timeout.
+    sliceMs?: number;
+  },
+  ...args: Params
+) {
+  let sliceMs = options.sliceMs ?? WAIT_SLICE_MS;
+  let deadline = Date.now() + options.timeoutMs;
+  let signal = options.signal;
+  for (;;) {
+    // Puppeteer hears only an abort that lands while a wait is running, so a
+    // signal that aborted before this slice, or between two slices, is
+    // checked here. An abort ends the wait with the signal's reason, as
+    // Puppeteer's own does, whatever that reason is named.
+    if (signal?.aborted) {
+      throw signal.reason;
+    }
+    let remainingMs = Math.max(1, deadline - Date.now());
+    try {
+      return await page.waitForFunction(
+        pageFunction,
+        {
+          timeout: Math.min(remainingMs, sliceMs),
+          ...(signal ? { signal } : {}),
+        },
+        ...args,
+      );
+    } catch (err) {
+      if (signal?.aborted) {
+        throw signal.reason;
+      }
+      if (isPuppeteerTimeoutError(err) && Date.now() < deadline) {
+        continue;
+      }
+      throw describeWaitFailure(err);
+    }
+  }
+}
+
+function isPuppeteerTimeoutError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'TimeoutError';
+}
+
+// Puppeteer reports a wait whose protocol call failed as "Waiting failed" and
+// keeps the reason in `cause`. The reason is what tells a reader which layer
+// gave up, so it goes into the message; a protocol call that timed out also
+// names the timeout it ran into.
+export function describeWaitFailure(err: unknown): unknown {
+  if (
+    !(err instanceof Error) ||
+    isPuppeteerTimeoutError(err) ||
+    !(err.cause instanceof Error)
+  ) {
+    return err;
+  }
+  let cause = err.cause;
+  let protocolTimeout =
+    cause.name === 'ProtocolError' && /timed out/i.test(cause.message)
+      ? ` (the browser's DevTools protocol timeout is ${BROWSER_PROTOCOL_TIMEOUT_MS} ms)`
+      : '';
+  let described = new Error(
+    `${err.message}: ${cause.name}: ${cause.message}${protocolTimeout}`,
+    { cause },
+  );
+  described.name = err.name;
+  return described;
+}
+
 export async function withTimeout<T>(
   page: Page,
   // The id of the card, module, or file this render is for. A timeout error
@@ -3260,14 +3449,18 @@ export async function withTimeout<T>(
     renderFn = () =>
       runWithAffinityProfile(page, fn, timeoutMs, profileContext);
   }
-  let result!: T | { timeout: true };
+  let result!: T | { timeout: true } | { rendererCrashed: true };
+  let crashWatch = rendererCrash(page);
   // Capture the timeout timer so we can clear it once the race settles —
   // otherwise a render that finishes fast leaves a pending timer holding
   // the event loop for the full `timeoutMs`.
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let abortListener: (() => void) | undefined;
   try {
-    let racers: Array<Promise<T | { timeout: true }>> = [
+    let racers: Array<
+      Promise<T | { timeout: true } | { rendererCrashed: true }>
+    > = [
+      crashWatch.crashed,
       renderFn().catch((err) => {
         // Puppeteer's own TimeoutError (from waitForFunction/waitForSelector)
         // should be treated the same as our outer timeout
@@ -3322,12 +3515,38 @@ export async function withTimeout<T>(
   } finally {
     activeRenderCount--;
     clearTimeout(timeoutTimer);
+    crashWatch.dispose();
     // The signal spans the whole request while this race is per-step:
     // detach so a multi-step visit doesn't stack one listener per step
     // on the shared signal.
     if (signal && abortListener) {
       signal.removeEventListener('abort', abortListener);
     }
+  }
+  if (
+    result &&
+    typeof result == 'object' &&
+    'rendererCrashed' in (result as { rendererCrashed?: boolean })
+  ) {
+    // No diagnostics: every one of them asks the renderer, which is gone.
+    log.warn(
+      `render of ${renderId} failed: the tab's renderer process exited during the render concurrentRenders=${concurrentRenders}`,
+    );
+    return {
+      type: 'instance-error',
+      error: {
+        id: renderId,
+        status: 500,
+        title: 'Renderer crashed',
+        message:
+          "The tab's renderer process exited before the render finished, usually because the render used more memory than the prerender server allows",
+        additionalErrors: null,
+        // The typed marker the index and prerendered-html writers classify
+        // a transient failure on (`isTransientRenderError`).
+        rendererCrashed: true,
+      },
+      evict: true,
+    };
   }
   if (
     result &&

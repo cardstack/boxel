@@ -112,13 +112,10 @@ describe('boxel keys: managing keys', () => {
   beforeEach(async () => {
     configDir = fs.mkdtempSync(join(os.tmpdir(), 'boxel-cli-keys-manage-'));
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth(USER, {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: USER,
+    manager.addPasswordProfile(USER, {
       matrixUrl: 'https://matrix-staging.stack.cards',
       realmServerUrl: REALM_SERVER,
-    } as any);
+    });
     // The profile's ordinary realm-server session, unexpired.
     manager.setRealmServerToken(
       jwt.sign({ user: USER }, 'a secret', { expiresIn: '1h' }),
@@ -464,7 +461,7 @@ describe('boxel keys: managing keys', () => {
           key: 'weather',
           interactive: false,
         }),
-      ).rejects.toThrow(/confirmed in the secure window/);
+      ).rejects.toThrow(/confirmed on a Boxel page in your browser/);
     } finally {
       stdout.restore();
     }
@@ -572,13 +569,10 @@ describe('boxel keys: Google service accounts', () => {
     keyFile = join(configDir, 'service-account.json');
     fs.writeFileSync(keyFile, `${KEY_FILE}\n`);
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth(USER, {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: USER,
+    manager.addPasswordProfile(USER, {
       matrixUrl: 'https://matrix-staging.stack.cards',
       realmServerUrl: REALM_SERVER,
-    } as any);
+    });
     manager.setRealmServerToken(
       jwt.sign({ user: USER }, 'a secret', { expiresIn: '1h' }),
     );
@@ -1001,13 +995,10 @@ describe('boxel keys: OAuth clients and connections', () => {
   beforeEach(async () => {
     configDir = fs.mkdtempSync(join(os.tmpdir(), 'boxel-cli-keys-oauth-'));
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth(USER, {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: USER,
+    manager.addPasswordProfile(USER, {
       matrixUrl: 'https://matrix-staging.stack.cards',
       realmServerUrl: REALM_SERVER,
-    } as any);
+    });
     manager.setRealmServerToken(
       jwt.sign({ user: USER }, 'a secret', { expiresIn: '1h' }),
     );

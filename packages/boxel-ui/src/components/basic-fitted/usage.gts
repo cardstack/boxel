@@ -8,8 +8,8 @@ import { FITTED_FORMATS } from '../../helpers.gts';
 import type { Icon } from '../../icons.ts';
 import CardContainer from '../card-container/index.gts';
 import {
-  type Spec,
   FittedUsagePreview,
+  type Spec,
 } from '../fitted-card/usage-preview.gts';
 import BasicFitted from './index.gts';
 

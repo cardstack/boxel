@@ -8,6 +8,7 @@ scope:
   - packages/host/app/lib/realm-runner/credits.ts
   - packages/base/**/*.gts
   - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/handlers/handle-automations.ts
   - packages/runtime-common/automation-manual-runs.ts
   - packages/ai-bot/lib/responder.ts

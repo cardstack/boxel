@@ -44,6 +44,7 @@ import {
   realmSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
+  testCreatePrerenderAuth,
   waitUntil,
 } from '../helpers/index.ts';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
@@ -803,8 +804,21 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       },
     });
 
+    // The session a realm renders its own cards under, for `realmURL`.
+    function renderSessionFor(user: string, realmURL: string): string {
+      let sessions = JSON.parse(
+        testCreatePrerenderAuth(
+          user,
+          { [realmURL]: ['read'] },
+          { realmAuthority: true },
+        ),
+      ) as Record<string, string>;
+      return sessions[realmURL];
+    }
+
     // `duringRender` sends the request as a realm's own render sends it: on
-    // the realm-authority session it renders under, from a tab that marks it.
+    // the render session it renders under (minted for the first realm the
+    // request names), from a tab that marks it.
     function federatedSearch(
       body: object,
       user?: string,
@@ -821,14 +835,14 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       if (user) {
         req = req.set(
           'Authorization',
-          `Bearer ${createRealmServerJWT(
-            {
-              user,
-              sessionRoom: `session-room-${user}`,
-              ...(duringRender ? { realmAuthority: true as const } : {}),
-            },
-            realmSecretSeed,
-          )}`,
+          `Bearer ${
+            duringRender
+              ? renderSessionFor(user, (body as { realms: string[] }).realms[0])
+              : createRealmServerJWT(
+                  { user, sessionRoom: `session-room-${user}` },
+                  realmSecretSeed,
+                )
+          }`,
         );
       }
       return req.send(body);

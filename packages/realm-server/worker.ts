@@ -38,6 +38,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
+import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
 import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
@@ -76,6 +77,10 @@ checkPricingAtStartup('worker');
 // worker can be killed without a chance to log anything, so the samples taken
 // while it ran are what show its growth.
 const JOB_HEAP_SAMPLE_INTERVAL_MS = 15_000;
+
+// See `enableIndexPassHandoff`: off until every realm server publishing index
+// jobs follows a handed-off job to the job it handed its work to.
+enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {

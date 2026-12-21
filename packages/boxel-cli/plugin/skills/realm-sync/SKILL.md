@@ -25,7 +25,9 @@ Wraps the `boxel realm` subcommands that move data between a local directory and
 | "stop watching" / "kill the watcher"                     | `boxel realm watch stop <local-dir>`                                                                 |
 | "make a new realm"                                       | `boxel realm create <realm-name> <display-name>`                                                     |
 | "delete this realm" / "remove a realm"                   | `boxel realm remove <realm-url>`                                                                     |
-| "what realms do I have access to"                        | `boxel realm list`                                                                                   |
+| "what realms do I have access to" / "find a realm"       | `boxel realm list --all-accessible`                                                                  |
+
+Plain `boxel realm list` shows only the realms on the user's workspace list in the Boxel app, which often leaves out realms shared with them. Run `boxel realm list --all-accessible` before saying a realm doesn't exist. A profile signed in with OAuth can be refused `--all-accessible`. When the refusal says to sign in again, as it does for a profile signed in before the CLI asked for `boxel:sign-in-as-you`, give the user the command it names and let them run it (see `/boxel-cli:profile`). A realm server older than the CLI refuses it too, and says to use a profile that signs in with a password. Either way, plain `boxel realm list` usually still works: run it, and say that a realm missing from it may still exist.
 
 ## Prerequisites
 
@@ -38,12 +40,21 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 - `--prefer-local` — local content wins on conflict.
 - `--prefer-remote` — remote content wins on conflict.
 - `--prefer-newest` — pick whichever side has the newer mtime. Usually the safest "stay in sync" choice.
-- `--delete` — propagate deletions both ways (destructive — pair with a checkpoint).
+- `--delete` — propagate deletions both ways (destructive; a deletion pushed to the realm can be undone with `boxel realm revert`, see `/boxel-cli:realm-history`).
 - `--dry-run` — preview without writing. Good for first-time runs.
+
+`push`, `pull`, `sync`, `watch start` and `ingest-card` still write a local checkpoint to `.boxel-history/` and print a deprecation notice the first time: local checkpoints are going away. The realm's own history (`/boxel-cli:realm-history`) replaces them, but it can't hold work that was never pushed.
 
 `push` and `pull` have their own `--delete` and `--dry-run` flags but no `--prefer-*` flags (they're one-directional). When in doubt, dry-run first.
 
 `watch` protects local edits without a flag: by default any file whose local hash differs from the sync manifest is skipped (with a yellow `⚠ skipped …` line) instead of overwritten. The warning re-fires on every poll until the user reconciles via `boxel realm sync …` (e.g. `--prefer-newest`) or reruns watch with `--overwrite-local` to accept the remote.
+
+`push` protects changes made on the realm the same way. It compares against the sync manifest that `pull`, `push`, `sync` and `watch` write. Take a file that changed on the realm since the last of them, such as a card someone edited in the app:
+
+- If the local copy is unchanged, push leaves the realm's version and warns.
+- If the local copy changed too, push uploads nothing, lists the files and exits 1.
+
+Reconcile with `boxel realm sync …`, or rerun the push with `--force` to replace the realm's copies. For a file the realm deleted, delete the local copy to accept the deletion. Push also stops with exit 1, uploading nothing, when it can't read the realm's modification times: retry, since without them it can't tell which files changed on the realm. A directory with no manifest (never pulled, or populated by `git clone`) can't tell the two kinds of change apart, so push uploads every file there and replaces what the realm has.
 
 ## Pushing without realm events (`--no-realm-events`)
 
@@ -96,7 +107,7 @@ Bidirectional sync between a local directory and a Boxel realm
 - `--delete` — Sync deletions both ways
 - `--dry-run` — Preview without making changes
 - `--no-claude-skills` — Skip mirroring the realm's skills/ directory into the checkout's .claude/skills/ (env: BOXEL_DISABLE_CLAUDE_SKILLS_SYNC=1)
-- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 - `--confirm-shared-keys` — Save a policy change that lets people who aren't signed in use keys shared into a workspace, after listing them, without asking
 
 ### `boxel realm watch start <realm-url> <local-dir>`
@@ -112,7 +123,7 @@ Start watching a Boxel realm for server-side changes and pull them into a local 
 
 - `-i, --interval <seconds>` — Polling interval in seconds
 - `-d, --debounce <seconds>` — Seconds to wait after a burst of changes before applying them
-- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 - `--overwrite-local` — Overwrite local files when the remote changes. Default: skip + warn when the local copy diverges from the sync manifest.
 - `--no-claude-skills` — Skip mirroring the realm's skills/ directory into the checkout's .claude/skills/ (env: BOXEL_DISABLE_CLAUDE_SKILLS_SYNC=1)
 
@@ -133,10 +144,10 @@ Push local files to a Boxel realm
 
 - `--delete` — Delete remote files that do not exist locally
 - `--dry-run` — Show what would be done without making changes
-- `--force` — Upload all files, even if unchanged
+- `--force` — Upload all files, even if unchanged, replacing files changed on the realm since your last pull or push. Without it, push keeps the realm's version of such a file, and uploads nothing when you changed it too
 - `--changed-since <revision>` — Upload only files that differ from this git revision (one the realm already holds), plus files git does not track and files missing from the realm, instead of comparing against the sync manifest. Repeat it to name every revision the realm may hold part of, such as one a failed sync stopped partway through; a file is skipped only when it matches all of them. A file edited directly on the realm stays as it is until it changes in git. The local directory must be a git checkout whose history reaches each revision
 - `--no-realm-events` — Index the pushed changes without announcing them to open tabs, which pick them up on their next load (for deploys)
-- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 - `--confirm-shared-keys` — Save a policy change that lets people who aren't signed in use keys shared into a workspace, after listing them, without asking
 
 ### `boxel realm pull <realm-url> <local-dir>`
@@ -153,7 +164,7 @@ Pull files from a Boxel realm to a local directory
 - `--delete` — Delete local files that do not exist in the realm
 - `--dry-run` — Show what would be done without making changes
 - `--no-claude-skills` — Skip mirroring the realm's skills/ directory into the checkout's .claude/skills/ (env: BOXEL_DISABLE_CLAUDE_SKILLS_SYNC=1)
-- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 
 ### `boxel realm create <realm-name> <display-name>`
 
@@ -198,6 +209,7 @@ List realms accessible to the active profile
 ## Pitfalls
 
 - `boxel realm push --delete` will remove remote files that don't exist locally. Confirm the user intends destructive sync before adding the flag.
+- When a push stops because files changed on the realm, don't just rerun it with `--force`. That replaces the realm's changes, such as an approval made in the app. Show the user the listed files and let them choose, or reconcile with `boxel realm sync`.
 - Don't add `--no-realm-events` to a push into a realm someone has open. Their tabs go stale, and a stale tab's next save can overwrite the push. See [Pushing without realm events](#pushing-without-realm-events---no-realm-events).
 - The `<realm-url>` argument is the realm's _base URL_ (`https://app.boxel.ai/owner/realm/`), not a card URL inside the realm. If the user pastes a card URL, strip the path back to the realm root.
 - Newly created realms need indexing before they're usable. After `boxel realm create`, follow up with `boxel realm wait-for-ready` (see `/boxel-cli:realm-history`).

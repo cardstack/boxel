@@ -3,10 +3,15 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   CachingDefinitionLookup,
+  DefinitionReadScope,
+  IndexQueryEngine,
+  isFilterRefersToNonexistentTypeError,
+  isTransientDefinitionLookupError,
   internalKeyFor,
   logger,
   mintRealmLoaderEpoch,
   trimExecutableExtension,
+  type CacheScope,
   type DefinitionLookup,
   type ErrorEntry,
   type JobInfo,
@@ -17,6 +22,7 @@ import {
   type Prerenderer,
   type Reader,
   rri,
+  TRANSIENT_MODULE_FAILURE_LIMIT,
   VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
@@ -376,6 +382,182 @@ module(basename(import.meta.filename), function () {
         prerenderModuleCalls,
         1,
         'prerenderModule was called once',
+      );
+    });
+
+    test('a lookup reads only the entries the tab builder wrote', async function (assert) {
+      // Start from a cold modules cache; see lookupDefinition above.
+      await dbAdapter.execute('DELETE FROM modules');
+      let module = rri(`${realmURL}person.gts`);
+      await definitionLookup.lookupDefinition({ module, name: 'Person' });
+      assert.strictEqual(prerenderModuleCalls, 1, 'the first lookup renders');
+
+      let [{ cache_scope: cacheScope, auth_user_id: authUserId }] =
+        (await dbAdapter.execute(
+          `SELECT cache_scope, auth_user_id FROM modules WHERE url = $1`,
+          { bind: [`${realmURL}person.gts`] },
+        )) as { cache_scope: CacheScope; auth_user_id: string }[];
+      let readBatch = async () =>
+        Object.keys(
+          await definitionLookup.getCachedDefinitionsBatch({
+            moduleUrls: [`${realmURL}person.gts`],
+            cacheScope,
+            authUserId,
+            resolvedRealmURL: realmURL,
+          }),
+        ).length;
+      assert.ok((await readBatch()) > 0, 'a batch read finds the entry');
+
+      await dbAdapter.execute(
+        `UPDATE modules SET builder = 'node', indexer_version = 'v1' WHERE url = $1`,
+        { bind: [`${realmURL}person.gts`] },
+      );
+      assert.strictEqual(
+        await readBatch(),
+        0,
+        'a batch read does not return the node entry',
+      );
+      let definition = await definitionLookup.lookupDefinition({
+        module,
+        name: 'Person',
+      });
+      assert.strictEqual(definition?.displayName, 'Person');
+      assert.strictEqual(
+        prerenderModuleCalls,
+        2,
+        'a node entry is not served, so the lookup renders again',
+      );
+
+      let rows = (await dbAdapter.execute(
+        `SELECT builder, indexer_version FROM modules WHERE url = $1 ORDER BY builder`,
+        { bind: [`${realmURL}person.gts`] },
+      )) as { builder: string; indexer_version: string }[];
+      assert.deepEqual(
+        rows,
+        [
+          { builder: 'node', indexer_version: 'v1' },
+          { builder: 'tab', indexer_version: '' },
+        ],
+        'the tab entry is written beside the node entry without replacing it',
+      );
+    });
+
+    test("a module's error collects only the tab builder's errors from its deps", async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let failingModule = `${realmURL}failing-card.gts`;
+      let nodeDep = `${realmURL}node-dep.gts`;
+      let tabDep = `${realmURL}tab-dep.gts`;
+      for (let [url, builder] of [
+        [nodeDep, 'node'],
+        [tabDep, 'tab'],
+      ]) {
+        await dbAdapter.execute(
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, error_doc, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, '{}', '[]', $4, $5, $6, 'realm-auth', $7)`,
+          {
+            bind: [
+              url,
+              builder,
+              trimExecutableExtension(rri(url)),
+              JSON.stringify(buildModuleError(url, `${builder} dep error`)),
+              Date.now(),
+              realmURL,
+              testUserId,
+            ],
+          },
+        );
+      }
+
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        {
+          async prerenderVisit() {
+            throw new Error('Not implemented in mock');
+          },
+          async runCommand() {
+            throw new Error('Not implemented in mock');
+          },
+          async prerenderModule(args: ModulePrerenderArgs) {
+            let deps = ['./node-dep.gts', './tab-dep.gts'];
+            return buildModuleResponse(
+              args.url,
+              'FailingCard',
+              deps,
+              buildModuleError(args.url, 'failing-card error', deps),
+            );
+          },
+        },
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+
+      await assert.rejects(
+        lookup.lookupDefinition({
+          module: rri(failingModule),
+          name: 'FailingCard',
+        }),
+      );
+      let [row] = (await dbAdapter.execute(
+        `SELECT error_doc FROM modules WHERE url = $1`,
+        { bind: [failingModule], coerceTypes: { error_doc: 'JSON' } },
+      )) as { error_doc: ErrorEntry | null }[];
+      assert.deepEqual(
+        (row?.error_doc?.error.additionalErrors ?? []).map(
+          (error) => error.message,
+        ),
+        ['tab dep error'],
+        "the tab dep's error is collected and the node dep's is not",
+      );
+    });
+
+    test('a module whose URL is longer than a btree index entry can be cached', async function (assert) {
+      // Postgres refuses a btree entry over 2,704 bytes, which is why the key
+      // holds `url_hash` and not `url`.
+      let url = `${realmURL}${'a'.repeat(3000)}.gts`;
+      for (let builder of ['tab', 'node']) {
+        await dbAdapter.execute(
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, '{}', '[]', $4, $5, 'public', '')`,
+          {
+            bind: [
+              url,
+              builder,
+              trimExecutableExtension(rri(url)),
+              Date.now(),
+              realmURL,
+            ],
+          },
+        );
+      }
+      let rows = (await dbAdapter.execute(
+        `SELECT builder FROM modules WHERE url = $1 ORDER BY builder`,
+        { bind: [url] },
+      )) as { builder: string }[];
+      assert.deepEqual(
+        rows.map((row) => row.builder),
+        ['node', 'tab'],
+      );
+    });
+
+    test('a tab entry cannot carry an indexer_version', async function (assert) {
+      // Tab lookups filter on `builder` alone, so a versioned tab entry would
+      // be a second tab entry for the same module.
+      await assert.rejects(
+        dbAdapter.execute(
+          `INSERT INTO modules (url, builder, indexer_version, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, 'tab', 'v1', '{}', '[]', $2, $3, 'public', '')`,
+          { bind: [`${realmURL}versioned.gts`, Date.now(), realmURL] },
+        ),
+        /modules_tab_unversioned/,
       );
     });
 
@@ -1098,6 +1280,140 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // Invalidation depends only on the `deps` each cached entry records, not
+    // on which builder produced the entry. The rows here are written straight
+    // into the modules table and the lookup's prerenderer refuses every call,
+    // so nothing but the recorded deps can drive the fan-out.
+    test('invalidation follows the deps an entry records, whichever builder wrote it', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        {
+          async prerenderVisit() {
+            throw new Error('Not implemented in mock');
+          },
+          async runCommand() {
+            throw new Error('Not implemented in mock');
+          },
+          async prerenderModule(args: ModulePrerenderArgs) {
+            throw new Error(`Unexpected module render: ${args.url}`);
+          },
+        },
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+
+      // `leaf` itself has no cached entry: only the entries naming it matter.
+      let leafAlias = trimExecutableExtension(rri(`${realmURL}leaf-field.gts`));
+      let directModule = `${realmURL}direct-card.gts`;
+      let transitiveModule = `${realmURL}transitive-card.gts`;
+      let unrecordedModule = `${realmURL}unrecorded-card.gts`;
+      let directAlias = trimExecutableExtension(rri(directModule));
+
+      // The unrecorded entry's definition refers to `leaf` through a field,
+      // and its one recorded dep shares `leaf`'s alias as a prefix, but no dep
+      // names `leaf` itself.
+      let unrecordedDefinition = buildDefinition(
+        unrecordedModule,
+        'Unrecorded',
+      );
+      if (unrecordedDefinition.type !== 'definition') {
+        throw new Error('expected buildDefinition to build a definition');
+      }
+      unrecordedDefinition.definition.fields = { leaf: 'f0' };
+      unrecordedDefinition.definition.fieldDefs = {
+        f0: {
+          type: 'contains',
+          isPrimitive: false,
+          isComputed: false,
+          fieldOrCard: { module: rri(leafAlias), name: 'LeafField' },
+          serializerName: undefined,
+        },
+      };
+
+      // The direct entry is the node builder's, so the walk from leaf to the
+      // transitive entry passes through another builder's entry.
+      let entries: {
+        url: string;
+        builder: 'tab' | 'node';
+        deps: string[];
+        definitions: object;
+      }[] = [
+        {
+          url: directModule,
+          builder: 'node',
+          deps: [leafAlias],
+          definitions: {},
+        },
+        {
+          url: transitiveModule,
+          builder: 'tab',
+          deps: [directAlias],
+          definitions: {},
+        },
+        {
+          url: unrecordedModule,
+          builder: 'tab',
+          deps: [
+            trimExecutableExtension(rri(`${realmURL}leaf-field-helpers.gts`)),
+          ],
+          definitions: {
+            [`${trimExecutableExtension(rri(unrecordedModule))}/Unrecorded`]:
+              unrecordedDefinition,
+          },
+        },
+      ];
+      for (let { url, builder, deps, definitions } of entries) {
+        await dbAdapter.execute(
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'realm-auth', $8)`,
+          {
+            bind: [
+              url,
+              builder,
+              trimExecutableExtension(rri(url)),
+              JSON.stringify(definitions),
+              JSON.stringify(deps),
+              Date.now(),
+              realmURL,
+              testUserId,
+            ],
+          },
+        );
+      }
+
+      let invalidated = await lookup.invalidate(`${realmURL}leaf-field.gts`);
+
+      let remaining = (
+        (await dbAdapter.execute(
+          `SELECT url FROM modules WHERE resolved_realm_url = $1 ORDER BY url`,
+          { bind: [realmURL] },
+        )) as { url: string }[]
+      ).map((row) => row.url);
+      assert.deepEqual(
+        remaining,
+        [unrecordedModule],
+        'entries whose recorded deps reach leaf, directly or through another entry, are removed and the rest stay',
+      );
+      assert.deepEqual(
+        [directModule, transitiveModule, unrecordedModule].map((url) =>
+          invalidated.includes(url),
+        ),
+        [true, true, false],
+        'invalidate reports the entries reached through recorded deps, and not the one that refers to leaf only in its definitions',
+      );
+    });
+
     test('propagates module errors to dependents and recovers after missing modules are added', async function (assert) {
       await dbAdapter.execute('DELETE FROM modules');
 
@@ -1530,8 +1846,8 @@ module(basename(import.meta.filename), function () {
           module: rri(moduleURL),
           name: 'TransientError',
         }),
-        /nonexistent type/,
-        'lookup fails with cached error',
+        (e: any) => isTransientDefinitionLookupError(e),
+        'lookup fails with cached error, as a transient failure',
       );
       assert.strictEqual(calls, 1, 'prerenderModule called once');
 
@@ -1542,7 +1858,7 @@ module(basename(import.meta.filename), function () {
           module: rri(moduleURL),
           name: 'TransientError',
         }),
-        /nonexistent type/,
+        (e: any) => isTransientDefinitionLookupError(e),
         'lookup still fails with fresh cached error',
       );
       assert.strictEqual(
@@ -1583,6 +1899,205 @@ module(basename(import.meta.filename), function () {
         calls,
         2,
         'prerenderModule not called again — healthy entry is cached',
+      );
+    });
+
+    // A lookup over a module whose prerender answers per `outcome()`: a render
+    // timeout, an ordinary module error, or the definition.
+    function lookupOver(
+      outcome: () => 'timeout' | 'error' | 'ok',
+      onPrerender: () => void,
+    ) {
+      let prerenderer: Prerenderer = {
+        async prerenderVisit() {
+          throw new Error('Not implemented in mock');
+        },
+        async runCommand() {
+          throw new Error('Not implemented in mock');
+        },
+        async prerenderModule(args: ModulePrerenderArgs) {
+          onPrerender();
+          let kind = outcome();
+          if (kind === 'ok') {
+            return buildModuleResponse(args.url, 'Flaky', []);
+          }
+          return buildModuleResponse(args.url, 'Flaky', [], {
+            type: 'module-error',
+            error: {
+              id: args.url,
+              ...(kind === 'timeout'
+                ? {
+                    message: 'Render timeout after 30000ms',
+                    status: 504,
+                    title: 'Render timeout',
+                  }
+                : {
+                    message: 'module threw while loading',
+                    status: 500,
+                    title: 'Module error',
+                  }),
+              deps: [],
+              additionalErrors: null,
+            },
+          });
+        },
+      };
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        prerenderer,
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+      return lookup;
+    }
+
+    async function ageModuleRow(moduleURL: string, ms: number) {
+      await dbAdapter.execute(
+        `UPDATE modules SET created_at = $1 WHERE url = $2`,
+        { bind: [Date.now() - ms, moduleURL] },
+      );
+    }
+
+    async function consecutiveTransientFailures(moduleURL: string) {
+      let [row] = (await dbAdapter.execute(
+        `SELECT error_doc FROM modules WHERE url = $1`,
+        { bind: [moduleURL] },
+      )) as { error_doc: ErrorEntry | string | null }[];
+      let errorDoc =
+        typeof row?.error_doc === 'string'
+          ? (JSON.parse(row.error_doc) as ErrorEntry)
+          : row?.error_doc;
+      return errorDoc?.error.consecutiveTransientFailures;
+    }
+
+    test('a timed-out module is rendered again after the retry interval, an ordinary module error only after the error TTL', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let kind: 'timeout' | 'error' | 'ok' = 'timeout';
+      let calls = 0;
+      let lookup = lookupOver(
+        () => kind,
+        () => calls++,
+      );
+
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) => isTransientDefinitionLookupError(e),
+        'the timeout is a transient failure',
+      );
+      // Older than the 5 s a refused caller is told to wait, younger than the
+      // 30 s error TTL.
+      await ageModuleRow(moduleURL, 6_000);
+      kind = 'error';
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) =>
+          isFilterRefersToNonexistentTypeError(e) &&
+          !isTransientDefinitionLookupError(e),
+        'the timeout row expired and the module was rendered again',
+      );
+      assert.strictEqual(calls, 2, 'rendered again after the retry interval');
+
+      await ageModuleRow(moduleURL, 6_000);
+      kind = 'ok';
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) => isFilterRefersToNonexistentTypeError(e),
+        'an ordinary module error is still fresh after the retry interval',
+      );
+      assert.strictEqual(calls, 2, 'not rendered again within the error TTL');
+
+      await ageModuleRow(moduleURL, 31_000);
+      let definition = await lookup.lookupDefinition(ref);
+      assert.strictEqual(definition.displayName, 'Flaky');
+      assert.strictEqual(calls, 3, 'rendered again after the error TTL');
+    });
+
+    test('a module whose renders keep timing out stops being transient past the limit', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let calls = 0;
+      let lookup = lookupOver(
+        () => 'timeout',
+        () => calls++,
+      );
+
+      for (let n = 1; n <= TRANSIENT_MODULE_FAILURE_LIMIT; n++) {
+        await assert.rejects(
+          lookup.lookupDefinition(ref),
+          (e: any) => isTransientDefinitionLookupError(e),
+          `timeout ${n} is a transient failure`,
+        );
+        assert.strictEqual(
+          await consecutiveTransientFailures(moduleURL),
+          n,
+          `the row counts ${n} timeouts in a row`,
+        );
+        await ageModuleRow(moduleURL, 6_000);
+      }
+
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) =>
+          isFilterRefersToNonexistentTypeError(e) &&
+          !isTransientDefinitionLookupError(e),
+        'the timeout past the limit is an ordinary failure',
+      );
+      assert.strictEqual(calls, TRANSIENT_MODULE_FAILURE_LIMIT + 1);
+
+      await ageModuleRow(moduleURL, 6_000);
+      await assert.rejects(lookup.lookupDefinition(ref));
+      assert.strictEqual(
+        calls,
+        TRANSIENT_MODULE_FAILURE_LIMIT + 1,
+        'past the limit the row lasts the error TTL, so the module is not rendered again after the retry interval',
+      );
+    });
+
+    test('a module error of another kind between timeouts starts the count again', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let kind: 'timeout' | 'error' | 'ok' = 'timeout';
+      let lookup = lookupOver(
+        () => kind,
+        () => {},
+      );
+
+      await assert.rejects(lookup.lookupDefinition(ref));
+      await ageModuleRow(moduleURL, 6_000);
+      await assert.rejects(lookup.lookupDefinition(ref));
+      assert.strictEqual(await consecutiveTransientFailures(moduleURL), 2);
+
+      kind = 'error';
+      await ageModuleRow(moduleURL, 6_000);
+      await assert.rejects(lookup.lookupDefinition(ref));
+      assert.strictEqual(
+        await consecutiveTransientFailures(moduleURL),
+        undefined,
+        'an ordinary module error carries no count',
+      );
+
+      kind = 'timeout';
+      await ageModuleRow(moduleURL, 31_000);
+      await assert.rejects(lookup.lookupDefinition(ref), (e: any) =>
+        isTransientDefinitionLookupError(e),
+      );
+      assert.strictEqual(
+        await consecutiveTransientFailures(moduleURL),
+        1,
+        'the next timeout starts a new count',
       );
     });
 
@@ -2062,6 +2577,84 @@ module(basename(import.meta.filename), function () {
         rA.status,
         'fulfilled',
         'A re-runs its discarded populate and resolves too',
+      );
+    });
+
+    test('in one read scope, a lookup that starts after an invalidation does not join a populate that started before it', async function (assert) {
+      // A read scope keeps the read of a module for its later lookups. A
+      // populate that started before an invalidation is discarded, and its
+      // empty answer reads as a module with no definition. Lookup B below
+      // starts after the invalidation, so it has to read the module itself.
+      await dbAdapter.execute('DELETE FROM modules');
+
+      let moduleURL = `${realmURL}read-scope-invalidation.gts`;
+      let calls = 0;
+      let releaseGate!: () => void;
+      let gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+
+      let prerenderer: Prerenderer = {
+        async prerenderVisit() {
+          throw new Error('Not implemented in mock');
+        },
+        async runCommand() {
+          throw new Error('Not implemented in mock');
+        },
+        async prerenderModule(args: ModulePrerenderArgs) {
+          calls++;
+          if (calls === 1) {
+            await gate;
+          }
+          return buildModuleResponse(args.url, 'ReadScopeInvalidation', []);
+        },
+      };
+
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        prerenderer,
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+      let readScope = new DefinitionReadScope();
+      let codeRef = { module: rri(moduleURL), name: 'ReadScopeInvalidation' };
+
+      let pA = lookup.lookupDefinition(codeRef, { readScope });
+      pA.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(calls, 1, 'A started the only populate so far');
+
+      lookup.bumpModuleGeneration(realmURL, moduleURL);
+
+      let pB = lookup.lookupDefinition(codeRef, { readScope });
+      pB.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(
+        calls,
+        2,
+        "B started its own populate, not A's in the read scope",
+      );
+
+      releaseGate();
+      let [rA, rB] = await Promise.allSettled([pA, pB]);
+      assert.strictEqual(
+        rB.status,
+        'fulfilled',
+        'B resolves rather than reporting a readable module as a nonexistent type',
+      );
+      assert.strictEqual(
+        rA.status,
+        'fulfilled',
+        'A reads the module again after its populate is discarded',
       );
     });
 
@@ -2957,6 +3550,154 @@ module(basename(import.meta.filename), function () {
   // setupPermissionedRealmsCached fixture — pre-warm runs in the worker,
   // which has no realm-server / prerender / Chromium, so we only need a pg
   // adapter, a fake registered realm for the reader, and a mock prerenderer.
+
+  // A search over a type whose definition could not be read: an engine whose
+  // lookup fails first and then works, the way a cold start's prerenders do.
+  // Lightweight like the module above — a pg adapter and a registered fake
+  // realm, no indexing — so a recovered search answers an empty page; what
+  // these assert is that a failed lookup is never that answer.
+  module('search over a failing definition lookup', function (hooks) {
+    let adapter: PgAdapter;
+    let definitionLookup: CachingDefinitionLookup;
+    let virtualNetwork: VirtualNetwork;
+    let realmURL = 'http://127.0.0.1:4452/';
+    let testUserId = '@user1:localhost';
+    let timedOut = false;
+    let prerenderCalls = 0;
+
+    let personRef = () => ({
+      module: rri(`${realmURL}person`),
+      name: 'Person',
+    });
+    let search = (
+      lookup: DefinitionLookup,
+      opts: Record<string, unknown> = {},
+    ) =>
+      new IndexQueryEngine(adapter, lookup, virtualNetwork).search(
+        new URL(realmURL),
+        { filter: { on: personRef(), eq: { name: 'Maple' } } } as any,
+        opts as any,
+        { kind: 'dataOnly' } as any,
+      );
+
+    hooks.beforeEach(async function () {
+      prepareTestDB();
+      adapter = await createTestPgAdapter();
+      virtualNetwork = createVirtualNetwork();
+      timedOut = false;
+      prerenderCalls = 0;
+      let prerenderer: Prerenderer = {
+        async prerenderModule(args: ModulePrerenderArgs) {
+          prerenderCalls++;
+          if (timedOut) {
+            return buildModuleResponse(args.url, 'Person', [], {
+              type: 'module-error',
+              error: {
+                id: args.url,
+                message: 'Render timeout after 30000ms',
+                status: 504,
+                title: 'Render timeout',
+                deps: [],
+                additionalErrors: null,
+              },
+            });
+          }
+          let moduleURL = new URL(args.url);
+          let base = moduleURL.href.replace(/\.gts$/, '');
+          return {
+            id: 'example-id',
+            status: 'ready',
+            nonce: '12345',
+            isShimmed: false,
+            lastModified: +new Date(),
+            createdAt: +new Date(),
+            deps: [],
+            definitions: {
+              [`${base}/Person`]: {
+                type: 'definition',
+                moduleURL: moduleURL.href,
+                definition: {
+                  type: 'card-def',
+                  codeRef: { module: rri(moduleURL.href), name: 'Person' },
+                  displayName: 'Person',
+                  fields: { name: 'f0' },
+                  fieldDefs: {
+                    f0: {
+                      type: 'contains',
+                      isPrimitive: true,
+                      isComputed: false,
+                      fieldOrCard: {
+                        module: rri('@cardstack/base/string'),
+                        name: 'default',
+                      },
+                      serializerName: undefined,
+                    },
+                  },
+                },
+                types: [],
+              },
+            },
+          } as ModuleRenderResponse;
+        },
+        async prerenderVisit() {
+          throw new Error('Not implemented in mock');
+        },
+        async runCommand() {
+          throw new Error('Not implemented in mock');
+        },
+      };
+      definitionLookup = new CachingDefinitionLookup(
+        adapter,
+        prerenderer,
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      definitionLookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+      await adapter.execute(
+        `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+         VALUES ($1, $2, true, true, true)`,
+        { bind: [realmURL, testUserId] },
+      );
+    });
+
+    hooks.afterEach(async function () {
+      await closeTestPgAdapter(adapter);
+    });
+
+    test('a module whose prerender timed out is never answered as ok, 0 rows', async function (assert) {
+      timedOut = true;
+      await assert.rejects(
+        definitionLookup.lookupDefinition(personRef()),
+        (e: any) => isTransientDefinitionLookupError(e),
+        'the cached timeout row is a transient failure, not a missing type',
+      );
+      // While the timeout row stands (ERROR_CACHE_TTL_MS), every search on the
+      // type is refused rather than answered empty.
+      for (let attempt of [1, 2]) {
+        await assert.rejects(
+          search(definitionLookup),
+          (e: any) => e?.status === 503,
+          `search ${attempt} over the timed-out type is refused, not ok 0`,
+        );
+      }
+      timedOut = false;
+      await adapter.execute(`UPDATE modules SET created_at = $1`, {
+        bind: [Date.now() - 60_000],
+      });
+      let result = await search(definitionLookup);
+      assert.deepEqual(result.results, [], 'answers once the row ages out');
+      assert.ok(prerenderCalls >= 2, 'the module was prerendered again');
+    });
+  });
+
   module('remote realm visibility probe', function (hooks) {
     let adapter: PgAdapter;
     let localRealmURL = 'http://127.0.0.1:4453/';

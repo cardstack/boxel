@@ -47,6 +47,7 @@ import type {
   StripeCheckoutSessionCompletedWebhookEvent,
 } from '@cardstack/billing/stripe-webhook-handlers';
 
+import { randomUUID } from 'crypto';
 import { basename } from 'path';
 
 // The adapter with its `withTransaction` counted: `maxOpenTransactions` is the
@@ -975,6 +976,60 @@ module(basename(import.meta.filename), function () {
           });
           assert.strictEqual(availableExtraCredits, 25000);
         });
+      });
+
+      test('a delivery that failed while other requests used the database grants the credits when Stripe retries it, once', async function (assert) {
+        let userId = randomUUID();
+        let event = {
+          id: 'evt_retried',
+          object: 'event',
+          data: {
+            object: {
+              id: 'cs_test_retried',
+              object: 'checkout.session',
+              customer: null,
+              metadata: { user_id: userId, credit_reload_amount: '25000' },
+            },
+          },
+          type: 'checkout.session.completed',
+        } as StripeCheckoutSessionCompletedWebhookEvent;
+
+        // More requests than the pool has connections, so the handler's
+        // statements wait for whichever connection frees up next.
+        let delivering = true;
+        let otherRequests = Array.from({ length: 60 }, async () => {
+          while (delivering) {
+            await dbAdapter.execute('SELECT pg_sleep(0.003)');
+          }
+        });
+        try {
+          await assert.rejects(
+            handleCheckoutSessionCompleted(dbAdapter, event),
+            new RegExp(`User not found for id: ${userId}`),
+          );
+        } finally {
+          delivering = false;
+          await Promise.all(otherRequests);
+        }
+
+        await query(dbAdapter, [
+          `INSERT INTO users (id, matrix_user_id) VALUES (`,
+          param(userId),
+          `, '@retried:cardstack.com')`,
+        ]);
+        await handleCheckoutSessionCompleted(dbAdapter, event);
+        await assert.rejects(
+          handleCheckoutSessionCompleted(dbAdapter, event),
+          /Stripe event already processed/,
+        );
+
+        assert.strictEqual(
+          await sumUpCreditsLedger(dbAdapter, {
+            userId,
+            creditType: 'extra_credit',
+          }),
+          25000,
+        );
       });
     });
 

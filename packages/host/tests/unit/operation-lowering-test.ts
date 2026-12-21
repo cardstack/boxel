@@ -485,6 +485,42 @@ module('Unit | operation lowering', function (hooks) {
     );
   });
 
+  test('a full-text term is refused beside a filter already nested as deep as a search allows', async function (assert) {
+    let { field, contains, CardDef } = api;
+    let { operation, params } = operations;
+    // Ten levels: the most a search accepts, and one more once `queryString`
+    // becomes a conjunct beside it.
+    let filter: Record<string, unknown> = {
+      on: () => fixtures.Author,
+      eq: { name: 'x' },
+    };
+    for (let i = 0; i < 9; i++) {
+      filter = { every: [filter] };
+    }
+    class Report extends CardDef {
+      static displayName = 'Report';
+      @field title = contains(StringField);
+      @operation static plain = {
+        base: 'query',
+        query: { filter: filter as never },
+      } satisfies OperationsModule.OperationDeclaration;
+      @operation static withTerm = {
+        base: 'query',
+        params: { term: StringField },
+        query: { filter: filter as never, queryString: params('term') },
+      } satisfies OperationsModule.OperationDeclaration;
+    }
+    shim({ Report });
+
+    let { operations: lowered, issues } = await lower(Report);
+    assert.deepEqual(
+      issues.map((issue) => [issue.operation, issue.code, issue.path]),
+      [['withTerm', 'invalid-query', 'query']],
+      'only the declaration the conjunct pushes past the limit is refused',
+    );
+    assert.ok(lowered.plain, 'the filter alone lowers');
+  });
+
   test('a raw program is canonicalized rather than stored as written', async function (assert) {
     let { field, contains, CardDef } = api;
     let { operation, bxl } = operations;

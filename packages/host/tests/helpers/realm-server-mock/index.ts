@@ -58,6 +58,7 @@ function ensureRealmServerMockState(
       realmPermissions,
       publicReadableRealms: new Map<string, { name: string | null }>(),
       archivedRealms: new Map<string, { archivedAt: string }>(),
+      realmsNamingPolicy: new Set<string>(),
       realmEventRooms: new Map<string, string>(),
       handler,
       ensureSessionRoom: sessionRoomEnsurer,
@@ -129,6 +130,22 @@ export function setRealmArchived(realmURL: string, archived: boolean) {
     });
   } else {
     state.archivedRealms.delete(normalizedRealmURL);
+  }
+}
+
+// Whether the sessions `_realm-auth` hands out for `realmURL` carry the
+// `policy` claim, as a realm that names a policy mints them.
+export function setRealmAuthNamesPolicy(
+  realmURL: string,
+  namesPolicy: boolean,
+) {
+  let network = getService('network') as NetworkService;
+  let state = ensureRealmServerMockState(network);
+  let normalizedRealmURL = ensureTrailingSlash(realmURL);
+  if (namesPolicy) {
+    state.realmsNamingPolicy.add(normalizedRealmURL);
+  } else {
+    state.realmsNamingPolicy.delete(normalizedRealmURL);
   }
 }
 

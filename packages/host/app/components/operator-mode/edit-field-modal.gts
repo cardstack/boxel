@@ -8,6 +8,7 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { bool } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { restartableTask } from 'ember-concurrency';
 
@@ -20,7 +21,7 @@ import {
   FieldContainer,
   RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { bool, cssVar } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import {
   chooseCard,

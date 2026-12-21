@@ -18,6 +18,7 @@ import { linkInside, plainLinkClickURL } from '@cardstack/host/lib/link-clicks';
 import type CardService from '@cardstack/host/services/card-service';
 import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
 import type NetworkService from '@cardstack/host/services/network';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 
 import type { RenderedCardForOverlayActions } from '../../resources/element-tracker';
@@ -174,6 +175,8 @@ export default class Overlays extends Component<OverlaySignature> {
   @service('host-route-links')
   declare private hostRouteLinks: HostRouteLinksService;
   @service declare protected network: NetworkService;
+  @service
+  declare protected operatorModeStateService: OperatorModeStateService;
   @service declare protected realm: RealmService;
 
   @tracked
@@ -317,13 +320,14 @@ export default class Overlays extends Component<OverlaySignature> {
           // card selects the card, as a click anywhere else on it does.
           // Otherwise the click belongs to the link, so the card does not
           // also open here. The click goes on to the app's link catchers on
-          // the document, which open a routed address in the app, and the
-          // overlays of the cards around this one find the same link inside
-          // their cards and leave it too. Any click the catchers don't take
-          // keeps the browser's default. The one exception: a plain click on
-          // a followable link to this card's own URL, in a realm whose
-          // routes the catchers don't follow, opens the card here, with no
-          // page load, as a click on the card does.
+          // the document, which open a routed address, or a card's own URL
+          // in any realm the app knows, in the app, and the overlays of the
+          // cards around this one find the same link inside their cards and
+          // leave it too. Any click the catchers don't take keeps the
+          // browser's default. The one exception: a plain click on a
+          // followable link to this card's own URL, in a realm whose routes
+          // the catchers don't follow, opens the card here, with no page
+          // load, as a click on the card does, and the catchers never see it.
           if (!this.selectsCards) {
             let url = plainLinkClickURL(e);
             if (
@@ -522,8 +526,10 @@ export default class Overlays extends Component<OverlaySignature> {
     ) => {
       let cardId =
         typeof cardDefOrId === 'string' ? cardDefOrId : cardDefOrId.id;
-      let canWrite = this.realm.canWrite(cardId);
-      format = canWrite ? format : 'isolated';
+      let canEdit = cardId
+        ? this.operatorModeStateService.canEditCard(cardId)
+        : false;
+      format = canEdit ? format : 'isolated';
       if (this.args.viewCard) {
         let target =
           typeof cardDefOrId === 'string' ? rri(cardDefOrId) : cardDefOrId;

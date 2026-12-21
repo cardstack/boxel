@@ -114,11 +114,12 @@ export async function deleteWorkspace(
     recentFilesService.removeRecentFilesForRealmURL(url);
   }
   realm.removeRealm(realmURL);
+  for (let url of deletedRealmURLs) {
+    operatorModeStateService.forgetRemovedWorkspace(ri(url));
+  }
 
   if (isActiveWorkspace) {
-    operatorModeStateService.clearStacks();
-    await operatorModeStateService.updateCodePath(null);
-    operatorModeStateService.openWorkspaceChooser();
+    await operatorModeStateService.leaveRemovedWorkspace();
   }
   return { url: realmURL };
 }

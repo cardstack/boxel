@@ -1,4 +1,10 @@
-import { click, settled, waitFor, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  findAll,
+  settled,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -18,7 +24,12 @@ import {
 } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import {
+  registerRealmServerRoute,
+  unregisterRealmServerRoute,
+} from '../helpers/realm-server-mock/routes';
 import { setupApplicationTest } from '../helpers/setup';
+import { stubWindowOpen } from '../helpers/window-open';
 
 const ME = '@testuser:localhost';
 const NIGHTLY = `${testRealmURL}automations/nightly`;
@@ -81,6 +92,7 @@ function summary(
       lastResult: null,
       lastFinishedAt: null,
       currentRun: null,
+      lastChangedAt: null,
       notice: null,
       ...attributes,
     },
@@ -117,6 +129,20 @@ const PAUSED = summary(WEEKLY, {
   payer: null,
   monthlyCredits: 80,
 });
+
+// Picks `label` in the console's Sort.
+async function chooseSort(label: string) {
+  await click(
+    '[data-test-realm-automations-sort] [data-test-pretui-select-trigger]',
+  );
+  let option = findAll(
+    "[role='listbox'] [data-test-pretui-select-option]",
+  ).find((el) => el.textContent?.trim() === label);
+  if (!option) {
+    throw new Error(`no sort option ${label}`);
+  }
+  await click(option.closest('[role="option"]') ?? option);
+}
 
 type Answer = {
   status: number;
@@ -298,6 +324,105 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
+    test('the console filters, sorts and pages the automations', async function (assert) {
+      let ids = (selector = '[data-test-realm-automation]') =>
+        [...document.querySelectorAll(selector)].map((el) =>
+          el.getAttribute('data-test-realm-automation'),
+        );
+      // Twelve automations, so the console lists them on two pages. Each one
+      // ran an hour after the one before it, is due an hour before it, and
+      // changed in the name order.
+      let many = Array.from({ length: 12 }, (_, i) =>
+        summary(`${testRealmURL}automations/a${i}`, {
+          title: `Automation ${String(i).padStart(2, '0')}`,
+          switchedOn: true,
+          state: 'active',
+          nextRun: new Date(Date.UTC(2030, 0, 2) - i * 3_600_000).toISOString(),
+          lastResult: 'complete',
+          lastFinishedAt: new Date(
+            Date.UTC(2030, 0, 1) + i * 3_600_000,
+          ).toISOString(),
+          lastChangedAt: new Date(
+            Date.UTC(2029, 0, 1) + ((i * 5) % 12) * 3_600_000,
+          ).toISOString(),
+        }),
+      );
+      let failed = summary(`${testRealmURL}automations/failed`, {
+        title: 'Failed import',
+        switchedOn: true,
+        state: 'active',
+        lastResult: 'error',
+        lastFinishedAt: '2020-01-01T00:00:00.000Z',
+      });
+      answer = { status: 200, data: [...many, failed, PAUSED] };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation]');
+
+      let a = (i: number) => `${testRealmURL}automations/a${i}`;
+      assert
+        .dom('[data-test-realm-automations-range]')
+        .hasText('1–10 of 14, most recently run first');
+      assert.deepEqual(
+        ids(),
+        [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a),
+        'the most recent run leads',
+      );
+      await click(
+        '[data-test-realm-automations-pagination] [aria-label="Page 2"]',
+      );
+      assert.deepEqual(
+        ids(),
+        [a(1), a(0), `${testRealmURL}automations/failed`, WEEKLY],
+        'the automations that never ran go last',
+      );
+
+      await click('[data-test-realm-automations-show] input[value="failed"]');
+      assert.deepEqual(ids(), [`${testRealmURL}automations/failed`]);
+      assert
+        .dom('[data-test-realm-automations-pagination]')
+        .doesNotExist('one page needs no paging');
+      await click('[data-test-realm-automations-show] input[value="paused"]');
+      assert.deepEqual(ids(), [WEEKLY], 'Paused lists the paused automation');
+      await click('[data-test-realm-automations-clear-filter]');
+      assert
+        .dom('[data-test-realm-automations-range]')
+        .hasText('1–10 of 14, most recently run first');
+    });
+
+    test('Soonest next run and Most recently changed order the automations', async function (assert) {
+      // Every row, whether the automation's card loads or not.
+      let ids = () =>
+        [...document.querySelectorAll('[data-test-automation-slot]')].map(
+          (el) => el.getAttribute('data-test-automation-slot'),
+        );
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            nextRun: '2030-01-02T00:00:00.000Z',
+            lastChangedAt: '2029-01-01T00:00:00.000Z',
+          }),
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            title: 'Weekly digest',
+            nextRun: '2030-01-01T00:00:00.000Z',
+            lastChangedAt: '2028-01-01T00:00:00.000Z',
+          }),
+          summary(REPORT, {
+            title: 'Report',
+            lastChangedAt: '2029-06-01T00:00:00.000Z',
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitUntil(() => ids().length === 3);
+      await chooseSort('Soonest next run');
+      assert.deepEqual(ids(), [WEEKLY, NIGHTLY, REPORT]);
+      await chooseSort('Most recently changed');
+      assert.deepEqual(ids(), [REPORT, NIGHTLY, WEEKLY]);
+    });
+
     test('an automation that needs the viewer leads the section with a notice whose Show marks the automation', async function (assert) {
       let notice = (reason: string, forViewer: boolean) => ({
         reason,
@@ -330,12 +455,16 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .dom('[data-test-realm-automations-notices]')
         .containsText('An automation needs attention');
       assert
-        .dom('[data-test-realm-automations-notice]')
+        .dom(
+          '[data-test-realm-automations-notices] [data-test-automation-notice]',
+        )
         .exists({ count: 1 }, 'only the notice for the viewer is listed');
       assert
-        .dom(`[data-test-realm-automations-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .containsText(
-          'Boxel has paused every run of Nightly import because the payer has no credits left.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(
@@ -348,8 +477,17 @@ module('Acceptance | realm config | Automations', function (hooks) {
         )
         .doesNotExist('an automation with no notice for the viewer is not');
 
-      await click(`[data-test-realm-automations-notice-show="${NIGHTLY}"]`);
+      await click('[data-test-realm-automations-show] input[value="paused"]');
+      assert
+        .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
+        .doesNotExist('the Paused filter hides the automation');
+      await click(
+        `[data-test-realm-automations-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
       await waitFor(`[data-test-automation-slot-focused="true"]`);
+      assert
+        .dom('[data-test-realm-automations-show] input[value="all"]')
+        .isChecked('Show clears the filter that hid the automation');
       assert
         .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
         .hasAttribute('aria-current', 'true', 'Show marks the automation');
@@ -371,7 +509,114 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the notice ends once the automation runs again');
     });
 
-    test('the realm config edit view leads with the notices for the viewer, whose Show opens the console on the automation', async function (assert) {
+    test('automations waiting for the viewer’s key approval are one approval, whose button opens the popup once for all of them', async function (assert) {
+      let waitingNotice = {
+        reason: 'waiting-for-key-approval',
+        audience: 'direct-writers',
+        forViewer: true,
+        run: null,
+        operation: null,
+        shareId: null,
+        credential: null,
+      };
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            title: 'Weekly digest',
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+        ],
+      };
+      let waitingAsked: (string | null)[] = [];
+      registerRealmServerRoute({
+        path: '/_key-bindings/waiting',
+        handler: async (_req, url) => {
+          waitingAsked.push(url.searchParams.get('realm'));
+          return new Response(
+            JSON.stringify({
+              data: {
+                type: 'waiting-automation-approvals',
+                attributes: {
+                  realm: testRealmURL,
+                  automations: [
+                    { id: NIGHTLY, title: 'Nightly import', version: 'a' },
+                    { id: WEEKLY, title: 'Weekly digest', version: 'b' },
+                  ],
+                  changes: {
+                    lines: [
+                      'New call: Issue create',
+                      'GitHub calls per run: 40 (was 20)',
+                    ],
+                    code: 'K7-4QF',
+                    digest: 'd',
+                  },
+                  operations: [],
+                  remaining: 0,
+                },
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          );
+        },
+      });
+      let popup = stubWindowOpen(window);
+      let { calls } = popup;
+      try {
+        await visitConfig();
+        await waitFor('[data-test-waiting-key-approvals]');
+        assert.deepEqual(waitingAsked.slice(0, 1), [testRealmURL]);
+        assert
+          .dom('[data-test-waiting-key-approvals]')
+          .containsText('2 automations wait for your key approval');
+        assert
+          .dom('[data-test-waiting-key-approvals-names]')
+          .hasText('Nightly import, Weekly digest');
+        assert.deepEqual(
+          [
+            ...document.querySelectorAll(
+              '[data-test-waiting-key-approvals-change]',
+            ),
+          ].map((el) => el.textContent?.trim()),
+          ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+        );
+        assert
+          .dom('[data-test-waiting-key-approvals-code]')
+          .hasText(
+            'Approve only if the Boxel popup shows code K7-4QF. A different code means the popup asks about something else.',
+          );
+        assert
+          .dom('[data-test-realm-automations-notices]')
+          .doesNotExist('the grouped automations get no notice each');
+
+        await click('[data-test-waiting-key-approvals-review]');
+        assert.strictEqual(calls.length, 1, 'one popup for both');
+        let opened = new URL(calls[0].url);
+        assert.strictEqual(opened.pathname.split('/').pop(), 'approve');
+        assert.deepEqual(
+          new URLSearchParams(opened.hash.slice(1))
+            .get('automations')
+            ?.split(',')
+            .map(decodeURIComponent),
+          [NIGHTLY, WEEKLY],
+        );
+      } finally {
+        popup.restore();
+        unregisterRealmServerRoute('/_key-bindings/waiting');
+      }
+    });
+
+    test('the realm config edit view has the Automations section, led by the notices for the viewer, whose Show marks the automation in that section', async function (assert) {
       answer = {
         status: 200,
         data: [
@@ -394,35 +639,274 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitOperatorMode({
         stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
       });
+      await waitFor(
+        '[data-test-realm-config-edit] [data-test-realm-automation]',
+      );
+      let section =
+        '[data-test-realm-config-edit] [data-test-realm-automations]';
+      assert
+        .dom(`${section} [data-test-field="automations"]`)
+        .containsText(
+          'Automations',
+          'the edit view has the Automations section as one of its field rows',
+        );
+      assert
+        .dom(`${section} h2`)
+        .doesNotExist('the section is a field row, not a titled section');
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            `${section} [data-test-realm-automation]`,
+          ),
+        ].map((el) => el.getAttribute('data-test-realm-automation')),
+        [NIGHTLY, WEEKLY],
+        'the section lists every automation of the realm',
+      );
+      assert
+        .dom(`${section} [data-test-realm-automation-readers]`)
+        .exists('the section lists the automations in other workspaces');
+      assert
+        .dom(`${section} [data-test-new-automation]`)
+        .exists('the section has New automation');
+
       await waitFor('[data-test-realm-config-automation-notices]');
       assert
         .dom('[data-test-realm-config-automation-notices]')
         .containsText('An automation needs attention');
       assert
-        .dom(`[data-test-realm-config-automation-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .containsText(
-          'Boxel has paused every run of Nightly import because the payer has no credits left.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
-        .dom('[data-test-realm-config-automation-notice]')
+        .dom(
+          '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+        )
         .exists({ count: 1 });
+      assert
+        .dom('[data-test-realm-automations-notices]')
+        .doesNotExist(
+          'the section leaves out the notices the edit view leads with',
+        );
+      assert
+        .dom(
+          `${section} [data-test-realm-automation="${NIGHTLY}"] [data-test-realm-automation-needs-attention]`,
+        )
+        .exists('the section marks the automation that needs the viewer');
 
       await click(
-        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(
-        `[data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
+        `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
       );
       assert
-        .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
+        .dom(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
         .hasAttribute(
           'aria-current',
           'true',
-          'the console opens with the automation marked',
+          'Show marks the automation in the section of the edit view',
+        );
+      assert
+        .dom(
+          '[data-test-operator-mode-stack="0"] [data-test-stack-card-index="1"]',
+        )
+        .doesNotExist('Show opens no other card');
+      assert
+        .dom('[data-test-realm-config-edit]')
+        .exists('the edit view stays open');
+
+      // Asking again for the same automation reveals it again: Show moves
+      // the list's focus back to the automation's row.
+      (document.activeElement as HTMLElement | null)?.blur();
+      assert.notOk(
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+        'the row has no focus before the second Show',
+      );
+      await click(
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
+      await waitUntil(() =>
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+      );
+      assert.ok(
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+        'a second Show for the same automation moves focus to its row again',
+      );
+    });
+
+    test('in the edit view, the automations waiting for the viewer’s key approval lead the view as notices, while the section groups them in one approval', async function (assert) {
+      let waitingNotice = {
+        reason: 'waiting-for-key-approval',
+        audience: 'direct-writers',
+        forViewer: true,
+        run: null,
+        operation: null,
+        shareId: null,
+        credential: null,
+      };
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            title: 'Weekly digest',
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+        ],
+      };
+      registerRealmServerRoute({
+        path: '/_key-bindings/waiting',
+        handler: async () =>
+          new Response(
+            JSON.stringify({
+              data: {
+                type: 'waiting-automation-approvals',
+                attributes: {
+                  realm: testRealmURL,
+                  automations: [
+                    { id: NIGHTLY, title: 'Nightly import', version: 'a' },
+                    { id: WEEKLY, title: 'Weekly digest', version: 'b' },
+                  ],
+                  changes: {
+                    lines: ['New call: Issue create'],
+                    code: 'K7-4QF',
+                    digest: 'd',
+                  },
+                  operations: [],
+                  remaining: 0,
+                },
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          ),
+      });
+      try {
+        await visitOperatorMode({
+          stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
+        });
+        let section =
+          '[data-test-realm-config-edit] [data-test-realm-automations]';
+        await waitFor(`${section} [data-test-waiting-key-approvals]`);
+        await waitFor(
+          '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+        );
+        assert.deepEqual(
+          [
+            ...document.querySelectorAll(
+              '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+            ),
+          ].map((el) => el.getAttribute('data-test-automation-notice')),
+          [NIGHTLY, WEEKLY],
+          'the edit view leads with a notice for each waiting automation',
+        );
+        assert
+          .dom(
+            `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+          )
+          .containsText(
+            'Boxel has paused every run of Nightly import until each key’s owner approves the automation.',
+          );
+        assert
+          .dom(`${section} [data-test-waiting-key-approvals]`)
+          .containsText(
+            '2 automations wait for your key approval',
+            'the section groups them in one approval',
+          );
+        assert
+          .dom(`${section} [data-test-realm-automations-notices]`)
+          .doesNotExist('the section lists no notice of its own for them');
+      } finally {
+        unregisterRealmServerRoute('/_key-bindings/waiting');
+      }
+    });
+
+    test('in the edit view, a failed re-read keeps the rows and the notices listed under the error, and Show marks the automation', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-credits',
+            notice: {
+              reason: 'waiting-for-credits',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+          PAUSED,
+        ],
+      };
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
+      });
+      let section =
+        '[data-test-realm-config-edit] [data-test-realm-automations]';
+      await waitFor(`${section} [data-test-realm-automation]`);
+      await waitFor('[data-test-realm-config-automation-notices]');
+
+      answer = { status: 500 };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor(`${section} [data-test-realm-automations-error]`);
+
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            `${section} [data-test-realm-automation]`,
+          ),
+        ].map((el) => el.getAttribute('data-test-realm-automation')),
+        [NIGHTLY, WEEKLY],
+        'the last rows stay listed under the error',
+      );
+      assert
+        .dom(`${section} [data-test-realm-automations-empty]`)
+        .doesNotExist('the error is not read as an empty realm');
+      assert
+        .dom(
+          `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
+        .exists('the notices keep the same read as the rows');
+
+      await click(
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
+      await waitFor(
+        `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
+      );
+      assert
+        .dom(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+        .hasAttribute(
+          'aria-current',
+          'true',
+          'Show marks the automation the notice names',
         );
     });
 
-    test('a notice about a workspace the automation reads names that workspace', async function (assert) {
+    test('a notice about a workspace the automation reads or writes names that workspace', async function (assert) {
       let calendar = 'http://localhost:4202/test/calendar/';
       answer = {
         status: 200,
@@ -447,13 +931,45 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitConfig();
       await waitFor('[data-test-realm-automations-notices]');
       assert
-        .dom(`[data-test-realm-automations-notice="${WEEKLY}"]`)
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
+        )
         .containsText(
-          `because someone archived ${calendar}, which the automation reads.`,
+          `because someone archived ${calendar}, which the automation reads or writes.`,
         );
     });
 
-    test('sees the automations in other workspaces that read this workspace', async function (assert) {
+    test('a notice about a workspace the payer didn’t agree to covers a workspace set to Read and write', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(WEEKLY, {
+            ...(PAUSED.attributes as Record<string, unknown>),
+            pauseReason: 'realms-changed',
+            notice: {
+              reason: 'realms-changed',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-notices]');
+      assert
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
+        )
+        .containsText(
+          'because someone added a workspace to the automation, or set a workspace to Read and write, without the payer’s agreement.',
+        );
+    });
+
+    test('sees the automations in other workspaces that read or write this workspace', async function (assert) {
       let roster = 'http://localhost:4202/test/roster/';
       let calendar = 'http://localhost:4202/test/calendar/';
       let untitled = `${roster}Automation/5f0c3a52-8e1b-4c1e-9a43-0d7f2b6e91aa`;
@@ -465,6 +981,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
             realm: roster,
             title: 'Attendance cross-check',
             viewerCanRead: true,
+            access: 'write',
             state: 'active',
             pauseReason: null,
             pausedRealms: [],
@@ -481,6 +998,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
             realm: roster,
             title: null,
             viewerCanRead: false,
+            access: 'read',
             state: 'paused',
             pauseReason: 'realm-access-lost',
             pausedRealms: [calendar],
@@ -497,6 +1015,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
             realm: roster,
             title: 'Term report',
             viewerCanRead: true,
+            access: 'read',
             state: 'paused',
             pauseReason: 'realm-archived',
             pausedRealms: [],
@@ -513,17 +1032,24 @@ module('Acceptance | realm config | Automations', function (hooks) {
 
       assert
         .dom('[data-test-realm-automation-readers] h3')
-        .hasText('Automations in other workspaces that read this workspace');
+        .hasText(
+          'Automations in other workspaces that read or write this workspace',
+        );
       assert
         .dom('[data-test-realm-automation-readers-hint]')
         .containsText(
-          'To stop an automation from reading this workspace, remove the payer as a realm administrator of this workspace.',
+          'To stop an automation from reaching this workspace, remove the payer as a realm administrator of this workspace.',
         );
       let check = `[data-test-realm-automation-reader="${roster}Automation/attendance-cross-check"]`;
       assert.dom(check).containsText('Attendance cross-check');
       assert
         .dom(`${check} [data-test-realm-automation-reader-realm]`)
         .hasText(`Lives in ${roster}`);
+      assert
+        .dom(
+          `${check} [data-test-realm-automation-reader-access="Reads and writes"]`,
+        )
+        .containsText('Reads and writes');
       assert
         .dom(`${check} [data-test-realm-automation-reader-payer]`)
         .containsText('@ana:localhost pays for the runs');
@@ -553,6 +1079,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
 
       let report = `[data-test-realm-automation-reader="${roster}Automation/term-report"]`;
       assert
+        .dom(`${report} [data-test-realm-automation-reader-access="Reads"]`)
+        .exists();
+      assert
         .dom(`${report} [data-test-realm-automation-reader-paused]`)
         .containsText(
           'Paused: someone archived the automation’s workspace',
@@ -560,14 +1089,14 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('sees that no automation in another workspace reads this workspace', async function (assert) {
+    test('sees that no automation in another workspace reads or writes this workspace', async function (assert) {
       answer = { status: 200, data: [] };
       await visitConfig();
       await waitFor('[data-test-realm-automation-readers-empty]');
       assert
         .dom('[data-test-realm-automation-readers-empty]')
         .containsText(
-          'No automation in another workspace reads this workspace.',
+          'No automation in another workspace reads or writes this workspace.',
         );
       assert
         .dom('[data-test-realm-automation-readers-hint]')
@@ -668,6 +1197,181 @@ module('Acceptance | realm config | Automations', function (hooks) {
       sendRealmEvent({ eventName: 'automation', automation: WEEKLY });
       await waitFor(`[data-test-realm-automation="${WEEKLY}"]`);
       assert.dom(`[data-test-realm-automation="${NIGHTLY}"]`).doesNotExist();
+    });
+
+    test("a run past its script lists as saving the script's changes", async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: {
+              runId: 'run-committing',
+              startedAt: '2030-01-01T10:00:00.000Z',
+              milestone: 'Import',
+              task: 'Imported the March invoices',
+              committing: true,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-state="Running"]');
+      assert
+        .dom(
+          '[data-test-realm-automation-state="Running"] [data-test-pretui-spinner]',
+        )
+        .exists('a running run shows a spinner');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Saving the script’s changes');
+    });
+
+    test('a run waiting for batched AI lists as waiting for batched AI in the milestone the run waits in, not as running', async function (assert) {
+      let waitingRun = {
+        runId: 'run-waiting',
+        startedAt: '2030-01-01T10:00:00.000Z',
+        milestone: 'Write the forecast',
+        task: null,
+        committing: false,
+        waiting: true,
+      };
+      // A waiting run's batch is open until the run's next pass reads the
+      // batch's results.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: waitingRun,
+            openBatches: { count: 1, nextDeadline: '2030-01-01T09:30:00.000Z' },
+          }),
+        ],
+      };
+      await visitConfig();
+      let chip = '[data-test-realm-automation-state="Waiting for batched AI"]';
+      await waitFor(chip);
+      assert
+        .dom(`${chip} [data-test-pretui-spinner]`)
+        .doesNotExist('the chip shows no spinner, since no pass is running');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .includesText(
+          'Waiting for batched AI in “Write the forecast”, due Jan 1, 2030',
+          'the line names the milestone the run waits in beside the deadline of the batched AI requests',
+        );
+
+      // A next run before the deadline gives the line back to the glance,
+      // which names the milestone too.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: waitingRun,
+            openBatches: { count: 1, nextDeadline: '2030-01-01T11:00:00.000Z' },
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor('[data-test-realm-automation-glance]');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Waiting for batched AI in “Write the forecast”');
+      assert.dom(chip).exists();
+
+      // A pause holds the waiting run, so the chip and the line say why.
+      answer = {
+        status: 200,
+        data: [
+          summary(WEEKLY, {
+            ...(PAUSED.attributes as Record<string, unknown>),
+            currentRun: waitingRun,
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: WEEKLY });
+      await waitFor('[data-test-realm-automation-state="Paused"]');
+      assert.dom(chip).doesNotExist('the pause takes the chip');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText(
+          'Boxel paused the automation because the payer’s account can no longer pay for runs.',
+        );
+
+      // Waiting for credits doesn't hold the run, but the payer has to add
+      // credits for the run's next pass to go on, so the chip says that.
+      answer = {
+        status: 200,
+        data: [
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-credits',
+            currentRun: waitingRun,
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: WEEKLY });
+      await waitFor('[data-test-realm-automation-state="Waiting for credits"]');
+      assert.dom(chip).doesNotExist('waiting for credits takes the chip');
+
+      // A done automation's last run goes on after batched AI, since the
+      // tick marks the automation done in the pass that starts that run.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'done',
+            nextRun: null,
+            currentRun: waitingRun,
+            openBatches: { count: 1, nextDeadline: '2030-01-01T09:30:00.000Z' },
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor('[data-test-realm-automation-waiting-batch]');
+      assert.dom(chip).exists('the run reads as waiting for batched AI');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .includesText(
+          'Waiting for batched AI in “Write the forecast”, due Jan 1, 2030',
+        );
+    });
+
+    test('a run whose next pass is queued after batched AI lists as resuming in the milestone the run waited in, with no deadline line', async function (assert) {
+      // The run's batch stays open until the queued pass reads the batch's
+      // results, so the deadline is still ahead.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: {
+              runId: 'run-going-on',
+              startedAt: '2030-01-01T10:00:00.000Z',
+              milestone: 'Write the forecast',
+              task: null,
+              committing: false,
+              waiting: true,
+              goingOn: true,
+            },
+            openBatches: { count: 1, nextDeadline: '2030-01-01T09:30:00.000Z' },
+          }),
+        ],
+      };
+      await visitConfig();
+      let chip = '[data-test-realm-automation-state="Resuming"]';
+      await waitFor(chip);
+      assert
+        .dom(`${chip} [data-test-pretui-spinner]`)
+        .doesNotExist('the chip shows no spinner, since no pass is running');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .doesNotExist('the run waits on no batch');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Resuming in “Write the forecast”');
     });
 
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {

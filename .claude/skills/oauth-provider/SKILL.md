@@ -1,6 +1,6 @@
 ---
 name: oauth-provider
-description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag and its `pre-registered` mode, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, when turning the provider on in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
+description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag and its `pre-registered` mode, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, a boxel-cli sign-in refused for coming from another network (`BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK`), when turning the provider on or the network check to `enforce` in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
 ---
 
 # Boxel's OAuth provider (operators)
@@ -117,18 +117,49 @@ and asked to paste back the address they landed on.
 For such an app, the finish step records the network of the browser that
 allowed the flow (its IPv4 /24 or IPv6 /48, as the rate limits group callers),
 for about two minutes, and the code exchange compares its own network with it
-(`network-binding.ts`, ADR 021 §1.7). The outcome is only logged, on the
-`token issued` line: nothing is refused by it. A paste attack shows as
+(`network-binding.ts`, ADR 021 §1.7). A paste attack shows as
 `network other`, the exchange coming from the attacker's network.
+
+`BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK`, read only when the provider is on,
+decides what `other` does. `log` (the default, and the value when unset) only
+logs it, on the `token issued` line. `enforce` refuses the exchange: 400
+`invalid_grant` with `boxel_reason: "network"`, the grant ended (`network`),
+and one failure counted against the token endpoint's limit (Rate limits). Any
+other value stops the server. `other-family` and `unknown` are never refused.
+boxel-cli tells a refused user that the browser was on another network, most
+likely a VPN or proxy covering only the browser, and to sign in with a code
+instead (`boxel profile add --no-browser`, Device sign-in), which has no such
+check. An environment that sets it does so in `cardstack/infra`, as a
+Parameter Store value like `BOXEL_OAUTH_PROVIDER_ENABLED`; unset, it is
+`log`.
+
+Before setting `enforce`, count the outcomes over about two weeks: `other`
+should be about 1% of exchanges or less. The dashboard's "boxel-cli code
+exchanges, by network" panel shows the share over hours. For two weeks, use
+Logs Insights on `ecs-boxel-realm-server-<env>` rather than Loki
+(`packages/observability/README.md`, query cost):
+
+```text
+fields @message
+| filter @message like /token-(issued|refused)/ and @message like /networkMatch/
+| parse @message /networkMatch\W+(?<networkMatch>[a-z-]+)/
+| stats count(*) by networkMatch
+```
+
+Under `enforce`, each retry of a refused code is refused and counted again,
+so these count exchange attempts, not sign-ins. Every environment's realm
+server is reached over IPv4 only today, so `other-family` never happens. If
+its load balancer accepts IPv6, an attacker can pick the other address family
+than the user's browser, land in `other-family`, and not be refused.
 
 ### Device sign-in
 
 A pre-registered client whose grant types list
 `urn:ietf:params:oauth:grant-type:device_code` (boxel-cli) may also sign in
 with a code (RFC 8628, `device.ts`), for a computer with no browser: over SSH,
-on a server, in a cloud agent. `boxel profile add --oauth --no-browser` asks
-for it, and the CLI switches to it by itself over SSH or when no browser
-opens. The CLI asks for a device code, prints the secure origin's `device`
+on a server, in a cloud agent. `boxel profile add --no-browser` asks
+for it where the realm server offers OAuth sign-in, and the CLI switches to
+it by itself over SSH or when no browser opens. The CLI asks for a device code, prints the secure origin's `device`
 page and a user code (two groups of four consonants, as a confirmation code),
 and polls the token endpoint. The user opens the page on any device, signs in
 there, types the code, and sees the same consent as `authorize`; Allow
@@ -146,45 +177,56 @@ entering a code are never served: `/_oauth-provider/device` is not a route.
 
 ## Routes
 
-| Route                                                  | Who calls it       | What it does                                                                                                                                                            |
-| ------------------------------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /.well-known/oauth-authorization-server`          | an app             | The authorization server's metadata (RFC 8414)                                                                                                                          |
-| `GET /.well-known/oauth-protected-resource/<path>`     | an app             | A resource's metadata (RFC 9728), named in its 401 challenge                                                                                                            |
-| `POST /_oauth-provider/reg`                            | an app             | Dynamic client registration (RFC 7591); no client secret is ever issued. Not served in the `pre-registered` mode                                                        |
-| `GET /_oauth-provider/auth`                            | the user's browser | Starts a flow; on success sends the browser to the interaction route, on a refusal to the authorize page with an error reference                                        |
-| `GET /_oauth-provider/interaction/:uid`                | the user's browser | Sends the browser to the secure origin's authorize page                                                                                                                 |
-| `GET`/`POST /_oauth-provider/consent/:uid`             | the authorize page | The flow's details, and the user's Allow or Deny (answers a ticket); secure window session only. An answer it can't read ends the flow, with an error reference         |
-| `GET /_oauth-provider/interaction/:uid/finish?ticket=` | the user's browser | Finishes a decided flow, then the library's resume (`/_oauth-provider/auth/:uid`) sends the code                                                                        |
-| `GET /_oauth-provider/error/:reference`                | the authorize page | What went wrong with a flow that was refused; readable again until the reference expires (10 minutes)                                                                   |
-| `GET /_oauth-provider/error/:reference/return`         | the user's browser | The error page's "Return to …": sends the error to the app's redirect URI and spends the reference                                                                      |
-| `POST /_oauth-provider/device/auth`                    | an app (boxel-cli) | Device sign-in's start: answers a device code, a user code and the `device` page's address                                                                              |
-| `POST /_oauth-provider/device/lookup`                  | the device page    | The consent for the sign-in a user code names; secure window session only                                                                                               |
-| `POST /_oauth-provider/device/decision`                | the device page    | The user's Allow or Deny for a user code; secure window session only                                                                                                    |
-| `POST /_oauth-provider/token`                          | an app             | Code exchange, device-code poll, and refresh                                                                                                                            |
-| `POST /_oauth-provider/token/revocation`               | an app             | Revocation (RFC 7009); either token of a grant ends the whole grant                                                                                                     |
-| `GET /_oauth-provider/connections`                     | Connected apps     | The user's live grants whose code was exchanged; secure window session only                                                                                             |
-| `DELETE /_oauth-provider/connections/:grantId`         | Connected apps     | Ends one of the user's live grants; secure window session only                                                                                                          |
-| `POST /mcp`                                            | an MCP client      | Not served in the `pre-registered` mode. The placeholder MCP endpoint, behind its controller: `initialize`, `ping`, `tools/list` (no tools); every tool call is refused |
-| `GET`/`DELETE /mcp`                                    | an MCP client      | `405`: the placeholder is stateless, with no event stream and no session; no token is looked at                                                                         |
+| Route                                                  | Who calls it       | What it does                                                                                                                                                                     |
+| ------------------------------------------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /.well-known/oauth-authorization-server`          | an app             | The authorization server's metadata (RFC 8414)                                                                                                                                   |
+| `GET /.well-known/oauth-protected-resource/<path>`     | an app             | A resource's metadata (RFC 9728), named in its 401 challenge                                                                                                                     |
+| `POST /_oauth-provider/reg`                            | an app             | Dynamic client registration (RFC 7591); no client secret is ever issued. Not served in the `pre-registered` mode                                                                 |
+| `GET /_oauth-provider/auth`                            | the user's browser | Starts a flow; on success sends the browser to the interaction route, on a refusal to the authorize page with an error reference                                                 |
+| `GET /_oauth-provider/interaction/:uid`                | the user's browser | Sends the browser to the secure origin's authorize page                                                                                                                          |
+| `GET`/`POST /_oauth-provider/consent/:uid`             | the authorize page | The flow's details, and the user's Allow or Deny (answers a ticket); secure window session only. An answer it can't read ends the flow, with an error reference                  |
+| `GET /_oauth-provider/interaction/:uid/finish?ticket=` | the user's browser | Finishes a decided flow, then the library's resume (`/_oauth-provider/auth/:uid`) sends the code                                                                                 |
+| `GET /_oauth-provider/error/:reference`                | the authorize page | What went wrong with a flow that was refused; readable again until the reference expires (10 minutes)                                                                            |
+| `GET /_oauth-provider/error/:reference/return`         | the user's browser | The error page's "Return to …": sends the error to the app's redirect URI and spends the reference                                                                               |
+| `POST /_oauth-provider/device/auth`                    | an app (boxel-cli) | Device sign-in's start: answers a device code, a user code and the `device` page's address                                                                                       |
+| `POST /_oauth-provider/device/lookup`                  | the device page    | The consent for the sign-in a user code names; secure window session only                                                                                                        |
+| `POST /_oauth-provider/device/decision`                | the device page    | The user's Allow or Deny for a user code; secure window session only                                                                                                             |
+| `POST /_oauth-provider/token`                          | an app             | Code exchange, device-code poll, and refresh                                                                                                                                     |
+| `POST /_oauth-provider/token/revocation`               | an app             | Revocation (RFC 7009); either token of a grant ends the whole grant                                                                                                              |
+| `GET /_oauth-provider/connections`                     | Connected apps     | The user's live grants whose code was exchanged; secure window session only                                                                                                      |
+| `DELETE /_oauth-provider/connections/:grantId`         | Connected apps     | Ends one of the user's live grants; secure window session only                                                                                                                   |
+| `POST /mcp`                                            | an MCP client      | Not served in the `pre-registered` mode. The MCP server (`@cardstack/mcp-server`), behind its controller; a tool outside the token's scopes is answered `403 insufficient_scope` |
+| `GET`/`DELETE /mcp`                                    | an MCP client      | `405`: the MCP server is stateless, with no event stream and no session; no token is looked at                                                                                   |
 
 The resources an access token may be used at are listed in `registry.ts`:
 the MCP endpoint, `<issuer>/mcp`, and the Boxel API, identified by the issuer
 itself. A resource's routes check the token through its controller, which
 calls the one lookup (`lookup.ts`) and the one route-map check (`admitsRoute`).
-Both MCP scopes map `POST /mcp`, so a token with either reaches it. `/mcp` is a
-placeholder (`handlers/handle-mcp.ts`) that only proves a token reaches a
-resource, for tests and the staging run with MCP Inspector: stateless, plain
-JSON, no tools, so every `tools/call` is answered with a JSON-RPC "unknown
-tool" error. It is served wherever the provider is on, on the issuer's host
-only. The MCP server replaces it. The Boxel API takes only pre-registered
+Both MCP scopes map `POST /mcp`, so a token with either reaches it. There the
+MCP server (`@cardstack/mcp-server`, mounted by `handlers/handle-mcp.ts`)
+checks each tool against the token's scopes (ADR 021 §1.3): it is told only
+the caller's scopes, lists only the tools whose scope the token holds, and
+refuses a request calling any other tool, which the realm server answers
+`403 insufficient_scope` and logs as the controller does. That challenge
+names the scopes the token holds plus the tool's, since a client signs in
+again for exactly those and a new grant never adds to an old one. It is stateless,
+with plain JSON, takes one JSON-RPC message per request (a batch is answered
+`400`), and is served wherever the provider serves every resource, on
+the issuer's host only. The Boxel API takes only pre-registered
 clients, and its controllers are the realm server's session checks
-(`jwtMiddleware`, `multiRealmAuthorization`) and each realm's request
+(`jwtMiddleware`, `identifyFederatedCaller`) and each realm's request
 authentication: its scopes map the realm and realm-server routes boxel-cli
-calls, and every other route refuses its tokens as unknown. `/_run-command`
-(`boxel:write`) and `/_capture` with its former names (`boxel:read`) run code
-the app chose in a prerender tab, so for an OAuth caller that tab holds tab
-tokens bound to the grant, never the user's sessions (ADR 021 §1.5). An OAuth
-capture is published as a `capture-oauth` job, kept under the reader
+calls, and every other route refuses its tokens as unknown. `boxel:read` also
+maps the realm's automation views (`_automation-status`, `_automation-runs`,
+`_automations`, `_automations-reading`, `_automation-webhooks`), and so does
+what a tab token may read, since a card reads them while it renders: a direct
+writer of the realm gets the answer, and any other caller the realm lets read
+`meta.directWriter: false`. The realm server's automation routes
+(`/_automation-run-log`, `/_automation-run-now` and the rest) stay unmapped.
+`/_run-command` (`boxel:write`) and `/_capture` with its former names
+(`boxel:read`) run code the app chose in a prerender tab, so for an OAuth
+caller that tab holds tab tokens bound to the grant, never the user's sessions
+(ADR 021 §1.5). An OAuth capture is published as a `capture-oauth` job, kept under the reader
 `oauth:<user>`, and answered with its bytes and no URL: the GET `_capture/`
 route stays unmapped. `boxel:spend-credit` maps only the routes that spend
 the user's AI credits, `/_request-forward` and `/_openrouter/chat/completions`,
@@ -192,8 +234,20 @@ which forward with a system key and charge the grant's user; no other scope
 reaches them, and it reaches nothing else. boxel-cli asks for it only with
 `--allow-ai-credits`. A command's tab token reaches those two routes too, when
 its grant holds the scope; a capture's never does. A call already upstream
-when the grant ends finishes and is charged. The `realm-auth` skill covers how
-those controllers judge the caller, tab tokens included.
+when the grant ends finishes and is charged. `boxel:sign-in-as-you` maps only
+`POST /_oauth-sign-in-token` (`handleOAuthSignInToken`), which answers an OAuth
+token alone, never a session or a tab token: `{"for": "browser"}` gets a
+single-use Matrix login token for the grant's user (one a minute per user, the
+Matrix server's limit, refused as 429 `rate-limited`), `{"for": "session"}` a
+realm-server session for the grant's user, which the realm server mints at the
+default lifetime, a day; an app never gets a Matrix access token. Either signs
+in as the user with everything the user can do, so consent marks the scope
+with caution, and says that what it signs in outlives the grant: a browser
+stays signed in until signed out there, and a session lasts until it expires
+(ADR 021 §1.6). A grant whose user has no Matrix or Boxel account is answered
+401 `signed-out`. boxel-cli asks for it on every sign-in where
+discovery lists it. The `realm-auth` skill covers how those controllers judge
+the caller, tab tokens included.
 
 Lifetimes (`provider.ts`, `grants.ts`): an interaction and the library's
 session last 10 minutes, a code 60 seconds. A grant lasts 30 days if the user
@@ -237,7 +291,9 @@ support channel, say) as exposed: end its grant (below).
 apps route), `client` (the app revoked a token), `reuse` (a code or a rotated
 refresh token was used again, which ends the grant as a precaution),
 `sessions-revoked` (the user's sessions were revoked, or their password
-changed), or `operator` (ended by hand, below). `operator` isn't one of the
+changed), `network` (its boxel-cli code was exchanged from another network
+than the browser that allowed it, under `enforce`), or `operator` (ended by
+hand, below). `operator` isn't one of the
 code's `GrantEndReason` values: nothing reads `ended_reason` as a fixed set
 today, but code that branches on it must allow for rows ended by hand.
 
@@ -314,25 +370,26 @@ user, grant or network only by an event's pseudonym.
 | `device consent unavailable: the account lookup failed: …`                                                                                                                             | error | Matrix couldn't answer who the user is when the device page looked a code up; the page shows an error                                                                                                                                                                                                                                                                   | Synapse health                                                                                                                                                                                                                                                                                                                      |
 | `device code refused: <state>`                                                                                                                                                         | info  | A typed code was `unknown`, `expired` or already `decided`                                                                                                                                                                                                                                                                                                              | Many `unknown` from one user: someone guessing; the limit holds them                                                                                                                                                                                                                                                                |
 | `device code refused by the limit: <reason>` / `device authorization refused by the limit: <reason>`                                                                                   | info  | Over the device-code entry limit, or the authorization limit                                                                                                                                                                                                                                                                                                            | Rate limits above                                                                                                                                                                                                                                                                                                                   |
-| `device code reused` / `token refused: slow_down, client …`                                                                                                                            | info  | A device code was exchanged again (its grant is ended, `reuse`), or an app polled faster than every 5 seconds                                                                                                                                                                                                                                                           | —                                                                                                                                                                                                                                                                                                                                   |
+| `device code reused, client …` / `token refused: slow_down, client …`                                                                                                                  | info  | A device code was exchanged again (its grant is ended, `reuse`), or an app polled faster than every 5 seconds                                                                                                                                                                                                                                                           | —                                                                                                                                                                                                                                                                                                                                   |
 | `token issued: client …` / `token refreshed: client …`                                                                                                                                 | info  | A code exchange or refresh succeeded. A pre-registered app on the user's computer adds `network <match>` to its exchange: `same` (the network whose browser allowed the flow), `other` (another network of the same address family), `other-family` (IPv4 against IPv6, which says nothing either way), or `unknown` (nothing recorded, or an address couldn't be read) | `network other` where the user didn't start the sign-in: the paste attack. End the grant (Ending connections below). Where they did, a VPN or proxy covering only one of the browser and the app, or the app on another machine than the browser (a development container, a cloud workspace, SSH with the callback port forwarded) |
-| `token refused: <error>, client …`                                                                                                                                                     | info  | The token endpoint refused an exchange or refresh (`invalid_grant`, `invalid_client`, …)                                                                                                                                                                                                                                                                                | `invalid_grant` after a while: the grant ended or expired; read the grant row                                                                                                                                                                                                                                                       |
+| `token refused: <error>, client …`                                                                                                                                                     | info  | The token endpoint refused an exchange or refresh (`invalid_grant`, `invalid_client`, …). `, network other` after it: a boxel-cli code exchanged from another network than the browser that allowed it, refused under `enforce` (Clients)                                                                                                                               | `invalid_grant` after a while: the grant ended or expired; read the grant row                                                                                                                                                                                                                                                       |
 | `token not stored: grant ended`                                                                                                                                                        | info  | A token was being issued as its grant ended; the request fails                                                                                                                                                                                                                                                                                                          | —                                                                                                                                                                                                                                                                                                                                   |
 | `token refreshed: grace window`                                                                                                                                                        | info  | A used refresh token was presented again within its 30-second grace                                                                                                                                                                                                                                                                                                     | Normal for an app that retried                                                                                                                                                                                                                                                                                                      |
-| `authorization code reused` / `refresh token reused` / `<what> reused`                                                                                                                 | info  | A spent code, or a used refresh token outside its grace, came back: the grant is ended (`reuse`)                                                                                                                                                                                                                                                                        | The app mishandles tokens, or a token leaked; the user connects again                                                                                                                                                                                                                                                               |
+| `authorization code reused, client …` / `refresh token reused, client …`                                                                                                               | info  | A spent code, or a used refresh token outside its grace, came back: the grant is ended (`reuse`)                                                                                                                                                                                                                                                                        | The app mishandles tokens, or a token leaked; the user connects again                                                                                                                                                                                                                                                               |
 | `revocation refused: <error>, client …`                                                                                                                                                | info  | The revocation endpoint refused the request                                                                                                                                                                                                                                                                                                                             | —                                                                                                                                                                                                                                                                                                                                   |
-| `grant ended: <reason>, client …`                                                                                                                                                      | info  | One grant ended: `user`, `client`, `reuse`, or `sessions-revoked` when a lookup ends a grant a revocation covered                                                                                                                                                                                                                                                       | —                                                                                                                                                                                                                                                                                                                                   |
+| `grant ended: <reason>, client …`                                                                                                                                                      | info  | One grant ended: `user`, `client`, `reuse`, `network` (a boxel-cli code exchanged from another network, under `enforce`), or `sessions-revoked` when a lookup ends a grant a revocation covered                                                                                                                                                                         | —                                                                                                                                                                                                                                                                                                                                   |
 | `grants ended: sessions-revoked, <count>`                                                                                                                                              | info  | A session revocation or password change ended the user's grants                                                                                                                                                                                                                                                                                                         | —                                                                                                                                                                                                                                                                                                                                   |
 | `token accepted: resource …, client …, <ms>ms`                                                                                                                                         | debug | A resource accepted a token                                                                                                                                                                                                                                                                                                                                             | —                                                                                                                                                                                                                                                                                                                                   |
 | `token refused: <reason>, resource …, <ms>ms`                                                                                                                                          | info  | A resource refused a token: `unknown`, `expired`, `wrong-resource`, `revoked`                                                                                                                                                                                                                                                                                           | Tracing below                                                                                                                                                                                                                                                                                                                       |
 | `token refused: not in the header, resource …`                                                                                                                                         | info  | A token sent in the query string or a form body, answered 400 `invalid_request`. A request with no token at all logs nothing (401 with the challenge)                                                                                                                                                                                                                   | The app must send `Authorization: Bearer`                                                                                                                                                                                                                                                                                           |
-| `token refused: route not mapped, …` / `token refused: insufficient scope, …`                                                                                                          | info  | A route no scope maps (401, as an unknown token), or a scope the grant lacks (403 `insufficient_scope`)                                                                                                                                                                                                                                                                 | `insufficient scope`: the user consents again with the scope                                                                                                                                                                                                                                                                        |
-| `token refused: not in the header, Boxel API` / `token refused: route not mapped, Boxel API, client …` / `token refused: insufficient scope, Boxel API, client …`                      | info  | The same refusals at a realm-server route behind `jwtMiddleware` or `multiRealmAuthorization`                                                                                                                                                                                                                                                                           | `route not mapped`: the app called a route the Boxel API doesn't cover, which is by design for keys, secure sessions, token minting and permissions                                                                                                                                                                                 |
+| `token refused: route not mapped, …` / `token refused: insufficient scope, …` / `token refused: insufficient scope for tool <tool>, …`                                                 | info  | A route no scope maps (401, as an unknown token), or a scope the grant lacks (403 `insufficient_scope`)                                                                                                                                                                                                                                                                 | `insufficient scope`: the user consents again for the scopes the challenge names, which are the token's plus the ones that would admit the route, so the new grant keeps what the old one had; a challenge naming none means no sign-in can help. A refused tool is also a `tool-call` line on `boxel:mcp`                          |
+| `token refused: not in the header, Boxel API` / `token refused: route not mapped, Boxel API, <route>, client …` / `token refused: insufficient scope, Boxel API, <route>, client …`    | info  | The same refusals at a realm-server route behind `jwtMiddleware` or `identifyFederatedCaller`                                                                                                                                                                                                                                                                           | `route not mapped`: the app called a route the Boxel API doesn't cover, which is by design for keys, secure sessions, token minting and permissions                                                                                                                                                                                 |
 | `OAuth token refused for <method> <url>, client …: <why>`                                                                                                                              | info  | A realm refused a Boxel API token: `not in the header` (400), `route not mapped` (401), `insufficient scope` or `requires <permission>, scopes allow …` (403), `it can't assume another user` (401)                                                                                                                                                                     | As above; a lookup refusal logs `token refused: <reason>` first                                                                                                                                                                                                                                                                     |
 | `tab token accepted: resource …, client …, <ms>ms`                                                                                                                                     | debug | A Boxel API controller accepted a tab token after checking its grant                                                                                                                                                                                                                                                                                                    | Nothing to do                                                                                                                                                                                                                                                                                                                       |
-| `tab token refused: <reason>, resource …, <ms>ms`                                                                                                                                      | info  | A tab token's grant failed the grant checks: `unknown` (no such grant, or one for another user) or `revoked` (ended, expired, covered by a revocation of the user's grants, or no longer holding the Boxel API)                                                                                                                                                         | The app was disconnected while its command or capture ran; the command fails on its next call                                                                                                                                                                                                                                       |
-| `tab token refused: expired`/`invalid`, Boxel API (`realm-server:multi-realm-authorization`) and `OAuth tab token not accepted for <method> <url>, judged as a session: <why>` (realm) | info  | A tab token that wasn't admitted. Federated: past its lifetime, or signed under another key. Realm: `expired`, `did not verify`, `malformed`, `minted for another realm` or `its grant was refused`; the request is then judged as one whose session doesn't verify                                                                                                     | `expired` on a long command: it ran past one prerender request's time limit                                                                                                                                                                                                                                                         |
-| `tab token refused: a capture tab token on a route that spends credits, Boxel API`                                                                                                     | info  | A capture's tab token reached `/_request-forward` or the OpenRouter passthrough, which admit only a command's                                                                                                                                                                                                                                                           | A card rendered in a capture tried to spend credits; nothing to do                                                                                                                                                                                                                                                                  |
+| `tab token refused: <reason>, resource …, <ms>ms`                                                                                                                                      | info  | A tab token's grant failed the grant checks: `unknown` (no such grant, or one for another user) or `revoked` (ended, expired, covered by a revocation of the user's grants, or not holding the resource the token names)                                                                                                                                                | The app was disconnected while its command or capture ran; the command fails on its next call                                                                                                                                                                                                                                       |
+| `tab token refused: expired`/`invalid`, Boxel API (`realm-server:multi-realm-authorization`) and `OAuth tab token not accepted for <method> <url>, judged as a session: <why>` (realm) | info  | A tab token that wasn't admitted. Federated: past its lifetime, or signed under another key. Realm: `expired`, `did not verify`, `malformed`, `minted for another realm`, `names a resource this realm doesn't admit tab tokens for` or `its grant was refused`; the request is then judged as one whose session doesn't verify                                         | `expired` on a long command: it ran past one prerender request's time limit                                                                                                                                                                                                                                                         |
+| `tab token refused: a capture tab token on a route that spends credits, <resource>` (`Boxel API`, or another resource's URL)                                                           | info  | A capture's tab token reached `/_request-forward` or the OpenRouter passthrough, which admit only a command's                                                                                                                                                                                                                                                           | A card rendered in a capture tried to spend credits; nothing to do                                                                                                                                                                                                                                                                  |
+| `tab token refused: names resource …, which no tab token may name`                                                                                                                     | info  | A tab token that verified but names a resource the registry doesn't declare                                                                                                                                                                                                                                                                                             | Shouldn't happen: only this server mints tab tokens. A realm server whose registry differs from the one that minted it (a deploy mid-way, `pre-registered` mode refusing an `/mcp` tab token)                                                                                                                                       |
 | `request refused: form body over … bytes, resource …`                                                                                                                                  | info  | A form body too large for the controller to read a token from (413)                                                                                                                                                                                                                                                                                                     | —                                                                                                                                                                                                                                                                                                                                   |
 | `<endpoint> request refused: rate limit, …` / `…unknown address`                                                                                                                       | info  | Token or revocation endpoint over its limit (429), or the caller's address couldn't be read (403)                                                                                                                                                                                                                                                                       | `unknown address` for every caller: check the realm server's client-address settings against the load balancer                                                                                                                                                                                                                      |
 | `<endpoint> request refused: rate limit unavailable`                                                                                                                                   | warn  | The rate-limit store failed; requests are answered 503 `temporarily_unavailable`                                                                                                                                                                                                                                                                                        | The `rate-limit-store` skill                                                                                                                                                                                                                                                                                                        |
@@ -347,30 +404,60 @@ user, grant or network only by an event's pseudonym.
 `{"channel":"boxel:oauth-provider","event":…, …fields, "message":…}`, and
 the table above gives each one's `message`.
 
-| `event`                            | Logged by                                                                                                                            | Fields                                                                              |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `authorization-refused`            | `authorization refused: …`, `device authorization refused: …`                                                                        | `reason`, `error`, `client`, `network`, `flow` `device` for device sign-in          |
-| `consent`                          | `consent allowed` / `consent denied`, `device consent allowed` / `device consent denied`                                             | `outcome`, `client`, `user`, `network`, `renew`, `flow` `device` for device sign-in |
-| `device-code-refused`              | `device code refused: <state>`                                                                                                       | `reason` (`unknown`, `expired`, `decided`), `user`, `network`                       |
-| `token-issued` / `token-refreshed` | `token issued` / `token refreshed`                                                                                                   | `client`, `grant`, `networkMatch` (below)                                           |
-| `token-refused`                    | `token refused: <error>, client …` (the token endpoint), `slow_down` included                                                        | `error`, `client`, `network`                                                        |
-| `reuse`                            | `authorization code reused`, `device code reused`, `refresh token reused`                                                            | `what`, `grant`, `network` when known                                               |
-| `grant-ended`                      | `grant ended: …`                                                                                                                     | `reason`, `client`, `grant`, `user`                                                 |
-| `grants-ended`                     | `grants ended: sessions-revoked, …`                                                                                                  | `reason`, `count`, `user`                                                           |
-| `resource-refused`                 | `token refused: <reason>, resource …`, route-not-mapped and insufficient-scope refusals, and a realm's refusals of a verified caller | `reason`, `resource`, and for a verified caller `client`, `grant`, `user`           |
-| `rate-limit-alert`                 | a limit's alert                                                                                                                      | —                                                                                   |
+| `event`                            | Logged by                                                                                                                            | Fields                                                                                                                                      |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authorization-refused`            | `authorization refused: …`, `device authorization refused: …`                                                                        | `reason`, `error`, `client`, `network`, `flow` `device` for device sign-in, and `confirmationCode` on a `confirmation-code` refusal (below) |
+| `consent`                          | `consent allowed` / `consent denied`, `device consent allowed` / `device consent denied`                                             | `outcome`, `client`, `user`, `network`, `renew`, `flow` `device` for device sign-in                                                         |
+| `device-code-refused`              | `device code refused: <state>`                                                                                                       | `reason` (`unknown`, `expired`, `decided`), `user`, `network`                                                                               |
+| `token-issued` / `token-refreshed` | `token issued` / `token refreshed`                                                                                                   | `client`, `grant`, `networkMatch` (below), and `user` on `token-issued`                                                                     |
+| `token-refused`                    | `token refused: <error>, client …` (the token endpoint), `slow_down` included                                                        | `error`, `client`, `network`, and on a network refusal `networkMatch` with the `grant` it ended and its `user`                              |
+| `reuse`                            | `authorization code reused, client …`, `device code reused, client …`, `refresh token reused, client …`                              | `what`, `grant`, the grant's `client` and `user`, `network` when known                                                                      |
+| `grant-ended`                      | `grant ended: …`                                                                                                                     | `reason`, `client`, `grant`, `user`                                                                                                         |
+| `grants-ended`                     | `grants ended: sessions-revoked, …`                                                                                                  | `reason`, `count`, `user`                                                                                                                   |
+| `resource-refused`                 | `token refused: <reason>, resource …`, route-not-mapped and insufficient-scope refusals, and a realm's refusals of a verified caller | `reason`, `resource`, and for a verified caller `client`, `grant`, `user`, `route`                                                          |
+| `rate-limit-alert`                 | a limit's alert                                                                                                                      | `limit`, `alertMark`, `refusedAt`, and `windowSeconds` for a limit that refills (below)                                                     |
 
 `resource-refused` reasons are the lookup's (`unknown`, `expired`, `revoked`,
 `wrong-resource`) and a verified caller's (`route-not-mapped`,
 `insufficient-scope`, `assume-user`). A realm reports its refusals through
 `RealmOAuthResource.refused`, so they appear here with `resource` `Boxel
-API`, beside the realm's own `OAuth token refused for …` line with the URL.
+API`, beside the realm's own `OAuth token refused for …` line with the URL. A
+tab token from another resource's grant (an `/mcp` capture's) is refused under
+that resource's URL instead, in this event and in `token refused: …` lines.
+
+A verified caller's refusal names the route it was refused at in `route`
+(`refusedRoute` in `events.ts`): the method and the path pattern its router
+registered, never the URL. A realm-server route is `GET /_user`, a realm
+route is `GET <realm>/_automation-runs` (the realm's own pattern, as
+registered, after `<realm>`: the card routes are regular expressions such as
+`POST <realm>/.*`, and the fallback serve is `<realm>*`), an `/mcp` tool is
+`MCP <tool>`, and a call that reached no router route is `<method> (no
+route)`, or `<method> <realm> (no route)` in a realm (a tab token at a
+capture). A realm route is named without its MIME type, so the realm routes
+that share a pattern count as one route. The lookup's refusals come before
+any route is judged and carry no `route`.
+
+A `confirmation-code` refusal's `confirmationCode` says what was wrong with
+the code, never the code: `missing` from boxel-cli on the user's computer,
+which must send one (a boxel-cli older than the code), `malformed`, or
+`unexpected` from any other app, which never sends one.
+
+A `rate-limit-alert`'s `limit` names the limit that warned:
+`flows-started` (`BOXEL_OAUTH_AUTHORIZATION_RATE_LIMIT`, browser and device
+sign-ins alike), `device-codes-entered` (`BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`),
+`failed-token-requests` (`BOXEL_OAUTH_TOKEN_RATE_LIMIT`), `new-clients`
+(`BOXEL_OAUTH_CLIENT_RATE_LIMIT`), `unconnected-clients` (the cap on
+registered clients that never connected) or `account-setups`
+(`BOXEL_ACCOUNT_SETUP_LIMIT`, Boxel accounts set up for the first time). `alertMark` is where it warns and
+`refusedAt` where it refuses everyone.
 
 `networkMatch` is how a boxel-cli code exchange's network compares with the
 network of the browser that consented (`network-binding.ts`): `same`,
 `other`, `other-family` or `unknown`. Only a code exchange by a
 pre-registered app on the user's computer carries it; a refresh, or another
-client's exchange, has none. The event names neither network.
+client's exchange, has none. Under `enforce`, an exchange with `other` is
+refused instead, as a `token-refused` event with `error` `invalid_grant` and
+`networkMatch` `other`. The event names neither network.
 
 `user`, `grant` and `network` are pseudonyms of 16 hex characters. They
 count and group without naming anyone. A `user` or `grant` is the start of
@@ -401,17 +488,59 @@ below, and active grants by client from `oauth_provider_grants`.
 alerts on them in every environment, each to the Techops contact point. Each
 alert's description says what to do; in short:
 
-| Alert                                                 | Fires on                                                                                         | First look                                                                                                         |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| OAuth code or refresh token reused                    | any `reuse` in 5 minutes                                                                         | The grant is already ended. One app reusing for many users is its bug; one user's grant is a copied token          |
-| OAuth flows refused for their confirmation code       | 5 `authorization-refused` `confirmation-code` from one network in 15 minutes                     | An outdated boxel-cli, or flows scripted to impersonate it                                                         |
-| OAuth consents denied in a burst by one user          | 5 denied consents by one user in 15 minutes                                                      | A user sent consent links they didn't ask for                                                                      |
-| OAuth consents denied in a burst from one network     | 5 denied consents from one network in 15 minutes                                                 | Consent links sent to many people on one network                                                                   |
-| boxel-cli codes exchanged from another network        | 3 `token-issued` with `networkMatch` `other` in 30 minutes                                       | Grants of different users, each once, is the paste attack; one user's is their own setup (dev container, SSH, VPN) |
-| One OAuth connection probing routes                   | 20 `route-not-mapped`, `insufficient-scope` or `assume-user` refusals of one grant in 15 minutes | An app exploring the API, or a stolen token; end the grant                                                         |
-| One user gaining many OAuth grants                    | 10 allowed consents by one user in 30 minutes                                                    | A script driving their browser, or a user talked through consent repeatedly                                        |
-| OAuth provider traffic past a rate limit's alert mark | any `rate-limit-alert` in 5 minutes                                                              | Rate limits above; also in Sentry                                                                                  |
-| OAuth provider error                                  | any `OAuth provider error` line in 5 minutes                                                     | The Sentry event                                                                                                   |
+| Alert                                                 | Fires on                                                                                                                                                                                | One email per                       | First look                                                                                                                                                                                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OAuth code or refresh token reused                    | any `reuse` in 5 minutes                                                                                                                                                                | app and what was reused             | The grant is already ended. The email counts the users: one user is most likely a copied token, several users of one app is that app's bug                                                                                                         |
+| OAuth flows refused for their confirmation code       | 5 `authorization-refused` `confirmation-code` from one network in 15 minutes                                                                                                            | network, app and `confirmationCode` | `missing`: a boxel-cli older than the code. `malformed`, or `unexpected` from another app: a script imitating boxel-cli's sign-in                                                                                                                  |
+| OAuth consents denied in a burst by one user          | 5 denied consents by one user in 15 minutes                                                                                                                                             | user and app                        | Someone sending the user sign-in links they didn't ask for; for boxel-cli, someone else's links (the paste attack)                                                                                                                                 |
+| OAuth consents denied in a burst from one network     | 5 denied consents from one network in 15 minutes                                                                                                                                        | network and app                     | Several users: links sent to many people on one network. One user: the by-user alert                                                                                                                                                               |
+| boxel-cli codes exchanged from another network        | 3 `token-issued` or `token-refused` with `networkMatch` `other` in 30 minutes                                                                                                           | app                                 | The email counts the users: several is the paste attack, one is their own setup (dev container, SSH, VPN)                                                                                                                                          |
+| One OAuth connection probing routes                   | 20 or more `route-not-mapped`, `insufficient-scope` or `assume-user` refusals of one grant in 15 minutes, on 10 different `route`s or on 2 or more `route`s each refused at least twice | grant                               | An app exploring the API, or a stolen token; end the grant. For boxel-cli, first check whether a command or a script using its library calls those routes                                                                                          |
+| One OAuth connection refused repeatedly on one route  | 20 such refusals of one grant in 15 minutes, all on one `route` apart from single stray refusals                                                                                        | grant, route and reason             | Follows the reason. `route-not-mapped` or `insufficient-scope`: a route-map gap, a missing scope or an app bug, not misuse (for boxel-cli, fix `registry.ts` or the scopes it asks for; don't end the grant). `assume-user`: misuse; end the grant |
+| One user gaining many OAuth grants                    | 10 allowed consents by one user in 30 minutes                                                                                                                                           | user and app                        | boxel-cli: a script re-running `boxel profile add`. Another app: something driving the user through consent                                                                                                                                        |
+| OAuth provider traffic past a rate limit's alert mark | any `rate-limit-alert` in 5 minutes                                                                                                                                                     | `limit`                             | The email names the limit and what reaching it means; the settings are in Rate limits above. Also in Sentry                                                                                                                                        |
+| OAuth provider error                                  | any `OAuth provider error` line in 5 minutes                                                                                                                                            | —                                   | The Sentry event                                                                                                                                                                                                                                   |
+
+Each alert's email carries only its description, so the description names
+what decides the next step (the app, how many users, the route, the
+reason, the limit) and gives one verdict for it. A count the description
+can't hold, the dashboard lists: the email's link opens a table of the
+alert's events ("Codes and refresh tokens reused, by app and user",
+"Flows refused for their confirmation code, by network and app", "Consents
+denied, by user, network and app", "boxel-cli sign-ins finished from another
+network"). For the two route alerts, put the grant from the email in the
+dashboard's Grant box: "Connections refused most, by route" and "Routes
+refused most" then show only that connection. Without it, "Routes refused
+most" shows which routes every connection is refused at, which is where a
+route-map gap shows first.
+
+The probing and repeated-route alerts split one connection's refusals
+between them: both need 20 or more in 15 minutes, and then 2 or more routes
+refused at least twice each, or 10 or more different routes, are probing;
+otherwise it is repeated-route, on the one route refused more than once. So
+nothing below 20 alerts, every burst of 20 gets one of the two, and one
+connection gets one of them at a time. A route refused only once doesn't
+count as a second route, so a few stray refusals don't turn a repeated route
+into probing, while a sweep of many routes once each still is probing.
+
+The consent and grant-growth alerts fire on the user's or network's total,
+and send one email per app. An app with less than the threshold on its own
+gets an email saying the burst is across apps, and to ask the user, not one
+blaming that app. A
+realm route
+(`<realm>`) counts once across all realms, so a call tried on many realms is
+one route too; the repeated-route email says so.
+
+An event without the field an alert reads (a `reuse` whose grant couldn't
+be read has no `client` or `user`; a refusal from code older than `route`
+has none) still alerts. The email says the field isn't named and gives the
+advice that doesn't need it; a count of users covers only the events that
+name one, and says so. A refusal without `route` counts toward the 20 but
+never as a route of its own.
+
+The alerts tell our own client from others by its client ID, `boxel-cli`,
+written in their text: a client added to `pre-registered-clients.ts` is
+added to the rules' descriptions too.
 
 Device sign-in's decisions are `consent` events too, and a reused device
 code is a `reuse`, so the consent, grant and reuse alerts count them with the
@@ -447,6 +576,10 @@ refused: <reason>` near the time. The user saw "Something went wrong" on
    `exchanged_at` once it did. For boxel-cli, `network other` on the
    `token issued` line means the code was exchanged from another network than
    the browser that allowed it: ask whether the user started the sign-in.
+   Under `enforce`, that exchange is refused instead, as `token refused:
+invalid_grant, client boxel-cli, network other` with `grant ended: network`.
+   If the user did start it, their browser and boxel-cli leave by different
+   networks: they sign in with `boxel profile add --no-browser`.
 7. **Does the call fail?** `/mcp` and the Boxel API's routes serve calls (see
    Routes), only where the provider is on. A call either refuses logs `token
 refused: <reason>, resource …`. The lookup checks the grant before the
@@ -546,7 +679,9 @@ All in `packages/realm-server/tests/`, named `oauth-provider-*-test.ts`, one
 per endpoint or concern (registration, authorization, consent, finish,
 token, token-lookup, revocation, connections, cleanup, discovery, client
 checks, client metadata, mock client, mcp). `oauth-provider-mcp-test.ts`
-covers the placeholder `/mcp` end to end, with the MCP SDK's own client. `oauth-provider-secrecy-test.ts` is
+covers `/mcp` end to end, with the MCP SDK's own client and a test-only tool
+(`mcpTestTools`). `mintOAuthToken` (`tests/helpers/oauth-provider-flow.ts`)
+stores a token without running a flow. `oauth-provider-secrecy-test.ts` is
 the whole-connection secrecy check: every table at each step, the
 request log and the provider's channel at info level, and Sentry. `tests/helpers/oauth-provider-flow.ts`
 drives each step; `tests/helpers/oauth-provider-secrets.ts` captures logs and

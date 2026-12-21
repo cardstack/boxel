@@ -398,6 +398,61 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
         .dom('[data-test-catalog-list] [data-test-workspace-selected]')
         .exists('the cursor moves on to the catalogs');
     });
+
+    test('a row with its site menu open draws over the fade at the end of the list', async function (assert) {
+      await visitDashboard(assert, 1);
+      await waitUntil(
+        () =>
+          !find(
+            '[data-test-workspace-rows] [data-test-workspace-loading-indicator]',
+          ),
+        { timeoutMessage: 'a row never finished loading' },
+      );
+      let rowName = workspaceNames(ROWS).at(-1)!;
+      markHosted(rowName === 'Workspace A' ? realmURL : urlFor(rowName));
+      await settled();
+      let list = find('[data-test-workspace-rows]')!;
+      let row = find(`${ROWS}[data-test-workspace="${rowName}"]`)!;
+      row.scrollIntoView({ block: 'center' });
+      // At the row's start, clear of the Show more toggle in its middle.
+      let topmostOverRow = () => {
+        let box = row.getBoundingClientRect();
+        return document.elementFromPoint(
+          box.left + 4,
+          box.top + box.height / 2,
+        );
+      };
+      // The fade lets the pointer through, so here it's made to catch it:
+      // what the point hits is then whatever draws on top.
+      let catchPointer = document.createElement('style');
+      catchPointer.textContent =
+        '[data-test-workspace-rows]::after { pointer-events: auto !important; }';
+      document.head.append(catchPointer);
+      try {
+        assert.strictEqual(
+          topmostOverRow(),
+          list,
+          'the fade draws over the row while its menu is closed',
+        );
+
+        await click(
+          `${ROWS}[data-test-workspace="${rowName}"] [data-test-host-trigger]`,
+        );
+
+        assert.dom('[data-test-pretui-menu-panel]').exists();
+        let hit = topmostOverRow();
+        assert.true(
+          row.contains(hit),
+          'the row draws over the fade while its menu is open',
+        );
+        assert.notOk(
+          hit?.closest('[data-test-pretui-menu-panel]'),
+          'the point is on the row itself, not on its open menu',
+        );
+      } finally {
+        catchPointer.remove();
+      }
+    });
   });
 
   module('three workspaces of their own', function (hooks) {
@@ -710,6 +765,37 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
             `[data-test-favorites-list] [data-test-workspace-button="${favoriteName}"]`,
           )
           .isFocused();
+      });
+
+      test('the first arrow key brings New Workspace below the band with its ring showing', async function (assert) {
+        await visitDashboard(assert, 2);
+        let scroller = find('[data-test-dashboard-scroller]') as HTMLElement;
+        let tile = find('[data-test-add-workspace]') as HTMLElement;
+        scroller.scrollTop = scroller.scrollHeight;
+        await settled();
+        // Items scrolled into view land below the frosted band at the top.
+        let band = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+        // The runner may draw the app scaled down; the band is in CSS pixels.
+        let scale =
+          scroller.getBoundingClientRect().height / scroller.offsetHeight || 1;
+        let bandBottom = () =>
+          scroller.getBoundingClientRect().top + band * scale;
+        assert.ok(
+          tile.getBoundingClientRect().top < bandBottom(),
+          'New Workspace starts scrolled up out of view',
+        );
+        tile.focus({ preventScroll: true });
+
+        await pressKey('ArrowRight');
+
+        assert.strictEqual(ringName(), 'New Workspace');
+        // The cursor's ring (`--dashboard-ring`) stands 2px outside the tile.
+        let ring = 2;
+        let { top } = tile.getBoundingClientRect();
+        assert.ok(
+          top - ring * scale >= bandBottom() - 0.5,
+          `its ring clears the band (tile ${top}, band ${bandBottom()})`,
+        );
       });
 
       test('the first arrow key shows the ring without moving the cursor, and a pointer press hides it', async function (assert) {

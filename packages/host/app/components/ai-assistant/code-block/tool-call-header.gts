@@ -2,8 +2,10 @@ import { on } from '@ember/modifier';
 
 import Component from '@glimmer/component';
 
+import { eq } from '@cardstack/pretui/helpers';
+
 import { BoxelButton, CopyButton } from '@cardstack/boxel-ui/components';
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import ApplyButton, { type ApplyButtonState } from '../apply-button';
 

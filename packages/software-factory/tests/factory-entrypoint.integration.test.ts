@@ -97,21 +97,16 @@ function createTempProfileHome(options: {
   mkdirSync(boxelCliDir, { recursive: true });
 
   let profileId = `@${options.username}:localhost`;
-  // CS-10725 swapped stored password for the Matrix access token —
-  // `getStoredMatrixAuth` now refuses any profile without a
-  // `matrixAccessToken` field. The mock matrix server in this test
-  // returns `'matrix-access-token'` from `/v3/login`; pre-populate the
-  // same value so the factory startup path skips the login and uses
-  // the stored token directly (same behavior as a real `boxel
-  // profile add` having already run on the user's machine).
+  // A password profile, as `boxel profile add -u` saves one: it stores no
+  // Matrix token and signs in with the password in BOXEL_PASSWORD, which
+  // the mock Matrix server's `/v3/login` accepts.
   let config = {
     profiles: {
       [profileId]: {
         matrixUrl: options.matrixUrl,
         realmServerUrl: options.realmServerUrl,
-        matrixAccessToken: 'matrix-access-token',
         matrixUserId: profileId,
-        matrixDeviceId: 'device-id',
+        passwordFromEnv: true,
       },
     },
     activeProfile: profileId,
@@ -385,6 +380,7 @@ module('factory-entrypoint integration', function () {
           env: {
             ...process.env,
             HOME: tempHome,
+            BOXEL_PASSWORD: 'test-password',
             ...playwrightBrowsersEnv,
           },
         },

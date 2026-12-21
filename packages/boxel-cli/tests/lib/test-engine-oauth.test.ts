@@ -148,7 +148,7 @@ describe("boxel test's requests on an OAuth profile", () => {
     expect([...handlers.refused]).toEqual(['POST /_run-command']);
     expect(describeRefusedForOAuth([...handlers.refused])).toBe(
       "The realm server refused this profile's OAuth token on POST /_run-command. " +
-        "An OAuth token doesn't reach every route the app uses; run this suite with a profile signed in with Matrix.",
+        "An OAuth token doesn't reach every route the app uses; run this suite with a profile signed in with a password (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`).",
     );
   });
 });

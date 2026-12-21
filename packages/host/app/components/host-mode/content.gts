@@ -4,10 +4,9 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { gt, not } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
-
-import { gt, not } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardCrudFunctionsContextName,

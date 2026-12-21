@@ -17,6 +17,7 @@ import {
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
   PRERENDER_SERVER_STATUS_HEADER,
+  PRERENDER_SERVER_STATUS_HEALTHY,
 } from '../prerender/prerender-constants.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { createRemotePrerenderer } from '../prerender/remote-prerenderer.ts';
@@ -1580,6 +1581,246 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("a run goes to another server while its run affinity's tab is busy on the server that holds it", async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-busy-tab/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+      let runKey = runAffinityKeyOf(body);
+
+      // Server A holds the run affinity's one tab, with a run in it, and its
+      // realm's own renders are warm and idle there. Server B is cold.
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: {
+            capacity: 2,
+            url: serverUrlA,
+            warmedAffinities: [realmAffinityKey(realm), runKey],
+            affinityVacancy: {
+              [realmAffinityKey(realm)]: { idle: true, tabCount: 1 },
+              [runKey]: { idle: false, tabCount: 1 },
+            },
+          },
+        },
+      });
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlB },
+        },
+      });
+
+      let response = await request.post('/run-command').send(body);
+      assert.strictEqual(response.status, 201, 'command proxy ok');
+      assert.strictEqual(
+        response.headers['x-boxel-prerender-target'],
+        serverUrlB,
+        'the run goes to the server with room, not behind the busy run tab',
+      );
+      assert.strictEqual(
+        response.headers['x-boxel-prerender-affinity'],
+        runKey,
+        'the run is routed by its run affinity',
+      );
+    });
+
+    test("a run goes to the server whose run affinity's tab is idle", async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-idle-tab/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+      let runKey = runAffinityKeyOf(body);
+
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlA },
+        },
+      });
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: {
+            capacity: 2,
+            url: serverUrlB,
+            warmedAffinities: [runKey],
+            affinityVacancy: { [runKey]: { idle: true, tabCount: 1 } },
+          },
+        },
+      });
+
+      let response = await request.post('/run-command').send(body);
+      assert.strictEqual(
+        response.headers['x-boxel-prerender-target'],
+        serverUrlB,
+        'the run goes to the server whose run tab is free',
+      );
+    });
+
+    test('runs of one realm and identity sent together go to different servers', async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-together/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+
+      for (let url of [serverUrlA, serverUrlB]) {
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: { capacity: 2, url },
+          },
+        });
+      }
+      // Each server holds the runs it receives until they are released, and
+      // no heartbeat reports a run tab busy meanwhile.
+      let received: string[] = [];
+      let firstReceived = new Deferred<void>();
+      let release = new Deferred<void>();
+      let holdRun = (url: string) => async (ctxt: Koa.Context) => {
+        received.push(url);
+        firstReceived.fulfill();
+        await release.promise;
+        ctxt.status = 201;
+        ctxt.set('Content-Type', 'application/vnd.api+json');
+        ctxt.body = JSON.stringify({
+          data: {
+            type: 'command-result',
+            id: 'command',
+            attributes: { status: 'ready', cardResultString: null },
+          },
+        });
+      };
+      mockPrerenderA?.setResponder(holdRun(serverUrlA!));
+      mockPrerenderB?.setResponder(holdRun(serverUrlB!));
+
+      let first = request
+        .post('/run-command')
+        .send(body)
+        .then((r) => r);
+      await firstReceived.promise;
+      let second = request
+        .post('/run-command')
+        .send(body)
+        .then((r) => r);
+      let deadline = Date.now() + 5000;
+      while (received.length < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      release.fulfill();
+      let [firstResponse, secondResponse] = await Promise.all([first, second]);
+
+      assert.strictEqual(
+        firstResponse.headers['x-boxel-prerender-target'],
+        received[0],
+        'the first run went to the server that received it first',
+      );
+      assert.notStrictEqual(
+        secondResponse.headers['x-boxel-prerender-target'],
+        received[0],
+        'the second run goes to the server with no run of theirs in flight',
+      );
+
+      // Both runs are answered, so neither counts as in flight any more. The
+      // server that received the first run reports its run tab idle, and a
+      // third server with no run tab joins: a run still counted on the first
+      // server would make it busy and send the next run to the third.
+      let mockPrerenderC = makeMockPrerender();
+      let serverUrlC = `http://127.0.0.1:${(mockPrerenderC.server.address() as any).port}`;
+      try {
+        let runKey = runAffinityKeyOf(body);
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: {
+              capacity: 2,
+              url: received[0],
+              warmedAffinities: [runKey],
+              affinityVacancy: { [runKey]: { idle: true, tabCount: 1 } },
+            },
+          },
+        });
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: { capacity: 2, url: serverUrlC },
+          },
+        });
+        let third = await request.post('/run-command').send(body);
+        assert.strictEqual(third.status, 201, 'a later run is proxied');
+        assert.strictEqual(
+          third.headers['x-boxel-prerender-target'],
+          received[0],
+          'an answered run no longer counts against its server',
+        );
+      } finally {
+        await mockPrerenderC.stop();
+      }
+    });
+
+    test('a run whose request to a server fails no longer counts against that server', async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-failed-request/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+      let runKey = runAffinityKeyOf(body);
+      let runTabIdleOnA = async () =>
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: {
+              capacity: 2,
+              url: serverUrlA,
+              warmedAffinities: [runKey],
+              affinityVacancy: { [runKey]: { idle: true, tabCount: 1 } },
+            },
+          },
+        });
+
+      // Server A holds the run affinity's idle tab, and server B is cold. A
+      // drops the first request's connection.
+      await runTabIdleOnA();
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlB },
+        },
+      });
+      let dropped = 0;
+      mockPrerenderA?.setResponder(async (ctxt) => {
+        dropped++;
+        ctxt.req.socket.destroy();
+      });
+      await request.post('/run-command').send(body);
+      assert.strictEqual(dropped, 1, 'server A dropped the first run');
+
+      // A answers again, and reports its run tab idle. A run still counted
+      // against A would make it busy and send the next run to B.
+      mockPrerenderA?.setResponder(async (ctxt) => {
+        ctxt.status = 201;
+        ctxt.set('Content-Type', 'application/vnd.api+json');
+        ctxt.body = JSON.stringify({
+          data: {
+            type: 'command-result',
+            id: 'command',
+            attributes: { status: 'ready', cardResultString: null },
+          },
+        });
+      });
+      await runTabIdleOnA();
+      let second = await request.post('/run-command').send(body);
+      assert.strictEqual(second.status, 201, 'the second run is proxied');
+      assert.strictEqual(
+        second.headers['x-boxel-prerender-target'],
+        serverUrlA,
+        'the failed request no longer counts against server A',
+      );
+    });
+
     // ---- CS-10758 warm-vacancy-first routing ----
 
     test('warm+idle beats cold+idle across servers', async function (assert) {
@@ -2683,6 +2924,55 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // A server that answers a 503 saying it is itself healthy (a render whose
+    // tab lost its renderer) failed that one request: the caller gets the 503,
+    // which it counts as transient, and the server stays in rotation.
+    test('passes through a 503 from a server that reports itself healthy, without pruning it', async function (assert) {
+      let { app, registry } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlA },
+        },
+      });
+
+      mockPrerenderA?.setResponder((ctxt) => {
+        ctxt.status = 503;
+        ctxt.set(
+          PRERENDER_SERVER_STATUS_HEADER,
+          PRERENDER_SERVER_STATUS_HEALTHY,
+        );
+        ctxt.body = JSON.stringify({
+          errors: [{ status: 503, message: 'tab lost its renderer process' }],
+        });
+      });
+
+      let res = await request
+        .post('/prerender-visit')
+        .send(
+          makeBody(
+            'https://realm.example/renderer-crashed',
+            'https://realm.example/renderer-crashed/1',
+          ),
+        );
+
+      assert.strictEqual(
+        res.status,
+        503,
+        "the server's 503 reaches the caller",
+      );
+      assert.strictEqual(
+        res.headers['x-boxel-prerender-target'],
+        serverUrlA,
+        'answered by the server that rendered',
+      );
+      assert.true(
+        registry.servers.has(serverUrlA!),
+        'the server stays in the registry',
+      );
+    });
+
     // A command is not idempotent: it creates cards, matrix rooms and outbound
     // calls. Handing it to a second server after the first may already have
     // run it is a second execution the caller never asked for and cannot see.
@@ -2726,6 +3016,277 @@ module(basename(import.meta.filename), function () {
         PRERENDER_DISPATCH_DELIVERED,
         'tells the caller a server may have run the command',
       );
+      let message: string = res.body?.errors?.[0]?.message ?? '';
+      assert.notStrictEqual(
+        message,
+        'No servers',
+        'does not report a lack of servers while another server is registered',
+      );
+      assert.ok(
+        [serverUrlA, serverUrlB].some((url) =>
+          message.startsWith(
+            `Prerender server ${url} answered 500: Protocol error (Target closed);`,
+          ),
+        ),
+        `names the server that failed and the error it answered with: ${message}`,
+      );
+    });
+
+    test('names an unanswered server when it does not fail a command over', async function (assert) {
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlA },
+        },
+      });
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlB },
+        },
+      });
+      // The connection is made and then dropped without an answer, so the
+      // server may have read and run the command.
+      let runs = 0;
+      let dropAfterReading = (ctxt: Koa.Context) => {
+        runs++;
+        ctxt.req.socket.destroy();
+      };
+      mockPrerenderA?.setResponder(dropAfterReading);
+      mockPrerenderB?.setResponder(dropAfterReading);
+
+      let res = await request
+        .post('/run-command')
+        .send(makeCommandBody('https://realm.example/cmd', 'create-card'));
+
+      assert.strictEqual(res.status, 503, 'reports the failure to the caller');
+      assert.strictEqual(runs, 1, 'only one server received the command');
+      let message: string = res.body?.errors?.[0]?.message ?? '';
+      assert.ok(
+        [serverUrlA, serverUrlB].some((url) =>
+          message.startsWith(`Prerender server ${url} failed before answering`),
+        ),
+        `names the server that failed: ${message}`,
+      );
+    });
+
+    test('does not wait on a failed server that stalls while sending its error', async function (assert) {
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlA },
+        },
+      });
+      // Answers 500 and starts its error text, then sends nothing more and
+      // never ends the response.
+      let stalled: Koa.Context[] = [];
+      mockPrerenderA?.setResponder((ctxt: Koa.Context) => {
+        ctxt.respond = false;
+        ctxt.res.writeHead(500, { 'content-type': 'text/plain' });
+        ctxt.res.write('Protocol error (Target closed)');
+        stalled.push(ctxt);
+      });
+
+      try {
+        let started = Date.now();
+        let res = await request
+          .post('/run-command')
+          .send(makeCommandBody('https://realm.example/cmd', 'create-card'));
+
+        assert.strictEqual(
+          res.status,
+          503,
+          'reports the failure to the caller',
+        );
+        assert.ok(
+          Date.now() - started < 10_000,
+          'answers without waiting for the stalled response to end',
+        );
+        assert.strictEqual(
+          res.body?.errors?.[0]?.message,
+          `Prerender server ${serverUrlA} answered 500: Protocol error (Target closed); the request may already have run there, so it was not sent to another server`,
+          'carries the error text the server sent before it stalled',
+        );
+      } finally {
+        for (let ctxt of stalled) {
+          ctxt.req.socket.destroy();
+        }
+      }
+    });
+
+    module('a server reporting page creation failing', function () {
+      async function heartbeat(
+        request: SuperTest<Test>,
+        url: string | undefined,
+        attributes: Record<string, unknown> = {},
+      ) {
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: { capacity: 2, url, ...attributes },
+          },
+        });
+      }
+
+      test('gets no new work while another server can take it, even for an affinity warm there', async function (assert) {
+        let { app, chooseServerForAffinity } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        let realm = 'https://realm.example/warm-on-failing';
+        await heartbeat(request, serverUrlA, {
+          pageCreationFailing: true,
+          affinityVacancy: {
+            [realmAffinityKey(realm)]: { idle: true, tabCount: 1 },
+          },
+        });
+        await heartbeat(request, serverUrlB);
+
+        assert.strictEqual(
+          chooseServerForAffinity('realm', realm),
+          serverUrlB,
+          'routes to the server that is making pages',
+        );
+      });
+
+      test('still gets work when no other server can take it', async function (assert) {
+        let { app, chooseServerForAffinity } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        await heartbeat(request, serverUrlA, { pageCreationFailing: true });
+
+        assert.strictEqual(
+          chooseServerForAffinity('realm', 'https://realm.example/only-one'),
+          serverUrlA,
+          'routes to the only usable server rather than none',
+        );
+      });
+
+      test('gets work again once it reports recovery', async function (assert) {
+        let { app, chooseServerForAffinity, registry } =
+          buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        let realm = 'https://realm.example/recovered';
+        let warm = {
+          affinityVacancy: {
+            [realmAffinityKey(realm)]: { idle: true, tabCount: 1 },
+          },
+        };
+        await heartbeat(request, serverUrlA, {
+          ...warm,
+          pageCreationFailing: true,
+        });
+        await heartbeat(request, serverUrlB);
+        assert.true(
+          registry.servers.get(serverUrlA!)?.pageCreationFailing,
+          'the registry records the report',
+        );
+
+        await heartbeat(request, serverUrlA, {
+          ...warm,
+          pageCreationFailing: false,
+        });
+
+        assert.false(
+          registry.servers.get(serverUrlA!)?.pageCreationFailing,
+          'the registry records the recovery',
+        );
+        assert.strictEqual(
+          chooseServerForAffinity('realm', realm),
+          serverUrlA,
+          'routes to the recovered server, where the affinity is warm',
+        );
+      });
+
+      test('when every server is full, frees a slot on a server making pages and keeps the failing one’s affinity', async function (assert) {
+        process.env.PRERENDER_MULTIPLEX = '1';
+        let { app, registry, chooseServerForAffinity } =
+          buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        let onFailing = 'https://realm.example/on-failing';
+        let onHealthy = 'https://realm.example/on-healthy';
+        let incoming = 'https://realm.example/incoming';
+        await heartbeat(request, serverUrlA, { capacity: 1 });
+        assert.strictEqual(
+          chooseServerForAffinity('realm', onFailing),
+          serverUrlA,
+        );
+        await heartbeat(request, serverUrlB, { capacity: 1 });
+        assert.strictEqual(
+          chooseServerForAffinity('realm', onHealthy),
+          serverUrlB,
+        );
+        await heartbeat(request, serverUrlA, {
+          capacity: 1,
+          warmedAffinities: [realmAffinityKey(onFailing)],
+          pageCreationFailing: true,
+        });
+        // The failing server's affinity is the least recently used, so a
+        // plain LRU walk would free its slot first.
+        registry.lastAccessByAffinity.set(realmAffinityKey(onFailing), 1);
+        registry.lastAccessByAffinity.set(realmAffinityKey(onHealthy), 2);
+
+        assert.strictEqual(
+          chooseServerForAffinity('realm', incoming),
+          serverUrlB,
+          'evicts on the server that is making pages',
+        );
+        assert.deepEqual(
+          registry.affinities.get(realmAffinityKey(onFailing)),
+          [serverUrlA],
+          'the failing server keeps its affinity',
+        );
+        assert.true(
+          registry.lastAccessByAffinity.has(realmAffinityKey(onFailing)),
+          'and its access time, for a later pass that may route there',
+        );
+        assert.false(
+          registry.affinities.has(realmAffinityKey(onHealthy)),
+          'the healthy server’s least recently used affinity made room',
+        );
+      });
+
+      test('a heartbeat that does not mention it counts as making pages', async function (assert) {
+        let { app, registry } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        await heartbeat(request, serverUrlA, { pageCreationFailing: true });
+        await heartbeat(request, serverUrlA);
+
+        assert.false(
+          registry.servers.get(serverUrlA!)?.pageCreationFailing,
+          'a server that does not report it is routed to as before',
+        );
+      });
+
+      test('the command it fails while it is the only choice is reported against it', async function (assert) {
+        let { app } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        await heartbeat(request, serverUrlA, { pageCreationFailing: true });
+        mockPrerenderA?.setResponder((ctxt) => {
+          ctxt.status = 500;
+          ctxt.body = JSON.stringify({
+            errors: [
+              {
+                status: 500,
+                message: 'No standby page available for prerender',
+              },
+            ],
+          });
+        });
+
+        let res = await request
+          .post('/run-command')
+          .send(makeCommandBody('https://realm.example/cmd', 'create-card'));
+
+        assert.strictEqual(res.status, 503);
+        assert.true(
+          (res.body?.errors?.[0]?.message ?? '').startsWith(
+            `Prerender server ${serverUrlA} answered 500: No standby page available for prerender;`,
+          ),
+          'names the server and its error',
+        );
+      });
     });
 
     test('fails a command over when the first server is unreachable', async function (assert) {
@@ -3875,6 +4436,34 @@ function realmAffinityKey(realm: string) {
 
 function userAffinityKey(userId: string) {
   return toAffinityKey({ affinityType: 'user', affinityValue: userId });
+}
+
+// An automation run's command: its auth is the run's token alone, for the
+// run's realm. The token is read for its claims only, never verified.
+function makeRunCommandBody(realm: string, user: string) {
+  let encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  let token = `${encode({ alg: 'HS256' })}.${encode({
+    user,
+    realm,
+    run: 'run-1',
+  })}.signature`;
+  return {
+    data: {
+      type: 'command-request',
+      attributes: {
+        affinityType: 'realm',
+        affinityValue: realm,
+        auth: JSON.stringify({ [realm]: token }),
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+      },
+    },
+  };
+}
+
+function runAffinityKeyOf(body: ReturnType<typeof makeRunCommandBody>) {
+  let { affinityValue, auth } = body.data.attributes;
+  return toAffinityKey({ affinityType: 'realm', affinityValue, auth });
 }
 
 function makeModuleBody(realm: string, url: string) {

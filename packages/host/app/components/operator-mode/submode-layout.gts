@@ -11,6 +11,7 @@ import { tracked } from '@glimmer/tracking';
 
 import { Badge } from '@cardstack/pretui/components/badge';
 import { ResizeHandle } from '@cardstack/pretui/components/resize-handle';
+import { bool, eq, not } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { restartableTask, timeout } from 'ember-concurrency';
 
@@ -18,7 +19,7 @@ import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
 
 import { Avatar, IconButton } from '@cardstack/boxel-ui/components';
-import { bool, cn, cssVar, eq, not } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 
 import { BoxelIconWithText } from '@cardstack/boxel-ui/icons';
 
@@ -29,8 +30,10 @@ import AiAssistantButton from '@cardstack/host/components/ai-assistant/button';
 
 import AiAssistantPanel from '@cardstack/host/components/ai-assistant/panel';
 import AiAssistantToast from '@cardstack/host/components/ai-assistant/toast';
+import AccountMenu from '@cardstack/host/components/operator-mode/account-menu/account-menu';
 import ProfileSettingsModal from '@cardstack/host/components/operator-mode/profile/profile-settings-modal';
 import ProfileInfoPopover from '@cardstack/host/components/operator-mode/profile-info-popover';
+import ENV from '@cardstack/host/config/environment';
 
 import type IndexController from '@cardstack/host/controllers';
 import { catalogRealmURL } from '@cardstack/host/lib/utils';
@@ -55,8 +58,10 @@ import SectionRail from './dashboard/section-rail';
 import DashboardSections from './dashboard/sections';
 
 import NewFileButton, { type NewFileOptions } from './new-file-button';
+import OtherTabSwitched from './other-tab-switched';
 import { focusTopCardIfFocusLost } from './stack-focus';
 
+import type AccountMenuService from '../../services/account-menu';
 import type AiAssistantPanelService from '../../services/ai-assistant-panel-service';
 import type AssistantQuickLookService from '../../services/assistant-quick-look';
 import type KeyNoticesService from '../../services/key-notices';
@@ -133,7 +138,7 @@ function readSavedAiPanelWidth(): number | undefined {
 
 export default class SubmodeLayout extends Component<Signature> {
   @tracked private searchSheetMode: SearchSheetMode = SearchSheetModes.Closed;
-  @tracked private profileSummaryOpened = false;
+  @service declare private accountMenu: AccountMenuService;
   @tracked private currentWindowWidth = 0;
   // The layout's width in layout px, which a scaled ancestor doesn't change.
   // The assistant's width is set in these, and its resize handle reports in
@@ -141,6 +146,12 @@ export default class SubmodeLayout extends Component<Signature> {
   @tracked private layoutWidth = 0;
   @tracked private savedAiPanelWidth = readSavedAiPanelWidth();
   private aiPanelId = `ai-assistant-panel-${guidFor(this)}`;
+
+  // The redesigned account menu, which lists the other accounts this browser
+  // keeps, replaces the profile popover while the account switcher is on.
+  private get accountSwitcherOn(): boolean {
+    return Boolean(ENV.featureFlags?.ACCOUNT_SWITCHER);
+  }
 
   private get topBarButtonsCollapsed(): boolean {
     let rootFontSize = Number.parseFloat(
@@ -233,6 +244,20 @@ export default class SubmodeLayout extends Component<Signature> {
   // opens.
   private readSavedAiPanelWidthOnOpen = modifier(() => {
     this.savedAiPanelWidth = readSavedAiPanelWidth();
+  });
+
+  // The observer reports after layout, never during a render.
+  private reportAiPanelWidth = modifier((element: HTMLElement) => {
+    let observer = new ResizeObserver(() => {
+      this.aiAssistantPanelService.panelWidth = element.offsetWidth;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      queueMicrotask(() => {
+        this.aiAssistantPanelService.panelWidth = 0;
+      });
+    };
   });
 
   // The handle reports only the widths the user sets.
@@ -503,18 +528,18 @@ export default class SubmodeLayout extends Component<Signature> {
   @action private toggleProfileSettings() {
     this.operatorModeStateService.toggleProfileSettings();
 
-    this.profileSummaryOpened = false;
+    this.accountMenu.close();
   }
 
   @action private toggleSubscriptionPlans() {
     this.isChooseSubscriptionPlanModalOpen =
       !this.isChooseSubscriptionPlanModalOpen;
 
-    this.profileSummaryOpened = false;
+    this.accountMenu.close();
   }
 
   @action private toggleProfileSummary() {
-    this.profileSummaryOpened = !this.profileSummaryOpened;
+    this.accountMenu.toggle();
   }
 
   @action
@@ -632,7 +657,12 @@ export default class SubmodeLayout extends Component<Signature> {
           >
             <button
               class='profile-icon-button'
+              aria-expanded={{if
+                this.accountSwitcherOn
+                (if this.accountMenu.isOpen 'true' 'false')
+              }}
               {{on 'click' this.toggleProfileSummary}}
+              data-account-menu-button
               data-test-profile-icon-button
             >
               <Avatar
@@ -650,7 +680,7 @@ export default class SubmodeLayout extends Component<Signature> {
           <div class='workspace-overlay'>
             <Dashboard
               @sections={{this.dashboardSections}}
-              @catalogRealmURL={{catalogRealmURL}}
+              @catalogRealmURL={{(catalogRealmURL)}}
             />
           </div>
         {{/if}}
@@ -702,15 +732,26 @@ export default class SubmodeLayout extends Component<Signature> {
             }}
           />
         {{/unless}}
-        {{#if this.profileSummaryOpened}}
-          <ProfileInfoPopover
-            {{onClickOutside
-              this.toggleProfileSummary
-              exceptSelector='.profile-icon-button'
-            }}
-            @toggleProfileSettings={{this.toggleProfileSettings}}
-            @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
-          />
+        {{#if this.accountMenu.isOpen}}
+          {{#if this.accountSwitcherOn}}
+            <AccountMenu
+              {{onClickOutside
+                this.toggleProfileSummary
+                exceptSelector='.profile-icon-button, [data-account-menu-opener]'
+              }}
+              @toggleProfileSettings={{this.toggleProfileSettings}}
+              @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
+            />
+          {{else}}
+            <ProfileInfoPopover
+              {{onClickOutside
+                this.toggleProfileSummary
+                exceptSelector='.profile-icon-button'
+              }}
+              @toggleProfileSettings={{this.toggleProfileSettings}}
+              @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
+            />
+          {{/if}}
         {{/if}}
       </div>
       {{#if this.aiAssistantPanelService.isOpen}}
@@ -719,6 +760,7 @@ export default class SubmodeLayout extends Component<Signature> {
           style={{cssVar ai-assistant-column-width=this.aiPanelWidthCss}}
           data-theme='dark'
           {{this.readSavedAiPanelWidthOnOpen}}
+          {{this.reportAiPanelWidth}}
         >
           <ResizeHandle
             class='ai-assistant-resize-handle'
@@ -757,6 +799,7 @@ export default class SubmodeLayout extends Component<Signature> {
       />
     {{/if}}
 
+    <OtherTabSwitched />
     <ChooseSubscriptionPlanModal
       @isModalOpen={{this.isChooseSubscriptionPlanModalOpen}}
       @onClose={{this.toggleSubscriptionPlans}}

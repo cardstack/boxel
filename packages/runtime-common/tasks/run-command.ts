@@ -24,6 +24,10 @@ export interface RunCommandArgs extends JSONTypes.Object {
   runAs: string;
   command: string;
   commandInput: JSONTypes.Object | null;
+  // Further realms the command reads or writes, beyond `realmURL`. The
+  // command's tab holds a session for `realmURL` and for these, and for no
+  // other realm `runAs` can reach. A job queued without the field names none.
+  realms: string[] | null;
   // Opt-in deduplication. A publisher that knows its invocation is
   // idempotent (a scheduled sync, a periodic sweep) sets this so a second
   // identical enqueue joins the pending or running job instead of running
@@ -51,12 +55,22 @@ function chooseRunCommandCoalesceDecision(
   let isTwin = (candidate: { jobType: string; args: unknown }) =>
     candidate.jobType === incoming.jobType &&
     dedupeKeyOf(candidate.args) === incomingKey &&
-    isEqual(candidate.args, incoming.args);
+    isEqual(comparableArgs(candidate.args), comparableArgs(incoming.args));
   let twin = candidates.find(isTwin) ?? inFlightCandidates.find(isTwin);
   if (!twin) {
     return { type: 'insert' };
   }
   return { type: 'join', jobId: twin.id };
+}
+
+// A job queued without `realms` names no further realm, the same as one
+// whose `realms` is null, so the two are twins.
+function comparableArgs(args: unknown): unknown {
+  if (args && typeof args === 'object' && !Array.isArray(args)) {
+    let { realms, ...rest } = args as Record<string, unknown>;
+    return realms == null ? rest : { ...rest, realms };
+  }
+  return args;
 }
 
 function dedupeKeyOf(args: unknown): string | undefined {
@@ -96,6 +110,9 @@ export { runCommand };
 // run instead (`runAutomationAttempt`): its input names the run, and the run's
 // own row, token and time limit take the place of `runAs`'s prerender auth and
 // the render timeout.
+//
+// Any other command holds sessions only for `realmURL` and the `realms` its
+// publisher named (`prepareRunCommand`).
 const runCommand: Task<RunCommandArgs, RunCommandResponse> = ({
   reportStatus,
   log,
@@ -179,6 +196,7 @@ const runCommand: Task<RunCommandArgs, RunCommandResponse> = ({
       runAs,
       command,
       commandInput,
+      realms: args.realms,
     });
     if (!outcome.ok) {
       let message = `${jobIdentity(jobInfo)} ${outcome.error}`;

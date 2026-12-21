@@ -190,8 +190,12 @@ export interface TransientRenderFixture {
   adapter: PgAdapter;
   // The HTML pass over every note, each render answered by `outcomes`.
   htmlPass(outcomes: Map<string, Outcome>): Promise<void>;
-  // The notes a type search finds, and its total.
-  search(): Promise<{ ids: string[]; total: number | undefined }>;
+  // The notes a type search of their renderings shows as healthy. It lists a
+  // note with a current render error too, flagged as an error.
+  search(): Promise<{ ids: string[] }>;
+  // The notes a type search of their data finds. A render error alone leaves
+  // a note in it.
+  searchData(): Promise<string[]>;
   htmlRow(name: string): Promise<{
     isolated_html: string | null;
     error_doc: SerializedError | null;
@@ -315,13 +319,29 @@ export function setupTransientRenderFixture(
       });
     },
     async search() {
-      let { cards, meta } = await engine.searchCards(new URL(testRealm), {
-        filter: { type: noteRef },
-      });
+      let { results } = await engine.search(
+        new URL(testRealm),
+        { filter: { type: noteRef } },
+        { includeErrors: true },
+        { kind: 'renderSet' },
+      );
       return {
-        ids: cards.map((c) => String(c.id)).sort(),
-        total: meta.page.total,
+        ids: results
+          .filter((row) => !row.has_error)
+          .map((row) => String(row.url).replace(/\.json$/, ''))
+          .sort(),
       };
+    },
+    async searchData() {
+      let { results } = await engine.search(
+        new URL(testRealm),
+        { filter: { type: noteRef } },
+        {},
+        { kind: 'dataOnly' },
+      );
+      return results
+        .map((row) => String(row.url).replace(/\.json$/, ''))
+        .sort();
     },
     async htmlRow(name) {
       let [row] = (await adapter.execute(

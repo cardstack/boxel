@@ -617,6 +617,35 @@ module('Acceptance | host URL manager', function (hooks) {
     }
   });
 
+  test('claims a site name with the port of a site domain that has one', async function (assert) {
+    let realmServer = getService('realm-server') as any;
+    let claimed: string[] = [];
+    let originalClaim = realmServer.claimBoxelDomain;
+    let originalSiteDomain = ENV.publishedRealmBoxelSiteDomain;
+    ENV.publishedRealmBoxelSiteDomain = 'sites.localhost:4201';
+    realmServer.claimBoxelDomain = async (_: string, hostname: string) => {
+      claimed.push(hostname);
+      realmServer.fetchBoxelClaimedDomain = async () => ({
+        id: 'claim-1',
+        hostname,
+        subdomain: 'shop',
+        sourceRealmURL: testRealmURL,
+      });
+    };
+    try {
+      await openManager();
+      await fillIn('[data-test-site-name-input]', 'shop');
+      await click('[data-test-claim-site-name]');
+      await waitFor(
+        '[data-test-host-url="https://shop.sites.localhost:4201/"]',
+      );
+      assert.deepEqual(claimed, ['shop.sites.localhost:4201']);
+    } finally {
+      realmServer.claimBoxelDomain = originalClaim;
+      ENV.publishedRealmBoxelSiteDomain = originalSiteDomain;
+    }
+  });
+
   test('shows no routing-rule warning when no rule points to a missing card', async function (assert) {
     await openManager();
     assert

@@ -14,6 +14,7 @@ import {
   grantsSpendCredit,
   exchangeCode,
   makeConfirmationCode,
+  NETWORK_REFUSAL_MESSAGE,
   makePkce,
   oauthLogin,
   refreshTokens,
@@ -200,7 +201,19 @@ describe('makePkce', () => {
 describe('discoverBoxelApi', () => {
   it("reads the Boxel API's provider from the realm server's discovery", async () => {
     let { fetchFn } = realmServer();
-    expect(await discoverBoxelApi(REALM_SERVER_URL, fetchFn)).toEqual(PROVIDER);
+    expect(await discoverBoxelApi(REALM_SERVER_URL, fetchFn)).toEqual({
+      ...PROVIDER,
+      offersSignInAsYou: false,
+    });
+  });
+
+  it('notes whether the Boxel API offers boxel:sign-in-as-you', async () => {
+    let { fetchFn } = realmServer({
+      scopes: ['boxel:read', 'boxel:write', 'boxel:sign-in-as-you'],
+    });
+    expect(
+      (await discoverBoxelApi(REALM_SERVER_URL, fetchFn)).offersSignInAsYou,
+    ).toBe(true);
   });
 
   it("refuses a realm server whose provider is off, saying it doesn't offer OAuth sign-in", async () => {
@@ -210,7 +223,19 @@ describe('discoverBoxelApi', () => {
     );
     expect(error).toBeInstanceOf(OAuthNotOfferedError);
     expect(error.message).toContain("doesn't offer OAuth sign-in");
-    expect(error.message).toContain('without --oauth');
+    expect(error.message).toContain('boxel profile add -u <your Matrix ID>');
+    expect(error.notServed).toBe(true);
+  });
+
+  it("doesn't call a realm server that is down or busy one that serves no Boxel API", async () => {
+    for (let status of [429, 500, 503]) {
+      let { fetchFn } = realmServer({ resourceMetadataStatus: status });
+      let error = await discoverBoxelApi(REALM_SERVER_URL, fetchFn).catch(
+        (e) => e,
+      );
+      expect(error).toBeInstanceOf(OAuthNotOfferedError);
+      expect(error.notServed).toBe(false);
+    }
   });
 
   it('refuses metadata for another resource', async () => {
@@ -246,12 +271,20 @@ describe('discoverBoxelApi', () => {
 
 describe('spending AI credits', () => {
   it('is asked for only with allowAiCredits', () => {
-    expect(boxelApiScopes()).toEqual(['boxel:read', 'boxel:write']);
+    expect(boxelApiScopes()).toEqual([
+      'boxel:read',
+      'boxel:write',
+      'boxel:sign-in-as-you',
+    ]);
     expect(boxelApiScopes({ allowAiCredits: true })).toEqual([
       'boxel:read',
       'boxel:write',
       SPEND_CREDIT_SCOPE,
+      'boxel:sign-in-as-you',
     ]);
+    expect(
+      boxelApiScopes({ allowAiCredits: true, signInAsYou: false }),
+    ).toEqual(['boxel:read', 'boxel:write', SPEND_CREDIT_SCOPE]);
   });
 
   it('reads whether a connection may spend from the scopes it was granted', () => {
@@ -354,6 +387,51 @@ describe('exchangeCode', () => {
     );
 
     expect(tokens.accessExpiresAt).toBe('2026-11-24T00:10:00.000Z');
+  });
+
+  const EXCHANGE = {
+    code: 'code-placeholder',
+    codeVerifier: 'verifier-placeholder',
+    redirectUri: 'http://127.0.0.1:1234/callback',
+  };
+
+  it('explains a refusal for coming from another network, and names the sign-in with a code', async () => {
+    let fetchFn = (async () =>
+      jsonResponse(
+        {
+          error: 'invalid_grant',
+          error_description:
+            'the sign-in was allowed from another network than this one',
+          boxel_reason: 'network',
+        },
+        400,
+      )) as typeof fetch;
+
+    let refused = exchangeCode(PROVIDER, EXCHANGE, {
+      fetchFn,
+      startedAt: Date.now(),
+    });
+    await expect(refused).rejects.toThrow(NETWORK_REFUSAL_MESSAGE);
+    await expect(refused).rejects.toThrow(
+      /the same boxel profile add command again with --no-browser/,
+    );
+  });
+
+  it('reports any other refused code as the realm server said it', async () => {
+    let fetchFn = (async () =>
+      jsonResponse(
+        {
+          error: 'invalid_grant',
+          error_description: 'grant request is invalid',
+        },
+        400,
+      )) as typeof fetch;
+
+    await expect(
+      exchangeCode(PROVIDER, EXCHANGE, { fetchFn, startedAt: Date.now() }),
+    ).rejects.toThrow(
+      "The realm server didn't issue tokens for the sign-in: invalid_grant (grant request is invalid)",
+    );
   });
 });
 

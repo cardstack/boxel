@@ -4,8 +4,6 @@ import { Model3dMetadataField } from './file-formats/metadata-fields';
 import { Model3DPreview } from './file-formats/model3d-preview';
 import { MODEL3D_FAMILY_CAPTURES } from './file-formats/model3d-captures';
 
-// Extracted to a module const: a regex literal inline in a `.gts` (with `/`
-// inside a character class) can confuse the content-tag template lexer.
 const EXTENSION_RE = new RegExp('\\.[^/.]+$');
 
 // The wire shape a leaf's `extractAttributes` projects onto the shared `model3d`

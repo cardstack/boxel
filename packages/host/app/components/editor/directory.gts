@@ -7,12 +7,13 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { velcro } from 'ember-velcro';
 import { TrackedArray } from 'tracked-built-ins';
 
 import { ContextButton, Menu } from '@cardstack/boxel-ui/components';
-import { eq, MenuItem } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { DropdownArrowDown, IconTrash } from '@cardstack/boxel-ui/icons';
 
@@ -120,8 +121,9 @@ export default class Directory extends Component<Args> {
     {{/if}}
     <style scoped>
       .level {
-        --icon-length: 14px;
-        --icon-margin: 4px;
+        --_directory-icon-length: 0.875rem;
+        --_directory-icon-margin: var(--boxel-sp-3xs);
+        --_directory-row-padding: var(--boxel-sp-3xs);
 
         padding-left: 0em;
       }
@@ -151,8 +153,12 @@ export default class Directory extends Component<Args> {
         min-width: 0;
         background: transparent;
         border: 0;
-        padding: var(--boxel-sp-xxxs);
-        padding-left: calc(var(--icon-length) + var(--icon-margin));
+        padding: var(--_directory-row-padding);
+        /* a file name starts where a directory name starts after its chevron */
+        padding-inline-start: calc(
+          var(--_directory-row-padding) + var(--_directory-icon-length) +
+            var(--_directory-icon-margin)
+        );
         text-align: start;
         white-space: nowrap;
         overflow: hidden;
@@ -164,7 +170,7 @@ export default class Directory extends Component<Args> {
       .file-menu-trigger {
         flex-shrink: 0;
         visibility: hidden;
-        margin-right: var(--boxel-sp-xxxs);
+        margin-inline-end: var(--boxel-sp-3xs);
       }
 
       .file-row:hover .file-menu-trigger,
@@ -180,27 +186,27 @@ export default class Directory extends Component<Args> {
         border-radius: var(--boxel-border-radius-xs);
         background: transparent;
         border: 0;
-        padding: var(--boxel-sp-xxxs);
+        padding: var(--_directory-row-padding);
         width: 100%;
         text-align: start;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        padding-left: 0;
       }
 
       .directory:hover {
         background-color: var(--boxel-200);
       }
 
-      .directory :deep(.icon) {
-        width: var(--icon-length);
-        height: var(--icon-length);
-        margin-bottom: -2px;
-        padding: 0 2px;
+      .directory .icon {
+        width: var(--_directory-icon-length);
+        height: var(--_directory-icon-length);
+        margin-inline-end: var(--_directory-icon-margin);
+        margin-bottom: -0.125rem;
+        padding: 0 0.125rem;
       }
 
-      .directory :deep(.icon.closed) {
+      .directory .icon.closed {
         transform: rotate(-90deg);
       }
     </style>

@@ -25,7 +25,7 @@
     "eslint-config-prettier": "catalog:",
     "eslint-plugin-ember": "catalog:",
     "eslint-plugin-n": "catalog:",
-    "eslint-plugin-simple-import-sort": "^12.1.1",
+    "eslint-plugin-simple-import-sort": "catalog:",
     "eslint-plugin-typescript-sort-keys": "catalog:",
     "globals": "catalog:",
     "typescript-eslint": "catalog:"

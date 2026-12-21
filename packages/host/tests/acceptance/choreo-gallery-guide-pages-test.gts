@@ -17,8 +17,10 @@ import {
   setupAuthEndpoints,
   setupLocalIndexing,
   setupOnSave,
+  setupRealmCacheTeardown,
   setupUserSubscription,
   testHostModeRealmURL,
+  withCachedRealmSetup,
 } from '../helpers';
 import {
   choreoGalleryGuidePages,
@@ -46,6 +48,7 @@ module('Acceptance | Choreo gallery | guide pages', function (hooks) {
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
   setupOnSave(hooks);
+  setupRealmCacheTeardown(hooks);
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
@@ -65,17 +68,21 @@ module('Acceptance | Choreo gallery | guide pages', function (hooks) {
     });
     setupUserSubscription();
     setupAuthEndpoints();
-    await setupAcceptanceTestRealm({
-      realmURL: testHostModeRealmURL,
-      mockMatrixUtils,
-      permissions: { '*': ['read'] },
-      contents: {
-        // core-start embeds enter, whose lesson names another guide;
-        // core-presence embeds presence, whose lesson names core-presence
-        ...choreoGalleryRealmOf(['enter', 'presence']),
-        ...choreoGalleryGuidePages(['core-start', 'core-presence']),
-      },
-    });
+    // the realm is the same for every test, so it is indexed once and
+    // restored from a snapshot for the tests after the first
+    await withCachedRealmSetup(() =>
+      setupAcceptanceTestRealm({
+        realmURL: testHostModeRealmURL,
+        mockMatrixUtils,
+        permissions: { '*': ['read'] },
+        contents: {
+          // core-start embeds enter, whose lesson names another guide;
+          // core-presence embeds presence, whose lesson names core-presence
+          ...choreoGalleryRealmOf(['enter', 'presence']),
+          ...choreoGalleryGuidePages(['core-start', 'core-presence']),
+        },
+      }),
+    );
     mockMatrixUtils.setActiveRealms([testHostModeRealmURL]);
   });
 

@@ -4,6 +4,7 @@ import {
   RELEASE_SYNC,
 } from 'quickjs-emscripten';
 
+import { describeError } from '@cardstack/runtime-common/describe-error';
 import {
   describeScriptError,
   REALM_RUNNER_SCRIPT_FILE_NAME,
@@ -19,6 +20,7 @@ import {
   MAX_RUN_NOTIFICATION_CHARS,
   MAX_RUN_NOTIFICATIONS,
   NOTIFY_METHODS,
+  sandboxMemoryBytes,
   surfaceMethods,
 } from './surfaces';
 
@@ -59,9 +61,7 @@ async function loadQuickJS(wasmURL: string): Promise<QuickJSWASMModule> {
     return QuickJS;
   } catch (error) {
     throw new Error(
-      `Realm runner failed to load QuickJS: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `Realm runner failed to load QuickJS: ${describeError(error)}`,
     );
   }
 }
@@ -246,8 +246,8 @@ const BOOTSTRAP = `
               call('cards.update', [path, attributes]),
           },
           operations: {
-            invoke: (path, name, payload) =>
-              call('operations.invoke', [path, name, payload]),
+            invoke: (path, name, payload, options) =>
+              call('operations.invoke', [path, name, payload, options]),
             invokeBatchOperation: (entries) => call('operations.invokeBatchOperation', [entries]),
             capabilities: (checks) => call('operations.capabilities', [checks]),
           },
@@ -269,8 +269,11 @@ const BOOTSTRAP = `
             runNow: (path) => call('automations.runNow', [path]),
             switchOn: (path) => call('automations.switchOn', [path]),
             readRun: (run) => call('automations.readRun', [run]),
-            readPreviewFile: (run, path) =>
-              call('automations.readPreviewFile', [run, path]),
+            readPreviewFile: (run, path, realm) =>
+              call(
+                'automations.readPreviewFile',
+                realm === undefined ? [run, path] : [run, path, realm],
+              ),
           },
           ui: {
             switchSubmode: (submode) => call('ui.switchSubmode', [submode]),
@@ -453,7 +456,8 @@ function scriptFailure(
   let line = scriptLineOf(error, code);
   return new ScriptFailure(message, {
     name,
-    message: error.message ?? String(dumped),
+    message:
+      typeof error.message === 'string' ? error.message : describeError(dumped),
     ...(line !== undefined ? { line } : {}),
     phase,
   });
@@ -548,6 +552,9 @@ let nextCallId = 1;
 let notified = 0;
 let notifiedChars = 0;
 let dropped = 0;
+// The `callResult` messages handed to the script so far, which each call
+// and one-way call reports (`settled`).
+let settled = 0;
 
 function reportDropped() {
   if (dropped > 0) {
@@ -596,12 +603,13 @@ function reportIdle() {
 worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
   let request = event.data;
   if (request.type === 'callResult') {
+    settled += 1;
     try {
       settleCall(request);
     } catch (error) {
       worker.postMessage({
         type: 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: describeError(error),
       });
     }
     return;
@@ -613,7 +621,8 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
   try {
     let QuickJS = await loadQuickJS(request.wasmURL);
     let runtime = QuickJS.newRuntime();
-    runtime.setMemoryLimit(8 * 1024 * 1024);
+    let surface = request.surface ?? 'interactive';
+    runtime.setMemoryLimit(sandboxMemoryBytes(surface));
     runtime.setMaxStackSize(512 * 1024);
     deadlineAt = Date.now() + request.timeoutMs;
     runtime.setInterruptHandler(() => Date.now() > deadlineAt);
@@ -628,7 +637,6 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
       }
     };
 
-    let surface = request.surface ?? 'interactive';
     let methods = surfaceMethods(surface);
     let hostCall = context.newFunction(
       '__hostCall',
@@ -641,7 +649,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
         let deferred = context.newPromise();
         let id = nextCallId++;
         pending.set(id, deferred);
-        worker.postMessage({ type: 'call', id, method, args });
+        worker.postMessage({ type: 'call', id, method, args, settled });
         return deferred.handle;
       },
     );
@@ -668,7 +676,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
         notified += 1;
         notifiedChars += argsJSON.length;
         let args = JSON.parse(argsJSON) as unknown[];
-        worker.postMessage({ type: 'notify', method, args });
+        worker.postMessage({ type: 'notify', method, args, settled });
       },
     );
     context.setProp(context.global, '__hostNotify', hostNotify);
@@ -737,7 +745,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
     let location = locations.get(error as object);
     worker.postMessage({
       type: 'error',
-      error: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
       ...(error instanceof ScriptFailure ? { scriptError: error.info } : {}),
       ...(location ? { scriptLocation: location } : {}),
       ...(error instanceof RealmCallEscaped ? { realmCallFailed: true } : {}),

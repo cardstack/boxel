@@ -1,6 +1,9 @@
 import {
   hostRouteLink,
+  MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
+  recordUnresolvedHostRouteLink,
   type UnresolvedHostRouteLink,
+  type UnresolvedHostRouteLinkRecords,
 } from '../host-route-link.ts';
 import type { HostRouteAddressTarget } from '../host-route-address.ts';
 import { validateHostRoutes, type HostRoute } from '../host-routes.ts';
@@ -207,6 +210,83 @@ const tests: SharedTests<unknown> = Object.freeze({
       'nothing is thrown, and the link keeps the id it was given',
     );
   },
+
+  'recordUnresolvedHostRouteLink: one entry for each link, with the formats that had it':
+    async (assert) => {
+      let record: UnresolvedHostRouteLinkRecords = { links: [], dropped: 0 };
+      let dropped = new Set<string>();
+      let author = unresolvedLink('Author (slug)');
+      // A link renders again when a card it reads loads, and in each format.
+      recordUnresolvedHostRouteLink(record, dropped, author, 'isolated');
+      recordUnresolvedHostRouteLink(record, dropped, author, 'isolated');
+      recordUnresolvedHostRouteLink(record, dropped, author, 'markdown');
+      recordUnresolvedHostRouteLink(
+        record,
+        dropped,
+        { ...author, reason: 'wrong-argument-count' },
+        'isolated',
+      );
+      assert.deepEqual(record, {
+        links: [
+          { ...author, formats: ['isolated', 'markdown'] },
+          {
+            ...author,
+            reason: 'wrong-argument-count',
+            formats: ['isolated'],
+          },
+        ],
+        dropped: 0,
+      });
+    },
+
+  'recordUnresolvedHostRouteLink: a full record counts each left-out link once, and keeps adding formats':
+    async (assert) => {
+      let record: UnresolvedHostRouteLinkRecords = { links: [], dropped: 0 };
+      let dropped = new Set<string>();
+      for (let i = 0; i < MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS; i++) {
+        recordUnresolvedHostRouteLink(
+          record,
+          dropped,
+          unresolvedLink(`Tag ${i}`),
+          'isolated',
+        );
+      }
+      for (let format of ['isolated', 'embedded']) {
+        recordUnresolvedHostRouteLink(
+          record,
+          dropped,
+          unresolvedLink('Tag late'),
+          format,
+        );
+        recordUnresolvedHostRouteLink(
+          record,
+          dropped,
+          unresolvedLink('Tag later'),
+          format,
+        );
+      }
+      recordUnresolvedHostRouteLink(
+        record,
+        dropped,
+        unresolvedLink('Tag 0'),
+        'embedded',
+      );
+      assert.strictEqual(
+        record.links.length,
+        MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
+        'the record keeps the cap',
+      );
+      assert.strictEqual(record.dropped, 2, 'two distinct links were left out');
+      assert.deepEqual(
+        record.links[0]!.formats,
+        ['isolated', 'embedded'],
+        'a link already kept still gains a format',
+      );
+    },
 });
+
+function unresolvedLink(target: string): UnresolvedHostRouteLink {
+  return { form: 'type', target, reason: 'no-route', realmURL: REALM };
+}
 
 export default tests;

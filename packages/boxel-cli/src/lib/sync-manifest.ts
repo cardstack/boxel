@@ -38,9 +38,12 @@ export async function pathExists(p: string): Promise<boolean> {
   }
 }
 
-export async function computeFileHash(filePath: string): Promise<string> {
-  const content = await fs.readFile(filePath);
+export function computeContentHash(content: Uint8Array): string {
   return crypto.createHash('md5').update(content).digest('hex');
+}
+
+export async function computeFileHash(filePath: string): Promise<string> {
+  return computeContentHash(await fs.readFile(filePath));
 }
 
 export async function loadManifest(

@@ -11,7 +11,10 @@
 
 import type * as JSONTypes from 'json-typescript';
 
-import { MAX_RUN_SECONDS } from './automation-declaration.ts';
+import {
+  MAX_RUN_SECONDS,
+  type AutomationCaps,
+} from './automation-declaration.ts';
 
 // The command a run executes, as the command runner resolves it. No other
 // path may run it: `prepareRunCommand` refuses it, so it runs only with a
@@ -54,10 +57,32 @@ export function isWebhookDeliverySlot(slot: string): boolean {
   return slot.startsWith(WEBHOOK_DELIVERY_SLOT_PREFIX);
 }
 
-// The longest script a run takes, in characters: the interactive surface's
-// limit. The script rides the request to the prerender server and the tab's
-// storage, so it is bounded before it is sent.
-export const MAX_AUTOMATION_SCRIPT_CHARS = 100_000;
+// The longest script a run takes, in characters. A script can't import, so
+// an automation carries any library it uses in its own text, and the bound
+// is set by what a prerender tab can take rather than by the interactive
+// surface's 100,000. The script rides the request to the prerender server
+// and one localStorage entry in the tab, JSON-encoded beside a webhook
+// delivery's body of up to `MAX_WEBHOOK_PAYLOAD_CHARS`
+// (`MAX_AUTOMATION_SCRIPT_ENCODED_CHARS` bounds the encoded script, so one
+// entry fits the 5 Mi characters Chrome gives an origin). QuickJS compiles a
+// script of this size in a few hundred milliseconds. The compiled code
+// counts against the runtime's 8 MiB memory limit: a script of this size
+// takes about half a MiB of it, and the rest is left for the script's own
+// values.
+export const MAX_AUTOMATION_SCRIPT_CHARS = 1_000_000;
+
+// The longest a script may be once JSON-encoded, as the tab's localStorage
+// entry holds it. Ordinary code grows by its escaped quotes, backslashes and
+// newlines, a few percent to a fifth; a control character grows sixfold
+// (`\u0001`). Twice the script limit, beside the largest webhook body, keeps
+// one entry under Chrome's 5 Mi characters for an origin's localStorage,
+// about 3 Mi at most. The bound is per stored request: tabs of one affinity
+// can share a browser context, so two runs near the limit storing requests
+// at once, or one beside a request a closed tab left behind, don't fit
+// together, and the run whose request doesn't fit fails with the tab's
+// quota error.
+export const MAX_AUTOMATION_SCRIPT_ENCODED_CHARS =
+  2 * MAX_AUTOMATION_SCRIPT_CHARS;
 
 // The largest webhook delivery body a run takes, in characters of its JSON.
 // The body rides the same way the script does, to the prerender server and
@@ -127,6 +152,19 @@ export interface AutomationScriptInput extends JSONTypes.Object {
     params: Record<string, string>;
     webhookPayload?: JSONTypes.Value;
     dryRun: boolean;
+    // The limits the run is held to: the card's per-run caps as the run's
+    // first admission read them, which every later pass keeps, with
+    // `seconds` the run's whole time limit, at most `MAX_RUN_SECONDS`, and
+    // the daily and monthly credit caps admission held the run's first pass
+    // to, each the lower of the card's and the payer's agreed one
+    // (`lowerCreditCap`), both null for a run started by hand, which no
+    // credit cap holds. A later pass is told the first pass's credit caps
+    // too, though admission holds it to the card's as they are then. A run
+    // that has waited on a batch has spent part of its time already;
+    // `secondsCap` and `endsAt` are what this pass has.
+    // A mapped copy of `AutomationCaps`, which a JSON object type takes where
+    // the interface itself has no index signature.
+    caps: { [Cap in keyof AutomationCaps]: AutomationCaps[Cap] };
   };
   // What's left of the run's time limit when the worker sends the script.
   secondsCap: number;
@@ -178,7 +216,13 @@ export function isAutomationScriptInput(
     !!automation.params &&
     typeof automation.params === 'object' &&
     !!trigger &&
-    typeof trigger.kind === 'string'
+    typeof trigger.kind === 'string' &&
+    // Absent from a worker built without the caps field; anything else must
+    // be the caps object.
+    (automation.caps === undefined ||
+      (!!automation.caps &&
+        typeof automation.caps === 'object' &&
+        !Array.isArray(automation.caps)))
   );
 }
 
@@ -192,12 +236,15 @@ export type AutomationScriptOutcome = (
   // answers of a batch that completed (`batchUnreadable`), on that batch
   // still. Nothing the pass staged is committed (ADR 030 §1.2).
   // A pass whose batch is still being answered and isn't due yet
-  // (`batchNotDue`) waits on it again too.
+  // (`batchNotDue`) waits on it again too, as does a pass whose read of the
+  // run's journal never got the realm server's answer
+  // (`journalUnreachable`).
   | {
       state: 'waiting';
       batchId?: string;
       batchUnreadable?: boolean;
       batchNotDue?: boolean;
+      journalUnreachable?: boolean;
     }
   | {
       state: 'error';
@@ -231,9 +278,10 @@ export interface AutomationScriptTiming extends JSONTypes.Object {
 // was refused or couldn't do what the script asked (a missing file, a
 // refused write, a query the realm rejects), so the run fails the same way
 // every time the script runs.
-// `run-failed`: the runner failed the run, or a realm call failed while the
-// platform was failing the run's requests (a realm or model answered with a
-// server error, or never answered).
+// `run-failed`: the runner failed the run, the run got no tab before its time
+// limit passed, or a realm call failed while the platform was failing the
+// run's requests (a realm or model answered with a server error, or never
+// answered).
 // `stopped`: the run stopped running while its script ran: a person canceled
 // it, a pause or remove canceled it, it ended at a cap, or a newer attempt
 // took it over. The tab stopped the script. The run's row already says how
@@ -280,7 +328,8 @@ export function isAutomationScriptOutcome(
     return (
       (typeof outcome.batchId === 'string' && outcome.batchId.length > 0) ||
       outcome.batchUnreadable === true ||
-      outcome.batchNotDue === true
+      outcome.batchNotDue === true ||
+      outcome.journalUnreachable === true
     );
   }
   return (

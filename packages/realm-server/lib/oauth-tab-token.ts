@@ -68,6 +68,7 @@ export function buildCreateOAuthTabAuth(
     userId,
     permissions,
     grantId,
+    resource,
     scopes,
     purpose,
     permissionCeiling,
@@ -88,7 +89,12 @@ export function buildCreateOAuthTabAuth(
         permissions: heldTo(realmPermissions, permissionCeiling),
         sessionRoom: '',
         realmServerURL: server,
-        oauthTab: { grant: grantId, scopes: [...scopes], purpose },
+        oauthTab: {
+          grant: grantId,
+          ...(resource ? { resource } : {}),
+          scopes: [...scopes],
+          purpose,
+        },
         iat: now,
         exp,
       };
@@ -116,10 +122,13 @@ export type OAuthTabTokenVerification =
   | { ok: false; reason: 'expired' | 'invalid' };
 
 // What a tab token says, when it verifies under the tab-token key, within its
-// expiry, and is well formed. The caller checks its grant before acting on it.
+// expiry, and is well formed. The caller checks its grant, against the
+// resource it names, before acting on it. A token naming no resource names
+// the Boxel API, `boxelApiResource` (`oauthTabTokenContext`).
 export function verifyOAuthTabToken(
   token: string,
   realmSecretSeed: string,
+  boxelApiResource: string,
 ): OAuthTabTokenVerification {
   let claims: jwt.JwtPayload | string;
   try {
@@ -133,6 +142,6 @@ export function verifyOAuthTabToken(
   if (typeof claims !== 'object') {
     return { ok: false, reason: 'invalid' };
   }
-  let context = oauthTabTokenContext(claims);
+  let context = oauthTabTokenContext(claims, boxelApiResource);
   return context ? { ok: true, context } : { ok: false, reason: 'invalid' };
 }

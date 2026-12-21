@@ -13,10 +13,14 @@ import type Koa from 'koa';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { logger } from '@cardstack/runtime-common';
 import { clientIdForLogs } from './client-metadata-document.ts';
-import { logCallerRefused } from './events.ts';
+import { logCallerRefused, refusedRoute } from './events.ts';
 import { resolveOAuthAccessToken } from './lookup.ts';
 import type { OAuthResource } from './registry.ts';
-import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
+import { OAUTH_PROTECTED_RESOURCE_PATH } from '../request-telemetry.ts';
+import {
+  admitsRoute,
+  stepUpScopes,
+} from '@cardstack/runtime-common/oauth-route-admission';
 
 // The route-map check is shared with the realm, so it lives in runtime-common
 // (ADR 021 §1.3).
@@ -27,8 +31,7 @@ export {
 
 const log = logger('boxel:oauth-provider');
 
-export const OAUTH_PROTECTED_RESOURCE_PATH =
-  '/.well-known/oauth-protected-resource';
+export { OAUTH_PROTECTED_RESOURCE_PATH };
 
 // How much of a form-encoded body is read to look for a token in it.
 const FORM_BODY_LIMIT_BYTES = 64 * 1024;
@@ -215,13 +218,19 @@ export function oauthResourceController({
       path: String(ctxt._matchedRoute ?? ''),
     });
     if (!admitted.admitted) {
+      let route = refusedRoute({
+        on: 'server',
+        method: ctxt.method,
+        path: ctxt._matchedRoute ? String(ctxt._matchedRoute) : undefined,
+      });
       if (admitted.scopes.length === 0) {
         logCallerRefused(
           caller,
           clientIdForLogs(caller.clientId),
           'route-not-mapped',
           resource.id,
-          `token refused: route not mapped, resource ${resource.id}, client ${caller.clientId}`,
+          route,
+          `token refused: route not mapped, resource ${resource.id}, ${route}, client ${caller.clientId}`,
         );
         refuseToken(ctxt, issuer, resource);
         return;
@@ -231,14 +240,15 @@ export function oauthResourceController({
         clientIdForLogs(caller.clientId),
         'insufficient-scope',
         resource.id,
-        `token refused: insufficient scope, resource ${resource.id}, client ${caller.clientId}`,
+        route,
+        `token refused: insufficient scope, resource ${resource.id}, ${route}, client ${caller.clientId}`,
       );
       ctxt.status = 403;
       ctxt.set(
         'WWW-Authenticate',
         bearerChallenge(issuer, resource, {
           error: 'insufficient_scope',
-          scope: admitted.scopes,
+          scope: stepUpScopes(caller.scopes, admitted.scopes),
         }),
       );
       ctxt.body = { error: 'insufficient_scope' };

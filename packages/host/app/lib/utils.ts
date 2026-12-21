@@ -91,12 +91,16 @@ export function urlForRealmLookup(card: CardDef) {
   return urlForRealmLookup;
 }
 
-// Catalog and Skills realm URLs as plain strings (always trailing-slashed).
-// Use `.url`-style URL operations directly; for realm-membership checks
-// against either of these, construct a `RealmPaths` with a VN at the call site.
-export const catalogRealmURL: string | null = ENV.resolvedCatalogRealmURL
-  ? ensureTrailingSlash(decodeURI(new URL(ENV.resolvedCatalogRealmURL).href))
-  : null;
+// The Catalog and Skills realm URLs, always trailing-slashed. Use `.url`-style
+// URL operations directly; for realm-membership checks against either of
+// these, construct a `RealmPaths` with a VN at the call site.
+// `catalogRealmURL()` reads the config on each call, so a test can point the
+// app at a fixture catalog for one module.
+export function catalogRealmURL(): string | null {
+  return ENV.resolvedCatalogRealmURL
+    ? ensureTrailingSlash(decodeURI(new URL(ENV.resolvedCatalogRealmURL).href))
+    : null;
+}
 export const skillsRealmURL: string = ensureTrailingSlash(
   decodeURI(new URL(ENV.resolvedSkillsRealmURL).href),
 );

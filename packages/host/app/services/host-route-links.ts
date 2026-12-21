@@ -10,11 +10,15 @@ import {
   hasExecutableExtension,
   invalidationsMayChangeHostRoutes,
   hostRouteLink,
+  hostRoutesReadURL,
   isCardInstance,
   logger,
+  recordUnresolvedHostRouteLink,
   registerHostRouteLinks,
   resolveHostRoute,
   runtimeNonQueryDependencyContext,
+  trackRuntimeFileDependency,
+  UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
   type CardAPIForMatching,
   type HostRoute,
   type HostRouteErrorResult,
@@ -22,6 +26,7 @@ import {
   type HostRouteLinkRoutes,
   type HostRouteLinks,
   type UnresolvedHostRouteLink,
+  type UnresolvedHostRouteLinkRecords,
 } from '@cardstack/runtime-common';
 
 import { CardError } from '@cardstack/runtime-common/error';
@@ -36,6 +41,7 @@ import type HostModeService from './host-mode-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
 import type OperatorModeStateService from './operator-mode-state-service';
+import type RealmService from './realm';
 import type RenderStoreService from './render-store';
 import type SessionService from './session';
 import type StoreService from './store';
@@ -101,10 +107,16 @@ type RenderGlobals = {
 //
 // In host submode there are no routes, and links keep card URLs.
 //
+// An HTML visit records each link that doesn't resolve, with the format
+// whose render had it, on a page global the prerender server reads after
+// the card's format renders (`startUnresolvedLinkRecord`). The visit stores
+// them in the `diagnostics` of the card's `prerendered_html` row (ADR 036
+// §1.8).
+//
 // The endpoint serves the routes the realm's last index validated and
 // stored, so nothing here validates them again. That tree can lack routes
-// the realm's next index restores, and nothing runs the HTML visits that
-// read it again then (the ADR 036 remediation file lists this). An HTML
+// the realm's next index restores. The index that stores other routes has
+// the stored HTML that read the routes rendered again (see `routes`). An HTML
 // visit reads once for each indexing job, and waits for the read. Only two
 // answers are kept for the job: a 200, which is the routes, and a 404, which
 // is no routes, so links fall back.
@@ -125,6 +137,7 @@ export default class HostRouteLinksService
   @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
+  @service declare private realm: RealmService;
   @service('render-store') declare private renderStore: RenderStoreService;
   @service declare private session: SessionService;
   @service('store') declare private appStore: StoreService;
@@ -136,6 +149,14 @@ export default class HostRouteLinksService
   // that asks. A card map is written only when a load settles, never during
   // a render; a new scope replaces the whole record.
   private askedCards: AskedCards | undefined;
+
+  // The format an HTML visit renders its card in, for the record of links
+  // that don't resolve.
+  private renderFormat: string | undefined;
+
+  // The links left out of the record of the card an HTML visit renders,
+  // because the record was full.
+  private droppedLinkKeys = new Set<string>();
 
   // The page config's routes as the lookup takes them, kept so that the
   // realm URL is parsed once.
@@ -165,11 +186,9 @@ export default class HostRouteLinksService
   // last called. A click uses it only to tell a routed address whose last
   // segment looks like a file name from a file; the address itself opens
   // the card the routes resolve it to. Not tracked: nothing renders from it.
-  //
-  // When Host Mode v2 lands, store the key as the address on the host URL
-  // the page is served on. A click looks the key up by the link's URL on
-  // the page. Until then a site is served at its realm's URL, so the address
-  // `hrefTo` wrote, on the realm's URL, matches it.
+  // A click looks the key up by the link's URL on the page. That matches
+  // the address `hrefTo` wrote, because the routes give addresses on the
+  // page's own site URL (see `routesFromPageConfig`).
   private linkedCards = new Map<string, string>();
 
   // How many views that follow routed links are shown (interact mode, code
@@ -221,14 +240,26 @@ export default class HostRouteLinksService
   // gets a routed address from the open realm's routes, and a plain click
   // on a link to a routed address, anywhere on `page`, opens the card the
   // address resolves to, with no page load, as a page load of the address
-  // would serve it. The view says how, in `follower`.
+  // would serve it. A plain click on a link to a card's own URL that no
+  // route the app holds serves opens that card the same way, in any realm
+  // the app knows. The view says how, in `follower`. The app follows only
+  // the open realm's routes: in any other realm, a card's own URL opens its
+  // card even when a route of that realm, which a page load would follow,
+  // serves its path. In the open realm, until a read of its routes got an
+  // answer (while the first read is under way, or after it failed), a click
+  // keeps the browser's default, so a page load follows the routes.
   //
   // A redirect inside the realm is followed in the app. A lookup that fails
   // keeps the app where it is, and opens the card whose load failed when
   // there is one, which shows the failure. An address no route serves
   // opens its card when it is a card's own URL. A redirect out of the realm,
-  // and any other address no route serves, go to the view's `load`. Any
-  // other click keeps the browser's default: see `lib/link-clicks`.
+  // and any other address in a known realm that is not a card's URL, such
+  // as a file's, go to the view's `load`. Such a URL waits for the store
+  // to fail to load it as a card before it goes there (see `isCardURL`),
+  // and the failure stays in the store. Any other click keeps the
+  // browser's default: see `lib/link-clicks`. A keyboard activation of a
+  // link arrives as a click too, and so does a click on the part of a link
+  // around a card that is outside the card.
   //
   // A click is dropped when another click follows it before its card is
   // known, when another realm was opened meanwhile, and when the view no
@@ -236,10 +267,16 @@ export default class HostRouteLinksService
   followRoutedLinks(page: Document, follower: RoutedLinkFollower): () => void {
     let follows = 0;
     let shown = true;
-    let follow = async (url: URL, open: (cardHref: string) => void) => {
+    let follow = async (
+      url: URL,
+      routed: boolean,
+      open: (cardHref: string) => void,
+    ) => {
       let mine = ++follows;
       let realm = this.operatorModeStateService.openRealmURL;
-      let target = await this.followAddress(url);
+      let target = routed
+        ? await this.followAddress(url)
+        : await this.followCardURL(url);
       if (
         !target ||
         !shown ||
@@ -258,11 +295,18 @@ export default class HostRouteLinksService
     };
     let onClick = (event: MouseEvent) => {
       let url = plainLinkClickURL(event);
-      if (!url || !this.holdsRoutesFor(url)) {
+      if (!url) {
+        return;
+      }
+      let routed = this.holdsRoutesFor(url);
+      if (
+        !routed &&
+        (!this.inKnownRealm(url) || this.awaitsOpenRealmRoutes(url))
+      ) {
         return;
       }
       event.preventDefault();
-      void follow(url, follower.opener(event));
+      void follow(url, routed, follower.opener(event));
     };
     page.addEventListener('click', onClick);
     this.linkViews++;
@@ -307,12 +351,14 @@ export default class HostRouteLinksService
   link(
     target: HostRouteAddressTarget,
     api: Omit<CardAPIForMatching, 'virtualNetwork'>,
+    options?: { recordUnresolved?: boolean },
   ): string | undefined {
     let href = hostRouteLink(target, {
       routes: this.routes(),
       api: { ...api, virtualNetwork: this.network.virtualNetwork },
       loadedCard: this.loadedCard,
-      unresolved: this.reportUnresolved,
+      unresolved:
+        options?.recordUnresolved === false ? undefined : this.reportUnresolved,
     });
     this.rememberLinkedCard(target, href);
     return href;
@@ -388,7 +434,18 @@ export default class HostRouteLinksService
       void this.openRealmRoutes();
     }
     let realmURL = this.visitedRealmURL();
-    return realmURL ? this.routesOfRealm(realmURL) : undefined;
+    if (!realmURL) {
+      return undefined;
+    }
+    // The row this visit renders depends on the realm's routes from here
+    // on, whether or not they give this link an address: a route added
+    // later can give it one. The index that stores other routes renders
+    // again the rows that hold this dependency.
+    trackRuntimeFileDependency(
+      hostRoutesReadURL(realmURL),
+      runtimeNonQueryDependencyContext({ source: 'host-route-links:routes' }),
+    );
+    return this.routesOfRealm(realmURL);
   }
 
   // The URL of the realm of the card an HTML visit renders.
@@ -478,7 +535,7 @@ export default class HostRouteLinksService
   // One request to a realm's routes endpoint. Only a 200 (the routes) and a
   // 404 (no routes) are answers; anything else is a failure to read them.
   private async requestRoutes(realmURL: string): Promise<RoutesRead> {
-    let url = `${realmURL}_host-routes`;
+    let url = hostRoutesReadURL(realmURL);
     try {
       let response = await this.network.authedFetch(url, {
         headers: {
@@ -681,6 +738,39 @@ export default class HostRouteLinksService
     return { kind: 'failed', cardHref: undefined };
   }
 
+  // What a click on a link to a URL in a known realm that no routes the app
+  // holds cover does in the app: it opens the card when the URL is a card's
+  // own URL, and is the browser's to load otherwise.
+  private async followCardURL(url: URL): Promise<RoutedAddressFollow> {
+    return (await this.isCardURL(url))
+      ? { kind: 'card', cardHref: url.href }
+      : { kind: 'load', href: url.href };
+  }
+
+  // Whether a URL is in a realm the app knows, so it may be a card's own
+  // URL. A URL in no such realm is never asked for, so a click on a link
+  // out of the app keeps the browser's default with no wait. The app knows
+  // a realm once it has read it: through a sign-in, a token for it, or its
+  // info. A link to a card in a public realm that nothing in the app has
+  // read keeps the browser's default too.
+  private inKnownRealm(url: URL): boolean {
+    return this.realm.realmOf(url) !== undefined;
+  }
+
+  // Whether a URL is in the realm open in the app, and no read of that
+  // realm's routes has got an answer yet: the first read is under way, or
+  // it failed. A page load follows the realm's routes, which the app can't
+  // follow without them, so a click on such a URL keeps the browser's
+  // default. Once a read got an answer, the app holds the routes, or knows
+  // the realm has none.
+  private awaitsOpenRealmRoutes(url: URL): boolean {
+    let realmURL = this.openRealmURL();
+    if (!realmURL || !url.href.startsWith(realmURL)) {
+      return false;
+    }
+    return this.appRoutes?.realmURL !== realmURL;
+  }
+
   // Whether an address no route serves is a card's own URL, which the app
   // opens as host mode does (`HostLinkNavigationService.findDestination`).
   // The store decides, because a card's id can have a dot in its last
@@ -724,10 +814,13 @@ export default class HostRouteLinksService
     return routes;
   }
 
-  // When Host Mode v2 lands, give the addresses on the host URL the page is
-  // served on, and keep matching a card to its realm by the realm's URL.
-  // Until then a site is served at its realm's URL, so these routes give
-  // addresses on the realm's URL.
+  // The routes the server put in the page's config. On a page served on a
+  // host URL, the server translated the config's realm URL, the routes'
+  // card ids and type modules to that host URL (ADR 033 §1.5), as it does
+  // the ids of the cards the page loads and the modules they adopt from. So
+  // these routes give addresses on the host URL, and they still match a
+  // card to its realm and its type, because the card's id and its type's
+  // module are on the same host URL.
   private routesFromPageConfig(): HostRouteLinkRoutes | undefined {
     let config = this.hostModeService.hostDynamicRoutes;
     let pageRoutes = this.pageRoutes;
@@ -801,13 +894,46 @@ export default class HostRouteLinksService
     asked.cards.set(id, card);
   }
 
-  // The one place a link that got no routed address is reported. Nothing is
-  // stored: a link reports again each time it renders.
+  // Starts an empty record of the links that don't resolve, for the card an
+  // HTML visit is about to render. Called once for each card the visit
+  // renders, before anything of it renders.
+  startUnresolvedLinkRecord(): void {
+    this.renderFormat = undefined;
+    this.droppedLinkKeys = new Set();
+    let record: UnresolvedHostRouteLinkRecords = { links: [], dropped: 0 };
+    (globalThis as Record<string, unknown>)[
+      UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL
+    ] = record;
+  }
+
+  // The format the HTML visit renders the card in from now on.
+  noteRenderFormat(format: string): void {
+    this.renderFormat = format;
+  }
+
+  // The one place a link that got no routed address is reported. In an HTML
+  // visit it goes into the record of the card the visit renders (see
+  // `recordUnresolvedHostRouteLink`).
   private reportUnresolved = (link: UnresolvedHostRouteLink): void => {
     log.debug(
       `a link to ${link.target} (${link.form}) has no routed address in ${
         link.realmURL
       }: ${link.reason}${link.routePath ? ` at ${link.routePath}` : ''}`,
+    );
+    if (!this.inHTMLVisit) {
+      return;
+    }
+    let record = (globalThis as Record<string, unknown>)[
+      UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL
+    ] as UnresolvedHostRouteLinkRecords | undefined;
+    if (!record || !Array.isArray(record.links)) {
+      return;
+    }
+    recordUnresolvedHostRouteLink(
+      record,
+      this.droppedLinkKeys,
+      link,
+      this.renderFormat,
     );
   };
 }

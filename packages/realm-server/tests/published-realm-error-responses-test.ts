@@ -12,6 +12,8 @@ import {
   testPort,
   testRealmHref,
 } from './helpers/index.ts';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // A published realm is a public site: whatever it answers a crawler, a
 // link-preview bot or a scanner, it answers to anyone. It shows a server stack
@@ -241,6 +243,7 @@ module(basename(import.meta.filename), function () {
         async () => {
           throw thrown;
         },
+        { name: 'boom.read', level: 'read', posture: {} },
       );
       let request = new Request('http://published.example/boom', {
         headers: { Accept: SupportedMimeType.Session },
@@ -251,9 +254,17 @@ module(basename(import.meta.filename), function () {
       }
       let response = await router.handle(
         request,
-        requestContext as RequestContext,
+        withDisclosure({
+          permissions: {},
+          ...requestContext,
+        } as RequestContext),
         route,
       );
+      if (isRefusal(response)) {
+        throw new Error(
+          `expected a response, got the refusal ${response.reason.code}`,
+        );
+      }
       if (response.status !== 500) {
         throw new Error(`expected a 500, got ${response.status}`);
       }

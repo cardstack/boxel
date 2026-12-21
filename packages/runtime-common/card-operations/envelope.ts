@@ -8,6 +8,7 @@ import {
   isOperationFailure,
   isValidateResult,
   isCallApiResult,
+  isHistoryResult,
   isWrite,
   type BaseOperation,
   type EntryPosition,
@@ -26,6 +27,8 @@ import { isCodeRef } from '../card-document-shape.ts';
 import { isRelativePath, moduleFrom } from '../code-ref.ts';
 import type { CardResource } from '../resource-types.ts';
 import type { SearchEntryWireFilter } from '../search-entry.ts';
+import { jsonNestsDeeperThan } from '../json-validation.ts';
+import { MAX_SEARCH_PAYLOAD_DEPTH } from '../search-utils.ts';
 
 // ============================================================================
 // The operations envelope: reading a batch off the wire, and writing its
@@ -132,6 +135,11 @@ export interface EnvelopeEntry {
   // the resource-level member JSON:API already reserves for exactly this, and
   // the key later entries link to the new card by.
   lid?: string;
+  // The realm-relative path the card a create mints is stored at, without
+  // `.json`, read from `boxel:creationPath` (see `CreateEntry.creationPath`).
+  // It sits beside `boxel:name` rather than in `data`, where it would take a
+  // name an operation's own param could have.
+  creationPath?: string;
   // The version the caller believes it is writing on top of, read from
   // `data.meta.baseVersion`. The result reports whether the target was still
   // at it, and the write happens either way — a moved base is something the
@@ -289,6 +297,7 @@ const INVOCATION_MEMBERS = [
   'boxel:name',
   'href',
   'boxel:target',
+  'boxel:creationPath',
   'data',
 ] as const;
 
@@ -389,6 +398,13 @@ function parseInvocation(
       position,
     );
   }
+  let creationPath = operation['boxel:creationPath'];
+  if (creationPath !== undefined && typeof creationPath !== 'string') {
+    throw refuse(
+      `entry ${position} carries a "boxel:creationPath" that is not a string`,
+      position,
+    );
+  }
   let baseVersion = baseVersionIn(data, position);
   if (baseVersion !== undefined && data) {
     // Lifted out of the payload, not merely read from it. `data` reaches the
@@ -431,6 +447,7 @@ function parseInvocation(
       : { find: queryTargetIn(operation['boxel:target'], position) }),
     ...(data ? { data } : {}),
     ...(lid === undefined ? {} : { lid }),
+    ...(creationPath === undefined ? {} : { creationPath }),
     ...(baseVersion === undefined ? {} : { baseVersion }),
   };
 }
@@ -501,6 +518,15 @@ function queryTargetIn(target: unknown, position: EntryPosition): QueryTarget {
     throw refuse(
       `entry ${position} carries a "boxel:target" with no "query" filter ` +
         `saying which card it runs against`,
+      position,
+    );
+  }
+  // Finding the target walks the filter by recursion before the realm
+  // validates it, so its depth is bounded here, as a search body's is.
+  if (jsonNestsDeeperThan(target.query, MAX_SEARCH_PAYLOAD_DEPTH)) {
+    throw refuse(
+      `entry ${position} carries a "boxel:target" whose "query" filter nests ` +
+        `more than ${MAX_SEARCH_PAYLOAD_DEPTH} levels deep`,
       position,
     );
   }
@@ -655,6 +681,11 @@ export interface ResolvedEnvelopeEntry {
   // This entry's own view of the batch's scope: the batch's caller and row
   // memo.
   scope: OperationScope;
+  // For a create, the directory the realm placed its card in when it judged
+  // the entry, which is where the batch stages it: a directory its
+  // declaration names, as the realm's settings resolved it then (see
+  // `placeCreate`).
+  directory?: string;
 }
 
 // What the policy gate left the write lock to decide of this entry, in the
@@ -732,6 +763,36 @@ export function assertVersionableEntry(
   });
 }
 
+// A creation path says where the card a create mints is stored, so an entry
+// that mints none has nowhere to put one. Refused rather than ignored, and
+// here rather than in `batchEntryFor`, for the reason a base version is: an
+// entry that writes nothing never reaches the coordinator.
+export function assertCreationPathEntry(
+  entry: EnvelopeEntry,
+  definition: OperationDefinition,
+): void {
+  if (entry.creationPath === undefined || definition.base === 'create') {
+    return;
+  }
+  throw new OperationFailure({
+    ...(entry.href ? { id: entry.href } : {}),
+    status: 400,
+    code: 'invalid-params',
+    title: 'Invalid creation path',
+    detail:
+      `entry ${entry.position} invokes "${entry.name}", which is a ` +
+      `"${definition.base}" and mints no card, and names a creation path; ` +
+      `a creation path says where a create stores the card it mints`,
+    meta: { entry: entry.position },
+  });
+}
+
+function creationPathOf(entry: EnvelopeEntry): { creationPath?: string } {
+  return entry.creationPath === undefined
+    ? {}
+    : { creationPath: entry.creationPath };
+}
+
 // Whether carrying this operation out needs to know who the caller is.
 //
 // Read off the stored definition, where lowering recorded it with the whole
@@ -805,6 +866,7 @@ export function batchEntryFor(
           params: paramsFor(entry),
           ...(entry.href ? { href: entry.href } : {}),
           ...(entry.lid === undefined ? {} : { lid: entry.lid }),
+          ...creationPathOf(entry),
         };
       }
       // The base behavior mints the card the payload describes, so the payload
@@ -841,6 +903,7 @@ export function batchEntryFor(
         op: 'create',
         ...common,
         document: { data: entry.data as unknown as CardResource },
+        ...creationPathOf(entry),
       };
     }
     case 'update': {
@@ -1160,6 +1223,9 @@ export function readResult(
   // that to, as the card reads it back.
   if (isCallApiResult(result)) {
     return result.callApi as Record<string, unknown>;
+  }
+  if (isHistoryResult(result)) {
+    return result.history;
   }
   if (!isDocumentResult(result)) {
     throw new OperationFailure({

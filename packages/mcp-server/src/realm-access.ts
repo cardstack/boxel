@@ -1,0 +1,526 @@
+// `RealmAccess`: the one interface the server's tools reach Boxel through.
+// One call per route-shaped operation a tool needs, each taking the verified
+// caller and returning its result or a `RealmRefusal` as a value (ADR 057
+// §1.1). Whoever mounts the handler implements it: the realm server does so
+// in its own process, over the procedures its routes share, so a call and its
+// route give one answer for one caller; a standalone server would do so over
+// HTTP, mapping each call to its route, which is why every input and result
+// mirrors the route's request and response.
+//
+// The types here import nothing from the realm's code (ADR 053 §1.2), so they
+// are the contract, not a view of an implementation. Each call's input and
+// result mirror its route's bodies, under the route's name, and a call an
+// implementation does not serve is refused `not-implemented`.
+
+import type { McpCaller } from './types.ts';
+
+// Why a call was refused, as a code a tool passes on to the model (ADR 057
+// §1.2). The first ten are the refusals a realm or the realm server makes,
+// named as the connector names them (`render-credential-unavailable`: the call
+// would run code the caller chose in a render, which nothing the connection's
+// grant could limit exists for yet); `rate-limit-unavailable` is for a call
+// whose connection's rate could not be counted, so it was not made;
+// `render-failed` is a capture whose source was found and may be read but
+// could not be drawn (its template threw, say, or the render could not read
+// what it shows), which trying again won't change until the source does;
+// `not-implemented` is this contract's own, for a call the implementation
+// does not serve; `unavailable` is for a call the implementation could not
+// make at all, or not yet, which trying again later may.
+export const REALM_REFUSAL_CODES = [
+  'authentication-required',
+  'forbidden',
+  'read-only-session',
+  'ceiling-exceeded',
+  'not-found',
+  'archived',
+  'rate-limited',
+  'version-conflict',
+  'invalid-input',
+  'render-credential-unavailable',
+  'rate-limit-unavailable',
+  'render-failed',
+  'not-implemented',
+  'unavailable',
+] as const;
+
+export type RealmRefusalCode = (typeof REALM_REFUSAL_CODES)[number];
+
+// A refusal as a value: the code, and a message worded for the model. No
+// result of any call has a `refused` key holding one of the codes, which is
+// how a refusal is told from a result.
+export interface RealmRefusal {
+  refused: RealmRefusalCode;
+  message: string;
+  // What the model should do now, where the refusal says more than its
+  // message: how long to wait before calling again, say.
+  next?: string;
+  // For `rate-limited`: the seconds until a call may be made again.
+  retryAfterSeconds?: number;
+}
+
+export type Outcome<T> = T | RealmRefusal;
+
+export function isRealmRefusal(value: unknown): value is RealmRefusal {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'refused' in value &&
+    (REALM_REFUSAL_CODES as readonly unknown[]).includes(
+      (value as { refused: unknown }).refused,
+    )
+  );
+}
+
+// --- listWorkspaces: the list-realms route (`GET /_user-realms`) ------------
+
+// The call names nothing but its caller.
+export type ListWorkspacesInput = Record<string, never>;
+
+// One workspace the caller can open on this realm server: what the route
+// lists as a reachable realm, with what the caller's connection may do there.
+// `write` includes reading. A realm the connection can't read is not a
+// workspace of the connection, and is left out. The URL ends in `/`; the
+// workspace's index card is at `<url>index`.
+export interface Workspace {
+  url: string;
+  archived: boolean;
+  permission: 'read' | 'write';
+}
+
+export interface WorkspaceList {
+  workspaces: Workspace[];
+}
+
+// --- The other calls, typed from their routes' bodies ----------------------
+//
+// A change to one is a change to this file and the contract suite alone. A
+// JSON:API body is carried as it is.
+
+export interface JsonApiResource {
+  id?: string;
+  type: string;
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, unknown>;
+  meta?: Record<string, unknown>;
+  links?: Record<string, unknown>;
+}
+
+export interface JsonApiDocument {
+  data: JsonApiResource | JsonApiResource[] | null;
+  included?: JsonApiResource[];
+  meta?: Record<string, unknown>;
+  links?: Record<string, unknown>;
+}
+
+// A realm's card query, as `/_search` and `/_federated-search` take one in
+// their query string or body. The realm parses and validates it.
+export type CardQuery = Record<string, unknown>;
+
+// `/_federated-search`: the realms to search are the caller's readable
+// realms when none are named.
+export interface SearchCardsInput {
+  query: CardQuery;
+  realms?: readonly string[];
+}
+
+// `/_federated-search` (entry search).
+export interface SearchEntriesInput {
+  query: CardQuery;
+  realms?: readonly string[];
+}
+
+// Card `GET`, by the card's URL.
+export interface ReadCardInput {
+  url: string;
+}
+
+// Source `GET`, by the file's URL. `maxBytes`, a positive whole number,
+// bounds how much of the file the read takes: a tool keeps its result within
+// the connector's size limit by truncating (ADR 057 §1.5), and the bound has
+// to reach the read itself, since a tool that cut the result afterwards would
+// already have had the whole file read and encoded for it. An access may
+// take less than `maxBytes`, and takes some bound when it is left out: the
+// realm server's reads stop at what a result can hold (`readBytesWithin`).
+export interface ReadFileInput {
+  url: string;
+  maxBytes?: number;
+}
+
+// What source `GET` answers: the file's stored bytes, as text where they are
+// text (a module, a card's document, a stylesheet's module) and as base64
+// where they are not (an image, say); the media type they are stored as; and
+// their version, the content hash a write names in `ifMatch`. `url` is the
+// file read, which a name with no extension resolves to as the route
+// redirects it.
+//
+// A file longer than the read's `maxBytes` is `truncated`: `content` holds
+// its first `maxBytes` bytes, cut back to a whole character where they are
+// text, and `size` is the file's full length where the realm knows it without
+// reading the rest. A truncated read carries no `version`, since it holds
+// only part of the file and is no base for a write.
+export interface SourceFile {
+  url: string;
+  content: string;
+  encoding?: 'base64';
+  contentType: string;
+  version?: string;
+  truncated?: true;
+  size?: number;
+}
+
+// Directory `GET`, by the directory's URL (ending in `/`).
+export interface ListDirectoryInput {
+  url: string;
+}
+
+// `GET <realm>/_definition`: a card, field or file type's definition, by its
+// module, as an absolute URL or in prefix form (`@cardstack/base/string`, as a
+// definition names a field's type), and the name the module exports it under.
+export interface ReadDefinitionInput {
+  module: string;
+  name: string;
+}
+
+// `POST`/`QUERY /_operations`: one batch of card operations in the realm at
+// `realm`, as the route's body carries them.
+export interface RunOperationsInput {
+  realm: string;
+  body: Record<string, unknown>;
+}
+
+// `POST /_atomic` with `add` operations only.
+export interface AtomicAddOperation {
+  op: 'add';
+  href: string;
+  data?: JsonApiResource;
+}
+
+export interface AddFilesInput {
+  realm: string;
+  operations: readonly AtomicAddOperation[];
+}
+
+export interface AtomicResult {
+  data: { id: string };
+  meta?: Record<string, unknown>;
+}
+
+export interface AtomicResults {
+  'atomic:results': AtomicResult[];
+}
+
+// Source `POST`: the file's new text. `ifMatch` is the version the caller
+// read, so a write over a newer file is refused `version-conflict`.
+export interface WriteSourceInput {
+  url: string;
+  content: string;
+  ifMatch?: string;
+}
+
+// Binary `POST`.
+export interface WriteBinaryInput {
+  url: string;
+  contentType: string;
+  bytes: Uint8Array;
+  ifMatch?: string;
+}
+
+// What a write answers: the written file's URL and its new version.
+export interface WriteResult {
+  url: string;
+  version?: string;
+}
+
+// Card `DELETE` and source `DELETE`, by URL.
+export interface DeleteInput {
+  url: string;
+  ifMatch?: string;
+}
+
+// A call that answers nothing beyond having been done.
+export type Done = Record<string, never>;
+
+// `QUERY _lint`: the file's text under its name, which picks the parser and
+// the rules. A source that is empty, or only whitespace, is refused
+// `invalid-input`.
+export interface LintInput {
+  realm: string;
+  filename: string;
+  source: string;
+}
+
+// One finding of a lint, as the route reports it: ESLint's severity (1 a
+// warning, 2 an error) and where in the file it is.
+export interface LintMessage {
+  ruleId: string | null;
+  severity: 1 | 2;
+  message: string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  source?: 'eslint' | 'template-lint';
+}
+
+// `_lint`'s report, as the route answers it: the source as autofix left it
+// (`output`), whether autofix changed it (`fixed`), what is left to report,
+// and whether none of that is an error (`passed`).
+export interface LintReport {
+  output: string;
+  fixed: boolean;
+  messages: LintMessage[];
+  passed?: boolean;
+}
+
+// `POST /_capabilities`: what the caller may do in the workspace, asked
+// ahead of the calls, as the route's body asks it. `checks` are
+// `{ target, operation }` pairs, a target being a card's URL or a type's
+// `{ module, name }`; `grantedPaths` asks under which paths the caller may
+// invoke an operation on a type. Together they carry at most 100 questions;
+// a call that asks neither is answered with no answers. Questions the route
+// would reject, malformed or over that cap, are refused `invalid-input`.
+export interface CheckCapabilitiesInput {
+  realm: string;
+  checks?: CapabilityQuestion[];
+  grantedPaths?: GrantedPathsQuestion[];
+}
+
+// A type, as a code ref names it.
+export interface TypeRef {
+  module: string;
+  name: string;
+}
+
+// One pair. A pair about a type may say where the card a create would make
+// goes: the `directory` it is aimed at, or the `creationPath` it is stored
+// at. `readiness` also asks whether a `callApi` would have the credentials
+// it sends.
+export interface CapabilityQuestion {
+  target: string | TypeRef;
+  operation: string;
+  readiness?: true;
+  directory?: string;
+  creationPath?: string;
+}
+
+export interface GrantedPathsQuestion {
+  type: TypeRef;
+  operation: string;
+}
+
+// The route's answer: one answer per pair and per path question, in the
+// order asked. An answer is advisory: the call is judged again when it is
+// made. `reason` and `conditional` are withheld from a caller who may not
+// read the workspace, and so is `grantedPaths`.
+export interface Capabilities {
+  checks: CapabilityAnswer[];
+  grantedPaths?: GrantedPathsAnswer[];
+}
+
+export interface CapabilityAnswer {
+  operation: string;
+  target: string | TypeRef;
+  directory?: string;
+  creationPath?: string;
+  allowed: boolean;
+  // A grant matched whose predicate runs against the card a create would
+  // make, so the call may still be refused.
+  conditional?: true;
+  // Why the call would be refused, as the code the call itself would carry.
+  reason?: string;
+  // Whether the call would have the credentials it sends, for a pair that
+  // asked and is allowed.
+  readiness?: string;
+}
+
+// `paths`: `none`, `every`, or the workspace-relative paths, a directory
+// ending in `/`.
+export interface GrantedPathsAnswer {
+  type: TypeRef;
+  operation: string;
+  paths: 'none' | 'every' | string[];
+}
+
+// `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
+// (a write's client request id) narrows it to what that write's indexing
+// rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
+// 50 000; 10 000 when absent). The answer then carries `meta.write`:
+// `{ touchedBy, outcome, indexedURLs?, complete?, failure? }`, where
+// `outcome` is `clean`, `errors` (the findings are in `data`), `incomplete`
+// (the write's indexing took more jobs than one report follows, with no
+// finding in the part it followed; `complete: false` marks such a partial
+// report, `errors` included), `pending` (not indexed within the wait),
+// `index-failed` (`failure` says why) or `no-index-pass`
+// (no indexing carries that id: the write changed nothing, or the id names no
+// write of this workspace). `waitMs` without `touchedBy`, or out of range, is
+// refused `invalid-input`.
+export interface IndexingErrorsInput {
+  realm: string;
+  touchedBy?: string;
+  waitMs?: number;
+}
+
+// `/_create-realm`: the workspace's endpoint (its path segment under the
+// user's prefix) and name, with the route's optional appearance fields.
+export interface CreateWorkspaceInput {
+  endpoint: string;
+  name: string;
+  backgroundURL?: string;
+  iconURL?: string;
+}
+
+// `/_capture`: a card, or a file, rendered to an image or a document, by the
+// route's `data.attributes` (`realm` is its `realmURL`), with `format`
+// `isolated` where the call names none. A call that names no `realm` is
+// about the workspace on this server that holds the card or file it names:
+// a name that is no URL is `invalid-input`, and one no workspace here holds
+// is `not-found`. The result is the capture's bytes: a batch's first, as the
+// route's top-level `base64` is. A capture of a card or file that isn't
+// there is `not-found`.
+export interface CaptureInput {
+  realm?: string;
+  cardId?: string;
+  fileURL?: string;
+  format?: string;
+  includeBase64?: boolean;
+  captureSpec?: {
+    viewport?: { width: number; height: number };
+    // The box a `fitted` capture is laid out in, which it requires and no
+    // other format takes; the capture's viewport is this box.
+    envelope?: { width: number; height: number };
+    deviceScaleFactor?: number;
+    fullPage?: boolean;
+    clip?: { x: number; y: number; width: number; height: number };
+  };
+}
+
+export interface CaptureResult {
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+// `/_prerender-module`: load the module at `url` in a render of the realm
+// that holds it, and answer whether it evaluates. An OAuth caller is refused
+// `render-credential-unavailable` (ADR 021 §1.5).
+export interface PrerenderModuleInput {
+  url: string;
+}
+
+// --- The interface -----------------------------------------------------------
+
+// Every call takes the verified caller, never a token. The caller is whatever
+// whoever mounted the handler verified (`McpCaller` and more): an
+// implementation names the caller type it needs.
+export interface RealmAccess<C extends McpCaller = McpCaller> {
+  listWorkspaces(
+    input: ListWorkspacesInput,
+    caller: C,
+  ): Promise<Outcome<WorkspaceList>>;
+  searchCards(
+    input: SearchCardsInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  searchEntries(
+    input: SearchEntriesInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  readCard(input: ReadCardInput, caller: C): Promise<Outcome<JsonApiDocument>>;
+  readFile(input: ReadFileInput, caller: C): Promise<Outcome<SourceFile>>;
+  listDirectory(
+    input: ListDirectoryInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  readDefinition(
+    input: ReadDefinitionInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  runOperations(
+    input: RunOperationsInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  addFiles(input: AddFilesInput, caller: C): Promise<Outcome<AtomicResults>>;
+  writeSource(
+    input: WriteSourceInput,
+    caller: C,
+  ): Promise<Outcome<WriteResult>>;
+  writeBinary(
+    input: WriteBinaryInput,
+    caller: C,
+  ): Promise<Outcome<WriteResult>>;
+  deleteCard(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
+  deleteFile(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
+  lint(input: LintInput, caller: C): Promise<Outcome<LintReport>>;
+  checkCapabilities(
+    input: CheckCapabilitiesInput,
+    caller: C,
+  ): Promise<Outcome<Capabilities>>;
+  indexingErrors(
+    input: IndexingErrorsInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  createWorkspace(
+    input: CreateWorkspaceInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  capture(input: CaptureInput, caller: C): Promise<Outcome<CaptureResult>>;
+  prerenderModule(
+    input: PrerenderModuleInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+}
+
+export type RealmAccessCall = keyof RealmAccess;
+
+// Every call of the interface, by name, so an implementation can be completed
+// (`realmAccessWith`) and the contract suite can call each. A call added to
+// the interface without being listed fails to compile here.
+export const REALM_ACCESS_CALLS = [
+  'listWorkspaces',
+  'searchCards',
+  'searchEntries',
+  'readCard',
+  'readFile',
+  'listDirectory',
+  'readDefinition',
+  'runOperations',
+  'addFiles',
+  'writeSource',
+  'writeBinary',
+  'deleteCard',
+  'deleteFile',
+  'lint',
+  'checkCapabilities',
+  'indexingErrors',
+  'createWorkspace',
+  'capture',
+  'prerenderModule',
+] as const satisfies readonly RealmAccessCall[];
+
+type UnlistedCall = Exclude<
+  RealmAccessCall,
+  (typeof REALM_ACCESS_CALLS)[number]
+>;
+const everyCallListed: [UnlistedCall] extends [never] ? true : never = true;
+void everyCallListed;
+
+// A whole `RealmAccess` from the calls an implementation serves: every other
+// call refuses `not-implemented`, as a value a tool can pass on, rather than
+// being missing. So the interface stays the full contract while
+// implementations grow call by call.
+export function realmAccessWith<C extends McpCaller>(
+  served: Partial<RealmAccess<C>>,
+): RealmAccess<C> {
+  let access: Partial<RealmAccess<C>> = {};
+  for (let call of REALM_ACCESS_CALLS) {
+    let implementation = served[call];
+    // The calls' signatures differ only in their types, which the caller of
+    // each sees through `RealmAccess<C>`; here each is the same shape.
+    (access as Record<RealmAccessCall, unknown>)[call] =
+      implementation ??
+      (async (): Promise<RealmRefusal> => ({
+        refused: 'not-implemented',
+        message: `${call} is not supported by this server`,
+      }));
+  }
+  return access as RealmAccess<C>;
+}

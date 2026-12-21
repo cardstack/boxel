@@ -1,141 +1,98 @@
+import { SupportedMimeType } from '@cardstack/runtime-common';
+import { makeFederatedCardTypeSummaryDoc } from '@cardstack/runtime-common/document-types';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type Koa from 'koa';
-import type { DBAdapter } from '@cardstack/runtime-common';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { requesterOfRequest, setContextResponse } from '../middleware/index.ts';
+import type { ServeCodec } from '../realm-procedures/http.ts';
+import type {
+  CardTypeSummaries,
+  CardTypeSummariesInput,
+} from '../realm-procedures/procedures/federated-reads.ts';
 import {
-  logger,
-  sanitizeConsumingRealmHeader,
-  SupportedMimeType,
-  X_BOXEL_CONSUMING_REALM_HEADER,
-} from '@cardstack/runtime-common';
-import {
-  makeFederatedCardTypeSummaryDoc,
-  type FederatedCardTypeSummaryEntry,
-} from '@cardstack/runtime-common/document-types';
-import { setContextResponse } from '../middleware/index.ts';
-import {
-  getMultiRealmAuthorization,
-  getSearchRequestPayload,
-} from '../middleware/multi-realm-authorization.ts';
-import { resolveRealmsForFederatedRequest } from '../lib/realm-routing.ts';
-import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
-import { getPublicReadableRealms } from '../utils/realm-readability.ts';
+  federatedReadInput,
+  federatedPayloadOf,
+  federatedRealmsTarget,
+  type FederatedTargetDeps,
+  publicReadableHeaders,
+} from './federated-read-codec.ts';
 
-const log = logger('realm-server');
-
-export default function handleFederatedTypes({
-  dbAdapter,
-  reconciler,
-}: {
-  dbAdapter: DBAdapter;
-  reconciler: RealmRegistryReconciler;
-}): (ctxt: Koa.Context) => Promise<void> {
-  return async function (ctxt: Koa.Context) {
-    let { realmList } = getMultiRealmAuthorization(ctxt);
-    let consumingRealm = sanitizeConsumingRealmHeader(
-      ctxt.get(X_BOXEL_CONSUMING_REALM_HEADER),
-    );
-    let [publicReadableRealms, realmInstances] = await Promise.all([
-      getPublicReadableRealms(dbAdapter, realmList),
-      resolveRealmsForFederatedRequest(reconciler, realmList, {
-        consumingRealm,
-      }),
-    ]);
-
-    let payload = getSearchRequestPayload(ctxt) as
-      | {
-          realms?: string[];
-          searchKey?: string;
-          page?: { number: number; size: number };
-        }
+// `/_federated-types`: the route's codec around `readCardTypeSummaries`
+// (`realm-procedures/procedures/federated-reads.ts`), which `serve` runs. It
+// reads the filter and the page from the payload its target read
+// (`federatedRealmsTarget`), and answers the summaries as a card-type-summary document, naming
+// the realms anyone may read in `x-boxel-realms-public-readable`.
+export const cardTypeSummariesCodec: ServeCodec<
+  CardTypeSummariesInput,
+  CardTypeSummaries,
+  Requester,
+  FederatedTargetDeps
+> = {
+  target: federatedRealmsTarget,
+  // The filter and the page are the payload's `searchKey`, a string, and
+  // `page`, `{ number, size }` with a whole `number` from 0 and a whole
+  // `size` from 1. Either may be left out; one of any other shape is
+  // refused, 400.
+  async input(ctxt) {
+    let payload = federatedPayloadOf(ctxt) as
+      | { searchKey?: unknown; page?: unknown }
       | undefined;
     let searchKey = payload?.searchKey;
     let page = payload?.page;
-
-    let allEntries: FederatedCardTypeSummaryEntry[] = [];
-
-    for (let i = 0; i < realmList.length; i++) {
-      let realmURL = realmList[i];
-      let realm = realmInstances[i];
-      if (!realm) {
-        continue;
-      }
-      try {
-        // `fetchCardTypeSummary` now returns the partitioned shape
-        // `{ instances, files }`. Federate both arms into the flat response,
-        // tagging each entry with its `kind` so clients (CardsGrid, etc.)
-        // can partition the list back into "All Cards" vs "All Files" groups.
-        let summaries =
-          await realm.realmIndexQueryEngine.fetchCardTypeSummary();
-        for (let summary of summaries.instances) {
-          allEntries.push({
-            type: 'card-type-summary',
-            id: summary.code_ref,
-            attributes: {
-              displayName: summary.display_name,
-              total: summary.total,
-              iconHTML: summary.icon_html,
-              kind: 'instance',
-            },
-            meta: {
-              realmURL,
-            },
-          });
-        }
-        for (let summary of summaries.files) {
-          allEntries.push({
-            type: 'card-type-summary',
-            id: summary.code_ref,
-            attributes: {
-              displayName: summary.display_name,
-              total: summary.total,
-              iconHTML: summary.icon_html,
-              kind: 'file',
-            },
-            meta: {
-              realmURL,
-            },
-          });
-        }
-      } catch (error) {
-        log.warn(`Failed to fetch card type summary for ${realmURL}: ${error}`);
-      }
+    if (searchKey != null && typeof searchKey !== 'string') {
+      return malformed(ctxt, '`searchKey` must be a string');
     }
-
-    if (searchKey) {
-      let lowerSearch = searchKey.toLowerCase();
-      allEntries = allEntries.filter(
-        (entry) =>
-          entry.attributes.displayName?.toLowerCase().includes(lowerSearch) ||
-          entry.id?.toLowerCase().includes(lowerSearch),
+    if (page != null && !isPage(page)) {
+      return malformed(
+        ctxt,
+        '`page` must be `{ number, size }`, with a whole `number` from 0 and a whole `size` from 1',
       );
     }
-
-    // Sort alphabetically by displayName so pagination returns a stable order
-    allEntries.sort((a, b) =>
-      (a.attributes.displayName ?? '').localeCompare(
-        b.attributes.displayName ?? '',
-      ),
-    );
-
-    let total = allEntries.length;
-
-    if (page) {
-      let start = page.number * page.size;
-      allEntries = allEntries.slice(start, start + page.size);
-    }
-
-    let doc = makeFederatedCardTypeSummaryDoc(allEntries, total);
-
-    let headers: Record<string, string> = {
-      'content-type': SupportedMimeType.CardTypeSummary,
+    return {
+      ...federatedReadInput(ctxt),
+      ...(searchKey ? { searchKey } : {}),
+      ...(page ? { page } : {}),
     };
-    if (publicReadableRealms.size > 0) {
-      headers['x-boxel-realms-public-readable'] =
-        Array.from(publicReadableRealms).join(',');
-    }
-
+  },
+  async encode(ctxt, { entries, total, publicReadableRealms }) {
     await setContextResponse(
       ctxt,
-      new Response(JSON.stringify(doc, null, 2), { headers }),
+      new Response(
+        JSON.stringify(
+          makeFederatedCardTypeSummaryDoc(entries, total),
+          null,
+          2,
+        ),
+        {
+          headers: publicReadableHeaders(
+            SupportedMimeType.CardTypeSummary,
+            publicReadableRealms,
+          ),
+        },
+      ),
     );
+  },
+};
+
+function isPage(value: unknown): value is { number: number; size: number } {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  let { number, size } = value as Record<string, unknown>;
+  return (
+    Number.isInteger(number) &&
+    (number as number) >= 0 &&
+    Number.isInteger(size) &&
+    (size as number) >= 1
+  );
+}
+
+function malformed(ctxt: Koa.Context, message: string): Refusal {
+  return {
+    refusal: true,
+    kind: 'final',
+    reason: { code: 'invalid-input' },
+    requester: requesterOfRequest(ctxt),
+    message,
   };
 }

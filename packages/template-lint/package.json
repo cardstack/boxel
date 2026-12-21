@@ -4,7 +4,7 @@
   "private": true,
   "description": "ember-template-lint rules for Cardstack",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test 'tests/*-test.mjs'"
   },
   "keywords": [],
   "devDependencies": {

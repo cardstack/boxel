@@ -5,7 +5,10 @@ import {
   assertQuery,
   collectPositiveMatchTerms,
   excludeCardInstanceFileRows,
+  filterNestsDeeperThan,
+  InvalidQueryError,
   isFileMetaResource,
+  MAX_FILTER_DEPTH,
   resourceIdentity,
   searchEntryWireQueryFromQuery,
   type CardResource,
@@ -97,6 +100,13 @@ export function composeSearchEntriesQuery(
     filter = filter
       ? { every: [filter, excludeCardInstanceFileRows()] }
       : excludeCardInstanceFileRows();
+    // The added conjunct nests the caller's filter a level deeper, which the
+    // search refuses past `MAX_FILTER_DEPTH`.
+    if (filterNestsDeeperThan(filter, MAX_FILTER_DEPTH)) {
+      throw new InvalidQueryError(
+        `filter: a filter may nest at most ${MAX_FILTER_DEPTH - 1} levels deep when scope is "all", which nests it beside the card-instance-file exclusion`,
+      );
+    }
   }
   let sort = query.sort;
   let addedRelevanceSort = false;

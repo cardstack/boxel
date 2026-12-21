@@ -36,6 +36,7 @@ import {
   type PreRegisteredClients,
 } from '../lib/oauth-provider/pre-registered-clients.ts';
 import {
+  MCP_RESOURCE_PATH,
   buildRegistry,
   oauthIssuer,
   registryScopes,
@@ -43,6 +44,7 @@ import {
   type OAuthRoute,
   type OAuthScope,
 } from '../lib/oauth-provider/registry.ts';
+import { realmPermissionCeiling } from '@cardstack/runtime-common/oauth-route-admission';
 import type { RealmHttpServer as Server } from '../server.ts';
 
 const { copySync, ensureDirSync } = fsExtra;
@@ -463,11 +465,46 @@ module(basename(import.meta.filename), function () {
         'boxel:read',
         'boxel:write',
         'boxel:spend-credit',
+        'boxel:sign-in-as-you',
       ]);
       assert.deepEqual(
         registryScopes(buildRegistry('https://a.test', [testResource])),
-        ['boxel:read', 'boxel:write', 'boxel:spend-credit', 'test:probe'],
+        [
+          'boxel:read',
+          'boxel:write',
+          'boxel:spend-credit',
+          'boxel:sign-in-as-you',
+          'test:probe',
+        ],
       );
+    });
+
+    test('gives each /mcp scope a realm permission, and a ceiling from the scopes held', function (assert) {
+      let mcp = buildRegistry('https://a.test').find(
+        ({ id }) => id === `https://a.test${MCP_RESOURCE_PATH}`,
+      );
+      assert.ok(mcp, 'the registry declares /mcp');
+      let scopes = mcp!.scopes;
+      assert.deepEqual(
+        scopes.map(({ name, realmPermission }) => [name, realmPermission]),
+        [
+          ['boxel:read', 'read'],
+          ['boxel:write', 'write'],
+        ],
+      );
+      assert.strictEqual(
+        realmPermissionCeiling(scopes, ['boxel:read']),
+        'read',
+      );
+      assert.strictEqual(
+        realmPermissionCeiling(scopes, ['boxel:write']),
+        'write',
+      );
+      assert.strictEqual(
+        realmPermissionCeiling(scopes, ['boxel:read', 'boxel:write']),
+        'write',
+      );
+      assert.strictEqual(realmPermissionCeiling(scopes, []), undefined);
     });
 
     test('is frozen, all the way down', function (assert) {
@@ -600,6 +637,7 @@ module(basename(import.meta.filename), function () {
           'boxel:read',
           'boxel:write',
           'boxel:spend-credit',
+          'boxel:sign-in-as-you',
           'test:probe',
         ],
         authorization_endpoint: 'http://127.0.0.1:0/_oauth-provider/auth',

@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import { stringify as stringifyYaml } from 'yaml';
 
 import {
@@ -129,10 +131,17 @@ files with boxel.kind: skill frontmatter.`;
       }
 
       let content = this.buildSkillMarkdown(skill, body);
+      const saveType = input.overwrite ? 'editor' : 'create-file';
       await this.cardService.saveSource(
         this.network.virtualNetwork.toURL(fileId),
         content,
-        input.overwrite ? 'editor' : 'create-file',
+        saveType,
+        {
+          clientRequestId: this.aiWriteClientRequestId(
+            'migrate-skill',
+            `${saveType}:${uuidv4()}`,
+          ),
+        },
       );
       migratedFiles.push(fileId);
     }

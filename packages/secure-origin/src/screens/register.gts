@@ -1,5 +1,5 @@
 // The steps of creating a Boxel account, as both origins draw them: the
-// registration form, the invite code the Matrix server may ask for, the wait
+// registration form, the wait
 // for the email address to be validated, and the wait while the account is set
 // up. They hold no state and send nothing; the caller decides what each
 // control does. The password fields are the caller's, in the form's block: on
@@ -228,87 +228,6 @@ export const RegisterForm: TemplateOnlyComponent<RegisterFormSignature> =
       .error-message {
         color: var(--destructive-ink);
         margin-top: var(--boxel-sp-lg);
-      }
-    </style>
-  </template>;
-
-interface InviteCodeFormSignature {
-  Args: {
-    // The title's heading level, 1 when not given. A page with a heading of
-    // its own above the screen passes 2.
-    headingLevel?: 1 | 2;
-    token: string;
-    tokenError?: string;
-    submitDisabled?: boolean;
-    submitting?: boolean;
-    // Focuses the invite code field as the form is drawn.
-    autofocus?: boolean;
-    onTokenInput: (value: string) => void;
-    onSubmit: (event: Event) => void;
-  };
-}
-
-export const InviteCodeForm: TemplateOnlyComponent<InviteCodeFormSignature> =
-  <template>
-    <form
-      class='step'
-      method='post'
-      novalidate
-      data-test-token-page
-      {{on 'submit' @onSubmit}}
-    >
-      <AuthHeading
-        @level={{@headingLevel}}
-        class='title'
-        data-test-secure-title
-      >Boxel is currently invite-only.<br />Enter your invite code here.</AuthHeading>
-      <AuthFormField
-        @label='Your invite code'
-        data-test-secure-field='token'
-        as |labelId controlId|
-      >
-        <Input
-          @controlId={{controlId}}
-          aria-labelledby={{labelId}}
-          data-test-token-field
-          name='invite-code'
-          autocomplete='off'
-          @invalid={{isInvalid @tokenError}}
-          @value={{@token}}
-          placeholder='Enter invite code'
-          @errorMessage={{@tokenError}}
-          @onInput={{@onTokenInput}}
-          {{focusWhen (if @autofocus true false)}}
-        />
-      </AuthFormField>
-      <div class='button-wrapper'>
-        <AuthButton
-          data-test-next-btn
-          type='submit'
-          @variant='primary'
-          @disabled={{@submitDisabled}}
-          @loading={{@submitting}}
-        >Next</AuthButton>
-      </div>
-    </form>
-    <style scoped>
-      .step {
-        display: contents;
-      }
-      .title {
-        font: 600 var(--boxel-font-md);
-        color: var(--foreground);
-        margin: 0 0 var(--boxel-sp-sm);
-      }
-      .button-wrapper {
-        width: 100%;
-        margin-top: var(--boxel-sp-xl);
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        align-items: center;
-        gap: var(--boxel-sp-sm);
-        color: var(--muted-foreground);
       }
     </style>
   </template>;

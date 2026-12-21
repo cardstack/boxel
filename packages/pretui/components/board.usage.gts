@@ -1,13 +1,16 @@
 // Pretui — Board usage page.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import {
   autoPlaceKanban,
   cardsInColumn,
 } from '@cardstack/boxel-ui/components';
 import { FreestyleUsage } from './freestyle-usage';
 import { Board } from './board';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { KanbanColumnConfig, KanbanPlacement } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
 // ── Board ← kanban/usage.gts ─────────────────────────────────────────────

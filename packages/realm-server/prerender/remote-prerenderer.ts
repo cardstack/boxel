@@ -27,6 +27,7 @@ import {
   type PrerenderEndpoint,
 } from './prerender-constants.ts';
 import { randomUUID } from 'crypto';
+import { dispatcherForRequestTimeout } from './command-request-dispatcher.ts';
 
 const log = logger('remote-prerenderer');
 const jsonApiHeaders = {
@@ -128,6 +129,7 @@ export function createRemotePrerenderer(
       requestTimeoutMs,
       attributes.timeoutMs,
     );
+    let dispatcher = dispatcherForRequestTimeout(attemptTimeoutMs);
     let attempts = 0;
     let lastError: Error | undefined;
     let attemptStart = Date.now();
@@ -151,6 +153,7 @@ export function createRemotePrerenderer(
           },
           body: JSON.stringify(body),
           signal: ac.signal,
+          ...(dispatcher ? { dispatcher } : {}),
         }).finally(() => {
           clearTimeout(timer);
         });
@@ -348,6 +351,7 @@ export function createRemotePrerenderer(
       priority,
       runRealm,
       timeoutMs,
+      tabWaitMs,
     }) {
       return await requestWithRetry<RunCommandResponse>(
         'run-command',
@@ -364,6 +368,7 @@ export function createRemotePrerenderer(
           commandInput,
           ...(priority !== undefined ? { priority } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(tabWaitMs !== undefined ? { tabWaitMs } : {}),
         },
       );
     },

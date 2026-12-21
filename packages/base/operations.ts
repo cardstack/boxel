@@ -5,6 +5,7 @@ import {
   CALL_API_KEY_KINDS,
   type CallApiKeyKind,
   codeRefForDef,
+  declaredDirectoryProblem,
   type CallApiResponse,
   getOperationsTransport,
   identifyCard,
@@ -46,6 +47,7 @@ import {
   type FileDefConstructor,
   type LinkableDefConstructor,
 } from './card-api';
+import { RealmPath } from './realm-path';
 
 // ============================================================================
 // The `@operation` authoring surface for card definitions.
@@ -118,6 +120,10 @@ export const BASE_OPERATIONS = [
   'explain',
   'validate',
   'callApi',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ] as const;
 
 export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
@@ -125,8 +131,10 @@ export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
 // The def families a base operation belongs to. `base` is every addressable
 // def that is neither a card nor a file — `BaseDef` itself and a direct
 // subclass of one — which carries the two reads and nothing else; a field is
-// not addressable at all, so it appears here nowhere.
-type DefFamily = 'card' | 'file' | 'base';
+// not addressable at all, so it appears here nowhere. `path` is `RealmPath`,
+// a path in a realm, which carries the realm's history operations and nothing
+// else.
+type DefFamily = 'card' | 'file' | 'base' | 'path';
 
 // Which families carry which behavior. The table is keyed by base operation
 // rather than by family so it is exhaustive over `BASE_OPERATIONS`: a tenth
@@ -154,6 +162,11 @@ const CARRIED_BY: Record<BaseOperationName, readonly DefFamily[]> = {
   explain: [],
   validate: [],
   callApi: [],
+  // A realm's history is read by path, whatever the path holds, or held once.
+  readHistory: ['path'],
+  readAtRevision: ['path'],
+  dryRunRevert: ['path'],
+  revertHistory: ['path'],
 };
 
 // The behaviors a def reaches only by declaring an operation built on them.
@@ -189,6 +202,7 @@ function declarationOnlyBases(family: DefFamily): readonly BaseOperationName[] {
 const CARD_OPERATIONS = operationsCarriedBy('card');
 const FILE_OPERATIONS = operationsCarriedBy('file');
 const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
+const PATH_OPERATIONS = operationsCarriedBy('path');
 
 // The base operations a declaration may neither build on nor be named after.
 // A stored-bytes read serves what is on disk: there is no payload to reshape,
@@ -203,7 +217,16 @@ const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
 // what keeps a new declaration out of that state, and refusing the base is
 // what stops the behavior being reached under some other name. Lowering
 // refuses the name too, so no stored definition can carry one either.
-const NOT_DECLARABLE: readonly BaseOperationName[] = ['readSource'];
+//
+// The history operations are refused for the same reason: the realm answers
+// them by name, from the realm's history, and reads no definition.
+const NOT_DECLARABLE: readonly BaseOperationName[] = [
+  'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
 
 // The operations a card's write routes carry out: a card+json `POST`, `PATCH`
 // or `DELETE` runs the one its verb is named for, and an `/_atomic` or
@@ -585,6 +608,19 @@ export interface CreateOperationDeclaration extends OperationCommon {
   // program instead.
   readonly of?: CardDefConstructor | (() => CardDefConstructor);
   readonly fill?: FillClause;
+  // The directory the cards this creates are stored in when the caller names
+  // neither a directory nor a creation path: the realm setting it is read
+  // from, and the directory used where the realm doesn't set it, such as
+  // `{ setting: 'submissionDirectory', default: 'submissions/' }`. A caller
+  // who can't read the realm always creates here, unless they name a creation
+  // path this create allows. The realm still picks such a caller's card id. A
+  // directory ends in `/`, and `/` is the realm's root.
+  readonly directory?: { setting: string; default: string };
+  // Let a caller who can't read the realm name the path the card is stored
+  // at. A caller who can read the realm may always name one. A create at a
+  // path that is taken is refused, so such a caller learns whether a path
+  // inside the grant's paths is taken: opting in accepts that.
+  readonly allowCreationPath?: boolean;
 }
 
 export interface UpdateOperationDeclaration extends OperationCommon {
@@ -1008,6 +1044,12 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   explain: [],
   // Nor a validate: the card it is invoked on is the whole question.
   validate: [],
+  // The history operations take no declaration at all, as `readSource`
+  // doesn't.
+  readHistory: [],
+  readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
   // The parts of the request it sends.
   callApi: [
     'method',
@@ -1019,16 +1061,17 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   ],
 };
 
-// Keys that shape how a base operation answers rather than describing work for
-// it to do. They are legal only on the base named here — a `links` on a
-// `create` would be read by nothing, and a key that is quietly ignored is
-// worse than one that is refused — and they are not clauses, so a declaration
-// carrying one may still express its work with a raw `transformations`
-// program.
+// Keys that shape how a base operation answers, or where a create stores its
+// card, rather than describing work for it to do. They are legal only on the
+// base named here — a `links` on a `create` would be read by nothing, and a
+// key that is quietly ignored is worse than one that is refused — and they
+// are not clauses, so a declaration carrying one may still express its work
+// with a raw `transformations` program.
 const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
   read: ['links', 'html'],
   query: ['links', 'html'],
   callApi: ['perInstance', 'keyKind'],
+  create: ['directory', 'allowCreationPath'],
 };
 
 // Clauses without which an authored declaration names no work at all: a
@@ -1172,6 +1215,9 @@ function impliedOperations(
     // not its document is the interesting one.
     return BASE_DEF_OPERATIONS;
   }
+  if (family === 'path') {
+    return PATH_OPERATIONS;
+  }
   return [];
 }
 
@@ -1198,6 +1244,9 @@ function defFamily(owner: typeof BaseDef): DefFamily | undefined {
   }
   if (isSubclassOf(owner, FileDef)) {
     return 'file';
+  }
+  if (isSubclassOf(owner, RealmPath)) {
+    return 'path';
   }
   return 'base';
 }
@@ -1521,6 +1570,18 @@ function assertValidDeclaration(
   }
   if (declaration.html !== undefined) {
     assertValidHtmlDeclaration(label, base, declaration.html);
+  }
+  if (declaration.directory !== undefined) {
+    let problem = declaredDirectoryProblem(declaration.directory);
+    if (problem) {
+      throw new Error(`${label}: ${problem}`);
+    }
+  }
+  if (
+    declaration.allowCreationPath !== undefined &&
+    typeof declaration.allowCreationPath !== 'boolean'
+  ) {
+    throw new Error(`${label}: \`allowCreationPath\` must be a boolean`);
   }
   if (declaration.input !== undefined) {
     assertBxlProgram(label, 'input', declaration.input);

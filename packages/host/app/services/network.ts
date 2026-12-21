@@ -7,21 +7,30 @@ import { isTesting } from '@embroider/macros';
 import {
   PREFIX_REALMS,
   VirtualNetwork,
+  WRITE_AGENT_HEADER,
+  WRITE_CHANNEL_HEADER,
+  WRITE_ROOM_HEADER,
+  WRITE_TOOL_CALL_HEADER,
   authorizationMiddleware,
+  writeContextValue,
   fetcher,
+  type FetcherMiddlewareHandler,
 } from '@cardstack/runtime-common';
 import { mayBeLiveRender } from '@cardstack/runtime-common/render-context';
 
 import config from '@cardstack/host/config/environment';
 
 import { shimBundledBase } from '../lib/bundled-base';
+import { shimBundledPretui } from '../lib/bundled-pretui';
 import { shimExternals } from '../lib/externals';
 import { RequestLimiter } from '../lib/request-limiter';
 import { authErrorEventMiddleware } from '../utils/auth-error-guard';
+import { areSharedSessionsHeld } from '../utils/realm-sessions';
 import { scheduleNativeTimeout } from '../utils/render-timer-stub';
 
 import { createServerRequestTimingMiddleware } from './client-telemetry';
 
+import type BoxelConnectService from './boxel-connect';
 import type LoaderService from './loader-service';
 import type RealmService from './realm';
 import type SessionService from './session';
@@ -32,10 +41,23 @@ export type FetchResult = { response: Response } | { error: unknown };
 
 export type FetchWatcher = (url: string, result: FetchResult) => void;
 
+// What the realm records about a write the host applies for the AI assistant:
+// the Matrix room, the model the room used, and the tool call.
+export interface AiWriteContext {
+  room: string;
+  agent?: string;
+  toolCall?: string;
+}
+
+// How many AI writes the network remembers. A write is sent soon after it is
+// marked, so only the most recent ones need their context.
+const MAX_AI_WRITES = 250;
+
 export default class NetworkService extends Service {
   @service declare loaderService: LoaderService;
   @service declare realm: RealmService;
   @service declare session: SessionService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   virtualNetwork = this.makeVirtualNetwork();
 
@@ -54,6 +76,14 @@ export default class NetworkService extends Service {
   }
 
   private watchedFetch: typeof globalThis.fetch = async (input, init) => {
+    // Once another tab switched this browser to another account, a request
+    // that carries a session carries the old account's, which this tab must
+    // no longer act as (ADR 060 §1.3).
+    if (areSharedSessionsHeld() && carriesAuthorization(input, init)) {
+      throw new Error(
+        'This tab was signed out when another tab switched accounts',
+      );
+    }
     if (this.watchers.size === 0) {
       return await this.virtualNetwork.fetch(input, init);
     }
@@ -113,6 +143,85 @@ export default class NetworkService extends Service {
     return this.#writeCount;
   }
 
+  // The AI writes to come, by the client request id each is sent with.
+  private aiWrites = new Map<string, AiWriteContext>();
+
+  // Marks the write sent with `clientRequestId` as one the host applies for
+  // the AI assistant, so it goes out with the AI's write headers.
+  markAiWrite(clientRequestId: string, context: AiWriteContext) {
+    this.aiWrites.delete(clientRequestId);
+    this.aiWrites.set(clientRequestId, context);
+    if (this.aiWrites.size > MAX_AI_WRITES) {
+      this.aiWrites.delete(this.aiWrites.keys().next().value!);
+    }
+  }
+
+  // A realm's 401 to a request that carried a site's connect session ends
+  // that session, or renews it when it merely expired
+  // (`services/boxel-connect.ts`). Inside the authorization middleware, so it
+  // sees the session the request carried; that middleware sends the request
+  // again only with the session a renewal replaced it with.
+  private connectSessionMiddleware(): FetcherMiddlewareHandler {
+    return async (req, next) => {
+      let response = await next(req);
+      let sent = req.headers.get('Authorization') ?? undefined;
+      if (response.status === 401 && this.boxelConnect.isConnectToken(sent)) {
+        await this.boxelConnect.refused(sent!, response);
+      }
+      return response;
+    };
+  }
+
+  // Tells the realm how each write was made, for its history: by the AI
+  // assistant when the write's client request id was marked as one, and in
+  // the app otherwise. Only requests to a realm carry it, so neither Matrix
+  // nor any other server sees these headers. A request that names its
+  // channel already keeps it.
+  private writeContextMiddleware(): FetcherMiddlewareHandler {
+    return async (req, next) => {
+      if (
+        !req.headers.has(WRITE_CHANNEL_HEADER) &&
+        isWriteRequest(req) &&
+        this.isRealmRequest(req.url)
+      ) {
+        let clientRequestId = req.headers.get('X-Boxel-Client-Request-Id');
+        let ai = clientRequestId
+          ? this.aiWrites.get(clientRequestId)
+          : undefined;
+        if (clientRequestId && ai) {
+          // Used again, so it is the last to be forgotten: a tool call can
+          // send one id with many writes while it marks others.
+          this.aiWrites.delete(clientRequestId);
+          this.aiWrites.set(clientRequestId, ai);
+          req.headers.set(WRITE_CHANNEL_HEADER, 'ai-assistant');
+          // A value the realm would drop is left out, since `Headers.set`
+          // throws on some of them and the write must still go out.
+          for (let [header, value] of [
+            [WRITE_ROOM_HEADER, ai.room],
+            [WRITE_AGENT_HEADER, ai.agent],
+            [WRITE_TOOL_CALL_HEADER, ai.toolCall],
+          ] as const) {
+            let checked = writeContextValue(value);
+            if (checked) {
+              req.headers.set(header, checked);
+            }
+          }
+        } else {
+          req.headers.set(WRITE_CHANNEL_HEADER, 'host');
+        }
+      }
+      return await next(req);
+    };
+  }
+
+  private isRealmRequest(url: string): boolean {
+    try {
+      return Boolean(this.realm.realmOf(new URL(url)));
+    } catch {
+      return false;
+    }
+  }
+
   get authedFetch(): typeof globalThis.fetch {
     // The timing middleware is innermost (last): it wraps each real network
     // attempt, so an auth-retry (the authorization middleware re-running the
@@ -121,7 +230,9 @@ export default class NetworkService extends Service {
     let authed = fetcher(
       this.fetch,
       [
+        this.writeContextMiddleware(),
         authorizationMiddleware(this.realm),
+        this.connectSessionMiddleware(),
         authErrorEventMiddleware(),
         createServerRequestTimingMiddleware(getOwner(this)!),
       ],
@@ -189,6 +300,7 @@ export default class NetworkService extends Service {
     }
     shimExternals(virtualNetwork);
     shimBundledBase(virtualNetwork);
+    shimBundledPretui(virtualNetwork);
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${config.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
@@ -294,4 +406,17 @@ function isWriteRequest(input: RequestInfo | URL, init?: RequestInit): boolean {
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
   );
   return headers.get('X-HTTP-Method-Override')?.toUpperCase() !== 'QUERY';
+}
+
+function carriesAuthorization(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): boolean {
+  let headers =
+    init?.headers !== undefined
+      ? new Headers(init.headers)
+      : input instanceof Request
+        ? input.headers
+        : undefined;
+  return headers?.has('Authorization') ?? false;
 }

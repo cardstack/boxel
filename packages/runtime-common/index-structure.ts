@@ -325,10 +325,15 @@ export function storedHostRoutes(raw: unknown): StoredHostRoutes | undefined {
   ) {
     return undefined;
   }
-  let { types, retryTypeReads } = hostRoutes;
+  let { types, retryTypeReads, statusCards } = hostRoutes;
   return {
     routes: hostRoutes.routes,
     warnings: hostRoutes.warnings,
+    ...(statusCards &&
+    typeof statusCards === 'object' &&
+    !Array.isArray(statusCards)
+      ? { statusCards }
+      : {}),
     ...(types && typeof types === 'object' && !Array.isArray(types)
       ? { types }
       : {}),

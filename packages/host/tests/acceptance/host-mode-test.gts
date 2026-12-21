@@ -19,9 +19,11 @@ import { module, test } from 'qunit';
 
 import {
   Deferred,
+  hostRouteAddress,
   isCardInstance,
   validateHostRoutes,
   VirtualNetwork,
+  type CardAPIForMatching,
   type HostRoute,
   type HostRouteTypeInfo,
   type HostRoutingRule,
@@ -43,6 +45,9 @@ import {
   setupAuthEndpoints,
   setupUserSubscription,
   realmConfigCardJSON,
+  setupRealmCacheTeardown,
+  withCachedRealmSetup,
+  type RealmContents,
 } from '../helpers';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
@@ -95,6 +100,21 @@ class StubRoutingHostModeService extends StubHostModeService {
         statusCode: 301,
       },
     ];
+  }
+}
+
+// The card the realm's config names for a page that is not found arrives on
+// the same config meta tag, so stub the getter that reads it.
+class StubNotFoundCardHostModeService extends StubHostModeService {
+  get notFoundCardId() {
+    return `${testHostModeRealmURL}site-not-found`;
+  }
+}
+
+// The card for a page whose card failed arrives the same way.
+class StubErrorCardHostModeService extends StubHostModeService {
+  get errorCardId() {
+    return `${testHostModeRealmURL}site-error`;
   }
 }
 
@@ -196,6 +216,71 @@ class StubMalformedDynamicRoutingHostModeService extends StubDynamicRoutingHostM
   }
 }
 
+// A page served on a host URL whose URL and path differ from the realm's:
+// the realm `https://app.boxel.ai/example-user/example-blog/` at its Boxel
+// Space URL. The server translates the realm's URL to the host URL in every
+// response there, the page's config included, so the config names the host
+// URL and the realm's own URL never reaches the page. No test server
+// translates, so the stub gives the config as the server sends it.
+const HOST_URL_ORIGIN = 'https://example-user.boxel.space';
+const HOST_URL = `${HOST_URL_ORIGIN}/example-blog/`;
+const HOST_URL_REALM_URL = 'https://app.boxel.ai/example-user/example-blog/';
+
+class StubHostURLHostModeService extends HostModeService {
+  get isActive() {
+    return true;
+  }
+
+  get hostModeOrigin() {
+    return HOST_URL_ORIGIN;
+  }
+
+  // A fixed route, and the serve rule the server adds for the dynamically
+  // routed page it served, both under the host URL's path.
+  get hostRoutingMap(): HostRoutingRule[] {
+    return [
+      { path: '/example-blog/about', id: `${HOST_URL}Page/about` },
+      { path: '/example-blog/posts/hello', id: `${HOST_URL}Post/hello` },
+    ];
+  }
+
+  get hostDynamicRoutesConfig(): HostDynamicRoutes {
+    let { routes, warnings } = validateHostRoutes(
+      [
+        { path: '/about', instance: { id: `${HOST_URL}Page/about` } },
+        { path: '/posts/:slug', card: './Post/:slug' },
+      ],
+      {
+        realmURL: new URL(HOST_URL),
+        virtualNetwork: new VirtualNetwork(),
+        lookupType: () => undefined,
+      },
+    );
+    let dropped = warnings.filter((w) => w.dropped);
+    if (dropped.length > 0) {
+      throw new Error(`test routes were dropped: ${JSON.stringify(dropped)}`);
+    }
+    return { realmURL: HOST_URL, routes };
+  }
+}
+
+// Registers `Stub` as the host mode service. The services that hold it are
+// made again too: the realm's index renders each card's head, whose og:url
+// is a link, so the link service may already hold the host mode service from
+// before, and the link navigation service may hold both. The link service is
+// looked up at once, as the app's boot does, so that `hrefTo` finds it.
+function useHostModeService(context: object, Stub: typeof HostModeService) {
+  let owner = getOwner(context)!;
+  let ownerWithUnregister = owner as {
+    unregister?: (fullName: string) => void;
+  };
+  ownerWithUnregister.unregister?.('service:host-mode-service');
+  owner.register('service:host-mode-service', Stub);
+  ownerWithUnregister.unregister?.('service:host-link-navigation');
+  ownerWithUnregister.unregister?.('service:host-route-links');
+  owner.lookup('service:host-route-links');
+}
+
 module('Acceptance | host mode tests', function (hooks) {
   // The `hrefTo` helper of the loader the app renders with, which the link
   // page's routed link calls. Set by the tests that use that page.
@@ -203,9 +288,14 @@ module('Acceptance | host mode tests', function (hooks) {
   hooks.afterEach(function () {
     linkHrefTo = undefined;
   });
+  // Only the `link clicks` module uses the posts and the link page, so only
+  // its realm holds them. That module sets this in its `before` hook. QUnit
+  // runs all `before` hooks ahead of the `beforeEach` that sets up the realm.
+  let withLinkPage = false;
 
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
+  setupRealmCacheTeardown(hooks);
   setupOnSave(hooks);
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
@@ -216,12 +306,7 @@ module('Acceptance | host mode tests', function (hooks) {
   let { setActiveRealms, setExpiresInSec, createAndJoinRoom } = mockMatrixUtils;
 
   hooks.beforeEach(function (this) {
-    let owner = getOwner(this)!;
-    let ownerWithUnregister = owner as {
-      unregister?: (fullName: string) => void;
-    };
-    ownerWithUnregister.unregister?.('service:host-mode-service');
-    owner.register('service:host-mode-service', StubHostModeService);
+    useHostModeService(this, StubHostModeService);
   });
 
   hooks.beforeEach(async function () {
@@ -275,6 +360,52 @@ module('Acceptance | host mode tests', function (hooks) {
               margin: 0;
               padding: 20px;
               color: white;
+            }
+          </style>
+        </template>
+      };
+    }
+
+    // An error page as a site's author would write one.
+    class SiteError extends CardDef {
+      static displayName = 'Site Error';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-site-error>
+            <h1>This page did not load.</h1>
+            <p>Try again in a minute.</p>
+          </div>
+        </template>
+      };
+    }
+
+    // A not-found page as a site's author would write one.
+    class SiteNotFound extends CardDef {
+      static displayName = 'Site Not Found';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div class='site-not-found' data-test-site-not-found>
+            <h1>We looked everywhere.</h1>
+            <p>That page is not on this site.</p>
+            <a href='/'>Back to the home page</a>
+          </div>
+          <style scoped>
+            .site-not-found {
+              height: 100%;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: var(--boxel-sp);
+              background-color: var(--background);
+              color: var(--foreground);
+            }
+            h1,
+            p {
+              margin: 0;
+            }
+            a {
+              color: var(--primary);
             }
           </style>
         </template>
@@ -513,7 +644,74 @@ module('Acceptance | host mode tests', function (hooks) {
       };
     }
 
-    await setupAcceptanceTestRealm({
+    let linkPageContents: RealmContents = {
+      'post.gts': { Post },
+      'link-page.gts': { LinkPage },
+      'Post/trail-runner.json': {
+        data: {
+          attributes: { slug: 'trail-runner' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/twin-a.json': {
+        data: {
+          attributes: { slug: 'twin' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/twin-b.json': {
+        data: {
+          attributes: { slug: 'twin' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/jose.json': {
+        data: {
+          attributes: { slug: 'josé' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'LinkPage/index.json': {
+        data: {
+          relationships: {
+            post: {
+              links: { self: `${testHostModeRealmURL}Post/trail-runner` },
+            },
+            twin: {
+              links: { self: `${testHostModeRealmURL}Post/twin-b` },
+            },
+          },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}link-page`,
+              name: 'LinkPage',
+            },
+          },
+        },
+      },
+    };
+
+    let realmOptions: Parameters<typeof setupAcceptanceTestRealm>[0] = {
       realmURL: testHostModeRealmURL,
       mockMatrixUtils,
       permissions: {
@@ -521,67 +719,28 @@ module('Acceptance | host mode tests', function (hooks) {
       },
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
+        ...(withLinkPage ? linkPageContents : {}),
         'pet.gts': { Pet },
-        'post.gts': { Post },
-        'link-page.gts': { LinkPage },
-        'Post/trail-runner.json': {
+        'site-not-found.gts': { SiteNotFound },
+        'site-error.gts': { SiteError },
+        'site-error.json': {
           data: {
-            attributes: { slug: 'trail-runner' },
+            attributes: {},
             meta: {
               adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
+                module: `${testHostModeRealmURL}site-error`,
+                name: 'SiteError',
               },
             },
           },
         },
-        'Post/twin-a.json': {
+        'site-not-found.json': {
           data: {
-            attributes: { slug: 'twin' },
+            attributes: {},
             meta: {
               adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/twin-b.json': {
-          data: {
-            attributes: { slug: 'twin' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/jose.json': {
-          data: {
-            attributes: { slug: 'josé' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'LinkPage/index.json': {
-          data: {
-            relationships: {
-              post: {
-                links: { self: `${testHostModeRealmURL}Post/trail-runner` },
-              },
-              twin: {
-                links: { self: `${testHostModeRealmURL}Post/twin-b` },
-              },
-            },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}link-page`,
-                name: 'LinkPage',
+                module: `${testHostModeRealmURL}site-not-found`,
+                name: 'SiteNotFound',
               },
             },
           },
@@ -778,7 +937,15 @@ module('Acceptance | host mode tests', function (hooks) {
           iconURL: '/test-fixtures/realm-images/boxel-logo.png',
         }),
       },
-    });
+    };
+
+    // The realm is indexed once per module and restored from a snapshot for
+    // each later test. A realm that also holds the link page has a cache key
+    // of its own.
+    await withCachedRealmSetup(
+      withLinkPage ? 'with link page' : 'without link page',
+      () => setupAcceptanceTestRealm(realmOptions),
+    );
 
     setActiveRealms([testHostModeRealmURL]);
   });
@@ -844,14 +1011,15 @@ module('Acceptance | host mode tests', function (hooks) {
   });
 
   test('host mode fetches the card head from the search API and injects it', async function (assert) {
-    // The published page talks to its realm server directly (cookie creds), so
-    // the head prefetch goes through the global fetch rather than the virtual
-    // network. Intercept the head query, assert its shape, and answer with a
-    // entry doc whose `html` resource carries the head markup so the
-    // injection path is exercised end-to-end.
+    // The head prefetch goes to the realm server through the global fetch
+    // rather than the virtual network. Intercept the head query, assert where
+    // it went and its shape, and answer with an entry doc whose `html`
+    // resource carries the head markup so the injection path is exercised
+    // end-to-end.
     let cardUrl = `${testHostModeRealmURL}Pet/mango`;
     let htmlId = `${cardUrl}#head#${testHostModeRealmURL}pet/Pet`;
     let capturedHeadQuery: any;
+    let capturedHeadSearchURL: string | undefined;
     let realFetch = globalThis.fetch;
     globalThis.fetch = async (input: any, init?: any) => {
       let url = typeof input === 'string' ? input : (input?.url ?? '');
@@ -859,6 +1027,7 @@ module('Acceptance | host mode tests', function (hooks) {
         let body = JSON.parse(init.body);
         if (body?.filter?.eq?.htmlQuery) {
           capturedHeadQuery = body;
+          capturedHeadSearchURL = url;
           return new Response(
             JSON.stringify({
               data: [
@@ -903,6 +1072,15 @@ module('Acceptance | host mode tests', function (hooks) {
 
     try {
       await visit('/test/Pet/mango.json');
+
+      // A realm mounted at `/` on its host URL owns `/_federated-search`
+      // there, so the head search must not go to the host URL's origin.
+      assert.ok(capturedHeadSearchURL, 'the head search was sent');
+      assert.notStrictEqual(
+        new URL(capturedHeadSearchURL ?? 'about:blank').origin,
+        new URL(testHostModeRealmURL).origin,
+        'searches the realm server, not the host URL',
+      );
 
       // The request is the head query: html-only fieldset, the `head`
       // htmlQuery, scoped to the visited card.
@@ -1697,6 +1875,134 @@ module('Acceptance | host mode tests', function (hooks) {
     }
   });
 
+  module("with a not-found card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubNotFoundCardHostModeService);
+    });
+
+    test("a path that holds no card shows the realm's not-found card", async function (assert) {
+      await visit('/test/products/agsdshjdshj');
+
+      await waitFor('[data-test-host-mode-not-found-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-not-found-card="${testHostModeRealmURL}site-not-found"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-site-not-found]')
+        .containsText('That page is not on this site.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/products/agsdshjdshj',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Card not found'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
+      assert
+        .dom('[data-test-host-mode-404]')
+        .doesNotExist("the platform's not-found page does not show");
+    });
+
+    test("a stacked card that is not found keeps the platform's not-found view", async function (assert) {
+      let missingCardId = `${testHostModeRealmURL}Pet/nobody`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([missingCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${missingCardId}"]`;
+      await waitFor(`${stackItem} [data-test-host-mode-404]`);
+      assert.dom(`${stackItem} [data-test-host-mode-404]`).exists();
+      assert
+        .dom('[data-test-host-mode-not-found-card]')
+        .doesNotExist("the realm's not-found card is only for the page");
+    });
+  });
+
+  module("with an error card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubErrorCardHostModeService);
+    });
+
+    test("a card that fails to render shows the realm's error card", async function (assert) {
+      await visit('/test/BrokenCard/broken.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-site-error]')
+        .containsText('This page did not load.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/BrokenCard/broken.json',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Error rendering'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
+      assert
+        .dom('[data-test-card-error]')
+        .doesNotExist("the platform's error view does not show");
+    });
+
+    // The realm's document for a card reports the card's current render
+    // error next to the card's data. The test realm records a template that
+    // throws as an index error, so the store's report is set here.
+    test("a card that loads while its render is recorded as failed shows the realm's error card", async function (assert) {
+      let store = getService('store') as StoreService;
+      let mangoId = `${testHostModeRealmURL}Pet/mango`;
+      let peekRenderError = store.peekRenderError.bind(store);
+      store.peekRenderError = (id: string) =>
+        id.replace(/\.json$/, '') === mangoId
+          ? { status: 500, message: 'the template failed' }
+          : peekRenderError(id);
+
+      await visit('/test/Pet/mango.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-host-mode-card]')
+        .doesNotExist('the failed card does not render in its place');
+      assert.strictEqual(currentURL(), '/test/Pet/mango.json');
+    });
+
+    test("a path that holds no card keeps the platform's not-found view", async function (assert) {
+      await visit('/test/Pet/nobody.json');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-error-card]')
+        .doesNotExist('the error card is not the 404 page');
+    });
+
+    test("a stacked card that fails keeps the platform's error view", async function (assert) {
+      let brokenCardId = `${testHostModeRealmURL}BrokenCard/broken`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([brokenCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${brokenCardId}"]`;
+      await waitFor(`${stackItem} [data-test-card-error]`);
+      assert
+        .dom('[data-test-host-mode-error-card]')
+        .doesNotExist("the realm's error card is only for the page");
+    });
+  });
+
   module('with redirect routing rules', function (hooks) {
     // A full-page request to a redirect-ruled path never reaches the SPA
     // — serve-index answers the 3xx first. These cover the other leg: an
@@ -1710,12 +2016,7 @@ module('Acceptance | host mode tests', function (hooks) {
     // capturing it out here would read the real page's origin instead.
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register('service:host-mode-service', StubRoutingHostModeService);
+      useHostModeService(this, StubRoutingHostModeService);
     });
 
     test('a serve rule still renders its target card', async function (assert) {
@@ -1775,15 +2076,7 @@ module('Acceptance | host mode tests', function (hooks) {
       // transitions (it is a declared query param), so resolving a
       // realm-relative target against `hostModeOrigin` would turn every
       // redirect rule into an open redirect to a visitor-chosen origin.
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubHijackedOriginHostModeService,
-      );
+      useHostModeService(this, StubHijackedOriginHostModeService);
 
       await visit('/test/tos');
 
@@ -1854,15 +2147,7 @@ module('Acceptance | host mode tests', function (hooks) {
     };
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubDynamicRoutingHostModeService,
-      );
+      useHostModeService(this, StubDynamicRoutingHostModeService);
       lookups = [];
       searchGate = undefined;
       searchStarted = undefined;
@@ -2026,15 +2311,7 @@ module('Acceptance | host mode tests', function (hooks) {
     });
 
     test('a malformed dynamic routes config falls back to loading the path as a card URL', async function (assert) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubMalformedDynamicRoutingHostModeService,
-      );
+      useHostModeService(this, StubMalformedDynamicRoutingHostModeService);
 
       await visit('/test/Pet/mango');
 
@@ -2048,13 +2325,8 @@ module('Acceptance | host mode tests', function (hooks) {
       'after a full page load of a dynamically routed page',
       function (hooks) {
         hooks.beforeEach(function (this) {
-          let owner = getOwner(this)!;
-          let ownerWithUnregister = owner as {
-            unregister?: (fullName: string) => void;
-          };
-          ownerWithUnregister.unregister?.('service:host-mode-service');
-          owner.register(
-            'service:host-mode-service',
+          useHostModeService(
+            this,
             StubBootstrappedDynamicRoutingHostModeService,
           );
         });
@@ -2164,6 +2436,14 @@ module('Acceptance | host mode tests', function (hooks) {
       let mango = `[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`;
       let searches = () => lookups.filter((l) => l.endsWith('_search')).length;
       let pageURL: string;
+
+      hooks.before(function () {
+        withLinkPage = true;
+      });
+
+      hooks.after(function () {
+        withLinkPage = false;
+      });
 
       hooks.beforeEach(async function () {
         leftToBrowser = [];
@@ -2602,17 +2882,96 @@ module('Acceptance | host mode tests', function (hooks) {
     });
   });
 
+  module(
+    "on a host URL whose URL and path differ from the realm's",
+    function (hooks) {
+      hooks.beforeEach(function (this) {
+        useHostModeService(this, StubHostURLHostModeService);
+      });
+
+      test('the site is the host URL, and its paths are taken under it', function (assert) {
+        let hostModeService = getService('host-mode-service');
+
+        assert.strictEqual(hostModeService.siteURL, HOST_URL);
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL}posts/hello?x=1#top`)),
+          'example-blog/posts/hello',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_ORIGIN}/example-blog`)),
+          'example-blog',
+          'the site URL without its trailing slash is inside the site',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_ORIGIN}/other-site/x`)),
+          undefined,
+          'another site on the same host is outside the site',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_REALM_URL}posts/hello`)),
+          undefined,
+          "the realm's own URL is outside the site",
+        );
+      });
+
+      test("the routes are mounted at the host URL's path", function (assert) {
+        let hostModeService = getService('host-mode-service');
+
+        assert.deepEqual(
+          hostModeService.fixedRoutingRule('example-blog/about'),
+          { path: '/example-blog/about', id: `${HOST_URL}Page/about` },
+          'a fixed route of the realm is a fixed rule under the host path',
+        );
+        assert.strictEqual(
+          hostModeService.fixedRoutingRule('example-blog/posts/hello'),
+          null,
+          'the serve rule of the served page is left to the dynamic routes',
+        );
+      });
+
+      test("a routed link's address is taken from the host URL's routes", function (assert) {
+        let routes = getService('host-route-links').routes();
+        assert.strictEqual(
+          routes?.realmURL.href,
+          HOST_URL,
+          "the link code reads the routes of the page's config",
+        );
+        // Ids only, so only the virtual network is read.
+        let options = {
+          routes: routes!.routes,
+          realmURL: routes!.realmURL,
+          api: { virtualNetwork: new VirtualNetwork() } as CardAPIForMatching,
+        };
+        let address = (id: string) => {
+          let result = hostRouteAddress(
+            { kind: 'cards', cards: [id] },
+            options,
+          );
+          return result.ok ? result.address : result.reason;
+        };
+
+        assert.strictEqual(
+          address(`${HOST_URL}Post/hello`),
+          '/posts/hello',
+          'a card of a dynamic route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL}Page/about`),
+          '/about',
+          'the card of a fixed route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL_REALM_URL}Post/hello`),
+          'other-realm',
+          "a card on the realm's own URL is not a card of this site",
+        );
+      });
+    },
+  );
+
   module('with a custom subdomain', function (hooks) {
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubCustomSubdomainHostModeService,
-      );
+      useHostModeService(this, StubCustomSubdomainHostModeService);
     });
 
     test('visiting a card in host mode', async function (assert) {

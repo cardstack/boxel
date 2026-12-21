@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import type { LooseSingleCardDocument } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -27,7 +29,13 @@ export default class StoreAddTool extends HostBaseTool<
   protected async run(input: BaseToolModule.StoreAddInput): Promise<CardDef> {
     const result = await this.store.add(
       input.document as LooseSingleCardDocument,
-      input.realm ? { realm: input.realm } : undefined,
+      {
+        ...(input.realm ? { realm: input.realm } : {}),
+        clientRequestId: this.aiWriteClientRequestId(
+          'store-add',
+          `instance:${uuidv4()}`,
+        ),
+      },
     );
     return result as CardDef;
   }

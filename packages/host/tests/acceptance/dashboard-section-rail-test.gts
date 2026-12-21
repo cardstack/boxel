@@ -18,6 +18,7 @@ import {
   realmURL,
   clickScopeOption,
   markHosted,
+  markMounted,
   railOrder,
   setupDashboardTest,
   operatorModeState,
@@ -188,16 +189,16 @@ module('Acceptance | dashboard section rail', function (hooks) {
       );
     }
 
-    for (let [entry, flyout] of [
-      [FAVORITES_ENTRY, FAVORITES_FLYOUT],
-      [ENTRY, FLYOUT],
-      [CATALOGS_ENTRY, CATALOGS_FLYOUT],
+    for (let [entry, flyout, what] of [
+      [FAVORITES_ENTRY, FAVORITES_FLYOUT, 'favorites'],
+      [ENTRY, FLYOUT, 'workspaces'],
+      [CATALOGS_ENTRY, CATALOGS_FLYOUT, 'catalogs'],
     ]) {
       await click(entry);
       assert.deepEqual(flyoutNames(flyout), [], `${entry} lists nothing`);
       assert
         .dom(`${flyout} [data-test-section-rail-flyout-empty]`)
-        .hasText('No matching results');
+        .hasText(`None of your ${what} are hosted. Switch to All to see them.`);
       await click(entry);
     }
 
@@ -220,6 +221,20 @@ module('Acceptance | dashboard section rail', function (hooks) {
       flyoutNames(FLYOUT),
       ['Workspace A'],
       'a hosted workspace is listed',
+    );
+    await click(ENTRY);
+
+    markHosted(realmURL, {});
+    markMounted(realmURL, [
+      { url: 'https://workspace-a.boxel.site/', isCanonical: true },
+    ]);
+    await settled();
+
+    await click(ENTRY);
+    assert.deepEqual(
+      flyoutNames(FLYOUT),
+      ['Workspace A'],
+      'a workspace mounted at a host URL, and never published, is listed',
     );
   });
 

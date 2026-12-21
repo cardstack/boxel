@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { and, bool, eq, not, or } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { restartableTask, timeout, all } from 'ember-concurrency';
 
@@ -17,8 +18,6 @@ import {
   BoxelInput,
   FieldContainer,
 } from '@cardstack/boxel-ui/components';
-
-import { not, and, bool, eq, or } from '@cardstack/boxel-ui/helpers';
 
 import CredentialFieldsFrame from '@cardstack/host/components/matrix/credential-fields';
 import ModalContainer from '@cardstack/host/components/modal-container';

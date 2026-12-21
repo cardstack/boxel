@@ -925,9 +925,15 @@ export interface ApprovalBatch {
   card: { name: string; module: string; exportName: string };
   instance: string | null;
   review: boolean;
-  // An automation's batch: the automation card, and the version of the
-  // automation shown, which the confirmation names back.
+  // An automation's batch for one automation: the automation card, and the
+  // version of the automation shown, which the confirmation names back.
   automation?: { id: string; version: string };
+  // An automation's batch, for one automation or several: each automation
+  // the confirmation approves, and what changed across them since the user
+  // last approved them, with the digest the confirmation names back and the
+  // short code the page shows beside Approve.
+  automations?: BatchAutomation[];
+  changes?: BatchChanges;
   groups: { destination: DestinationDisplay; operations: BatchOperation[] }[];
   // Operations left for after this confirmation, which takes at most so many
   // slots.
@@ -944,6 +950,45 @@ export interface ApprovalBatch {
   // those operations count, and a slot none of them sends isn't named. The
   // page offers only these.
   fillers: BatchFillers;
+}
+
+export interface VersionChanges {
+  first: boolean;
+  payer: boolean;
+  operations: { added: string[]; removed: string[] };
+  webhooks: { added: string[]; removed: string[] };
+  raisedCaps: RaisedCap[];
+  script: boolean;
+  params: string[];
+}
+
+export interface RaisedCap {
+  cap: string;
+  from: number | null;
+  to: number | null;
+}
+
+export interface BatchAutomation {
+  id: string;
+  title: string | null;
+  version: string;
+  changes: VersionChanges;
+}
+
+// Across the automations of a batch: how many are approved for the first
+// time, changed payer or changed script, and each other change once.
+export interface BatchChanges {
+  first: number;
+  payer: number;
+  operations: { added: string[]; removed: string[] };
+  webhooks: { added: string[]; removed: string[] };
+  raisedCaps: RaisedCap[];
+  script: number;
+  params: string[];
+  // The summary as the realm server words it, for every surface alike.
+  lines: string[];
+  digest: string;
+  code: string;
 }
 
 export type BatchFillers = Record<
@@ -967,7 +1012,10 @@ export async function approvalBatch(
     // An automation's batch: every key approval the switched-on automation
     // (its card) is missing that the user can give. `operations` names
     // operations by their `key`.
-    | { automation: string; operations?: string[] },
+    | { automation: string; operations?: string[] }
+    // Several automations' batch, all in one workspace, shown and approved
+    // together.
+    | { automations: string[]; operations?: string[] },
 ): Promise<ApprovalBatch> {
   let json = await authorizedRequest(config, '_key-bindings/batch', {
     body: { data: { type: 'key-binding-batch', attributes: request } },
@@ -1003,6 +1051,8 @@ export async function approveOperations(
     interactive = false,
     dailyBudgets,
     automation,
+    automations,
+    changes,
   }: {
     realm: string;
     operations: OperationApproval[];
@@ -1012,6 +1062,11 @@ export async function approveOperations(
     // realm server records the approval for that automation, and refuses
     // the confirmation when the automation changed since.
     automation?: { id: string; version: string };
+    // Several automations the approval is for, each with the version shown,
+    // and the digest of the summary of their changes the page showed: the
+    // realm server refuses the confirmation when either has changed since.
+    automations?: { id: string; version: string }[];
+    changes?: string;
   },
 ): Promise<void> {
   await authorizedRequest(config, '_key-bindings', {
@@ -1025,7 +1080,11 @@ export async function approveOperations(
           ...(dailyBudgets && Object.keys(dailyBudgets).length > 0
             ? { dailyBudgets }
             : {}),
-          ...(automation ? { automation } : {}),
+          ...(automations
+            ? { automations, ...(changes ? { changes } : {}) }
+            : automation
+              ? { automation, ...(changes ? { changes } : {}) }
+              : {}),
         },
       },
     },

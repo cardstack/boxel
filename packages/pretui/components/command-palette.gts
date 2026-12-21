@@ -1013,7 +1013,7 @@ export class CommandPalette extends Component<CommandPaletteSignature> {
           background: var(--hover, var(--boxel-100));
         }
         .pal-row[data-destructive='true'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pal-row[aria-disabled='true'] {
           opacity: 0.42;

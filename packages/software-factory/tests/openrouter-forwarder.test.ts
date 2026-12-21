@@ -107,7 +107,7 @@ module('openrouter forwarder', function (hooks) {
   test('tells opencode why a forward failed, with the status chosen for the error', async function (assert) {
     class SignInAgain extends Error {}
     let fail: Error = new SignInAgain(
-      "This profile can't spend AI credits. Sign in again with `boxel profile add --oauth --allow-ai-credits`.",
+      "This profile can't spend AI credits. Sign in again with `boxel profile add --allow-ai-credits`.",
     );
     forwarder = await startOpenRouterForwarder(
       async () => {

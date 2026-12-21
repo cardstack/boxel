@@ -3,9 +3,8 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import pluralize from 'pluralize';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import type {
   Filter,
@@ -253,15 +252,17 @@ export default class SheetResults extends Component<Signature> {
 
   private get allCards(): string[] {
     const urls: string[] = [];
+    // result-section never renders error entries in a realm section, so
+    // Select All skips them here.
     for (const entry of this.args.mainResults.entries) {
-      if (entry.id) {
+      if (entry.id && !entry.isError) {
         urls.push(entry.id.replace(/\.json$/, ''));
       }
     }
     for (const section of this.sections) {
       if (section.type === 'realm') {
         for (const entry of this.pagerFor(section.sid).cards) {
-          if (entry.id) {
+          if (entry.id && !entry.isError) {
             urls.push(entry.id.replace(/\.json$/, ''));
           }
         }
@@ -306,8 +307,24 @@ export default class SheetResults extends Component<Signature> {
     );
   }
 
+  private get isGridView(): boolean {
+    return this.displayedViewId === 'grid';
+  }
+
   getDisplayedCount = (sectionId: string, totalCount: number): number => {
-    return this.args.pagination.getDisplayedCount(sectionId, totalCount);
+    return this.args.pagination.getDisplayedCount(
+      sectionId,
+      totalCount,
+      this.isGridView,
+    );
+  };
+
+  showMoreStep = (sectionId: string, totalCount: number): number => {
+    return this.args.pagination.showMoreStep(
+      sectionId,
+      totalCount,
+      this.isGridView,
+    );
   };
 
   @action onFocusSection(sectionId: string | null) {
@@ -315,7 +332,15 @@ export default class SheetResults extends Component<Signature> {
   }
 
   @action onShowMore(sectionId: string, totalCount: number) {
-    this.args.pagination.showMore(sectionId, totalCount);
+    this.args.pagination.showMore(sectionId, totalCount, this.isGridView);
+  }
+
+  @action onColumnsChange(columns: number) {
+    this.args.pagination.setColumns(columns);
+  }
+
+  @action onLeadingCellsChange(sectionId: string, cells: number) {
+    this.args.pagination.setLeadingCells(sectionId, cells);
   }
 
   @action isSectionCollapsed(section: SearchSheetSection): boolean {
@@ -395,6 +420,9 @@ export default class SheetResults extends Component<Signature> {
           @onFocusSection={{this.onFocusSection}}
           @getDisplayedCount={{this.getDisplayedCount}}
           @onShowMore={{this.onShowMore}}
+          @showMoreStep={{this.showMoreStep}}
+          @onColumnsChange={{this.onColumnsChange}}
+          @onLeadingCellsChange={{this.onLeadingCellsChange}}
           @pager={{if (eq section.type 'realm') (this.pagerFor section.sid)}}
           @selectedCards={{@selectedCards}}
           @multiSelect={{@multiSelect}}

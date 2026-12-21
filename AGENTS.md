@@ -57,7 +57,7 @@
 
 ### packages/boxel-icons
 
-- No tests
+- The icons have no tests. The build scripts in `bin/` have unit tests that need no stack: `pnpm test:unit`
 
 ### packages/boxel-ui, packages/boxel-ui/docs-app
 
@@ -70,6 +70,7 @@
 
 ### packages/host
 
+- Unless a test module tests indexing from an empty realm, it indexes its test realm once per module with `withCachedRealmSetup` and `setupRealmCacheTeardown`, and restores that index for each later test, not from scratch before every test. A fixture that only one nested module uses goes in that nested module's `beforeEach`, which caches under its own key, not in the shared top-level `beforeEach`, where every test pays to index it. Load the `host-test-setup` skill before writing or copying a module that calls `setupAcceptanceTestRealm` or `setupIntegrationTestRealm`: it says what to cache, what stays per test, and when to stay uncached.
 - `pnpm start` to start a process that will watch files and automatically rebuild
 - Tests require the realm-server to be running (must be run after `pnpm start`):
   `cd ../realm-server && pnpm start:all`
@@ -112,6 +113,8 @@ mise exec -- pnpm install     # links workspace packages added since the last in
 mise exec -- pnpm build-common-deps   # builds @cardstack/boxel-icons `dist` (consumed via its exports map, so needed even though boxel-ui is read from source)
 ```
 
+`build-common-deps` builds boxel-icons through a cache that every checkout on the machine shares, in `~/.cache/boxel/boxel-icons/`. When another worktree has already built the same icons sources and lockfile, it copies that build instead of building again, and when two worktrees build together, one waits for the other. It doesn't use the cache when `packages/boxel-icons` has uncommitted changes, in CI, or with `BOXEL_ICONS_CACHE=off`. To clear the cache, delete its directory. `packages/boxel-icons/bin/build-cached.mjs` has the details.
+
 Diagnosing a stuck test page fast (do this FIRST, before assuming it's a slow build):
 
 - The blocker is almost always a single unresolved import breaking the whole test module graph. Read the Vite error overlay directly instead of polling for QUnit — it names the exact import in seconds:
@@ -123,13 +126,14 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 
 #### Signing a browser into a host
 
-- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them with a profile signed in with Matrix: it opens their default browser already signed in, as a one-time login whose token never reaches the terminal or the chat. On a profile signed in with OAuth, `browse` opens the app naming the profile's account, and the browser signs in as it on the secure origin once, unless it already is that account. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
+- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser already signed in as the profile's account, as a one-time login whose token never reaches the terminal or the chat, so switching `--profile` switches the browser's account without a password. A profile signed in with OAuth needs its connection to allow `boxel:sign-in-as-you`, which `boxel profile add` asks for; one signed in before that is told to sign in again. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
 
 #### CSS Guidance
 
 - Use scalable units such as rem
   - Exception: hairline values stay in px — border widths (`1px`), focus outline widths and offsets (`2px`), box-shadow offsets, blurs and spreads, and similar small strokes. They should stay crisp rather than scale with font size.
 - Use the shared design tokens, never literals: the semantic theme tokens for color (`--background`/`--foreground`, `--card`/`--card-foreground`, `--primary`/`--primary-foreground`, `--muted`/`--muted-foreground`, `--accent`/`--accent-foreground`, `--destructive`, `--border`, `--ring`), and the `--boxel-*` tokens for spacing (`--boxel-sp-*`), type (`--boxel-font-*`, `--boxel-font-size-*`, `--boxel-line-height-*`, `--boxel-lsp-*`), radii (`--boxel-border-radius*`), shadows (`--boxel-box-shadow*`) and motion (`--boxel-transition`). The `gts-component-conventions` skill (§3) says how to choose between them.
+- Use `:deep()` only as a last resort. It reaches into markup another component renders, so it breaks silently when that component changes. Before writing new styles, find the Pret UI component that fits the job (a host component, for UI only host uses) and try its existing variants and arguments (such as `@tone`, `@appearance`, and `@size`). If it still needs styling, use theme tokens, then the component's custom properties, then a `class` on the component or on a card or compound field, which lands on its root element. When none of those reach the element, put a comment directly above the rule saying why `:deep()` is needed.
 
 #### Iterating on host tests with the Chrome MCP server
 
@@ -191,6 +195,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:fix` directly in this directory to apply fixes for lint failures made to this package that can be automatically fixed.
 
+### packages/mcp-server
+
+- The package's tests need no stack: they call the handler with web-standard `Request` objects.
+  `pnpm test`
+- run `pnpm lint` directly in this directory to lint changes made to this package
+- The package's conventions, including the CI change filters to update when it gains an import or a consumer, are in ADR 053.
+
 ### packages/realm-historian
 
 - The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:
@@ -215,6 +226,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 ## PR Instructions
 
 - Always run `pnpm lint` in modified packages before committing
+- A change that would leave the prerendered HTML or indexed data of cards indexed before its deploy wrong or broken for users (usually a change to base templates, the Pret UI that host bundles, or what the indexer records) adds a reindex request, and so does a revert of one. A cosmetic change doesn't (ADR 063 §1.5). [reindex-requests/README.md](reindex-requests/README.md) says when and how.
 - Every follow-up a PR defers needs a Linear ticket before the PR merges, linked from the PR description. That covers a "Not in this PR" item, a sentence like "a follow-up will…" or "a separate PR then…", and an open decision left for later. A deferral that exists only in a merged PR's description is lost: nothing tracks it, and no rule that fires on a later change will fire for work that never started.
 
 ### Pre-commit autofix hook
@@ -239,7 +251,7 @@ Five packages publish to npm — `packages/boxel-cli`, `packages/bxl`, `packages
 | `fix:` / `perf:` / `refactor:`                             | patch                            |
 | `chore:` / `docs:` / `test:` / `build:` / `ci:` / `style:` | none                             |
 
-Scopes are allowed: `feat(profile): …`. One title covers every published package a PR touches; each flow decides its own bump from it. Every other package in the monorepo is unaffected — a PR whose diff touches no published package takes a plain descriptive title with no prefix.
+Scopes are allowed: `feat(profile): …`. One title covers every published package a PR touches; each flow decides its own bump from it. While boxel-cli's npm version is on 0.x, a breaking change bumps its minor instead of its major, so a `!` title never moves it to 1.0.0; its plugin manifests, past 0.x, still take the major. Every other package in the monorepo is unaffected — a PR whose diff touches no published package takes a plain descriptive title with no prefix.
 
 A bumpable prefix is necessary but not sufficient: each flow also asks whether the merge changed anything its tarball ships, so a `fix:` touching only tests or CI config publishes nothing.
 
@@ -260,44 +272,6 @@ A bumpable prefix is necessary but not sufficient: each flow also asks whether t
 - A change to a card or field template, a component defined in a realm, or their scoped styles is checked against the UI review procedure of the `boxel-ui-guidelines` skill (`references/ui-review-procedure.md`, with `references/checklist.md` and `references/theme-token-contract.md`), when writing the change and when reviewing it. The procedure runs whole, starting with its step-0 grep over each touched file. Every hit is either fixed or listed, with the reason it was left, in the report the procedure ends with.
 - The skill comes from the `boxel-skills` plugin. Without it, run `pnpm --filter @cardstack/boxel-cli fetch:skills` and read `skills/boxel-ui-guidelines/` in `packages/boxel-cli/.boxel-skills-cache/<tag>/`, where `<tag>` is the pinned `ref`.
 - A review of a UI change — `pr-review`, the built-in `/code-review`, `review-branch`, or `ui-code-review` for local, unpushed changes — also runs the UI lens in `.claude/skills/pr-review/references/ui-lens.md`: the procedure above plus the `interfaces` plugin's better-interface review. Reading `ui-lens.md` is not running it: each skill it names is loaded with the Skill tool, and the `PreToolUse` hook (`.claude/hooks/require-skill.mjs`) refuses to post a review of a UI change until the ones the session can load have been, and until its body names any it can't as not reviewed. `.claude/settings.json` registers both plugins' marketplaces and enables `interfaces@interfaces` and `boxel-skills@cardstack-boxel`, which turns them on but doesn't fetch `boxel-skills` onto a machine that lacks it. The `SessionStart` hook (`.claude/hooks/session-start.sh`) says at the start of a session which of the two this machine lacks; the user installs each with `claude plugin install <plugin> --scope local`, then `/reload-plugins`.
-
-## `.gts` file gotcha: regex literals can break content-tag
-
-The `content-tag` preprocessor (used by glint and ember-eslint-parser to parse `.gts` files) has bugs in its JavaScript lexer that cause it to misparse certain regex literals. When this happens, it fails to recognize `<template>` tags later in the file, producing cascading parse errors. Three known triggers:
-
-**1. Backticks inside regex literals** — content-tag mistakes them for template literal delimiters:
-
-```ts
-// BROKEN — backticks in regex confuse content-tag
-.replace(/`([^`]+)`/g, '$1')
-
-// FIX — use new RegExp() with a string instead
-const INLINE_CODE_RE = new RegExp('`([^`]+)`', 'g');
-.replace(INLINE_CODE_RE, '$1')
-```
-
-**2. `!/regex/` (negation before regex literal)** — content-tag misreads the `/` after `!`:
-
-```ts
-// BROKEN
-lines.some((line) => !/^\s*#{1,6}\s+/.test(line));
-
-// FIX — extract the regex to a variable
-const HEADING_RE = /^\s*#{1,6}\s+/;
-lines.some((line) => !HEADING_RE.test(line));
-```
-
-**3. Backtick-wrapped bracket token inside the `<template>` body** — a comment _inside_ the template (e.g. a `<style scoped>` CSS comment) that contains a backtick-wrapped selector like `` `[data-foo]` `` drops the template. The same text in a `//` comment _outside_ `<template>…</template>` is harmless; content-tag only runs its template-mode lexer between the tags.
-
-```hbs
-<template>
-  <style scoped>
-    {{! BROKEN: backtick-wrapped `[data-foo]` in a template-region comment }}{{! FIX: drop the backticks or the brackets, or move the note to a JS comment above the component }}
-  </style>
-</template>
-```
-
-Symptom differs from triggers 1–2: the template body is silently dropped, so type-check can still pass while ESLint reports phantom `no-unused-vars` on imports/consts the template references (e.g. `hash`, yielded consts). ESLint is the canary.
 
 ## Base realm imports
 

@@ -8,6 +8,7 @@
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 import type { OAuthProviderMode } from './config.ts';
+import { MCP_RESOURCE_PATH } from '../request-telemetry.ts';
 import type {
   OAuthRoute,
   OAuthRouteMethod,
@@ -52,50 +53,19 @@ export interface OAuthResource extends Omit<OAuthResourceDefinition, 'path'> {
   testOnly?: true;
 }
 
-export const MCP_RESOURCE_PATH = '/mcp';
-
-// `/mcp` is one route for every tool, so each scope maps it, and each tool
-// names the scope it needs where it is defined (ADR 021 §1.3).
-const MCP_ROUTES: readonly OAuthRoute[] = [
-  { on: 'server', method: 'POST', path: MCP_RESOURCE_PATH },
-];
-
-const MCP: OAuthResourceDefinition = {
-  path: MCP_RESOURCE_PATH,
-  name: 'Boxel workspaces',
-  description:
-    'Lets the app find, read and change cards and files in your workspaces.',
-  coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later.',
-  scopes: [
-    {
-      name: 'boxel:read',
-      description: 'See the cards and files in your workspaces.',
-      label: 'Read',
-      caution: false,
-      routes: MCP_ROUTES,
-    },
-    {
-      name: 'boxel:write',
-      description:
-        'Create and change cards and files, create workspaces, and archive the ones you own.',
-      label: 'Change',
-      caution: true,
-      routes: MCP_ROUTES,
-    },
-  ],
-  clients: 'open',
-};
+export { MCP_RESOURCE_PATH };
 
 // The Boxel API: the realm and realm-server routes Boxel's own apps call,
-// starting with boxel-cli. Its controllers are `jwtMiddleware`,
-// `multiRealmAuthorization` and `Realm.#admitOAuthToken` (ADR 021 §1.5).
+// starting with boxel-cli. Its controllers are `jwtMiddleware`, the
+// federated routes' Identify (`identifyFederatedCaller`) and
+// `Realm.#admitOAuthToken` (ADR 021 §1.5).
 //
 // A scope maps only what boxel-cli calls and a realm's reads; every
 // other route refuses its tokens, so a route added later refuses them until
 // it is mapped here (§1.3). None of key management, a secure-session route,
 // a route that mints a token or a signed URL, or a realm's permissions is
-// mapped, nor may ever be (§1.6): the realm's `_session`, `_permissions` and
+// mapped, nor may ever be (§1.6), but for `/_oauth-sign-in-token`, behind its
+// own scope (below): the realm's `_session`, `_permissions` and
 // `_sign-capture-urls`, and the realm server's `_server-session`,
 // `_realm-auth`, `_delegate-session`, key, secure-session, secure-window and
 // `_oauth` routes. `/_run-command` and `/_capture` run code the caller
@@ -119,7 +89,10 @@ function server(method: OAuthRouteMethod, path: string): OAuthRoute {
   return { on: 'server', method, path };
 }
 
-const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
+// What a prerender tab reads with a tab token (`oauth-tab-token.ts`): a
+// realm's reads, and the federated reads a tab makes across realms. Every resource whose grants may start a tab's
+// work maps them, so its tab tokens meet its own route map (ADR 021 §1.5).
+const TAB_READ_ROUTES: readonly OAuthRoute[] = [
   // Realm reads.
   ...ROUTE_METHODS_READ.map((method) =>
     realm(method, '/_info', SupportedMimeType.RealmInfo),
@@ -140,6 +113,23 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   realm('POST', '/_capabilities', SupportedMimeType.JSON),
   realm('QUERY', '/_operations', SupportedMimeType.BoxelOperations),
   realm('QUERY', '/_operations', SupportedMimeType.JSONAPI),
+  // The automation views: what an Automation card's view, its editor and the
+  // realm config read while they render. Each only reads, and shows what it
+  // serves only to a direct writer of the realm, telling any other caller the
+  // realm lets read that they aren't one, so a token sees there no more than
+  // its user does. A refusal would fail the card's render. The status's key
+  // approvals (`keyApprovals=true`) come with it: they name each slot's share
+  // and its state but no key, which is not key management (§1.6).
+  ...[
+    '/_automation-status',
+    '/_automation-runs',
+    '/_automations',
+    '/_automations-reading',
+    '/_automation-webhooks',
+  ].map((path) => realm('GET', path, SupportedMimeType.JSON)),
+  // A run as its read-only card, which the same views open. It answers a
+  // direct writer of the realm alone, as the run list does.
+  realm('GET', '/_automation-runs/[^/]+', SupportedMimeType.CardJson),
   ...[
     SupportedMimeType.CardJson,
     SupportedMimeType.CardHtml,
@@ -166,7 +156,7 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   // The file and module serve, for whatever no router route claimed.
   realm('GET', '*', '*'),
   realm('HEAD', '*', '*'),
-  // Realm-server reads.
+  // The federated reads.
   ...[
     '/_federated-search',
     '/_federated-info',
@@ -175,6 +165,11 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   ].flatMap((path) =>
     (['GET', 'QUERY', 'POST'] as const).map((method) => server(method, path)),
   ),
+];
+
+const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
+  ...TAB_READ_ROUTES,
+  // Realm-server reads.
   server('GET', '/_archived-realms'),
   server('GET', '/_publish-progress'),
   // The caller's own workspace list and display name.
@@ -255,13 +250,69 @@ const BOXEL_API_SPEND_CREDIT_ROUTES: readonly OAuthRoute[] = [
 // The scope that lets a token spend the user's AI credits.
 export const SPEND_CREDIT_SCOPE = 'boxel:spend-credit';
 
+// The route that signs the app in as the grant's user: a single-use Matrix
+// login token for a browser, or a realm-server session that lasts a day
+// (`handleOAuthSignInToken`). Either does anything the user can do in Boxel,
+// so this is the one route that mints for an OAuth token
+// (ADR 021 §1.5, §1.6), behind a scope of its own that no other scope
+// implies, on an entry that accepts only pre-registered clients.
+const BOXEL_API_SIGN_IN_AS_YOU_ROUTES: readonly OAuthRoute[] = [
+  server('POST', '/_oauth-sign-in-token'),
+];
+
+// The scope that lets a token sign in to Boxel as its user.
+export const SIGN_IN_AS_YOU_SCOPE = 'boxel:sign-in-as-you';
+
+// `/mcp` is one route for every tool, so each scope maps it, and each tool
+// names the scope it needs where it is defined (ADR 021 §1.3). Each scope
+// also maps what a tab reads, which only a tab token an `/mcp` grant bounds
+// reaches: no controller but `/mcp`'s own looks up an `/mcp` access token, so
+// one is refused on every other route (§1.5). A capture's tab tokens read
+// only, so no write route is mapped.
+const MCP_ROUTES: readonly OAuthRoute[] = [
+  server('POST', MCP_RESOURCE_PATH),
+  ...TAB_READ_ROUTES,
+];
+
+const MCP: OAuthResourceDefinition = {
+  path: MCP_RESOURCE_PATH,
+  name: 'Boxel workspaces',
+  description:
+    'Lets the app find, read and change cards and files in your workspaces.',
+  coverage:
+    'This covers every workspace you can open, including shared ones and ones you create later.',
+  scopes: [
+    {
+      name: 'boxel:read',
+      description: 'See the cards and files in your workspaces.',
+      label: 'Read',
+      caution: false,
+      routes: MCP_ROUTES,
+      realmPermission: 'read',
+    },
+    {
+      name: 'boxel:write',
+      // A tool that names this scope may do only what this sentence tells
+      // the user, which leaves out archiving, publishing and deleting a
+      // workspace.
+      description:
+        'Create, change and delete cards and files, upload files, and create workspaces.',
+      label: 'Change',
+      caution: true,
+      routes: MCP_ROUTES,
+      realmPermission: 'write',
+    },
+  ],
+  clients: 'open',
+};
+
 const BOXEL_API: OAuthResourceDefinition = {
   path: '',
   name: 'Boxel',
   description:
     'Lets the app work in your Boxel account as you do: read and change your workspaces and their files.',
   coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys, who can open a workspace, or your password.',
+    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and covers who can open a workspace only if you let it sign in as you.',
   scopes: [
     {
       name: 'boxel:read',
@@ -288,6 +339,15 @@ const BOXEL_API: OAuthResourceDefinition = {
       label: 'Spend credits',
       caution: true,
       routes: BOXEL_API_SPEND_CREDIT_ROUTES,
+      // No realm permission: on its own, it admits nothing in a realm.
+    },
+    {
+      name: SIGN_IN_AS_YOU_SCOPE,
+      description:
+        "Sign in to Boxel as you, in a browser or in this app. While signed in this way it can do anything you can do in Boxel, beyond the permissions above. Disconnecting the app doesn't end that: anything it signed in stays signed in until you sign out there.",
+      label: 'Sign in as you',
+      caution: true,
+      routes: BOXEL_API_SIGN_IN_AS_YOU_ROUTES,
       // No realm permission: on its own, it admits nothing in a realm.
     },
   ],

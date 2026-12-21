@@ -36,6 +36,14 @@ const tests: SharedTests<unknown> = Object.freeze({
     assert.strictEqual(validateRoutingPath('foo/bar'), MISSING_SLASH_MSG);
   },
 
+  'validateRoutingPath: accepts the paths that name a status page': async (
+    assert,
+  ) => {
+    assert.strictEqual(validateRoutingPath('404'), undefined);
+    assert.strictEqual(validateRoutingPath('500'), undefined);
+    assert.strictEqual(validateRoutingPath('403'), MISSING_SLASH_MSG);
+  },
+
   'validateRoutingPath: accepts paths in the unreserved character set': async (
     assert,
   ) => {

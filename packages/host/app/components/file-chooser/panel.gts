@@ -48,7 +48,7 @@ interface Signature {
       {
         RealmDropdown: WithBoundArgs<
           typeof RealmDropdown,
-          'selectedRealmURL' | 'onSelect' | 'displayReadOnlyTag'
+          'selectedRealmURL' | 'onSelect' | 'displayReadOnlyTag' | 'searchable'
         >;
         FileTree: WithBoundArgs<
           typeof IndexedFileTree,
@@ -258,6 +258,7 @@ export default class FileChooser extends Component<Signature> {
           selectedRealmURL=this.selectedRealmURL
           onSelect=this.selectRealm
           displayReadOnlyTag=true
+          searchable=true
         )
         FileTree=(component
           IndexedFileTree

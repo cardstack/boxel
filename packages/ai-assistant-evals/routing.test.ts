@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 
 import type { MatrixEvent } from './matrix-api.ts';
 import { analyzeRoom } from './room-analysis.ts';
-import { routingLines, scoreRouting, skillsPath } from './routing.ts';
+import {
+  readBeforeWriteLines,
+  readBeforeWriteVerdict,
+  routingLines,
+  scoreReadBeforeWrite,
+  scoreRouting,
+  skillsPath,
+  type ReadBeforeWriteResult,
+} from './routing.ts';
 
 const BOT = '@aibot:localhost';
 const USER = '@ai-assistant-eval-user-1:localhost';
@@ -283,4 +291,311 @@ test('paths under a feature the run turned off are unchecked', () => {
   assert.deepEqual(result.prompts[0].featureOff, ['example-feature/']);
   assert.equal(result.checked, 1);
   assert.match(routingLines(result)[0], /feature off: example-feature\//);
+});
+
+// A finished bot turn whose run-realm-code call writes a file, with an
+// applied tool result. With `reads`, the same reply also asks to read them.
+function botWriteTurn(
+  reads: string[] = [],
+  writeKey = 'applied',
+): MatrixEvent[] {
+  let writeId = `write-${++clock}`;
+  let readId = `read-${clock}`;
+  let requests: unknown[] = [
+    {
+      id: writeId,
+      name: 'run-realm-code_abcd',
+      arguments: {
+        attributes: { code: "await realm.fs.writeText('card.gts', 'x');" },
+      },
+    },
+  ];
+  if (reads.length) {
+    requests.unshift({
+      id: readId,
+      name: 'readRealmFile',
+      arguments: { attributes: { urls: reads } },
+    });
+  }
+  let turn = {
+    type: 'm.room.message',
+    sender: BOT,
+    origin_server_ts: clock,
+    content: {
+      msgtype: 'app.boxel.message',
+      isStreamingFinished: true,
+      body: 'writing',
+      data: { usage: { promptTokens: 100, completionTokens: 10 } },
+      'app.boxel.toolRequests': requests,
+    },
+  } as unknown as MatrixEvent;
+  let results = (reads.length ? [readId, writeId] : [writeId]).map(
+    (id) =>
+      ({
+        type: 'app.boxel.toolResult',
+        sender: USER,
+        origin_server_ts: ++clock,
+        content: {
+          commandRequestId: id,
+          'm.relates_to': {
+            rel_type: 'app.boxel.toolResult',
+            key: id === writeId ? writeKey : 'applied',
+          },
+        },
+      }) as unknown as MatrixEvent,
+  );
+  return [turn, ...results];
+}
+
+const DESIGN_GROUP = ['boxel-design/', 'boxel/references/design-playbook.md'];
+const DISCOVERY_GROUP = ['boxel-ui-component-discovery/'];
+
+test('a read on a turn before the first write meets its group', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+      ...botTurn([`${SKILLS}boxel-ui-component-discovery/SKILL.md`]),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteTurn, 2);
+  assert.deepEqual(analysis.readsBeforeFirstWrite, [
+    `${SKILLS}boxel-design/SKILL.md`,
+  ]);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP, DISCOVERY_GROUP],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    { skillsRealmURL: SKILLS },
+  );
+  assert.equal(result.met, 1);
+  assert.equal(result.checked, 2);
+  assert.deepEqual(
+    result.groups.map((g) => g.outcome),
+    ['before', 'after'],
+  );
+});
+
+test('a read asked for in the same reply as the first write does not count', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...botWriteTurn([`${SKILLS}boxel/references/design-playbook.md`]),
+    ],
+    BOT,
+  );
+  assert.deepEqual(analysis.readsBeforeFirstWrite, []);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    { skillsRealmURL: SKILLS },
+  );
+  assert.equal(result.groups[0]!.outcome, 'after');
+  assert.deepEqual(readBeforeWriteLines(result), [
+    'read before first write: 0 of 1 groups (first write on turn 1)',
+    '  boxel-design/ or boxel/references/design-playbook.md: read only on or after the first write',
+  ]);
+});
+
+test('with no write, every read counts; a group never read is missed; an absent skill is unchecked', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...botTurn(['@cardstack/skills/boxel-design/SKILL.md']),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteTurn, undefined);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP, DISCOVERY_GROUP, ['no-such-skill/']],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    {
+      skillsRealmURL: SKILLS,
+      exists: (path) => path !== 'no-such-skill/',
+    },
+  );
+  assert.deepEqual(
+    result.groups.map((g) => g.outcome),
+    ['before', 'missed', 'unchecked'],
+  );
+  assert.equal(result.checked, 2);
+});
+
+test('a write script that throws after writing is still the first write', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...botWriteTurn([], 'failed'),
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteTurn, 3);
+  assert.equal(analysis.firstWriteRequestTurn, 1);
+  assert.deepEqual(analysis.readsBeforeFirstWrite, []);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    { skillsRealmURL: SKILLS },
+  );
+  assert.deepEqual(readBeforeWriteLines(result), [
+    'read before first write: 0 of 1 groups (first write on turn 1)',
+    '  boxel-design/ or boxel/references/design-playbook.md: read only on or after the first write',
+  ]);
+});
+
+// One bot turn with a single tool call and its result.
+function toolTurn(
+  name: string,
+  attributes: Record<string, unknown>,
+  resultKey = 'applied',
+): MatrixEvent[] {
+  let id = `tool-${++clock}`;
+  return [
+    {
+      type: 'm.room.message',
+      sender: BOT,
+      origin_server_ts: clock,
+      content: {
+        msgtype: 'app.boxel.message',
+        isStreamingFinished: true,
+        body: name,
+        data: { usage: { promptTokens: 100, completionTokens: 10 } },
+        'app.boxel.toolRequests': [{ id, name, arguments: { attributes } }],
+      },
+    },
+    {
+      type: 'app.boxel.toolResult',
+      sender: USER,
+      origin_server_ts: ++clock,
+      content: {
+        commandRequestId: id,
+        'm.relates_to': { rel_type: 'app.boxel.toolResult', key: resultKey },
+      },
+    },
+  ] as unknown as MatrixEvent[];
+}
+
+const CREATE_FILE = { submode: 'code', codePath: 'card.gts', createFile: true };
+
+test('switch-submode with createFile is the first write when applied', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...toolTurn('switch-submode_dd88', CREATE_FILE),
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteRequestTurn, 1);
+  assert.deepEqual(analysis.readsBeforeFirstWrite, []);
+});
+
+test('switch-submode with createFile that was not applied is not a write', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...toolTurn('switch-submode_dd88', CREATE_FILE, 'failed'),
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteRequestTurn, 3);
+});
+
+test('a skill file read with realm.fs.readText in run-realm-code counts', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...toolTurn('run-realm-code_abcd', {
+        code: "return await realm.fs.readText('@cardstack/skills/boxel/references/design-playbook.md');",
+      }),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.deepEqual(analysis.realmCodeReads, [
+    '@cardstack/skills/boxel/references/design-playbook.md',
+  ]);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    [...analysis.filesRead, ...analysis.realmCodeReads],
+    analysis.firstWriteRequestTurn,
+    { skillsRealmURL: SKILLS },
+  );
+  assert.equal(result.groups[0]!.outcome, 'before');
+});
+
+test('a skill enabled on the room counts as read before any write', () => {
+  let analysis = analyzeRoom(
+    [userMessage('Make me a card'), ...botWriteTurn()],
+    BOT,
+  );
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    {
+      skillsRealmURL: SKILLS,
+      enabledSkills: [`${SKILLS}boxel-design/SKILL.md`],
+    },
+  );
+  assert.equal(result.groups[0]!.outcome, 'before');
+});
+
+test('readBeforeWriteVerdict fails a pass only when it can judge the order', () => {
+  let unmet: ReadBeforeWriteResult = {
+    met: 0,
+    checked: 1,
+    firstWriteRequestTurn: 2,
+    groups: [{ expected: DESIGN_GROUP, outcome: 'after' }],
+  };
+  assert.equal(readBeforeWriteVerdict('pass', unmet, SKILLS), 'model-failure');
+  assert.equal(
+    readBeforeWriteVerdict(
+      'pass',
+      { ...unmet, firstWriteRequestTurn: undefined },
+      SKILLS,
+    ),
+    'pass',
+    'no write',
+  );
+  assert.equal(
+    readBeforeWriteVerdict(
+      'pass',
+      { ...unmet, checked: 0, groups: [] },
+      SKILLS,
+    ),
+    'pass',
+    'nothing checkable',
+  );
+  assert.equal(
+    readBeforeWriteVerdict('pass', unmet, undefined),
+    'pass',
+    'skills realm URL unknown',
+  );
+  assert.equal(
+    readBeforeWriteVerdict('host-failure', unmet, SKILLS),
+    'host-failure',
+    'another verdict stands',
+  );
+  assert.equal(
+    readBeforeWriteVerdict('pass', { ...unmet, met: 1 }, SKILLS),
+    'pass',
+    'met',
+  );
 });

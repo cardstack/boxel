@@ -42,14 +42,28 @@ interface MatrixLoginResponse {
 import { APP_BOXEL_REALMS_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 
+// The longest wait a rate-limited password sign-in waits out before its one
+// retry. A longer one is reported instead.
+export const MATRIX_LOGIN_MAX_RETRY_WAIT_MS = 60_000;
+
+// Signs in to Matrix with a password. A sign-in the Matrix server rate-limits
+// (429) is tried once more after the wait it names, when that is a minute or
+// less.
 export async function matrixLogin(
   matrixUrl: string,
   username: string,
   password: string,
+  {
+    fetchFn = fetch,
+    sleep = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  }: {
+    fetchFn?: typeof fetch;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<MatrixAuth> {
-  let response = await fetch(
-    new URL('_matrix/client/v3/login', matrixUrl).href,
-    {
+  let signIn = () =>
+    fetchFn(new URL('_matrix/client/v3/login', matrixUrl).href, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -57,8 +71,15 @@ export async function matrixLogin(
         password,
         type: 'm.login.password',
       }),
-    },
-  );
+    });
+  let response = await signIn();
+  if (response.status === 429) {
+    let wait = retryAfterMs(response, await response.clone().text());
+    if (wait !== undefined && wait <= MATRIX_LOGIN_MAX_RETRY_WAIT_MS) {
+      await sleep(wait);
+      response = await signIn();
+    }
+  }
 
   let json = (await response.json()) as MatrixLoginResponse;
   if (!response.ok) {
@@ -137,6 +158,26 @@ function parseMatrixError(text: string): {
   }
 }
 
+// How long a rate-limited Matrix response asks the caller to wait, in
+// milliseconds: the body's `retry_after_ms`, which Matrix v1.10 deprecates in
+// favor of the standard `Retry-After` header (in seconds), so the header is the
+// fallback. Its HTTP-date form parses as NaN and is ignored. Undefined when the
+// response names no wait.
+function retryAfterMs(response: Response, text: string): number | undefined {
+  let { retryAfterMs: fromBody } = parseMatrixError(text);
+  if (fromBody !== undefined) {
+    return fromBody;
+  }
+  let header = response.headers.get('Retry-After');
+  if (header) {
+    let seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return seconds * 1000;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Mint a short-lived, single-use Matrix login token from an existing session
  * (MSC3882 `POST /_matrix/client/v1/login/get_token`). The token can be handed
@@ -182,7 +223,7 @@ export async function requestLoginToken(
   }
 
   let text = await response.text();
-  let { errcode, flows, retryAfterMs } = parseMatrixError(text);
+  let { errcode, flows } = parseMatrixError(text);
 
   // A rejected access token — surface it as MatrixAuthError so the caller can
   // re-authenticate and retry once, matching the other Matrix calls here.
@@ -199,20 +240,9 @@ export async function requestLoginToken(
   // NOT a MatrixAuthError: re-authenticating mints a new token, but the limit is
   // per user, so re-auth wouldn't help.
   if (response.status === 429 || errcode === 'M_LIMIT_EXCEEDED') {
-    // The body's `retry_after_ms` is deprecated (Matrix v1.10) in favor of the
-    // standard `Retry-After` header (in seconds); Synapse currently sends both,
-    // so the header is the fallback. Its HTTP-date form parses as NaN and is
-    // ignored — a missing wait is fine, callers treat it as unknown.
-    let retryAfterHeader = response.headers.get('Retry-After');
-    if (retryAfterMs === undefined && retryAfterHeader) {
-      let headerSeconds = Number(retryAfterHeader);
-      if (Number.isFinite(headerSeconds) && headerSeconds >= 0) {
-        retryAfterMs = headerSeconds * 1000;
-      }
-    }
     throw new MatrixRateLimitError(
       `Matrix rate-limited the login-token request: ${response.status} ${text}`,
-      retryAfterMs,
+      retryAfterMs(response, text),
     );
   }
 
@@ -238,6 +268,140 @@ export async function requestLoginToken(
 
   throw new Error(
     `Matrix login-token request failed: ${response.status} ${text}`,
+  );
+}
+
+// Thrown when a profile's OAuth connection doesn't hold `boxel:sign-in-as-you`,
+// so the realm server won't hand it a Matrix sign-in.
+export class SignInAsYouNotAllowedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SignInAsYouNotAllowedError';
+  }
+}
+
+export interface OAuthServerSession {
+  // A realm-server session token for the connection's user.
+  token: string;
+  // When it ends, as an ISO 8601 time.
+  expiresAt: string;
+}
+
+// Ask the realm server to sign in as an OAuth connection's user
+// (`POST /_oauth-sign-in-token`). `authedFetch` sends the connection's access
+// token. `browser` answers a single-use Matrix login token; `session` a
+// realm-server session the server mints, lasting at most a day. A connection
+// without `boxel:sign-in-as-you` throws `SignInAsYouNotAllowedError`; a login
+// token minted for the user within the minute throws `MatrixRateLimitError`.
+export async function requestOAuthSignIn(
+  realmServerUrl: string,
+  authedFetch: (url: string, init: RequestInit) => Promise<Response>,
+  purpose: 'browser',
+  signInAgain: string,
+): Promise<LoginToken>;
+export async function requestOAuthSignIn(
+  realmServerUrl: string,
+  authedFetch: (url: string, init: RequestInit) => Promise<Response>,
+  purpose: 'session',
+  signInAgain: string,
+): Promise<OAuthServerSession>;
+export async function requestOAuthSignIn(
+  realmServerUrl: string,
+  authedFetch: (url: string, init: RequestInit) => Promise<Response>,
+  purpose: 'browser' | 'session',
+  signInAgain: string,
+): Promise<LoginToken | OAuthServerSession> {
+  let response = await authedFetch(
+    `${ensureTrailingSlash(realmServerUrl)}_oauth-sign-in-token`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.api+json',
+        'Content-Type': 'application/vnd.api+json',
+      },
+      body: JSON.stringify({
+        data: { type: 'oauth-sign-in-token', attributes: { for: purpose } },
+      }),
+    },
+  );
+  let body: any = undefined;
+  try {
+    body = await response.json();
+  } catch {
+    // Judged by its status alone.
+  }
+  if (response.ok) {
+    let attributes = body?.data?.attributes ?? {};
+    if (purpose === 'browser') {
+      if (typeof attributes.loginToken !== 'string') {
+        throw new Error(
+          `The realm server at ${realmServerUrl} answered no login token`,
+        );
+      }
+      return {
+        loginToken: attributes.loginToken,
+        ...(typeof attributes.expiresInMs === 'number'
+          ? { expiresInMs: attributes.expiresInMs }
+          : {}),
+      };
+    }
+    if (
+      typeof attributes.token !== 'string' ||
+      typeof attributes.expiresAt !== 'string'
+    ) {
+      throw new Error(
+        `The realm server at ${realmServerUrl} answered no session`,
+      );
+    }
+    return { token: attributes.token, expiresAt: attributes.expiresAt };
+  }
+  let error = body?.errors?.[0];
+  // The connection's user has no Matrix or Boxel account any more.
+  if (response.status === 401 && error?.code === 'signed-out') {
+    throw new SignInAsYouNotAllowedError(
+      `The account this profile signed in as no longer exists on ` +
+        `${realmServerUrl}. Sign in again with \`${signInAgain}\`.`,
+    );
+  }
+  // A realm server older than this CLI doesn't serve the route, or not this
+  // purpose: an OAuth token is refused on a route the Boxel API doesn't map
+  // (401, after the renewal `authedFetch` already tried), the route is unknown
+  // (404), or it doesn't know `for: "session"` (400 `bad-request`). Signing
+  // in again wouldn't help there.
+  if (
+    response.status === 401 ||
+    response.status === 404 ||
+    (response.status === 400 && error?.code === 'bad-request')
+  ) {
+    throw new SignInAsYouNotAllowedError(
+      `The realm server at ${realmServerUrl} doesn't let the CLI sign in to ` +
+        `Boxel as you: it may be older than this CLI. Use a profile that signs ` +
+        `in with a password (\`boxel profile add -u\` with BOXEL_PASSWORD) ` +
+        `until it is updated.`,
+    );
+  }
+  // A connection without the scope is refused for it: signing in again asks
+  // for the scope.
+  if (response.status === 403) {
+    throw new SignInAsYouNotAllowedError(
+      `This profile's sign-in doesn't let the CLI sign in to Boxel as you. ` +
+        `Sign in again with \`${signInAgain}\`.`,
+    );
+  }
+  if (response.status === 429) {
+    let retryAfterMs =
+      typeof error?.meta?.retryAfterMs === 'number'
+        ? error.meta.retryAfterMs
+        : undefined;
+    throw new MatrixRateLimitError(
+      `The realm server rate-limited the login-token request: ${response.status}`,
+      retryAfterMs,
+    );
+  }
+  throw new Error(
+    `Signing in to Boxel as this profile's account failed: ${response.status} ${
+      error?.detail ?? ''
+    }`.trim(),
   );
 }
 

@@ -571,6 +571,46 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('/_atomic refuses a write a type declares beside a card whose type does not exist, naming that card', async function (assert) {
+      let auth = WRITERS[0].auth();
+      let ghost = { module: `${OFFICE}ghost`, name: 'Ghost' };
+      let response = await atomic(
+        auth,
+        {
+          op: 'update',
+          href: `${OFFICE}memos/admin.json`,
+          data: memoResource({ body: 'Never', status: 'posted' }),
+        },
+        {
+          op: 'add',
+          href: `${OFFICE}ghosts/haunted.json`,
+          data: (JSON.parse(document(ghost, {})) as { data: unknown }).data,
+        },
+      );
+      assert.strictEqual(response.status, 422, status(response));
+      let [error] = (
+        JSON.parse(response.text) as {
+          errors: { title: string; detail: string }[];
+        }
+      ).errors;
+      assert.strictEqual(error.title, 'Invalid card document');
+      assert.strictEqual(
+        error.detail.split(' ')[1],
+        `${OFFICE}ghosts/haunted.json`,
+        `the detail names the card that was refused: ${error.detail}`,
+      );
+      assert.strictEqual(
+        (await storedAttributes('memos/admin.json'))?.body,
+        'Kept by the admin',
+        'the type’s update is not carried out',
+      );
+      assert.strictEqual(
+        await stored('ghosts/haunted.json'),
+        undefined,
+        'the card is not written',
+      );
+    });
+
     test('card+source carries out a create, an update and a removal', async function (assert) {
       for (let writer of WRITERS) {
         let auth = writer.auth();

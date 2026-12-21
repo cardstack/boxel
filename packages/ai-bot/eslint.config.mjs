@@ -3,6 +3,7 @@ import { defineConfig } from 'eslint/config';
 import {
   CLOUD_PROVIDER_SDK_RULE,
   NODE_GLOBALS,
+  NO_USER_JS_IN_NODE_RULES,
   rootConfig,
 } from '../../eslint/shared.mjs';
 
@@ -17,5 +18,10 @@ export default defineConfig([
       // The shared rules turn this off; ai-bot keeps it on.
       '@typescript-eslint/no-require-imports': 'error',
     },
+  },
+  {
+    // No Node process runs user JavaScript (ADR 064 §1.2).
+    ignores: ['tests/**'],
+    rules: NO_USER_JS_IN_NODE_RULES,
   },
 ]);

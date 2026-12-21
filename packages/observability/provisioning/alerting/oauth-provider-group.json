@@ -27,7 +27,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (what) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" [5m]))",
+                "expr": "sum by (client, what) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" [5m]))",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -86,18 +86,110 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "U",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "count by (client, what) (sum by (client, what, user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" | user!=\"\" [5m]))) or on (client, what) (0 * sum by (client, what) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" [5m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "U"
+              }
+            },
+            {
+              "refId": "V",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "U",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "V",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "N",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (client, what) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" | user!=\"\" [5m])) or on (client, what) (0 * sum by (client, what) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" [5m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "N"
+              }
+            },
+            {
+              "refId": "M",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "N",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "M",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] An OAuth {{ .Labels.what }} was used twice{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth code or refresh token reused\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}A spent authorization code or device code, or a refresh token used outside its 30-second grace, came back to the token endpoint in the last 5 minutes. The provider ended its grant (reason reuse). Either the app mishandles its tokens, or someone copied one.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nWhat was reused: {{ .Labels.what }}\nTimes in the last 5 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nThe grant is already ended; its user must connect the app again. The grant-ended event next to the reuse names the client, the grant and the user by pseudonym. Reuse across many users of one app is a bug in that app: tell its maker. Reuse on one user's grant, by an app that otherwise works, is a copied token: ask the user where the app runs, and if a token may have leaked, revoke their sessions, which ends all their grants (the realm-auth skill). Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] {{ if .Labels.client }}{{ .Labels.client }}{{ else }}An OAuth app{{ end }}: {{ if eq $values.B.Value 1.0 }}{{ if eq .Labels.what \"authorization code\" }}an{{ else }}a{{ end }} {{ .Labels.what }} was{{ else }}{{ printf \"%.0f\" $values.B.Value }} {{ .Labels.what }}s were{{ end }} used twice{{ if eq $values.M.Value $values.B.Value }}{{ if gt $values.V.Value 1.0 }}, on {{ printf \"%.0f\" $values.V.Value }} users' connections{{ else if eq $values.V.Value 1.0 }}, on one user's connection{{ end }}{{ end }}{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth code or refresh token reused\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}A spent authorization code or device code, or a refresh token used outside its 30-second grace, came back to the token endpoint in the last 5 minutes. The provider ended its grant (reason reuse). One user's connection is most likely a copied token; the same app on several users' connections is a bug in that app.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nApp: {{ if .Labels.client }}{{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}{{ else }}not named on the reuse events{{ end }}\nWhat was reused: {{ .Labels.what }}\nTimes in the last 5 minutes: {{ printf \"%.0f\" .Values.B.Value }}\nUsers affected: {{ if eq .Values.M.Value .Values.B.Value }}{{ printf \"%.0f\" .Values.V.Value }}{{ else if gt .Values.M.Value 0.0 }}{{ printf \"%.0f\" .Values.V.Value }}, on the {{ printf \"%.0f\" .Values.M.Value }} of these reuses that name a user{{ else }}not named on the reuse events{{ end }}\n\n{{ if lt .Values.M.Value .Values.B.Value }}Not every reuse names its user, so this can't tell one user's copied token from an app's bug: the grant-ended events next to them name each user by pseudonym. One user is most likely a copied token: ask them. Several users of one app is a bug in that app: tell its maker.{{ else if gt .Values.V.Value 1.0 }}The same app on several users' connections: a bug in the app (it refreshes twice, or retries a refresh it already made), not a leak. Each connection is already ended, so its users must sign in again. Next: {{ if eq .Labels.client \"boxel-cli\" }}boxel-cli is ours: check how it refreshes tokens, and whether a recent release changed it.{{ else }}tell the app's maker. There is nothing to revoke.{{ end }}{{ else }}One user's connection: most likely a copied token, the same sign-in used from two places (two machines, or a copied profile or configuration). The connection is already ended; the app must sign in again. Next: find the user from the dashboard link below, and ask them where they run the app. If a token may have leaked, revoke their sessions, which ends all their connections.{{ end }}\nThe dashboard link below lists each reuse's user and grant by pseudonym (\"Codes and refresh tokens reused, by app and user\"). The SQL that finds a user by pseudonym is in the Alerts section of .claude/skills/oauth-provider/SKILL.md in the boxel repo; revoking a user's sessions is in its \"Ending connections\".{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
-            "__panelId__": "2"
+            "__panelId__": "24"
           },
           "labels": {
             "area": "oauth-provider"
@@ -105,7 +197,7 @@
           "isPaused": false,
           "notification_settings": {
             "receiver": "Techops",
-            "group_by": ["alertname", "what"]
+            "group_by": ["alertname", "client", "what"]
           }
         },
         {
@@ -128,7 +220,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"authorization-refused\" | reason=\"confirmation-code\" [15m])) >= 5",
+                "expr": "sum by (network, client, confirmationCode) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"authorization-refused\" | reason=\"confirmation-code\" [15m])) and on (network) sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"authorization-refused\" | reason=\"confirmation-code\" [15m])) >= 5",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -187,18 +279,64 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "T",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"authorization-refused\" | reason=\"confirmation-code\" [15m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "T"
+              }
+            },
+            {
+              "refId": "T2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "T",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "T2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] Many OAuth flows refused for their confirmation code from one network{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth flows refused for their confirmation code\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}At least 5 flows from one network were refused in the last 15 minutes because their boxel_confirmation_code was missing, malformed, or sent by a client that may not send one. Someone may be scripting flows that impersonate boxel-cli.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nNetwork (pseudonym): {{ .Labels.network }}\nRefusals in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nAn outdated boxel-cli sends no code: check the client named on the refusals. Otherwise the network is probing the authorize endpoint; the authorization rate limit caps it. Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] {{ if eq .Labels.confirmationCode \"missing\" }}{{ printf \"%.0f\" $values.B.Value }} {{ .Labels.client }} sign-in{{ if ne $values.B.Value 1.0 }}s{{ end }} refused from one network: no confirmation code{{ else if eq .Labels.confirmationCode \"malformed\" }}{{ printf \"%.0f\" $values.B.Value }} {{ .Labels.client }} sign-in{{ if ne $values.B.Value 1.0 }}s{{ end }} refused from one network: a malformed confirmation code{{ else if eq .Labels.confirmationCode \"unexpected\" }}{{ printf \"%.0f\" $values.B.Value }} sign-in{{ if ne $values.B.Value 1.0 }}s{{ end }} by {{ .Labels.client }} refused from one network: a confirmation code it never sends{{ else }}Many OAuth flows refused for their confirmation code from one network{{ end }}{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth flows refused for their confirmation code\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}At least 5 flows from one network were refused at the authorize endpoint for their confirmation code in the last 15 minutes. boxel-cli on the user's computer must send one, and no other app may. A missing code is a boxel-cli older than the code; a malformed one, or one from another app, is a script imitating boxel-cli's sign-in.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nApp: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nNetwork (pseudonym): {{ .Labels.network }}\nConfirmation code: {{ if .Labels.confirmationCode }}{{ .Labels.confirmationCode }}{{ else }}not named on the refusal events{{ end }}\nRefusals in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}{{ if gt .Values.T2.Value .Values.B.Value }} ({{ printf \"%.0f\" .Values.T2.Value }} from this network in all){{ end }}\n\n{{ if eq .Labels.confirmationCode \"missing\" }}A sign-in by an app that must send a confirmation code came without one: a boxel-cli older than the code. Nothing was connected, so there is nothing to end. Next: if several networks send this alert at once, check that the latest boxel-cli release still sends the code; otherwise whoever is on this network needs to update boxel-cli.{{ else if eq .Labels.confirmationCode \"malformed\" }}boxel-cli always sends a well-formed code, so this is a script imitating its sign-in. Nothing was connected. The authorization rate limit caps it. Next: nothing, unless it keeps coming.{{ else if eq .Labels.confirmationCode \"unexpected\" }}Only boxel-cli on the user's computer sends a confirmation code: this app sends one to look like boxel-cli's sign-in. Nothing was connected. Next: nothing, unless it keeps coming; then tell the app's maker, or treat the app as untrusted.{{ else }}An outdated boxel-cli sends no code; otherwise the network is probing the authorize endpoint, which the authorization rate limit caps.{{ end }}\nThe runbook is the Alerts section of .claude/skills/oauth-provider/SKILL.md in the boxel repo. The dashboard link below lists the refusals by network, app and what was wrong with the code.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
-            "__panelId__": "3"
+            "__panelId__": "27"
           },
           "labels": {
             "area": "oauth-provider"
@@ -206,7 +344,7 @@
           "isPaused": false,
           "notification_settings": {
             "receiver": "Techops",
-            "group_by": ["alertname", "network"]
+            "group_by": ["alertname", "network", "client", "confirmationCode"]
           }
         },
         {
@@ -229,7 +367,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | user!=\"\" [15m])) >= 5",
+                "expr": "sum by (user, client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | user!=\"\" [15m])) and on (user) sum by (user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | user!=\"\" [15m])) >= 5",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -288,18 +426,64 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "T",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | user!=\"\" [15m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "T"
+              }
+            },
+            {
+              "refId": "T2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "T",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "T2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One user denied {{ printf \"%.0f\" $values.B.Value }} OAuth consents{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth consents denied in a burst by one user\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}One user denied at least 5 consents in the last 15 minutes. A user who denies again and again is likely being sent consent links they didn't ask for: someone is trying to get them to approve an app.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nUser (pseudonym): {{ .Labels.user }}\nDenials in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nThe consent events name the client the links were for. Contact the user. Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One user turned down {{ printf \"%.0f\" $values.B.Value }} sign-in request{{ if ne $values.B.Value 1.0 }}s{{ end }} from {{ .Labels.client }}{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth consents denied in a burst by one user\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}One user denied at least 5 consents in the last 15 minutes: someone keeps sending them sign-in links, fishing for one \"Allow\", or an app keeps asking after a \"Deny\". One email per app.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nUser (pseudonym): {{ .Labels.user }}\nApp: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nDenials in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}{{ if gt .Values.T2.Value .Values.B.Value }} ({{ printf \"%.0f\" .Values.T2.Value }} for all apps){{ end }}\n\n{{ if lt .Values.B.Value 5.0 }}This app is {{ printf \"%.0f\" .Values.B.Value }} of the user's {{ printf \"%.0f\" .Values.T2.Value }} denials: the burst is across apps, not this app alone. Someone may be sending this user sign-in links for several apps, or the user is turning every request down. Next: find the user (the SQL in the runbook) and ask whether they started these; each app has its own email.{{ else if eq .Labels.client \"boxel-cli\" }}boxel-cli's sign-in starts on the computer that runs it, so a user who didn't start these was sent someone else's sign-in links (the paste attack, turned down here). Next: find the user (the SQL in the runbook) and ask whether they started these; if not, ask where the links came from.{{ else }}Someone keeps sending this user sign-in links for this app, fishing for one \"Allow\", or the app keeps asking after a \"Deny\". Next: find the user (the SQL in the runbook) and ask whether they started these. If not, treat the app as phishing: end any connection the user did allow it.{{ end }}\nThe runbook is .claude/skills/oauth-provider/SKILL.md in the boxel repo (\"Alerts\", and \"Ending connections\"). The dashboard link below lists the denials by user, network and app.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
-            "__panelId__": "4"
+            "__panelId__": "26"
           },
           "labels": {
             "area": "oauth-provider"
@@ -307,7 +491,7 @@
           "isPaused": false,
           "notification_settings": {
             "receiver": "Techops",
-            "group_by": ["alertname", "user"]
+            "group_by": ["alertname", "user", "client"]
           }
         },
         {
@@ -330,7 +514,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])) >= 5",
+                "expr": "sum by (network, client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])) and on (network) sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])) >= 5",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -389,18 +573,248 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "T",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "T"
+              }
+            },
+            {
+              "refId": "T2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "T",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "T2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "U",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "count by (network, client) (sum by (network, client, user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" | user!=\"\" [15m]))) or on (network, client) (0 * sum by (network, client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "U"
+              }
+            },
+            {
+              "refId": "V",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "U",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "V",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "N",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (network, client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" | user!=\"\" [15m])) or on (network, client) (0 * sum by (network, client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "N"
+              }
+            },
+            {
+              "refId": "M",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "N",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "M",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "W",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "count by (network) (sum by (network, user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" | user!=\"\" [15m]))) or on (network) (0 * sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "W"
+              }
+            },
+            {
+              "refId": "W2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "W",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "W2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "X",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" | user!=\"\" [15m])) or on (network) (0 * sum by (network) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" | network!=\"\" [15m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "X"
+              }
+            },
+            {
+              "refId": "X2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "X",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "X2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] {{ printf \"%.0f\" $values.B.Value }} OAuth consents denied from one network{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth consents denied in a burst from one network\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}At least 5 consents were denied from one network in the last 15 minutes. Many users on one network denying links is a phishing run aimed at the people there; one user denying again and again also fires the per-user alert.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nNetwork (pseudonym): {{ .Labels.network }}\nDenials in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nThe consent events name the client the links were for, and the users who denied them. Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] {{ printf \"%.0f\" $values.B.Value }} sign-in request{{ if ne $values.B.Value 1.0 }}s{{ end }} from {{ .Labels.client }} turned down{{ if eq $values.M.Value $values.B.Value }}{{ if gt $values.V.Value 1.0 }} by {{ printf \"%.0f\" $values.V.Value }} users{{ else if eq $values.V.Value 1.0 }} by one user{{ end }}{{ end }} on one network{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth consents denied in a burst from one network\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}At least 5 consents were denied from one network in the last 15 minutes: sign-in links sent to people there, or one user turning an app down again and again. One email per app.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nNetwork (pseudonym): {{ .Labels.network }}\nApp: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nDenials in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}{{ if gt .Values.T2.Value .Values.B.Value }} ({{ printf \"%.0f\" .Values.T2.Value }} for all apps){{ end }}\nUsers who denied: {{ if eq .Values.M.Value .Values.B.Value }}{{ printf \"%.0f\" .Values.V.Value }}{{ else if gt .Values.M.Value 0.0 }}{{ printf \"%.0f\" .Values.V.Value }}, on the {{ printf \"%.0f\" .Values.M.Value }} of these denials that name a user{{ else }}not named on the consent events{{ end }}\n\n{{ if and (eq .Values.X2.Value .Values.T2.Value) (eq .Values.W2.Value 1.0) }}Every denial from this network is one user's: the \"OAuth consents denied in a burst by one user\" alert covers it, by that user's pseudonym. Nothing more to do here.{{ else if lt .Values.B.Value 5.0 }}This app is {{ printf \"%.0f\" .Values.B.Value }} of the network's {{ printf \"%.0f\" .Values.T2.Value }} denials, from {{ printf \"%.0f\" .Values.W2.Value }} users: the burst is across apps, not this app alone. Someone there may be sending people sign-in links for several apps. Next: ask the users who denied (the dashboard link below lists them) whether they started these; each app has its own email.{{ else }}{{ if gt .Values.V.Value 1.0 }}Several users on one network turning down the same app: someone{{ else }}Denials from one network for the same app: someone{{ end }} there (an office, a school, a shared VPN) is sending people sign-in links for it{{ if eq .Labels.client \"boxel-cli\" }}, which for boxel-cli are links started on the sender's computer (the paste attack){{ end }}. Next: treat the links as phishing; end any connection one of these users did allow{{ if ne .Labels.client \"boxel-cli\" }}, and ask the app's maker what sends them{{ end }}.{{ end }}\nThe runbook is .claude/skills/oauth-provider/SKILL.md in the boxel repo (\"Alerts\", and \"Ending connections\"). The dashboard link below lists the denials by user, network and app.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
-            "__panelId__": "4"
+            "__panelId__": "26"
           },
           "labels": {
             "area": "oauth-provider"
@@ -408,7 +822,7 @@
           "isPaused": false,
           "notification_settings": {
             "receiver": "Techops",
-            "group_by": ["alertname", "network"]
+            "group_by": ["alertname", "network", "client"]
           }
         },
         {
@@ -431,7 +845,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"token-issued\" | networkMatch=\"other\" [30m])) >= 3",
+                "expr": "sum by (client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" [30m])) >= 3",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -490,18 +904,110 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "U",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 1800,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "count by (client) (sum by (client, user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" | user!=\"\" [30m]))) or on (client) (0 * sum by (client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" [30m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "U"
+              }
+            },
+            {
+              "refId": "V",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "U",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "V",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "N",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 1800,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" | user!=\"\" [30m])) or on (client) (0 * sum by (client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" [30m])))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "N"
+              }
+            },
+            {
+              "refId": "M",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "N",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "M",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] boxel-cli codes exchanged from another network than the one that consented{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"boxel-cli codes exchanged from another network\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}At least 3 boxel-cli codes in the last 30 minutes were exchanged from a different network than the browser that finished the flow. This is what pasting a loopback address into someone else's session looks like, but the CLI on another machine than the browser (a dev container, a cloud workspace, an SSH port-forward) or a VPN covering only the browser cause it too.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nClient: {{ .Labels.client }}\nExchanges from another network in the last 30 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nLook at the token-issued events with networkMatch other on the dashboard: many grants from the same few users is someone's own setup; grants of different users, each once, is the paste attack. End those grants. Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] {{ printf \"%.0f\" $values.B.Value }} {{ .Labels.client }} sign-ins finished from another network{{ if eq $values.M.Value $values.B.Value }}{{ if gt $values.V.Value 1.0 }}, by {{ printf \"%.0f\" $values.V.Value }} different users{{ else if eq $values.V.Value 1.0 }}, all by one user{{ end }}{{ end }}{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"boxel-cli codes exchanged from another network\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}At least 3 boxel-cli code exchanges in the last 30 minutes came from another network than the browser that allowed the sign-in. Several different users is the paste attack; one user again and again is their own setup.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nApp: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nExchanges from another network in the last 30 minutes: {{ printf \"%.0f\" .Values.B.Value }}\nDifferent users: {{ if eq .Values.M.Value .Values.B.Value }}{{ printf \"%.0f\" .Values.V.Value }}{{ else if gt .Values.M.Value 0.0 }}{{ printf \"%.0f\" .Values.V.Value }}, on the {{ printf \"%.0f\" .Values.M.Value }} of these exchanges that name a user{{ else }}not named on the exchange events{{ end }}\n\n{{ if lt .Values.M.Value .Values.B.Value }}Not every exchange names its user: the dashboard link below lists them. Many from the same few users is someone's own setup; different users, each once, is the paste attack: end those connections.{{ else if gt .Values.V.Value 1.0 }}Several users finishing a sign-in from another network than the one where they allowed it: this matches the paste attack (users talked into pasting a sign-in link that someone else finishes). Next: end those connections, unless they are one team's shared setup (a common CI runner or remote machine). The dashboard link below lists them by user and grant; a refused one's grant is already ended.{{ else }}One user, again and again: their own setup, such as a dev container, SSH, or a VPN that changes their network. Not an attack. Nothing to do, unless the user says these sign-ins weren't theirs.{{ end }}\nEnding a connection, and the SQL that finds a user or grant by pseudonym, are in .claude/skills/oauth-provider/SKILL.md in the boxel repo (\"Ending connections\" and \"Alerts\").{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
-            "__panelId__": "5"
+            "__panelId__": "25"
           },
           "labels": {
             "area": "oauth-provider"
@@ -532,7 +1038,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (client, grant) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [15m])) >= 20",
+                "expr": "(count by (client, grant) (sum by (client, grant, route) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" | route!=\"\" [15m]))) >= 10 or (count by (client, grant) (sum by (client, grant, route) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" | route!=\"\" [15m]))) and on (client, grant) count by (client, grant) (sum by (client, grant, route) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" | route!=\"\" [15m])) >= 2) >= 2)) and on (client, grant) sum by (client, grant) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [15m])) >= 20",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -591,15 +1097,61 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "R",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (client, grant) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [15m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "R"
+              }
+            },
+            {
+              "refId": "D",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "R",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "D",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One OAuth connection refused at {{ printf \"%.0f\" $values.B.Value }} routes{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"One OAuth connection probing routes\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}One connection (one grant) was refused at least 20 times in the last 15 minutes on routes no scope maps, routes its scopes don't reach, or for asking to act as another user. A working app asks for what it needs; this is an app exploring the API, or a stolen token being tried.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nClient: {{ .Labels.client }}\nGrant (pseudonym): {{ .Labels.grant }}\nRefusals in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nA known app after a release may have a bug: tell its maker. Otherwise end the grant (the oauth-provider skill's Ending connections). Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One OAuth connection refused {{ printf \"%.0f\" $values.D.Value }} times on {{ printf \"%.0f\" $values.B.Value }} different routes{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"One OAuth connection probing routes\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}One connection (one grant) was refused at least 20 times in the last 15 minutes, on at least 10 different routes or on 2 or more routes each refused at least twice: routes no scope maps, routes its scopes don't reach, or for asking to act as another user. A working app calls the routes it needs; one refused on many different routes is an app exploring the API, or a stolen token being tried. 20 or more refusals all on one route are the \"One OAuth connection refused repeatedly on one route\" alert instead.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nClient: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nGrant (pseudonym): {{ .Labels.grant }}\nDifferent routes refused in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}\nRefusals in the last 15 minutes: {{ printf \"%.0f\" .Values.D.Value }}\n\nOne connection was refused on several different routes: an app exploring the API, or a stolen token being tried. To see its routes, open the dashboard link below and put {{ .Labels.grant }} in the Grant box: \"Connections refused most, by route\" then shows only this connection.\n{{ if eq .Labels.client \"boxel-cli\" }}boxel-cli is our own client: first check whether those routes are ones a boxel-cli command, or a script using its library, calls without the scope for them. If they are not, end the grant.{{ else }}End the grant, unless its app's maker explains the calls.{{ end }} Ending a grant, and the SQL that finds who a grant belongs to, are in .claude/skills/oauth-provider/SKILL.md in the boxel repo (\"Ending connections\" and \"Alerts\").{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
             "__panelId__": "17"
@@ -611,6 +1163,153 @@
           "notification_settings": {
             "receiver": "Techops",
             "group_by": ["alertname", "client", "grant"]
+          }
+        },
+        {
+          "uid": "oauth-repeated-route",
+          "title": "One OAuth connection refused repeatedly on one route",
+          "folderUID": "defd2d156sav4d",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (client, grant, route, reason) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [15m])) >= 2 and on (client, grant) (sum by (client, grant) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [15m])) >= 20 unless on (client, grant) (count by (client, grant) (sum by (client, grant, route) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" | route!=\"\" [15m])) >= 2) >= 2 or count by (client, grant) (sum by (client, grant, route) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" | route!=\"\" [15m]))) >= 10))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            },
+            {
+              "refId": "T",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (client, grant, route) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [15m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "T"
+              }
+            },
+            {
+              "refId": "T2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "T",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "T2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One OAuth connection refused {{ printf \"%.0f\" $values.B.Value }} time{{ if ne $values.B.Value 1.0 }}s{{ end }} on {{ if .Labels.route }}{{ .Labels.route }}{{ else }}a route the event doesn't name{{ end }}{{ if gt $values.T2.Value $values.B.Value }} ({{ .Labels.reason }}){{ end }}{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"One OAuth connection refused repeatedly on one route\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}One connection (one grant) was refused at least 20 times in the last 15 minutes, all on the same route apart from single stray refusals. What it means follows the reason: a route no scope maps or a scope the connection lacks is most likely a route-map gap or an app bug, not misuse; asking to act as another user is misuse.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nClient: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nGrant (pseudonym): {{ .Labels.grant }}\nRoute: {{ if .Labels.route }}{{ .Labels.route }}{{ else }}a route the event doesn't name{{ end }}\nReason: {{ .Labels.reason }}{{ if eq .Labels.reason \"route-not-mapped\" }} (no scope maps this route){{ else if eq .Labels.reason \"insufficient-scope\" }} (a scope maps this route, but the connection doesn't hold it){{ else if eq .Labels.reason \"assume-user\" }} (the call asked to act as another user){{ end }}\nRefusals in the last 15 minutes: {{ printf \"%.0f\" .Values.B.Value }}{{ if gt .Values.T2.Value .Values.B.Value }} ({{ printf \"%.0f\" .Values.T2.Value }} on this route for every reason: each reason has its own email){{ end }}\n\n{{ if eq .Labels.reason \"assume-user\" }}The app asked to act as another user, which no OAuth connection may do: this is not a gap in the route map. {{ if eq .Labels.client \"boxel-cli\" }}boxel-cli doesn't send this: find what did (a script using its library, or a modified copy), then end the grant unless its owner explains it.{{ else }}End the grant, unless its app's maker explains it.{{ end }}{{ else if eq .Labels.reason \"insufficient-scope\" }}The route is mapped, but to a scope this connection doesn't hold: the app should ask for that scope when it signs in, or stop calling the route. {{ if eq .Labels.client \"boxel-cli\" }}boxel-cli is our own client: check which scopes boxel-cli asks for, or find the command or script that calls this route. Don't end the grant: it is someone's working sign-in.{{ else }}Tell the app's maker which scope the route needs. End the grant only if the calls don't stop.{{ end }}{{ else }}No scope maps this route: a gap in the route map, or the app calls a route it shouldn't. {{ if eq .Labels.client \"boxel-cli\" }}boxel-cli is our own client: check the route map (packages/realm-server/lib/oauth-provider/registry.ts in the boxel repo). If boxel-cli's scopes should reach this route, map it; if they shouldn't, find what calls it: a boxel-cli command, or a script using its library. Don't end the grant: it is someone's working sign-in.{{ else }}Tell the app's maker which route its sign-in can't reach. End the grant only if the calls don't stop.{{ end }}{{ end }}\n{{ if .Labels.route }}{{ if match \" <realm>\" .Labels.route }}A realm route counts once across all realms, so the same call tried on many realms looks like this too: for an app that isn't ours, end the grant if the calls don't stop.\n{{ end }}{{ end }}The runbook is the Alerts section of .claude/skills/oauth-provider/SKILL.md in the boxel repo.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
+            "__dashboardUid__": "boxel-oauth-provider",
+            "__panelId__": "17"
+          },
+          "labels": {
+            "area": "oauth-provider"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Techops",
+            "group_by": ["alertname", "client", "grant", "route", "reason"]
           }
         },
         {
@@ -633,7 +1332,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum by (user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"allowed\" | user!=\"\" [30m])) >= 10",
+                "expr": "sum by (user, client) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"allowed\" | user!=\"\" [30m])) and on (user) sum by (user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"allowed\" | user!=\"\" [30m])) >= 10",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -692,15 +1391,61 @@
                 "refId": "C",
                 "type": "threshold"
               }
+            },
+            {
+              "refId": "T",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 1800,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (user) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"allowed\" | user!=\"\" [30m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "T"
+              }
+            },
+            {
+              "refId": "T2",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "T",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "T2",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                },
+                "type": "reduce"
+              }
             }
           ],
           "noDataState": "OK",
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One user allowed {{ printf \"%.0f\" $values.B.Value }} OAuth connections in 30 minutes{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"One user gaining many OAuth grants\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}One user allowed at least 10 connections in the last 30 minutes. People connect an app once; many in a row is a script driving their signed-in browser, or a user being talked through consent again and again.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nUser (pseudonym): {{ .Labels.user }}\nConsents allowed in the last 30 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nThe consent events name the clients. Find the rows a pseudonym stands for with the SQL in the oauth-provider skill's Alerts section; the dashboard shows the events around it.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] One user allowed {{ .Labels.client }} {{ printf \"%.0f\" $values.B.Value }} connection{{ if ne $values.B.Value 1.0 }}s{{ end }} in 30 minutes{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"One user gaining many OAuth grants\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}One user allowed at least 10 consents in the last 30 minutes. For boxel-cli that is most likely a script re-running its sign-in; for another app, something driving the user through consent. One email per app.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nUser (pseudonym): {{ .Labels.user }}\nApp: {{ .Labels.client }}{{ if eq .Labels.client \"boxel-cli\" }} (our own client){{ end }}\nConnections allowed in the last 30 minutes: {{ printf \"%.0f\" .Values.B.Value }}{{ if gt .Values.T2.Value .Values.B.Value }} ({{ printf \"%.0f\" .Values.T2.Value }} for all apps){{ end }}\n\n{{ if lt .Values.B.Value 10.0 }}This app is {{ printf \"%.0f\" .Values.B.Value }} of the user's {{ printf \"%.0f\" .Values.T2.Value }} connections: the burst is across apps, not this app alone. Next: find the user (the SQL in the runbook) and ask what they are connecting; each app has its own email.{{ else if eq .Labels.client \"boxel-cli\" }}boxel-cli makes a new connection on every `boxel profile add`, so this is most likely a script or a CI job re-running it. Harmless, but the old connections stay live until they expire or the user ends them. Next: ask the user; they can end the extra ones under Connected apps.{{ else }}An app that isn't ours getting this many \"Allow\"s in a row: something is driving the user's browser through consent, or the user is being talked through it again and again. Next: find the user (the SQL in the runbook) and ask; end the connections they don't recognise.{{ end }}\nThe runbook is .claude/skills/oauth-provider/SKILL.md in the boxel repo (\"Alerts\", and \"Ending connections\").{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
             "__panelId__": "18"
@@ -711,7 +1456,7 @@
           "isPaused": false,
           "notification_settings": {
             "receiver": "Techops",
-            "group_by": ["alertname", "user"]
+            "group_by": ["alertname", "user", "client"]
           }
         },
         {
@@ -734,7 +1479,7 @@
                   "uid": "loki"
                 },
                 "editorMode": "code",
-                "expr": "sum (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"rate-limit-alert\" [5m]))",
+                "expr": "sum by (limit, alertMark, refusedAt, windowSeconds) (count_over_time({service=\"realm-server\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"rate-limit-alert\" [5m]))",
                 "intervalMs": 1000,
                 "maxDataPoints": 43200,
                 "queryType": "instant",
@@ -799,9 +1544,9 @@
           "execErrState": "Error",
           "for": "0s",
           "annotations": {
-            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] OAuth provider traffic past a rate limit's alert mark{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth provider traffic past a rate limit's alert mark\" could not run its query{{ end }}",
-            "summary": "{{ if $values }}Requests to the provider's registration, authorization or token endpoints passed a limit's alert mark in the last 5 minutes, before the limit refuses everyone. The same warning goes to Sentry.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
-            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nWarnings in the last 5 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\nThe warning's message names the limit and its window. Look on the dashboard for one client or network behind the traffic, and the oauth-provider skill's Rate limits for the settings.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "title": "{{ if $values }}[${ALERT_ENVIRONMENT}] {{ if eq .Labels.limit \"flows-started\" }}OAuth: more than {{ .Labels.alertMark }} sign-ins started within {{ .Labels.windowSeconds }} seconds{{ else if eq .Labels.limit \"device-codes-entered\" }}OAuth: more than {{ .Labels.alertMark }} device codes entered within {{ .Labels.windowSeconds }} seconds{{ else if eq .Labels.limit \"failed-token-requests\" }}OAuth: more than {{ .Labels.alertMark }} failed token requests within {{ .Labels.windowSeconds }} seconds{{ else if eq .Labels.limit \"new-clients\" }}OAuth: more than {{ .Labels.alertMark }} new apps within {{ .Labels.windowSeconds }} seconds{{ else if eq .Labels.limit \"unconnected-clients\" }}OAuth: more than {{ .Labels.alertMark }} registered apps have never connected{{ else if eq .Labels.limit \"account-setups\" }}Boxel: more than {{ .Labels.alertMark }} first-time account setups within {{ .Labels.windowSeconds }} seconds{{ else }}OAuth provider traffic past a rate limit's alert mark{{ end }}{{ else }}[${ALERT_ENVIRONMENT}] DatasourceError: the OAuth rule \"OAuth provider traffic past a rate limit's alert mark\" could not run its query{{ end }}",
+            "summary": "{{ if $values }}OAuth provider traffic went past one of its rate limits' alert marks in the last 5 minutes. Past the limit itself, that request is refused for everyone. The email names the limit and what it means.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
+            "description": "{{ if $values }}Environment: ${ALERT_ENVIRONMENT}\nLimit: {{ if .Labels.limit }}{{ .Labels.limit }}{{ else }}not named on the warning events{{ end }}\n{{ if .Labels.limit }}Warns past: {{ .Labels.alertMark }}{{ if .Labels.windowSeconds }} within {{ .Labels.windowSeconds }} seconds{{ end }}; refuses everyone at {{ .Labels.refusedAt }}\n{{ end }}Warnings in the last 5 minutes: {{ printf \"%.0f\" .Values.B.Value }}\n\n{{ if eq .Labels.limit \"flows-started\" }}Many sign-ins started at once: a launch, apps reconnecting after an outage, or someone scripting the sign-in page. At {{ .Labels.refusedAt }} nobody can start one. Next: the dashboard's \"Flows refused, by reason\" and \"Connections made, by client\" show whether one app, or a burst of refusals, is behind it.{{ else if eq .Labels.limit \"device-codes-entered\" }}Many user codes typed into the device page at once: someone guessing device codes, or many people signing in to boxel-cli together. At {{ .Labels.refusedAt }} nobody can enter one. Next: the device codes refused (device-code-refused events) show whether they are guesses.{{ else if eq .Labels.limit \"failed-token-requests\" }}Many failed requests to the token or revocation endpoint: an app retrying a dead refresh token in a loop, or someone guessing codes. At {{ .Labels.refusedAt }} they are refused for everyone, which also stops working apps from refreshing. Next: the dashboard's \"Token requests refused, by error\" shows which error.{{ else if eq .Labels.limit \"new-clients\" }}Many apps registered, or fetched by their metadata document, at once: someone registering apps in bulk. At {{ .Labels.refusedAt }} registration is refused for everyone.{{ else if eq .Labels.limit \"unconnected-clients\" }}Registered apps that never connected are piling up: the daily cleanup deletes them, so check that it runs. At {{ .Labels.refusedAt }} registration is refused for everyone.{{ else if eq .Labels.limit \"account-setups\" }}Many Boxel accounts set up for the first time at once: a launch, a group signing up together, or someone scripting sign-up. At {{ .Labels.refusedAt }} nobody can set up a new account. Its limits are set by BOXEL_ACCOUNT_SETUP_LIMIT.{{ else }}The warning's message names the limit and its window. Look on the dashboard for one client or network behind the traffic.{{ end }}\nThe limits and their settings are in the \"Rate limits\" section of .claude/skills/oauth-provider/SKILL.md in the boxel repo; the warning is in Sentry too.{{ else }}Environment: ${ALERT_ENVIRONMENT}\n\nGrafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about OAuth activity. The query reads Loki: check the Loki task and its context canceled and context deadline exceeded errors.{{ end }}",
             "runbook": "The oauth-provider skill (Alerts), and the OAuth Provider dashboard.",
             "__dashboardUid__": "boxel-oauth-provider",
             "__panelId__": "6"
@@ -812,7 +1557,13 @@
           "isPaused": false,
           "notification_settings": {
             "receiver": "Techops",
-            "group_by": ["alertname"]
+            "group_by": [
+              "alertname",
+              "limit",
+              "alertMark",
+              "refusedAt",
+              "windowSeconds"
+            ]
           }
         },
         {

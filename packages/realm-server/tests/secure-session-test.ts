@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import { basename, dirname, join } from 'path';
 import { createRequire } from 'module';
 import { readdirSync, readFileSync, statSync } from 'fs';
-import { createHash, randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'crypto';
 import { createServer, type Server as HttpServer } from 'http';
 import type { AddressInfo } from 'net';
 import type { SuperTest, Test } from 'supertest';
@@ -11,9 +11,14 @@ import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   clearSessionRoom,
+  counterKey,
+  DBRateLimitStore,
   fetchSessionRoom,
   getOrCreateUser,
   isSessionRevoked,
+  networkRateLimitKey,
+  parseIP,
+  rateLimitKey,
   upsertSessionRoom,
 } from '@cardstack/runtime-common';
 import { APP_BOXEL_REALMS_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
@@ -29,6 +34,7 @@ import {
 } from './helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from './helpers/log-capture.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
+import { UnavailableStore } from './helpers/unavailable-store.ts';
 import {
   createJWT as createRealmServerJWT,
   createSecureSessionJWT,
@@ -51,6 +57,14 @@ import {
   runDueDeviceSweeps,
   secureSignInConfigured,
 } from '../lib/secure-session.ts';
+import {
+  ACCOUNT_SETUP_LIMIT,
+  AccountSetupAddressUnknown,
+  AccountSetupUnavailable,
+  parseAccountSetupLimit,
+  takeAccountSetup,
+} from '../lib/session-room.ts';
+import { tokenBucket } from '../lib/oauth-provider/caller-limit.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   installSecretsKeyring,
@@ -459,6 +473,10 @@ module(basename(import.meta.filename), function () {
             clientSecret: GOOGLE_CLIENT_SECRET,
             issuer: google.issuer,
           },
+          // Behind one proxy of ours, so a caller's address is the one it
+          // names in `X-Forwarded-For`; the server drops a client-sent
+          // address header.
+          clientAddress: { trustedProxyHops: 1, infraAddresses: [] },
         });
         request = supertest(testRealmServer);
       },
@@ -467,6 +485,36 @@ module(basename(import.meta.filename), function () {
         resetSecretsAtRest();
       },
     });
+
+    // A caller's address, as the proxy in front of the server reports it. A
+    // request that names none is refused a first-time account setup, so each
+    // request names a fresh one unless a test needs a particular address.
+    function freshAddress() {
+      return `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
+    }
+
+    // Uses up the whole budget of one bucket of the account setup limit.
+    async function exhaustAccountSetup(
+      address: string,
+      bucket: 'address' | 'network',
+    ) {
+      let parsed = parseIP(address)!;
+      let limit =
+        bucket === 'address'
+          ? ACCOUNT_SETUP_LIMIT.perAddress
+          : ACCOUNT_SETUP_LIMIT.perNetwork;
+      await new DBRateLimitStore(dbAdapter).take(
+        counterKey(
+          'account-setup',
+          bucket,
+          bucket === 'address'
+            ? rateLimitKey(parsed)
+            : networkRateLimitKey(parsed),
+        ),
+        tokenBucket(limit),
+        limit.requests,
+      );
+    }
 
     function post(
       path: string,
@@ -480,7 +528,9 @@ module(basename(import.meta.filename), function () {
       if (origin !== null) {
         req = req.set('Origin', origin);
       }
-      return req.send({ data: { type, attributes } });
+      return req
+        .set('X-Forwarded-For', freshAddress())
+        .send({ data: { type, attributes } });
     }
 
     function passwordSignIn(
@@ -488,20 +538,24 @@ module(basename(import.meta.filename), function () {
       password: string,
       {
         origin = secureOrigin,
-        registrationToken,
-      }: { origin?: string | null; registrationToken?: string } = {},
+        address,
+      }: { origin?: string | null; address?: string | null } = {},
     ) {
-      return post(
-        '/_secure-session',
-        'secure-session',
-        {
-          username,
-          password,
-          client: 'window',
-          ...(registrationToken ? { registrationToken } : {}),
+      let req = request
+        .post('/_secure-session')
+        .set('Content-Type', 'application/vnd.api+json');
+      if (origin !== null) {
+        req = req.set('Origin', origin);
+      }
+      if (address !== null) {
+        req = req.set('X-Forwarded-For', address ?? freshAddress());
+      }
+      return req.send({
+        data: {
+          type: 'secure-session',
+          attributes: { username, password, client: 'window' },
         },
-        origin,
-      );
+      });
     }
 
     function googleSignIn(
@@ -665,7 +719,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a first password sign-in to Boxel sets the account up, recording its invite code', async function (assert) {
+    test('a first password sign-in to Boxel sets the account up with no invite code', async function (assert) {
       // An account just registered on the secure origin: a Matrix account
       // that has never signed in to Boxel.
       let { username, password, userId } = await registerPasswordUser(
@@ -674,9 +728,7 @@ module(basename(import.meta.filename), function () {
       );
       await updateAccount(userId, { displayname: 'New Registrant' });
 
-      let wrong = await passwordSignIn(username, `${password}-wrong`, {
-        registrationToken: 'invite-code',
-      });
+      let wrong = await passwordSignIn(username, `${password}-wrong`);
       assert.strictEqual(wrong.status, 401);
       assert.strictEqual(wrong.body.errors[0].code, 'invalid-credentials');
       assert.notOk(
@@ -692,9 +744,7 @@ module(basename(import.meta.filename), function () {
         'nor makes a realm-server user',
       );
 
-      let response = await passwordSignIn(username, password, {
-        registrationToken: 'invite-code',
-      });
+      let response = await passwordSignIn(username, password);
       assert.strictEqual(response.status, 201, response.text);
       assert.strictEqual(response.body.data.attributes.user, userId);
       assert.ok(
@@ -705,10 +755,10 @@ module(basename(import.meta.filename), function () {
         `SELECT matrix_registration_token FROM users WHERE matrix_user_id = $1`,
         { bind: [userId] },
       );
-      assert.strictEqual(
+      assert.ok(user, 'the realm-server user exists');
+      assert.notOk(
         user?.matrix_registration_token,
-        'invite-code',
-        'the realm-server user records the invite code',
+        'no invite code is recorded',
       );
       let localpart = userId.slice(1).split(':')[0];
       let realms = await accountRealms(userId);
@@ -727,6 +777,196 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('the first sign-ins of accounts from one address are limited, and others are not', async function (assert) {
+      let busy = '203.0.113.7';
+      await exhaustAccountSetup(busy, 'address');
+
+      let { username, password, userId } = await registerPasswordUser(
+        dbAdapter,
+        { boxelAccount: false },
+      );
+      let refused = await passwordSignIn(username, password, {
+        address: busy,
+      });
+      assert.strictEqual(refused.status, 429, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'rate-limited');
+      assert.ok(refused.headers['retry-after'], 'it says when to try again');
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, userId),
+        'nothing was set up',
+      );
+
+      let elsewhere = await passwordSignIn(username, password, {
+        address: '203.0.113.8',
+      });
+      assert.strictEqual(elsewhere.status, 201, elsewhere.text);
+
+      let again = await passwordSignIn(username, password, { address: busy });
+      assert.strictEqual(
+        again.status,
+        201,
+        'an account already set up signs in from a limited network',
+      );
+    });
+
+    // An OpenID token the user's own device requests, which is what the app
+    // sends to `/_server-session`.
+    async function openIdTokenFor(userId: string, password: string) {
+      let requested = await fetch(
+        new URL(
+          `_matrix/client/v3/user/${encodeURIComponent(userId)}/openid/request_token`,
+          matrixURL,
+        ),
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await matrixLogin(userId, password)}`,
+            'Content-Type': 'application/json',
+          },
+          body: '{}',
+        },
+      );
+      return ((await requested.json()) as { access_token: string })
+        .access_token;
+    }
+
+    function serverSession(accessToken: string, address: string) {
+      return request
+        .post('/_server-session')
+        .set('X-Forwarded-For', address)
+        .send({ access_token: accessToken });
+    }
+
+    test('the first server sessions of accounts from one address are limited, and others are not', async function (assert) {
+      let busy = '203.0.113.20';
+      await exhaustAccountSetup(busy, 'address');
+
+      let fresh = await registerPasswordUser(dbAdapter, {
+        boxelAccount: false,
+      });
+      let refused = await serverSession(
+        await openIdTokenFor(fresh.userId, fresh.password),
+        busy,
+      );
+      assert.strictEqual(refused.status, 429, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'rate-limited');
+      assert.ok(refused.headers['retry-after'], 'it says when to try again');
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, fresh.userId),
+        'nothing was set up',
+      );
+
+      let existing = await registerPasswordUser(dbAdapter);
+      let admitted = await serverSession(
+        await openIdTokenFor(existing.userId, existing.password),
+        busy,
+      );
+      assert.strictEqual(
+        admitted.status,
+        201,
+        'an account already set up is not limited',
+      );
+
+      let elsewhere = await serverSession(
+        await openIdTokenFor(fresh.userId, fresh.password),
+        '203.0.113.21',
+      );
+      assert.strictEqual(elsewhere.status, 201, elsewhere.text);
+    });
+
+    test('first sign-ins from addresses in one network share its budget', async function (assert) {
+      // Two different IPv6 /64s inside one /48: each has a budget of its own
+      // for its address, and the /48 has one between them.
+      let first = '2001:db8:aaaa:1::1';
+      let sibling = '2001:db8:aaaa:2::1';
+      let elsewhere = '2001:db8:bbbb:1::1';
+      await exhaustAccountSetup(first, 'network');
+
+      let { username, password, userId } = await registerPasswordUser(
+        dbAdapter,
+        { boxelAccount: false },
+      );
+      for (let address of [first, sibling]) {
+        let refused = await passwordSignIn(username, password, { address });
+        assert.strictEqual(refused.status, 429, `${address}: ${refused.text}`);
+        assert.strictEqual(refused.body.errors[0].code, 'rate-limited');
+      }
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, userId),
+        'nothing was set up',
+      );
+
+      let admitted = await passwordSignIn(username, password, {
+        address: elsewhere,
+      });
+      assert.strictEqual(admitted.status, 201, admitted.text);
+    });
+
+    test('a first sign-in from a request with no address is refused', async function (assert) {
+      let { username, password, userId } = await registerPasswordUser(
+        dbAdapter,
+        { boxelAccount: false },
+      );
+      let refused = await passwordSignIn(username, password, { address: null });
+      assert.strictEqual(refused.status, 403, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'unknown-address');
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, userId),
+        'nothing was set up',
+      );
+
+      let existing = await registerPasswordUser(dbAdapter);
+      let signedIn = await passwordSignIn(
+        existing.username,
+        existing.password,
+        {
+          address: null,
+        },
+      );
+      assert.strictEqual(
+        signedIn.status,
+        201,
+        'an account already set up signs in without an address',
+      );
+    });
+
+    test('the account setup limit is the configured one', async function (assert) {
+      assert.deepEqual(parseAccountSetupLimit('address=3/60'), {
+        ...ACCOUNT_SETUP_LIMIT,
+        perAddress: { requests: 3, windowSeconds: 60 },
+      });
+      for (let bad of ['', '3/2', 'address=3', 'address=0/1', 'x=3/2']) {
+        assert.strictEqual(
+          parseAccountSetupLimit(bad),
+          undefined,
+          `"${bad}" is not a limit`,
+        );
+      }
+
+      let store = new DBRateLimitStore(dbAdapter);
+      let limit = {
+        store,
+        clientAddress: '203.0.113.30',
+        limit: parseAccountSetupLimit('address=1/60')!,
+      };
+      await takeAccountSetup(limit);
+      await assert.rejects(
+        takeAccountSetup(limit),
+        /too many accounts/,
+        'a budget of one admits one setup',
+      );
+      await assert.rejects(
+        takeAccountSetup({ ...limit, clientAddress: undefined }),
+        AccountSetupAddressUnknown,
+        'no address is refused',
+      );
+      await assert.rejects(
+        takeAccountSetup({ ...limit, store: new UnavailableStore() }),
+        AccountSetupUnavailable,
+        'a store that cannot be read admits no one',
+      );
+    });
+
     test('successful password sign-ins are never limited', async function (assert) {
       let { username, password } = await registerPasswordUser(dbAdapter);
       let statuses = [];
@@ -737,7 +977,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('password sign-ins from one address are not limited across accounts', async function (assert) {
-      // Every request here comes from the loopback address.
+      // No request here names an address, so none is limited by address.
       let accounts = await Promise.all(
         Array.from({ length: 31 }, () => registerPasswordUser(dbAdapter)),
       );
@@ -2148,6 +2388,23 @@ module(basename(import.meta.filename), function () {
       let otherDevice = await matrixLogin(userId, password);
       let secureWindow = await secureSessionAuth(dbAdapter, userId);
       let cli = await secureSessionAuth(dbAdapter, userId, { client: 'cli' });
+      // An unredeemed hand-off token, which must not sign in after the change.
+      await dbAdapter.execute(
+        `INSERT INTO handoff_tokens
+           (token_hash, user_id, device_id, secure_session_id, expires_at)
+         VALUES ('a-hash', $1, 'DEVICE', $2, NOW() + interval '2 minutes')`,
+        { bind: [userId, randomUUID()] },
+      );
+      let handoffTokens = async () =>
+        Number(
+          (
+            (await dbAdapter.execute(
+              `SELECT COUNT(*)::int AS count FROM handoff_tokens
+                WHERE user_id = $1`,
+              { bind: [userId] },
+            )) as { count: number }[]
+          )[0].count,
+        );
 
       let wrong = await passwordChange({
         accessToken: appToken,
@@ -2161,6 +2418,7 @@ module(basename(import.meta.filename), function () {
         "a wrong current password gets the Matrix server's refusal",
       );
       assert.strictEqual((await mint(cli)).status, 201, 'and ends nothing');
+      assert.strictEqual(await handoffTokens(), 1, 'nor deletes a token');
 
       let notAToken = await passwordChange({
         accessToken: 'not-a-token',
@@ -2176,6 +2434,11 @@ module(basename(import.meta.filename), function () {
         newPassword: `pw-${randomBytes(12).toString('hex')}`,
       });
       assert.strictEqual(changed.status, 200, changed.text);
+      assert.strictEqual(
+        await handoffTokens(),
+        0,
+        'hand-off tokens minted before the change are deleted',
+      );
       for (let [auth, name] of [
         [secureWindow, 'window'],
         [cli, 'CLI'],

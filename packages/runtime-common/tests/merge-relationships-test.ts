@@ -131,6 +131,76 @@ const tests = Object.freeze({
       { ...storedFriends, friend: { links: { self: null } } },
     );
   },
+
+  'a link of an item past the end of a replaced array goes': async (assert) => {
+    let stored = {
+      'rules.0.instance': { links: { self: './jade' } },
+      'rules.1.instance': { links: { self: './hassan' } },
+      'rules.1.routes.0.instance': { links: { self: './mango' } },
+      friend: { links: { self: './jade' } },
+    };
+    assert.deepEqual(
+      mergeRelationships(stored, undefined, { rules: [{ path: '/' }] }),
+      {
+        'rules.0.instance': { links: { self: './jade' } },
+        friend: { links: { self: './jade' } },
+      },
+      'the links of the removed item go, its child routes included',
+    );
+    assert.deepEqual(
+      mergeRelationships(stored, undefined, {
+        rules: [{ path: '/' }, { path: '/b', routes: [] }],
+      }),
+      {
+        'rules.0.instance': { links: { self: './jade' } },
+        'rules.1.instance': { links: { self: './hassan' } },
+        friend: { links: { self: './jade' } },
+      },
+      'an array inside an item is measured too',
+    );
+    assert.deepEqual(
+      mergeRelationships(stored, undefined, { rules: null }),
+      { friend: { links: { self: './jade' } } },
+      'a containsMany set to null has no items',
+    );
+    assert.deepEqual(
+      mergeRelationships(
+        stored,
+        { 'rules.1.instance': { links: { self: './kiwi' } } },
+        { rules: [{ path: '/' }] },
+      ),
+      {
+        'rules.0.instance': { links: { self: './jade' } },
+        'rules.1.instance': { links: { self: './kiwi' } },
+        friend: { links: { self: './jade' } },
+      },
+      'a link the patch names is kept',
+    );
+  },
+
+  'the links of the items a replaced array still has are kept': async (
+    assert,
+  ) => {
+    let stored = {
+      'contacts.0.company': { links: { self: './acme' } },
+      'contacts.1.company': { links: { self: './globex' } },
+    };
+    assert.deepEqual(
+      mergeRelationships(stored, undefined, {
+        contacts: [{ phone: '1' }, { phone: '2' }],
+      }),
+      stored,
+      'an item edited in place keeps its link',
+    );
+    assert.deepEqual(
+      mergeRelationships({ ...storedFriends }, undefined, {
+        title: 'x',
+        address: { street: 'Main' },
+      }),
+      storedFriends,
+      'a patch that replaces no array keeps every link',
+    );
+  },
 } as SharedTests<{}>);
 
 export default tests;

@@ -833,7 +833,7 @@ module(basename(import.meta.filename), function (hooks) {
         ticket: swapTicket,
         via: undefined,
       }),
-      /secure window or the CLI/,
+      /Boxel popup or the CLI/,
       'a swap that moves bindings needs a secure-origin session',
     );
     let { reapprovedBindings } = await swapKeyIntoShare(dbAdapter, keyring, {

@@ -5,11 +5,12 @@ import { PagePool } from '../prerender/page-pool.ts';
 import {
   fromAffinityKey,
   isAffinityOfRealm,
-  isOAuthTabAffinityKey,
   isRealmAuthorityAffinityKey,
   isRunAffinityKey,
+  isUserRealmSetAffinityKey,
   realmAffinityKeyOf,
   renderSessionOf,
+  routingAffinityKeyOf,
   toAffinityKey,
 } from '../prerender/affinity.ts';
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
@@ -18,10 +19,10 @@ import { buildCreateOAuthTabAuth } from '../lib/oauth-tab-token.ts';
 import type { AutomationRun } from '@cardstack/runtime-common';
 
 // A render hands its tab its sessions through localStorage, which belongs to
-// the tab's BrowserContext. A context must therefore only ever carry one
-// render session: a realm affinity is split by the sessions its render
-// carries, and a tab is never stolen out of a context that still has another
-// tab in it.
+// the tab's BrowserContext, and runs code its realm holds, which can leave a
+// timer in the page. A context must therefore only ever carry one render
+// session: a realm affinity is split by the sessions its render carries, and
+// a tab never moves to another affinity.
 
 const REALM = 'http://localhost:4202/test/';
 const REALM_KEY = `realm:${REALM}`;
@@ -103,9 +104,12 @@ function realmKeyFor(auth: string) {
 
 // Every standby gets a BrowserContext of its own, unless `sharedContexts`
 // says how many of the first standbys to put in one context together.
+// `contexts` lists every context made, with the pages opened in it and
+// whether it was closed.
 function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
   let created = 0;
   let shared: any;
+  let contexts: { pagesOpened: number; closed: boolean }[] = [];
   let browser = {
     async createBrowserContext() {
       created++;
@@ -114,7 +118,10 @@ function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
       }
       let context: any;
       context = {
+        pagesOpened: 0,
+        closed: false,
         async newPage() {
+          context.pagesOpened++;
           return {
             async goto() {},
             async waitForFunction() {
@@ -131,8 +138,11 @@ function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
             on() {},
           };
         },
-        async close() {},
+        async close() {
+          context.closed = true;
+        },
       };
+      contexts.push(context);
       if (opts.sharedContexts && created <= opts.sharedContexts) {
         shared = context;
       }
@@ -140,6 +150,7 @@ function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
     },
   };
   return {
+    contexts,
     async getBrowser() {
       return browser as any;
     },
@@ -257,8 +268,18 @@ module(basename(import.meta.filename), function (hooks) {
       );
       for (let auth of [realmAuthorityAuth, user1Auth, anonymousAuth]) {
         assert.false(isRunAffinityKey(realmKeyFor(auth)));
+        assert.strictEqual(
+          routingAffinityKeyOf(realmKeyFor(auth)),
+          REALM_KEY,
+          "another session's requests route by the realm",
+        );
       }
       assert.strictEqual(realmAffinityKeyOf(key), REALM_KEY);
+      assert.strictEqual(
+        routingAffinityKeyOf(key),
+        key,
+        'a run routes by its run affinity',
+      );
     });
 
     test('a run token beside any other session is unreadable', function (assert) {
@@ -310,12 +331,6 @@ module(basename(import.meta.filename), function (hooks) {
         affinityValue: USER_1,
         session: 'oauth:grant-1',
       });
-      assert.true(isOAuthTabAffinityKey(key));
-      assert.true(isOAuthTabAffinityKey(userKey));
-      for (let auth of [realmAuthorityAuth, user1Auth, anonymousAuth]) {
-        assert.false(isOAuthTabAffinityKey(realmKeyFor(auth)));
-      }
-      assert.false(isOAuthTabAffinityKey(realmKeyFor(runAuth(USER_1))));
     });
 
     test('a tab token beside any other session is unreadable', function (assert) {
@@ -331,14 +346,71 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(renderSessionOf(twoGrants).kind, 'unreadable');
     });
 
-    test('a user affinity is keyed by its user alone', function (assert) {
+    test("a command holding a user's own sessions is keyed by its user and the realms it holds them for", function (assert) {
+      let otherRealm = 'http://localhost:4202/test-2/';
+      let userKeyFor = (auth: string) =>
+        toAffinityKey({ affinityType: 'user', affinityValue: USER_1, auth });
+      let key = userKeyFor(user1Auth);
+      assert.true(
+        key.startsWith(`user:${USER_1}#realms:`),
+        'the key names the user and the realms',
+      );
       assert.strictEqual(
-        toAffinityKey({
-          affinityType: 'user',
-          affinityValue: USER_1,
-          auth: user1Auth,
-        }),
+        realmAffinityKeyOf(key),
         `user:${USER_1}`,
+        'it is reported to the manager as the user',
+      );
+      assert.true(
+        isUserRealmSetAffinityKey(key),
+        'a render server reports its warmth and vacancy',
+      );
+      assert.strictEqual(
+        routingAffinityKeyOf(key),
+        `user:${USER_1}`,
+        'under the bare user key',
+      );
+      assert.false(
+        isUserRealmSetAffinityKey(userKeyFor(oauthTabAuth(USER_1))),
+        "an OAuth app's tab is not a realm-set key",
+      );
+      assert.false(
+        isUserRealmSetAffinityKey(REALM_KEY),
+        'neither is a realm key',
+      );
+      assert.strictEqual(
+        userKeyFor(createPrerenderAuth(USER_1, permissions)),
+        key,
+        'a command holding sessions for the same realm shares it',
+      );
+      let both = {
+        [REALM]: ['read' as const],
+        [otherRealm]: ['read' as const],
+      };
+      let bothReversed = {
+        [otherRealm]: ['read' as const],
+        [REALM]: ['read' as const],
+      };
+      assert.strictEqual(
+        userKeyFor(createPrerenderAuth(USER_1, both)),
+        userKeyFor(createPrerenderAuth(USER_1, bothReversed)),
+        'the order the realms are listed in does not matter',
+      );
+      assert.notStrictEqual(
+        userKeyFor(createPrerenderAuth(USER_1, both)),
+        key,
+        'a command holding a session for a further realm never shares it',
+      );
+      assert.notStrictEqual(
+        userKeyFor(
+          createPrerenderAuth(USER_1, { [otherRealm]: ['read' as const] }),
+        ),
+        key,
+        "a command holding another realm's session never shares it",
+      );
+      assert.notStrictEqual(
+        userKeyFor(oauthTabAuth(USER_1)),
+        key,
+        "an OAuth app's tab tokens never share it",
       );
     });
 
@@ -352,73 +424,88 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  // With no standby left and the pool at its ceiling, a render takes an idle
-  // tab of another affinity (see the steal tests below). An OAuth app's tab is
-  // never on either side of that: its page may hold a timer the app's code
-  // left, and a tab it took would hold what another render left.
-  test("a render never takes an OAuth app's idle tab, even with no standby left", async function (assert) {
-    let pool = makePool({
-      maxPages: 2,
-      browserManager: makeBrowserStub(),
-      disableStandbyRefill: true,
-    });
-    await pool.warmStandbys();
-    let oauthKey = realmKeyFor(oauthTabAuth(USER_1));
-    let busy = await pool.getPage('A');
-    let oauthTab = await pool.getPage(oauthKey);
-    oauthTab.release();
+  // A tab never moves to another affinity: its page may hold a timer code
+  // from an earlier render left, which would read what the next render hands
+  // it, and a tab taken from another affinity would hold what that
+  // affinity's renders left.
+  for (let [idleName, idleAuth, takerName, takerAuth] of [
+    [
+      'an index render',
+      () => realmAuthorityAuth,
+      "a user's render",
+      () => user1Auth,
+    ],
+    [
+      "a user's render",
+      () => user1Auth,
+      'an index render',
+      () => realmAuthorityAuth,
+    ],
+    [
+      "an OAuth app's render",
+      () => oauthTabAuth(USER_1),
+      "the user's render",
+      () => user1Auth,
+    ],
+    [
+      "the user's render",
+      () => user1Auth,
+      "an OAuth app's render",
+      () => oauthTabAuth(USER_1),
+    ],
+    [
+      "another realm owner's index render",
+      () => otherOwnerAuthorityAuth,
+      'an index render',
+      () => realmAuthorityAuth,
+    ],
+  ] as [string, () => string, string, () => string][]) {
+    test(`${takerName} never takes the idle tab of ${idleName}, even with no standby left`, async function (assert) {
+      let pool = makePool({
+        maxPages: 2,
+        browserManager: makeBrowserStub(),
+        disableStandbyRefill: true,
+      });
+      await pool.warmStandbys();
+      let idleKey = realmKeyFor(idleAuth());
+      let busy = await pool.getPage('A');
+      let idle = await pool.getPage(idleKey);
+      idle.release();
 
-    // With only the OAuth app's idle tab to take, the user's render waits
-    // for a tab it may take rather than taking that one.
-    let userTook: string | undefined;
-    let userLease = pool.getPage(realmKeyFor(user1Auth)).then((lease) => {
-      userTook = lease.pageId;
-      return lease;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.strictEqual(userTook, undefined, "the user's render is waiting");
-    assert.true(
-      pool.getWarmAffinities().includes(oauthKey),
-      "the OAuth app's tab is still its own",
-    );
-
-    busy.release();
-    let user = await userLease;
-    assert.strictEqual(
-      user.pageId,
-      busy.pageId,
-      'it takes the idle tab it may take once there is one',
-    );
-    assert.notStrictEqual(user.pageId, oauthTab.pageId);
-    user.release();
-  });
-
-  test("an OAuth app's render never takes another affinity's idle tab, even with no standby left", async function (assert) {
-    let pool = makePool({
-      maxPages: 2,
-      browserManager: makeBrowserStub(),
-      disableStandbyRefill: true,
-    });
-    await pool.warmStandbys();
-    let userKey = realmKeyFor(user1Auth);
-    let busy = await pool.getPage('A');
-    let userTab = await pool.getPage(userKey);
-    userTab.release();
-
-    try {
-      let oauth = await pool.getPage(realmKeyFor(oauthTabAuth(USER_1)));
-      oauth.release();
-      assert.ok(false, `the OAuth app's render took tab ${oauth.pageId}`);
-    } catch (e: any) {
+      try {
+        let taken = await pool.getPage(realmKeyFor(takerAuth()));
+        taken.release();
+        assert.ok(false, `${takerName} took tab ${taken.pageId}`);
+      } catch (e: any) {
+        assert.true(
+          /No standby page available/.test(e.message),
+          `${takerName} finds no tab it may take: ${e.message}`,
+        );
+      }
       assert.true(
-        /No standby page available/.test(e.message),
-        `the OAuth app's render finds no tab it may take: ${e.message}`,
+        pool.getWarmAffinities().includes(idleKey),
+        `the idle tab is still ${idleName}'s`,
       );
-    }
-    assert.true(
-      pool.getWarmAffinities().includes(userKey),
-      "the user's tab is still the user's",
+      busy.release();
+    });
+  }
+
+  test("at the pool's ceiling, a render waits for a fresh standby rather than take another affinity's idle tab", async function (assert) {
+    let pool = makePool({ maxPages: 2, browserManager: makeBrowserStub() });
+    await pool.warmStandbys();
+    let busy = await pool.getPage(realmKeyFor(realmAuthorityAuth));
+    let idle = await pool.getPage(realmKeyFor(otherOwnerAuthorityAuth));
+    idle.release();
+
+    let user = await pool.getPage(realmKeyFor(user1Auth));
+    assert.notStrictEqual(user.pageId, idle.pageId, 'not the idle tab');
+    assert.notStrictEqual(user.pageId, busy.pageId, 'not the busy tab');
+    assert.notStrictEqual(
+      (user.page as any).browserContext(),
+      (idle.page as any).browserContext(),
+      'a BrowserContext of its own',
     );
+    user.release();
     busy.release();
   });
 
@@ -474,58 +561,89 @@ module(basename(import.meta.filename), function (hooks) {
     otherUser.release();
   });
 
-  test('a cross-affinity steal does not take a tab whose BrowserContext has another tab in it', async function (assert) {
-    // Both tabs of affinity A live in one BrowserContext. With no standby
-    // left, a render of another affinity may only steal an idle tab, and
-    // A's idle tab shares its storage with A's busy one.
-    let pool = makePool({
-      maxPages: 2,
-      browserManager: makeBrowserStub({ sharedContexts: 2 }),
-      disableStandbyRefill: true,
-    });
+  test("an automation run's affinity keeps no BrowserContext once its tab closes, and its next run takes a standby rather than open a page", async function (assert) {
+    let browserManager = makeBrowserStub();
+    let pool = makePool({ maxPages: 4, browserManager });
     await pool.warmStandbys();
-    let aBusy = await pool.getPage('A');
-    let aIdle = await pool.getPage('A');
+
+    let ordinaryKey = realmKeyFor(user1Auth);
+    let ordinary = await pool.getPage(ordinaryKey, 'command');
+    let ordinaryContext = (ordinary.page as any).browserContext();
+    ordinary.release();
+    await pool.disposeAffinity(ordinaryKey, { retainSharedContext: true });
+    let ordinaryAgain = await pool.getPage(ordinaryKey, 'command');
     assert.strictEqual(
-      (aIdle.page as any).browserContext(),
-      (aBusy.page as any).browserContext(),
-      "A's two tabs share a BrowserContext",
+      (ordinaryAgain.page as any).browserContext(),
+      ordinaryContext,
+      "an ordinary affinity's next visit opens a page in the context it kept",
     );
-    aIdle.release();
+    ordinaryAgain.release();
 
-    try {
-      let b = await pool.getPage('B');
-      b.release();
-      assert.ok(false, `B took tab ${b.pageId}`);
-    } catch (e: any) {
-      assert.true(
-        /No standby page available/.test(e.message),
-        `B finds no tab it may take: ${e.message}`,
-      );
-    }
-    assert.deepEqual(
-      pool.getWarmAffinities(),
-      ['A'],
-      "both tabs are still A's",
+    // A canceled run's tab is disposed as the Prerenderer does it: after the
+    // render let go of it.
+    let canceledKey = realmKeyFor(runAuth(USER_1));
+    let canceled = await pool.getPage(canceledKey, 'command');
+    let canceledContext = (canceled.page as any).browserContext();
+    canceled.release();
+    await pool.disposeAffinity(canceledKey, { retainSharedContext: true });
+    assert.true(canceledContext.closed, "a canceled run's context is closed");
+    assert.notOk(
+      pool.getAffinityKeys().includes(canceledKey),
+      "the pool holds nothing for a canceled run's affinity",
     );
-    aBusy.release();
-  });
+    let afterCancel = await pool.getPage(canceledKey, 'command');
+    assert.notStrictEqual(
+      (afterCancel.page as any).browserContext(),
+      canceledContext,
+      'the run after a cancel is on another context',
+    );
+    assert.strictEqual(
+      canceledContext.pagesOpened,
+      1,
+      "no page was opened in a canceled run's context after it",
+    );
+    assert.strictEqual(
+      (afterCancel.page as any).browserContext().pagesOpened,
+      1,
+      'the run after a cancel is on the page its standby opened',
+    );
+    afterCancel.release();
 
-  test('a cross-affinity steal takes an idle tab that is alone in its BrowserContext', async function (assert) {
-    let pool = makePool({
-      maxPages: 2,
-      browserManager: makeBrowserStub(),
-      disableStandbyRefill: true,
+    // A run that timed out or became unusable is disposed as the render
+    // runner does it: while the run still holds its tab, which it lets go
+    // of only afterwards.
+    let timedOutKey = realmKeyFor(runAuth(USER_2));
+    let timedOut = await pool.getPage(timedOutKey, 'command');
+    let timedOutContext = (timedOut.page as any).browserContext();
+    await pool.disposeAffinity(timedOutKey, {
+      awaitIdle: false,
+      retainConsoleErrors: true,
+      retainSharedContext: true,
     });
-    await pool.warmStandbys();
-    let aBusy = await pool.getPage('A');
-    let aIdle = await pool.getPage('A');
-    aIdle.release();
-
-    let b = await pool.getPage('B');
-    assert.strictEqual(b.pageId, aIdle.pageId, "B took A's idle tab");
-    b.release();
-    aBusy.release();
+    let afterTimeout = await pool.getPage(timedOutKey, 'command');
+    timedOut.release();
+    // The close parked on the held tab lands once it is let go.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.true(timedOutContext.closed, "a timed-out run's context is closed");
+    assert.notStrictEqual(
+      (afterTimeout.page as any).browserContext(),
+      timedOutContext,
+      'the run after a timeout is on another context',
+    );
+    assert.strictEqual(
+      timedOutContext.pagesOpened,
+      1,
+      "no page was opened in a timed-out run's context after it",
+    );
+    assert.deepEqual(
+      pool
+        .getSharedContextSnapshot()
+        .entries.filter((entry) => entry.affinityKey === timedOutKey)
+        .map(({ pageCount, closing }) => ({ pageCount, closing })),
+      [{ pageCount: 1, closing: false }],
+      "the run after a timeout has its standby's context as its affinity's one shared context",
+    );
+    afterTimeout.release();
   });
 
   test("a realm's sessions share one file-admission cap, and a module render under realm authority still gets a tab", async function (assert) {
@@ -575,5 +693,49 @@ module(basename(import.meta.filename), function (hooks) {
     user1Capture.release();
     (await user2Capture).release();
     assert.true(user2Admitted, 'the second capture runs once the first ends');
+  });
+
+  test("an automation run's idle tab reports idle while its realm's file renders wait for admission", async function (assert) {
+    // Two tabs per affinity leaves room for one file render at a time.
+    let previousTabMax = process.env.PRERENDER_AFFINITY_TAB_MAX;
+    process.env.PRERENDER_AFFINITY_TAB_MAX = '2';
+    let pool: PagePool;
+    try {
+      pool = makePool({
+        maxPages: 4,
+        browserManager: makeBrowserStub(),
+        fileAdmission: true,
+      });
+    } finally {
+      if (previousTabMax === undefined) {
+        delete process.env.PRERENDER_AFFINITY_TAB_MAX;
+      } else {
+        process.env.PRERENDER_AFFINITY_TAB_MAX = previousTabMax;
+      }
+    }
+    await pool.warmStandbys();
+    let runKey = realmKeyFor(runAuth(USER_1));
+    let run = await pool.getPage(runKey, 'command');
+    run.release();
+
+    let realmKey = realmKeyFor(realmAuthorityAuth);
+    let firstRender = await pool.getPage(realmKey, 'file');
+    let secondRender = pool.getPage(realmKey, 'file');
+    // Long enough for the second render to queue for admission.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    let snapshot = pool.getVacancySnapshot();
+    assert.false(
+      snapshot[realmKey]?.idle,
+      "the realm's own renders are queued for admission",
+    );
+    assert.deepEqual(
+      snapshot[runKey],
+      { idle: true, tabCount: 1 },
+      'the run tab is free for the next run, which takes no file admission',
+    );
+
+    firstRender.release();
+    (await secondRender).release();
   });
 });

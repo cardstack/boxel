@@ -1,0 +1,216 @@
+# @cardstack/mcp-server
+
+Boxel's MCP server. MCP clients such as claude.ai, ChatGPT and Claude Desktop
+call its tools on a user's behalf.
+
+`createMcpHandler(options)` (`src/handler.ts`) returns a function that answers
+one MCP request over Streamable HTTP: it takes a web-standard `Request` and
+returns a `Response`. It is stateless, with plain JSON responses, no session
+and no event stream, so it answers every method but `POST` with `405`. It
+answers `initialize`, `ping`, `tools/list` and `tools/call`, one message per
+request: a JSON-RPC batch is answered `400`, since the MCP SDK takes time that
+grows with the square of a batch's size to answer one.
+
+Each tool names the OAuth scope it needs (`McpTool.scope`, ADR 021 §1.3).
+`tools/list` lists only the tools whose scope the caller holds, and a call to
+any other tool is refused before it runs: the handler returns an
+`McpScopeRefusal` instead of a `Response`, and whoever mounts it answers that
+(the realm server answers `403 insufficient_scope`). A tool that
+names no scope is never served. The server's own tools are listed in
+`src/tools.ts`.
+
+The handler reaches Boxel only through the collaborators in its options
+(`src/types.ts`). It reads no credentials: whoever mounts it verifies the
+caller first, passes in the caller, and limits the size of the body it passes
+in. The handler reads only the caller's `scopes`, which is all `McpCaller`
+declares. A caller that carries more, as the realm server's does (its verified
+OAuth caller), is passed on as it is to the tools and to the telemetry, and
+never holds a token.
+
+## Tools
+
+The server's own tools are listed in `src/tools.ts`, one module each under
+`src/tools/`. Each is a thin wrapper over `RealmAccess` (`src/realm-access.ts`),
+the interface the tools reach Boxel through, which the realm server implements
+in its own process (`packages/realm-server/lib/mcp-realm-access.ts`) and
+which the contract suite (`src/realm-access-contract.ts`) holds every
+implementation to. ADR 057 has the rules a tool and an implementation follow.
+
+- `boxel_list_workspaces` (`boxel:read`): the workspaces the signed-in user
+  can open through the connection, each with its URL, whether it is archived,
+  and the connection's permission there (`read` or `write`). A workspace's
+  index card is at its URL followed by `index`.
+- `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
+  `sort`, `page`) finds in the user's workspaces, or in the realms it names,
+  a public one such as the catalog included. Each card comes with its URL, its
+  path in its realm, its card type, and its fields. A page holds 50 cards
+  unless `size` says otherwise, at most 100. Over several realms, the query
+  applies within each realm, so a page holds up to `size` cards from each, and
+  `realmTotals` gives each realm's match count. A page cut to fit the result's
+  size limit names the cards it left out in `cut`.
+- `search` (`boxel:read`): up to 50 cards, specs and files (such as Markdown
+  documents) in the user's workspaces that match some text, best match first,
+  each with its URL, its title, whether it is a card or a file (`kind`), and a
+  link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
+  convention names them.
+- `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
+  pool and answered as an image, in the `isolated` (default), `embedded` or
+  `fitted` format. `viewport` is the window it is drawn in (800x600 by
+  default), or for `fitted` the box it is fitted into (250x170 by default).
+  Each view takes from the connection's `capture` rate bucket as well as
+  `call`.
+- `boxel_docs` (`boxel:read`): the skills that teach building in Boxel. With
+  no arguments, the topic index, `boxel-mcp` first; with `topic`, one skill or
+  a file it links to, in pages when it is longer than the size limit; with
+  `query`, the passages that best match. It makes no realm call: it reads the
+  `docs` the handler is built with (`src/docs.ts`).
+- `boxel_check` (`boxel:read`): whether writes to one workspace indexed
+  cleanly, by the workspace and the writeIds the writes answered with, within
+  30 seconds: `ok`, `errors` (listed, the cards that use what was written
+  included), `pending`, `index-failed`, `unavailable` or `incomplete` (clean as
+  far as one report follows, but indexing went further), overall and for each
+  write, with what to do `next`. Each write is asked about through
+  `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
+  `src/write-check.ts`), so any replica answers and nothing is kept between
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+
+## Docs and instructions
+
+`initialize` answers with the server's instructions (`src/instructions.ts`):
+what Boxel holds, where to start, and the `boxel_docs` topic to read first,
+within 512 characters, the most OpenAI advises. They name only tools the
+server serves, and speak of writing only when a served tool can write, which
+a test checks: the first write tool adds the write, check and fix loop.
+
+`boxel_docs` serves two folders, which whoever mounts the handler reads with
+`loadDocs` and passes in as `docs`:
+
+- the server's own skill, `boxel-mcp`, in `plugin/skills/boxel-mcp/`, at the
+  server's commit. Its Tools table names exactly the tools in `src/tools.ts`,
+  which a test checks.
+- the Boxel skills, from the boxel-skills release the marketplace pins
+  (`.claude-plugin/marketplace.json`). The realm server's image clones it when
+  it is built (`realm-server.Dockerfile`), and the realm server reads it from
+  there (`packages/realm-server/lib/mcp-docs.ts`). Moving the pin changes what
+  the next image serves; nothing else changes.
+
+A skill whose front matter says `boxel.surface: app` is written for the Boxel
+app's own assistant, so it is neither listed, read nor searched. boxel-skills'
+`index.md` routes that assistant, so it is readable by its path but neither
+listed nor searched.
+
+## Connect locally
+
+`boxel_docs` serves the Boxel skills only once a checkout has the pinned
+release; fetch it once with `pnpm --dir packages/boxel-cli fetch:skills`.
+Without it, the realm server logs a warning and serves only `boxel-mcp`.
+
+The local realm server runs with the OAuth provider on, so `/mcp` is served
+with open client registration: an MCP client registers itself, sends the
+user to the provider's sign-in and consent page, and calls the tools with
+the token it gets. Start the stack (`mise run dev`, or the worktree's stack
+on a machine that runs one per worktree). The server's URL is
+`http://localhost:4201` in plain mode, or
+`https://realm-server.<slug>.localhost` in environment mode; `<url>/mcp` is
+the MCP endpoint. In environment mode the certificate is the development
+one, so point Node at it first:
+
+```sh
+export NODE_EXTRA_CA_CERTS=$(mkcert -CAROOT)/rootCA.pem
+```
+
+**MCP Inspector**, a web tool that lists and calls a server's tools:
+
+```sh
+npx @modelcontextprotocol/inspector
+```
+
+Open the URL it prints, choose transport "Streamable HTTP", enter `<url>/mcp`,
+and connect: it sends you to Boxel's sign-in and consent page, then lists the
+tools. Run `boxel_list_workspaces` to see your workspaces. The server's
+instructions are on the connection pane, and `boxel_docs` with no arguments
+lists the topics.
+
+**Claude Code**:
+
+```sh
+claude mcp add --transport http boxel <url>/mcp
+```
+
+Then, in a Claude Code session, run `/mcp`, choose `boxel`, and sign in. Ask
+"what workspaces do I have?" and Claude calls the tool and lists them with
+their URLs and permissions.
+
+## Telemetry
+
+Each `tools/call` request is recorded once, as it is answered, through the
+`telemetry` collaborator (`Telemetry.toolCall`), a refused call included. A
+JSON-RPC batch is refused whole before its messages are read, and isn't
+recorded. The
+record (`McpToolCallRecord`) holds the tool, the caller's scopes, the outcome
+(`ok`, `error`, `refused` with its refusal code, `invalid-request` for a
+served tool's call refused as malformed before it ran, or `unknown-tool`), the
+latency and the result's size. It also holds what the tool reported about the
+call through the `report` it is given (`McpCallReport`): the writeId, whether
+the result was truncated, and whether it was a replay. A call's `requestKey`
+argument is recorded only as a hash. The record holds no other argument and no
+part of the result, and a reported writeId or refusal code is kept only when it
+is shaped like an id: the record is logged as it is. ADR 054 has the rules.
+
+The caller passed to the handler goes to `toolCall` unchanged, so whoever
+mounts the handler can name the caller there. The realm server writes each
+record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
+and, by pseudonym, the user and the grant
+(`packages/realm-server/lib/mcp-telemetry.ts`). A request the realm server
+refuses before the handler reads it, such as a body over its size limit, isn't
+a tool call the handler sees, and so has no line. The channel also has a
+`rate-limited` line for each call a connection's rate bucket refused, or whose
+bucket couldn't be read, and a `prerender-pool-use` line for each call that
+took from a bucket for the prerender pool.
+
+## Limits
+
+The handler holds every tool call to its `limits` (`src/limits.ts`, whose
+`DEFAULT_LIMITS` the realm server passes). A result over `resultBytes` is
+refused `result-too-large`; a tool that answers a list cuts it first with
+`boundedResult` and says so with `truncated: true`. A result's images don't
+count toward that limit: their base64 data is held to `imageBytes`
+(5,000,000 characters), under Claude's 5 MB limit for one image, and a result
+over it is refused `result-too-large` too. A call still running after
+`callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
+keeps running.
+
+Each tool call takes one token from its connection's `call` bucket before its
+tool runs, through the `takeCall` the realm server mounts the handler with,
+which counts the buckets per OAuth grant in its database. A call refused there
+is answered with the refusal (`rate-limited`, or `rate-limit-unavailable` when
+the bucket can't be read) and its tool never runs. `initialize`, `ping`,
+`tools/list` and a call refused for its scopes take none. The other buckets
+(`capture`, `prerender-module`, `definition-miss`) are for the prerender pool,
+and the realm server takes them in each procedure's Limits step, besides the
+call's token (ADR 057 §1.5). A tool that renders or loads a definition names
+its bucket on its procedure's descriptor (`limits.bucket`), as the capture
+`boxel_view` runs names `capture`, or takes it from its work
+(`WorkLimits.take`).
+
+A `readFile` through the realm server takes at most
+`readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
+60,000), whether its `maxBytes` is left out or set higher, so a binary file's
+base64 still fits the result. A file longer than that is answered `truncated: true`.
+
+## Conventions
+
+The package is TypeScript that Node runs unbuilt, and CI decides when to run
+its tests from hand-kept path filters. ADR 053 has the rules, including which
+filters to update when the package gains an import or a consumer.
+
+## Testing and linting
+
+```sh
+pnpm test   # node --test; needs no stack
+pnpm lint   # ESLint and a type-check
+```
+
+The docs suite's last test reads the pinned boxel-skills release, and is
+skipped outside CI when the checkout doesn't have it (`pnpm --dir
+packages/boxel-cli fetch:skills`).

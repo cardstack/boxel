@@ -175,8 +175,9 @@ sample decides what the variable should hold (`collectors/spill.ts`):
 - If a pool repository cannot be counted, the sample still decides, with
   `pool_complete: false`. A partial count can turn the spill on, but not off.
 
-GitHub reads the variable when each job is queued, so a change reaches every
-job queued after it, and no job already queued.
+GitHub reads the variable when a run starts, so a change reaches only runs that
+start after it. A run that started before the change keeps the old value for
+every job, also the jobs it queues later.
 
 The collector writes the variable as a GitHub App installed only on the
 repository, with the "Variables: read and write" permission. The App's
@@ -351,12 +352,12 @@ you change it, change it everywhere — `alloy/config.alloy` (local) and
 `cardstack/infra:modules/aws/ecs/firelens/templates/extra.conf.tftpl`
 (staging + production).
 
-| Label       | Local source                                                                                                                                                 | Staging / production source                                                                                                                                                    | When set                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `env`       | constant `local` — Alloy relabel rule (Docker source) and inline target attribute (file source)                                                              | constant `staging` / `production` (Fluent Bit static `Labels`)                                                                                                                 | always                                   |
-| `service`   | Docker container name, leading `/` stripped (Docker source) — or `realm-server` / `worker` / `prerender` / `prerender-manager` (file source, mise dev tasks) | ECS task family — `realm-server`, `worker`, `prerender`, `prerender-manager`, `synapse`                                                                                        | always                                   |
-| `realm`     | opt-in via Docker label `boxel.realm=<name>`                                                                                                                 | task env when the task pins a single realm (omitted on multi-realm workloads)                                                                                                  | when meaningful                          |
-| `worker_id` | not set locally                                                                                                                                              | per-process worker id (`<instance-id>-pid-<pid>`), parsed from `[worker <id> priority N]:` log line prefixes by a Fluent Bit Lua filter. Matches `job_reservations.worker_id`. | worker tasks only, lines with the prefix |
+| Label       | Local source                                                                                                                                                                     | Staging / production source                                                                                                                                                    | When set                                 |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `env`       | constant `local` — Alloy relabel rule (Docker source) and inline target attribute (file source)                                                                                  | constant `staging` / `production` (Fluent Bit static `Labels`)                                                                                                                 | always                                   |
+| `service`   | Docker container name, leading `/` stripped (Docker source) — or `realm-server` / `worker` / `prerender` / `prerender-manager` / `realm-historian` (file source, mise dev tasks) | ECS task family — `realm-server`, `worker`, `prerender`, `prerender-manager`, `realm-historian` (staging), `synapse`                                                           | always                                   |
+| `realm`     | opt-in via Docker label `boxel.realm=<name>`                                                                                                                                     | task env when the task pins a single realm (omitted on multi-realm workloads)                                                                                                  | when meaningful                          |
+| `worker_id` | not set locally                                                                                                                                                                  | per-process worker id (`<instance-id>-pid-<pid>`), parsed from `[worker <id> priority N]:` log line prefixes by a Fluent Bit Lua filter. Matches `job_reservations.worker_id`. | worker tasks only, lines with the prefix |
 
 The local Alloy scraper drops the observability stack's own Compose
 services (`grafana`, `loki`, `alloy`) so `{env="local"}` queries don't
@@ -601,7 +602,8 @@ as true when the query failed:
   `DatasourceError` shows: say the query failed and what to check, naming
   the rule's own data source (Loki or CloudWatch). Do the
   same for every other annotation the rule's contact point shows: the
-  `Techops` email uses `title` as its subject and `description` as its body.
+  `Techops` email uses `title` as the subject of the rule's own alert, and
+  shows `description` under its opening line for a `DatasourceError` too.
 - With `noDataState: Alerting`, a rule that found no data has no values
   either, so the `else` text cannot tell the two apart: give both cases there,
   keyed on the alert name (`DatasourceError` or the rule's title). When the
@@ -613,6 +615,46 @@ A resolved notification keeps the text from the last evaluation that had
 values. When a rule moves to Normal through no data, Grafana copies the
 alert's state and does not expand its annotations again, so the `else` text
 does not appear on a rule's resolved notice.
+
+### Reading a DatasourceError email
+
+The `Techops` email tells a `DatasourceError` apart from a rule's own alert:
+
+- Its subject starts with `[<env>] Monitoring problem, not the rule's alert:`
+  (after `[RESOLVED]` on a recovery) and names the rule that could not run its
+  query and the data source (Loki, CloudWatch or the Boxel database). When
+  more than one rule in the email still fails, it gives their number instead
+  of a name.
+- Its body opens with `MONITORING PROBLEM, NOT THE RULE'S ALERT`, then
+  `Grafana's error:` with the alert's `Error` annotation, the reason the query
+  failed (for example `dial tcp <Loki's address>:3100: i/o timeout`). The
+  template cuts everything from a `?` to the next `"` out of it, which removes
+  a URL's query string: that holds the whole query and buries the reason. The
+  rule's own `description` follows, and one "How urgent" paragraph ends the
+  email.
+- When the rule's query runs again, a `[RESOLVED]` email says
+  `The rule "<rule>" runs its query again`. It comes with the next update of
+  the email's group, about 5 minutes after the first email at the earliest.
+
+Grafana groups notifications by each rule's own grouping
+(`notification_settings.group_by`), so a data source outage sends one email
+for each group of `Techops` rules that ran during it, several at once, plus
+the notifications of every other contact point whose rules read that data
+source. So judge by when the `[RESOLVED]` email comes, not by how many emails
+arrive:
+
+| What arrives                                                   | What it means                                                                                 | What to do                                                                                          |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `[RESOLVED]` comes with the next update, about 5 minutes later | The data source missed a query or two, such as Loki freezing for a minute under a heavy query | Nothing                                                                                             |
+| No `[RESOLVED]` within 10 minutes                              | The data source is down, and every alert rule that reads it is blind until it recovers        | Look at the data source: for Loki, the `loki-<env>` ECS service and its log group `/ecs/loki-<env>` |
+| One rule keeps failing while the others recover                | That rule's query is broken, or too heavy for the data source                                 | Fix the rule's query                                                                                |
+
+The `Techops` subject and message templates are written out in each
+environment's contact point (`alerting-hosted/<env>/contact-points/techops.json`
+and the local stand-in `alerting/local-techops-contact-point.json`).
+`scripts/lint.sh` fails when they differ in more than the `[<env>]` in the
+subject. They contain no `$` sign: local Grafana's file provisioning expands
+`$`-variables in them.
 
 ## Hosted alert rules
 

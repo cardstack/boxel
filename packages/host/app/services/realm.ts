@@ -41,6 +41,7 @@ import {
   Deferred,
   ensureTrailingSlash,
   fetchPublishabilityReport,
+  fetchSettledPublishabilityReport,
   logger,
   nowDate,
   ReadinessTimeoutError,
@@ -80,6 +81,7 @@ import {
 
 import { realmClaimsFromRawToken } from './realm-server';
 
+import type BoxelConnectService from './boxel-connect';
 import type MatrixService from './matrix-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
@@ -166,7 +168,8 @@ export interface PrivateDependencyReference {
 
 export type PublishabilityWarningType =
   | 'has-private-dependencies'
-  | 'has-error-card-documents';
+  | 'has-error-card-documents'
+  | 'index-pending';
 
 export type PublishabilityViolation =
   | PrivateDependencyViolation
@@ -576,9 +579,7 @@ class RealmResource {
           })}`,
         );
       }
-      throw new Error(
-        `Failed to fetch realm info for ${this.realmURL}: ${response.status}`,
-      );
+      throw new Error(realmInfoFetchFailure(this.realmURL, response.status));
     }
     let json = await waitForPromise(response.json());
     let realmData = Array.isArray(json.data) ? json.data[0] : json.data;
@@ -609,14 +610,17 @@ class RealmResource {
       return;
     }
     let { info, isPublic } = await this.fetchInfoFromServer();
-    // `_info` always returns the full RealmInfo attribute set (unset fields
-    // come back as explicit `null`), so assigning onto the existing object
-    // can't strand a stale key. Preserve client-managed publish state:
-    // publish()/unpublish() own `lastPublishedAt`, and `_info` may not yet
-    // reflect a just-published realm, so a rename refresh must not clobber it.
+    // Assigning onto the existing object keeps the fields only the federated
+    // `/_info` batch serves (`createdAt`, `updatedAt`, `hostURLs`), which
+    // this realm's own `_info` leaves out. `hostURLs` is kept explicitly as
+    // well, because the dashboard counts the realm as hosted from it.
+    // Preserve client-managed publish state: publish()/unpublish() own
+    // `lastPublishedAt`, and `_info` may not yet reflect a just-published
+    // realm, so a rename refresh must not clobber it.
     Object.assign(this.info, info, {
       isPublic,
       lastPublishedAt: this.info.lastPublishedAt,
+      hostURLs: this.info.hostURLs,
     });
   });
 
@@ -685,15 +689,21 @@ class RealmResource {
     await this.fetchInfo();
   }
 
-  async fetchPrivateDependencyReport(): Promise<RealmPrivateDependencyReport> {
+  async fetchPrivateDependencyReport(opts?: {
+    settleTimeoutMs?: number;
+  }): Promise<RealmPrivateDependencyReport> {
     // Ensure the realm token is minted before the operation's authedFetch
     // routes the `_publishability` request through the per-realm token
     // middleware.
     await this.loginTask.perform();
+    let input = { realmURL: this.realmURL };
     return waitForPromise(
-      fetchPublishabilityReport(this.realmClient, {
-        realmURL: this.realmURL,
-      }),
+      opts?.settleTimeoutMs !== undefined
+        ? fetchSettledPublishabilityReport(this.realmClient, {
+            ...input,
+            timeoutMs: opts.settleTimeoutMs,
+          })
+        : fetchPublishabilityReport(this.realmClient, input),
     );
   }
 
@@ -863,11 +873,27 @@ class RealmResource {
   };
 }
 
+// The message a realm resource throws when the realm answers its info request
+// with anything but 200. A card that needs the realm's info reports it as its
+// error, and the refused card reads a refusal from it (`isRealmInfoRefusal`).
+export function realmInfoFetchFailure(realmURL: string, status: number) {
+  return `Failed to fetch realm info for ${realmURL}: ${status}`;
+}
+
+const REALM_INFO_REFUSAL = /Failed to fetch realm info for \S+: (401|403)\b/;
+
+// Whether a message is `realmInfoFetchFailure`'s for a realm that refused the
+// account, with 401 or 403.
+export function isRealmInfoRefusal(text: string) {
+  return REALM_INFO_REFUSAL.test(text);
+}
+
 export default class RealmService extends Service {
   @service declare private realmServer: RealmServerService;
   @service declare private matrixService: MatrixService;
   @service declare private network: NetworkService;
   @service declare private session: SessionService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   // This is not a TrackedMap, it's a regular Map. Conceptually, we want it to
   // be tracked, but we're using it as a read-through cache and glimmer/tracking
@@ -880,6 +906,9 @@ export default class RealmService extends Service {
   // Each realm's last sign-in, which its sign-in cooldown is measured from.
   private lastSignIns = new Map<string, LastSignIn>();
   private bulkInfoPromise: Promise<void> | undefined;
+  // The `findRealmURLOf` lookups in flight, by lookup URL, so callers asking
+  // for the same URL at once share one request.
+  private realmLookups = new Map<string, Promise<string | undefined>>();
   // Lazily-loaded tile counts, keyed by trailing-slashed realm URL. A
   // TrackedMap so a tile re-renders when its counts land. `inFlightIndexCounts`
   // dedupes concurrent requests for the same realm — the dashboard can ask on
@@ -926,6 +955,7 @@ export default class RealmService extends Service {
     this.reauthentications.clear();
     this.lastSignIns.clear();
     this.bulkInfoPromise = undefined;
+    this.realmLookups.clear();
     this.identifyRealmTracker++;
     this.realmPathsCache.clear();
     this.realmOfCache.clear();
@@ -973,8 +1003,12 @@ export default class RealmService extends Service {
       await this.bulkInfoPromise;
     }
 
+    // A realm whose info came from its own lean `_info`, as one loaded before
+    // sign-in does, is fetched again: only the batch serves its timestamps
+    // and host URLs, and the batch always sets `hostURLs`.
     let missingRealmUrls = uniqueRealmUrls.filter((realmURL) => {
-      return !this.knownRealm(realmURL, { tracked: false })?.info;
+      let info = this.knownRealm(realmURL, { tracked: false })?.info;
+      return !info || info.hostURLs === undefined;
     });
     if (missingRealmUrls.length === 0) {
       return;
@@ -1152,20 +1186,32 @@ export default class RealmService extends Service {
 
   private applyRealmInfo(realmURL: string, info: RealmInfo, isPublic: boolean) {
     let resource = this.getOrCreateRealmResource(realmURL);
-    let isIndexing = resource.info?.isIndexing ?? false;
+    if (resource.info) {
+      // Loaded already, from the realm's own lean `_info`: fill in only the
+      // fields that info lacks, which the batch alone serves. The rest stays,
+      // since the app may have changed it since, as publish() does.
+      let current = resource.info as Record<string, unknown>;
+      for (let [key, value] of Object.entries(info)) {
+        if (current[key] === undefined) {
+          current[key] = value;
+        }
+      }
+      return;
+    }
     resource.info = new TrackedObject({
       url: realmURL,
       ...info,
-      isIndexing,
+      isIndexing: false,
       isPublic,
     });
   }
 
   // `startingVisit` is for the routes each pass of a prerender visit enters
   // through. The prerender server writes the visit's sessions into storage
-  // before its first pass, replacing the ones it wrote for the visit before —
-  // and the pool can hand a warm tab from one realm to another, so that visit
-  // may have been another realm's. A realm holding a session storage doesn't
+  // before its first pass, replacing the ones it wrote for the visit before.
+  // That visit was this tab's own affinity's, since a tab never serves another,
+  // but it may have carried sessions for other realms (the read set a render
+  // gets can change between visits). A realm holding a session storage doesn't
   // carry is then dropped rather than kept beside the new ones. A realm left
   // behind keeps answering `knownRealm`, which takes the first realm whose URL
   // prefixes the one asked about: a leftover realm at an origin's root claims
@@ -1202,9 +1248,9 @@ export default class RealmService extends Service {
     // poison it and suppress a later retry.
     this.lastRestoredSessionsString = sessionsString;
     if (startingVisit) {
-      // A tab handed its sessions in memory may have come from another
-      // affinity, whose sessions the auth service worker still holds and
-      // would add to this visit's requests. It forgets them all.
+      // A tab handed its sessions in memory must not let the auth service
+      // worker add sessions it holds from storage to this visit's requests,
+      // so the worker forgets them all.
       if (inMemorySessions()) {
         clearServiceWorkerTokens();
       }
@@ -1220,9 +1266,9 @@ export default class RealmService extends Service {
     }
   }
 
-  // Forgets the sessions a tab was handed in memory (an automation run's
-  // token, or an OAuth app's tab tokens), and every realm holding one, so
-  // none outlives the command's answer. Such a tab holds no other session, so
+  // Forgets the sessions a tab was handed in memory (a command's, such as an
+  // automation run's token, or an OAuth app's tab tokens), and every realm
+  // holding one, so none outlives the command's answer. Such a tab holds no other session, so
   // every realm holding a session got it from them. Does nothing in a tab
   // whose sessions are in storage.
   dropInMemorySessions(): void {
@@ -1393,36 +1439,33 @@ export default class RealmService extends Service {
     return this.knownRealm(url)?.canAdminister ?? false;
   };
 
-  // Whether the user can publish the realm: they administer it, and it's
-  // marked publishable (a published copy isn't).
-  canPublish = (url: string): boolean => {
-    return this.canAdminister(url) && this.info(url).publishable === true;
-  };
-
   // Whether the realm's info has loaded. Until it has, `info()` answers a
-  // placeholder whose `publishable: null` reads the same as a realm that
-  // isn't marked publishable.
+  // placeholder whose name and flags aren't the realm's.
   isInfoLoaded = (realm: RealmIdentifier): boolean => {
     return this.knownRealm(this.toLookupURL(realm))?.info !== undefined;
   };
 
-  // Whether the realm admits the user only through its policy: they hold a
-  // session with it, its permissions give them neither read nor write, and its
-  // policy judges them. A realm answers its info to a caller its permissions
-  // don't let read only when its policy judges them, so info the host holds
-  // for such a user is the sign. Info outlives the session it was fetched
-  // under, through re-authentication, sign-out and a switch of account, so
-  // without a session this answers false. A session minted after the user's
-  // permissions changed still reads info fetched under the earlier ones. The
-  // realm decides each request such a user makes.
+  // Whether the realm admits the user only through its policy: their session
+  // with it gives them neither read nor write, and says the realm's policy
+  // judges them (the `policy` claim the realm mints when it names a policy).
+  // The claim and the permissions come from the current session, so nothing
+  // held from an earlier session or account answers. A realm the host's
+  // cached info calls public counts as read, which can only make this false.
+  // The realm decides each request such a user makes.
   admitsOnlyThroughPolicy = (realm: RealmIdentifier): boolean => {
     let resource = this.knownRealm(this.toLookupURL(realm));
     return (
-      resource?.claims !== undefined &&
+      resource?.claims?.policy === true &&
       !resource.canRead &&
-      !resource.canWrite &&
-      resource.info !== undefined
+      !resource.canWrite
     );
+  };
+
+  // Whether the user's session with the realm says the realm names a policy,
+  // which judges them wherever their permissions fall short. Fixed when the
+  // session is minted, like the claim it reads.
+  namesPolicy = (url: string): boolean => {
+    return this.knownRealm(url)?.claims?.policy === true;
   };
 
   url = (url: string): string | undefined => {
@@ -1486,11 +1529,43 @@ export default class RealmService extends Service {
 
   // The realm a card, file or module URL belongs to: the one `info()` answers
   // for, so a realm's URL always matches the name and icon shown beside it.
-  // This doesn't look an unknown realm up itself: the `info()` call for the
-  // same URL does, and the answer updates when that lookup finds it.
+  // This doesn't look an unknown realm up itself: `info()` or
+  // `findRealmURLOf()` for the same URL does, and the answer updates when
+  // that lookup finds it.
   realmURLOf(urlInRealm: string): string | undefined {
     void this.identifyRealmTracker;
     return this.knownRealmKey(this.toLookupURL(urlInRealm));
+  }
+
+  // The realm a URL belongs to, looking it up when it isn't known yet:
+  // undefined when no realm answers for it. A lookup already in flight for
+  // the URL is shared rather than sent again.
+  findRealmURLOf(url: string): Promise<string | undefined> {
+    let lookupURL = this.toLookupURL(url);
+    let known = this.knownRealmKey(lookupURL);
+    if (known !== undefined) {
+      return Promise.resolve(known);
+    }
+    let inFlight = this.realmLookups.get(lookupURL);
+    if (inFlight) {
+      return inFlight;
+    }
+    let lookup = this.lookUpRealmURL(lookupURL).finally(() => {
+      if (this.realmLookups.get(lookupURL) === lookup) {
+        this.realmLookups.delete(lookupURL);
+      }
+    });
+    this.realmLookups.set(lookupURL, lookup);
+    return lookup;
+  }
+
+  private async lookUpRealmURL(lookupURL: string): Promise<string | undefined> {
+    try {
+      await this.identifyRealm.perform(lookupURL);
+    } catch (error) {
+      this.swallowBackgroundInfoError(lookupURL, 'identify', error);
+    }
+    return this.knownRealmKey(lookupURL);
   }
 
   // That realm's URL as shown beside its name.
@@ -1560,6 +1635,11 @@ export default class RealmService extends Service {
   }
 
   token = (url: string): string | undefined => {
+    // A site's connect session, for requests to the site's realm alone.
+    let connect = this.boxelConnect.tokenFor(url);
+    if (connect) {
+      return connect;
+    }
     let resource = this.knownRealm(url, { tracked: false });
     if (!resource && (globalThis as any).__boxelRenderContext && !isTesting()) {
       // prerender contexts should always reflect the sessions the prerender
@@ -1620,11 +1700,14 @@ export default class RealmService extends Service {
     return await resource.publish(publishedRealmURLs);
   }
 
+  // With `settleTimeoutMs`, a report answered while the realm is still
+  // indexing is asked for again until indexing settles or the time is up.
   async fetchPrivateDependencyReport(
     realmURL: string,
+    opts?: { settleTimeoutMs?: number },
   ): Promise<RealmPrivateDependencyReport> {
     let resource = this.getOrCreateRealmResource(realmURL);
-    return await resource.fetchPrivateDependencyReport();
+    return await resource.fetchPrivateDependencyReport(opts);
   }
 
   async unpublish(realmURL: string, publishedRealmURL: string) {
@@ -1898,6 +1981,12 @@ export default class RealmService extends Service {
     realmURL: string,
     refused?: RefusedRequest,
   ): Promise<string | undefined> {
+    // A site's connect session is never minted here, and a request it was
+    // refused for is never retried another way: it is sent again only with
+    // the session a renewal replaced it with.
+    if (refused && this.boxelConnect.isConnectToken(refused.token)) {
+      return await this.boxelConnect.renewedToken(refused.token!);
+    }
     // With no Matrix session, signed in or persisted to sign in from, there
     // is no realm session to mint: the caller gets its 401 at once.
     if (!this.matrixService.isLoggedIn && !this.matrixService.persistedUserId) {

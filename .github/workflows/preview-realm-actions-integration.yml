@@ -146,7 +146,11 @@ jobs:
             --user "@user:localhost" \
             --matrix-url "http://localhost:8008" \
             --realm-server-url "https://localhost:4201/"
+          # A password profile signs in with BOXEL_PASSWORD whenever its cached
+          # token runs out, so the later boxel steps keep it too (a local test
+          # account's password, not a secret).
           {
+            echo "BOXEL_PASSWORD=${BOXEL_PASSWORD}"
             echo "REALM_NAME=${REALM_NAME}"
             echo "PUBLISHED_URL=https://${REALM_NAME}.boxel-dev.localhost:4201/"
             echo "SOURCE_URL=https://localhost:4201/user/${REALM_NAME}/"

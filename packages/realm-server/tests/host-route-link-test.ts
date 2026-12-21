@@ -28,4 +28,12 @@ module(basename(import.meta.filename), function () {
   test('hostRouteLink: a lookup that throws gives the fallback', async function (assert) {
     await runSharedTest(hostRouteLinkTests, assert, {});
   });
+
+  test('recordUnresolvedHostRouteLink: one entry for each link, with the formats that had it', async function (assert) {
+    await runSharedTest(hostRouteLinkTests, assert, {});
+  });
+
+  test('recordUnresolvedHostRouteLink: a full record counts each left-out link once, and keeps adding formats', async function (assert) {
+    await runSharedTest(hostRouteLinkTests, assert, {});
+  });
 });

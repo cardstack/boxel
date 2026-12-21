@@ -1,8 +1,7 @@
 import Component from '@glimmer/component';
 
+import { eq } from '@cardstack/pretui/helpers';
 import { provide, consume } from 'ember-provide-consume-context';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 import {

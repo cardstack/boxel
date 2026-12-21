@@ -7,8 +7,14 @@ import { join } from 'path';
 import { dirSync } from 'tmp';
 import fsExtra from 'fs-extra';
 import supertest from 'supertest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { PgAdapter } from '@cardstack/postgres';
-import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
+import type {
+  QueuePublisher,
+  QueueRunner,
+  Realm,
+} from '@cardstack/runtime-common';
 import {
   createVirtualNetwork,
   fixtureDir,
@@ -22,9 +28,12 @@ import {
 import type { CallerLimit } from '../../lib/oauth-provider/caller-limit.ts';
 import type { OAuthProviderMode } from '../../lib/oauth-provider/config.ts';
 import type { DeviceCodeLimit } from '../../lib/oauth-provider/device.ts';
+import type { LoopbackNetworkCheck } from '../../lib/oauth-provider/network-binding.ts';
 import { CONFIRMATION_CODE_PARAM } from '@cardstack/secure-origin/security/confirmation-code.js';
 import type { OAuthResourceDefinition } from '../../lib/oauth-provider/registry.ts';
 import type { TokenLimit } from '../../lib/oauth-provider/token-limit.ts';
+import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import type { ProviderTransport } from '../support/mock-oauth-client/client.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 
@@ -84,6 +93,7 @@ export async function startOAuthProviderServer(
   },
   name: string,
   {
+    onRealm,
     tokenLimit,
     authorizationLimit,
     deviceCodeLimit,
@@ -91,7 +101,12 @@ export async function startOAuthProviderServer(
     documentOrigins,
     trustedProxyHops = 0,
     mode,
+    loopbackNetworkCheck,
+    mcpTools,
   }: {
+    // Handed the realm the server mounts at its root, for a test that writes
+    // to it directly.
+    onRealm?: (realm: Realm) => void;
     tokenLimit?: TokenLimit;
     authorizationLimit?: CallerLimit;
     deviceCodeLimit?: DeviceCodeLimit;
@@ -106,13 +121,18 @@ export async function startOAuthProviderServer(
     // What the provider serves: everything unless a test names
     // `pre-registered`.
     mode?: OAuthProviderMode;
+    // Whether a boxel-cli code exchange from another network is refused:
+    // `log`, the default, unless a test names `enforce`.
+    loopbackNetworkCheck?: LoopbackNetworkCheck;
+    // Tools added to the MCP server at `/mcp`.
+    mcpTools?: readonly McpTool[];
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
   let testRealmDir = join(realmsRootPath, 'root');
   ensureDirSync(testRealmDir);
   copySync(fixtureDir('simple'), testRealmDir);
-  let { testRealmHttpServer } = await runTestRealmServer({
+  let { testRealm, testRealmHttpServer } = await runTestRealmServer({
     virtualNetwork: createVirtualNetwork(),
     testRealmDir,
     realmsRootPath,
@@ -128,10 +148,55 @@ export async function startOAuthProviderServer(
     oauthAuthorizationLimit: authorizationLimit ?? ROOMY_LIMIT,
     oauthTokenLimit: tokenLimit ?? ROOMY_TOKEN_LIMIT,
     oauthDeviceCodeLimit: deviceCodeLimit ?? ROOMY_DEVICE_CODE_LIMIT,
+    ...(loopbackNetworkCheck
+      ? { oauthLoopbackNetworkCheck: loopbackNetworkCheck }
+      : {}),
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
+    ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
   });
+  onRealm?.(testRealm);
   return testRealmHttpServer;
+}
+
+// An access token as the provider stores one, without running a flow: its
+// hash, bound to one resource, on a grant of its own that holds `scope` at
+// that resource. A negative `expiresInSeconds` gives a token already
+// expired.
+export async function mintOAuthToken(
+  dbAdapter: PgAdapter,
+  {
+    userId,
+    resource,
+    scope = 'boxel:read boxel:write',
+    expiresInSeconds = 600,
+  }: {
+    // The user's internal ID (`users.id`).
+    userId: string;
+    resource: string;
+    scope?: string;
+    expiresInSeconds?: number;
+  },
+): Promise<{ token: string; grantId: string }> {
+  let grantId = randomBytes(16).toString('base64url');
+  let token = randomBytes(32).toString('base64url');
+  await dbAdapter.execute(
+    `INSERT INTO oauth_provider_grants
+       (id, user_id, client_id, resources, renewing, expires_at)
+       VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
+               now() + interval '1 hour')`,
+    {
+      bind: [grantId, userId, JSON.stringify({ [resource]: scope.split(' ') })],
+    },
+  );
+  await dbAdapter.execute(
+    `INSERT INTO oauth_provider_tokens
+       (id_hash, kind, grant_id, resource, scope, payload, expires_at)
+       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
+               now() + make_interval(secs => $5))`,
+    { bind: [sha256Hex(token), grantId, resource, scope, expiresInSeconds] },
+  );
+  return { token, grantId };
 }
 
 // Registers a client by dynamic client registration, and answers its ID.
@@ -457,4 +522,51 @@ export function inProcessProviderTransport(
       );
     },
   };
+}
+
+// A fetch that sends each request to `server` in process, as the issuer's
+// host, for the MCP SDK's client.
+export function inProcessFetch(server: Server): typeof fetch {
+  return async (url, init = {}) => {
+    let { pathname, search } = new URL(url instanceof Request ? url.url : url);
+    let method = (init.method ?? 'GET').toLowerCase() as
+      | 'get'
+      | 'post'
+      | 'delete';
+    let request = supertest(server)
+      [method](`${pathname}${search}`)
+      .set('Host', OAUTH_TEST_SERVER_URL.host);
+    new Headers(init.headers).forEach((value, name) => {
+      request = request.set(name, value);
+    });
+    let response = init.body
+      ? await request.send(String(init.body))
+      : await request;
+    let headers = new Headers();
+    for (let [name, value] of Object.entries(response.headers)) {
+      for (let one of [value].flat()) {
+        headers.append(name, String(one));
+      }
+    }
+    return new Response(response.text ? response.text : null, {
+      status: response.status,
+      headers,
+    });
+  };
+}
+
+// The MCP SDK's own client, connected to `server`'s `/mcp` with a token. The
+// test closes it.
+export async function connectMcpClient(
+  server: Server,
+  token: string,
+): Promise<Client> {
+  let client = new Client({ name: 'mcp-test-client', version: '1.0.0' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(OAUTH_TEST_MCP), {
+      fetch: inProcessFetch(server),
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
 }

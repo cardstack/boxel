@@ -2,9 +2,9 @@ import Component from '@glimmer/component';
 import type { ComponentLike } from '@glint/template';
 
 import {
-  type FittedFormatId,
   element,
   fittedFormatById,
+  type FittedFormatId,
   fittedFormatIds,
   sanitizeHtmlSafe,
 } from '../../helpers.gts';

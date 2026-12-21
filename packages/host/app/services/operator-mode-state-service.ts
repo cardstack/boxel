@@ -15,6 +15,8 @@ import { TrackedArray, TrackedMap, TrackedObject } from 'tracked-built-ins';
 
 import type {
   CodeRef,
+  Permissions,
+  RealmIdentifier,
   RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
@@ -27,15 +29,22 @@ import {
   isCardDocumentString,
   isCardInstance,
   isRealmIndexCardId,
+  isAutomationRunCardPath,
   isLocalId,
   localId as localIdSymbol,
+  logger,
   Deferred,
+  ensureTrailingSlash,
   SupportedMimeType,
   internalKeyFor,
   realmURL as realmURLSymbol,
   realmPolicyCardNamed,
   trimJsonExtension,
   MAX_MATRIX_EVENT_CONTENT_BYTES,
+  parsePathSpecifier,
+  pathLimitOf,
+  pathPrefixesOverlap,
+  type PathPrefix,
 } from '@cardstack/runtime-common';
 
 import type { Submode } from '@cardstack/host/components/submode-switcher';
@@ -60,6 +69,7 @@ import type MonacoService from '@cardstack/host/services/monaco-service';
 import type PlaygroundPanelService from '@cardstack/host/services/playground-panel-service';
 import type { PlaygroundSelection } from '@cardstack/host/services/playground-panel-service';
 import type Realm from '@cardstack/host/services/realm';
+import type RealmHistoryService from '@cardstack/host/services/realm-history';
 import type RealmServer from '@cardstack/host/services/realm-server';
 import type RecentCardsService from '@cardstack/host/services/recent-cards-service';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
@@ -100,6 +110,8 @@ import type {
 // policy of a dozen grants takes about 1 KB.
 const MAX_CONTEXT_BYTES_WITH_POLICY_RULES = MAX_MATRIX_EVENT_CONTENT_BYTES / 4;
 
+const log = logger('service:operator-mode-state-service');
+
 // The fields the AI context reads from a realm's config card and from the
 // policy card it names, a `RealmPolicy`, whose definition is in the catalog.
 type RealmConfigCard = CardDef & { policy?: string | null };
@@ -107,15 +119,61 @@ type RealmPolicyCard = CardDef & {
   rules?:
     | ({
         targetType?: CodeRef | null;
+        paths?: string[] | null;
         grants?:
           | ({
               operation?: string | null;
               where?: { source: string } | null;
+              paths?: string[] | null;
             } | null)[]
           | null;
       } | null)[]
     | null;
 };
+
+// A rule's or a grant's `paths` as the policy compile reads them: undefined
+// for no path limit (absent, empty, or naming the realm's root), and
+// `'invalid'` for a value holding a prefix the realm can't read, which leaves
+// the whole rule or grant out of the compiled policy (ADR 038 §1.2).
+function pathLimit(
+  value: string[] | null | undefined,
+): PathPrefix[] | undefined | 'invalid' {
+  if (value == null) {
+    return undefined;
+  }
+  let parsed = parsePathSpecifier(value);
+  if (!parsed.ok) {
+    return 'invalid';
+  }
+  let limit = pathLimitOf(parsed.specifier);
+  return limit ? [...limit.prefixes] : undefined;
+}
+
+// The prefixes, as written, a grant admits targets under: those under both its
+// rule's paths and its own (ADR 038 §1.1). Two prefixes share paths only
+// where one contains the other, and then they share exactly the inner one,
+// the one with more segments. Undefined for no path limit, and `'none'` for a
+// grant whose paths share none with its rule's, or that the realm leaves out.
+function pathsUnderBoth(
+  rule: PathPrefix[] | undefined,
+  grant: PathPrefix[] | undefined | 'invalid',
+): string[] | undefined | 'none' {
+  if (grant === 'invalid') {
+    return 'none';
+  }
+  if (!rule || !grant) {
+    return (rule ?? grant)?.map((prefix) => prefix.source);
+  }
+  let inner = new Set<string>();
+  for (let a of rule) {
+    for (let b of grant) {
+      if (pathPrefixesOverlap(a, b)) {
+        inner.add(a.segments.length >= b.segments.length ? a.source : b.source);
+      }
+    }
+  }
+  return inner.size > 0 ? [...inner] : 'none';
+}
 
 export interface CreateListingModalPayload {
   codeRef: CodeRef;
@@ -123,6 +181,11 @@ export interface CreateListingModalPayload {
   openCardIds?: RealmResourceIdentifier[];
   supportingCardIds?: RealmResourceIdentifier[];
   declarationKind: 'card' | 'field';
+}
+
+// The card whose version history panel is open.
+export interface CardHistoryPayload {
+  cardId: RealmResourceIdentifier;
 }
 
 // Below types form a raw POJO representation of operator mode state.
@@ -238,6 +301,7 @@ export default class OperatorModeStateService extends Service {
   @tracked profileSettingsOpen = false;
   @tracked profileSettingsSection: ProfileSettingsSection | undefined;
   @tracked createListingModalPayload?: CreateListingModalPayload;
+  @tracked cardHistoryPayload?: CardHistoryPayload;
 
   // Per-card expanded-mode intent. Keyed by stack-item instance id so the
   // user's expand intent survives bury/pop cycles within a stack:
@@ -309,6 +373,7 @@ export default class OperatorModeStateService extends Service {
   @service declare private monacoService: MonacoService;
   @service declare private realm: Realm;
   @service declare private realmServer: RealmServer;
+  @service declare private realmHistory: RealmHistoryService;
   @service declare private recentCardsService: RecentCardsService;
   @service declare private recentFilesService: RecentFilesService;
   @service declare private router: RouterService;
@@ -408,6 +473,22 @@ export default class OperatorModeStateService extends Service {
     this.createListingModalPayload = undefined;
   };
 
+  // Neither switches nor closes the history while a restore runs: that would
+  // tear down the dialog waiting to report it.
+  showCardHistory = (payload: CardHistoryPayload): boolean => {
+    if (this.realmHistory.isReverting) {
+      return false;
+    }
+    this.cardHistoryPayload = payload;
+    return true;
+  };
+
+  dismissCardHistory = () => {
+    if (!this.realmHistory.isReverting) {
+      this.cardHistoryPayload = undefined;
+    }
+  };
+
   setNewFileDropdownOpen = () => {
     this._state.newFileDropdownOpen = true;
     this.schedulePersist();
@@ -440,6 +521,7 @@ export default class OperatorModeStateService extends Service {
     this.profileSettingsOpen = false;
     this.profileSettingsSection = undefined;
     this.createListingModalPayload = undefined;
+    this.cardHistoryPayload = undefined;
     this.expandedStackItems.clear();
     this.recordedStackItems = new WeakSet();
     this.topCardIds = new Set();
@@ -584,6 +666,9 @@ export default class OperatorModeStateService extends Service {
   // which only the permissions admit. Advisory, like every capability answer:
   // the realm decides again when the delete is sent.
   canDeleteCard(cardId: string): boolean {
+    if (this.isServedByRealm(cardId)) {
+      return false;
+    }
     if (this.realm.canWrite(cardId)) {
       return true;
     }
@@ -594,6 +679,100 @@ export default class OperatorModeStateService extends Service {
       this.capabilities.canInvoke('delete', cardId.replace(/\.json$/, '')) ===
       true
     );
+  }
+
+  // Whether to offer the user this card's version history.
+  canReadCardHistory(cardId: RealmResourceIdentifier): boolean {
+    return this.canInvokeHistory(cardId, ['readHistory']);
+  }
+
+  // Whether the user may invoke every one of these history operations on the
+  // card: viewing a version takes `readAtRevision`, and restoring it takes
+  // `dryRunRevert` and `revertHistory`. The realm's write permission covers
+  // them all. A policy grants each by name, which only the realm can tell, so
+  // for a card the user can't write the realm is asked, and this reads
+  // `false` until it answers. Advisory: the realm decides again on every call.
+  canInvokeHistory(
+    cardId: RealmResourceIdentifier,
+    operations: string[],
+  ): boolean {
+    if (this.realm.canWrite(cardId)) {
+      return true;
+    }
+    if (!this.realm.namesPolicy(cardId)) {
+      return false;
+    }
+    let target = cardId.replace(/\.json$/, '');
+    return operations.every(
+      (operation) => this.capabilities.canInvoke(operation, target) === true,
+    );
+  }
+
+  // Whether to let the user edit this card: at once where the user may write
+  // the realm, and otherwise on an `update` grant in the realm's policy,
+  // reading `false` until the realm answers. Only a realm whose session says
+  // it names a policy is asked. The store saves the card's edits on this same
+  // answer (see `StoreService.useEphemeralState`), and the realm judges each
+  // save against the grant.
+  canEditCard(cardId: string): boolean {
+    if (this.isServedByRealm(cardId)) {
+      return false;
+    }
+    return this.realm.canWrite(cardId) || this.hasUpdateGrant(cardId);
+  }
+
+  // Whether the realm builds the card from its own records rather than from
+  // a file, such as an automation run, which records what happened. The
+  // realm refuses every write to such a card, so nobody edits or deletes it,
+  // whatever they may write, and the store never saves it.
+  isServedByRealm(cardId: string): boolean {
+    let id = rri(cardId);
+    let realm = this.realm.realmOf(id);
+    if (!realm) {
+      return false;
+    }
+    let paths = new RealmPaths(realm);
+    return paths.inRealm(id) && isAutomationRunCardPath(paths.local(id));
+  }
+
+  // Whether the realm's policy grants this session an `update` on the card,
+  // the half of `canEditCard` that permissions don't answer. The store reads
+  // it beside its own permission check.
+  hasUpdateGrant(cardId: string): boolean {
+    // An unsaved card is named by its local id, which no realm can answer
+    // about.
+    if (!URL.canParse(cardId) || !this.realm.namesPolicy(cardId)) {
+      return false;
+    }
+    return (
+      this.capabilities.canInvoke('update', cardId.replace(/\.json$/, '')) ===
+      true
+    );
+  }
+
+  // `canEditCard` once the realm has answered, for a card nothing has asked
+  // about yet, such as one just created.
+  async canEditCardOnceAnswered(cardId: string): Promise<boolean> {
+    if (!this.realm.canWrite(cardId) && this.realm.namesPolicy(cardId)) {
+      await this.capabilities.answered('update', cardId.replace(/\.json$/, ''));
+    }
+    return this.canEditCard(cardId);
+  }
+
+  // The permissions a view of this card gives the fields it renders, which
+  // render their editors disabled where `canWrite` is false: the realm's,
+  // with write wherever the user may edit the card.
+  cardPermissions(cardId: string): Permissions {
+    let self = this;
+    let realmPermissions = this.realm.permissions(cardId);
+    return {
+      get canRead() {
+        return realmPermissions.canRead;
+      },
+      get canWrite() {
+        return self.canEditCard(cardId);
+      },
+    };
   }
 
   // Deletes a card instance, or a file when the id names one (a FileDef row
@@ -667,11 +846,20 @@ export default class OperatorModeStateService extends Service {
   trimItemsFromStack(item: StackItem) {
     let stackIndex = item.stackIndex;
     let stack = this._state.stacks[stackIndex];
-    if (!stack) {
-      return;
-    }
-    let itemIndex = stack.indexOf(item);
+    let itemIndex = stack ? stack.indexOf(item) : -1;
     if (itemIndex === -1) {
+      // An item in no stack at all is a close that raced another change to
+      // the stacks, and there is nothing left to close. An item standing in a
+      // different stack than its index names is an index out of step with
+      // the stacks, which leaves the item's close doing nothing; that is
+      // logged rather than corrected here, so the step that let the index
+      // drift is the one that gets fixed.
+      let standingIn = this._state.stacks.findIndex((s) => s.includes(item));
+      if (standingIn !== -1) {
+        log.warn(
+          `cannot close stack item ${item.id ?? '(no id)'}: its stackIndex is ${stackIndex} but it stands in stack ${standingIn}`,
+        );
+      }
       return;
     }
     stack.splice(itemIndex); // Remove anything above the item
@@ -680,18 +868,22 @@ export default class OperatorModeStateService extends Service {
     if (this.stackIsEmpty(stackIndex) && this._state.stacks.length >= 1) {
       this._state.stacks.splice(stackIndex, 1);
 
-      // If we just removed the last item in the stack, and we also removed the stack because of that, we need
-      // to update the stackIndex of all items in the stacks that come after the removed stack.
-      // This is another code smell that the stackIndex should perhaps not not live in the item. For now, we keep it for convenience.
-      this._state.stacks
-        .filter((_, stackIndex) => stackIndex >= item.stackIndex)
-        .forEach((stack, realStackIndex) => {
-          stack.forEach((stackItem: StackItem) => {
-            if (stackItem.stackIndex !== realStackIndex) {
-              stackItem.stackIndex = realStackIndex;
-            }
-          });
-        });
+      // Each item carries the index of the stack it stands in, and closing an
+      // item looks it up in that stack. The stacks to the right of the
+      // removed one each move one place left, so their items take their
+      // stack's new position; an item left pointing at its old position
+      // would be looked up in a neighbor's stack and could not be closed.
+      for (
+        let realStackIndex = stackIndex;
+        realStackIndex < this._state.stacks.length;
+        realStackIndex++
+      ) {
+        for (let stackItem of this._state.stacks[realStackIndex]) {
+          if (stackItem.stackIndex !== realStackIndex) {
+            stackItem.stackIndex = realStackIndex;
+          }
+        }
+      }
     }
 
     if (this._state.stacks.length === 0) {
@@ -1695,6 +1887,32 @@ export default class OperatorModeStateService extends Service {
     this.schedulePersist();
   }
 
+  // Leaves a workspace that was removed while on screen, for the dashboard,
+  // in interact mode as opening a workspace does. With nothing open, the
+  // current realm falls back to the workspace last opened, so that is
+  // forgotten too. It is cleared first: `openRealmURL` doesn't track it, and
+  // recomputes only when the stacks, code path or submode change.
+  async leaveRemovedWorkspace() {
+    this.cachedRealmURL = null;
+    this.clearStacks();
+    await this.updateCodePath(null);
+    this.updateSubmode(Submodes.Interact);
+    this.openWorkspaceChooser();
+  }
+
+  // Forgets a removed workspace as the one last opened, whether or not it was
+  // on screen, so the current realm can't fall back to it once nothing else
+  // is open. Off screen, `openRealmURL` reads another source and reads this
+  // again on its next recompute.
+  forgetRemovedWorkspace(realmIdentifier: RealmIdentifier) {
+    let removedHref = ensureTrailingSlash(
+      this.network.virtualNetwork.toURL(realmIdentifier).href,
+    );
+    if (this.cachedRealmURL?.href === removedHref) {
+      this.cachedRealmURL = null;
+    }
+  }
+
   closeWorkspaceChooser() {
     this._state.workspaceChooserOpened = false;
     this.schedulePersist();
@@ -1943,36 +2161,46 @@ export default class OperatorModeStateService extends Service {
     // A rule whose type isn't a module and a name, and a grant that names no
     // operation, are left out: the realm compiles neither, so neither grants
     // anything.
-    let rules: NonNullable<RealmPolicyForContext['rules']> = [];
-    for (let rule of (policy as RealmPolicyCard).rules ?? []) {
-      if (!rule?.targetType) {
+    let policyRules: NonNullable<RealmPolicyForContext['rules']> = [];
+    for (let policyRule of (policy as RealmPolicyCard).rules ?? []) {
+      if (!policyRule?.targetType) {
         continue;
       }
       // A rule's type is stored as its author wrote it, so a relative module
       // is resolved against the policy card.
       let targetType = codeRefWithAbsoluteIdentifier(
-        rule.targetType,
+        policyRule.targetType,
         card,
         undefined,
       );
       if (!isResolvedCodeRef(targetType)) {
         continue;
       }
-      let grants = (rule.grants ?? []).flatMap((grant) =>
-        grant?.operation
-          ? [
-              {
-                operation: grant.operation,
-                ...(grant.where?.source ? { where: grant.where.source } : {}),
-              },
-            ]
-          : [],
-      );
+      let rulePaths = pathLimit(policyRule.paths);
+      if (rulePaths === 'invalid') {
+        continue;
+      }
+      let grants = (policyRule.grants ?? []).flatMap((grant) => {
+        if (!grant?.operation) {
+          return [];
+        }
+        let paths = pathsUnderBoth(rulePaths, pathLimit(grant.paths));
+        if (paths === 'none') {
+          return [];
+        }
+        return [
+          {
+            operation: grant.operation,
+            ...(grant.where?.source ? { where: grant.where.source } : {}),
+            ...(paths ? { paths } : {}),
+          },
+        ];
+      });
       if (grants.length > 0) {
-        rules.push({ targetType, grants });
+        policyRules.push({ targetType, grants });
       }
     }
-    return { card, rules };
+    return { card, rules: policyRules };
   }
 
   private async storeGetQuietly(id: RealmResourceIdentifier) {

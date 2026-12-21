@@ -23,8 +23,20 @@ node scripts/inspect-room.mjs raw <roomId> [str]  # full event JSON, filtered by
 
 The aibot password for deployed environments is not readable by the
 `boxel-claude-readonly` AWS role (checked; `ssm:GetParameter` on
-`BOXEL_AIBOT_PASSWORD` is denied by design). Instead the script reuses the
-Matrix token that boxel-cli stores in `~/.boxel-cli/profiles.json`:
+`BOXEL_AIBOT_PASSWORD` is denied by design). Instead the script signs in as
+the user of a boxel-cli profile in `~/.boxel-cli/profiles.json`, and signs
+that session out when it finishes:
+
+- A profile signed in with OAuth asks its realm server for a single-use login
+  token, as `boxel browse` does, and redeems it for a Matrix session. Its
+  connection must allow `boxel:sign-in-as-you`, which `boxel profile add` asks
+  for. If its access token has expired, run any `boxel` command with
+  `--profile <id>` first to renew it. Matrix makes one login token per account
+  a minute, so a second run within the minute is refused: wait and run it
+  again.
+- A password profile signs in with the password already in `BOXEL_PASSWORD`
+  (or `MATRIX_PASSWORD`). Never ask the user for their password to set it:
+  use a profile signed in with OAuth instead.
 
 ```sh
 node scripts/inspect-room.mjs --profile staging timeline '!abc:stack.cards'
@@ -40,10 +52,11 @@ quote them in the shell because of the `!`.
 
 Limits: the profile's user must be a member of the room (the user who ran the
 session — that is the normal case when the user tests on staging with the same
-account boxel-cli is logged in as). If the token was revoked, `boxel profile
-add` re-authenticates. `MATRIX_URL` + `MATRIX_TOKEN` env vars are the raw
-fallback for a token from elsewhere (e.g. copied from the browser's
-`auth` localStorage entry).
+account boxel-cli is logged in as). The profile only names the user and the
+Matrix server; the password comes from the environment, so any profile works,
+a profile signed in with OAuth included. `MATRIX_URL` + `MATRIX_TOKEN` env
+vars are the raw fallback for a token from elsewhere (e.g. copied from the
+browser's `auth` localStorage entry).
 
 ## Analysis procedure for a "this session is full of errors" report
 

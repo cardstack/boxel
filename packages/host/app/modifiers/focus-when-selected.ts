@@ -1,6 +1,9 @@
 import { modifier } from 'ember-modifier';
 
-import { isOffScreen } from '@cardstack/host/lib/workspace-list';
+import {
+  isOffScreen,
+  scrollNavItemIntoView,
+} from '@cardstack/host/lib/workspace-list';
 
 // The last selection state seen per element, so only the unselected ->
 // selected transition moves focus. Re-rendering an item that stays selected
@@ -71,7 +74,7 @@ export default modifier(
       }
       element.focus({ preventScroll: true });
       if (fromItem || scrollOnOpen === 'always') {
-        element.scrollIntoView({ block: 'nearest' });
+        scrollNavItemIntoView(element);
       }
     }
   },

@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { join, basename } from 'path';
 import supertest from 'supertest';
-import type { Test, SuperTest } from 'supertest';
+import type { Test, SuperTest, Response } from 'supertest';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { dirSync } from 'tmp';
 import {
@@ -33,15 +33,18 @@ import {
   waitUntil,
 } from '../helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
+import {
+  setHostRouteTelemetrySink,
+  type HostRouteTelemetryEvent,
+} from '../../lib/host-route-telemetry.ts';
 import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 
-// A single readiness request holds for as long as its own gates take:
-// READINESS_REQUEST_BUDGET_MS across startup / in-flight index / index-lane
-// settle, then `awaitPublishedHtmlReady`'s own budget on top. Roughly 70s
-// today. `waitUntil` tests its deadline between attempts and never abandons
-// one in flight, so a poll can overshoot its budget by a whole request.
+// A single readiness request holds for at most READINESS_REQUEST_BUDGET_MS,
+// shared across all of its gates, prerendered HTML included. `waitUntil`
+// tests its deadline between attempts and never abandons one in flight, so a
+// poll can overshoot its budget by a whole request.
 const READINESS_POLL_TIMEOUT_MS = 90_000;
 
 // Budget for a published-realm module's per-test setup hook: realm boot on
@@ -1608,14 +1611,16 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           errorRows[0].last_known_good_deps,
           'last_known_good_deps is preserved',
         );
-        assert.ok(
+        // The stylesheets live on the HTML row, which serves them below.
+        assert.false(
           errorRows[0].last_known_good_deps!.some((dep: string) =>
             dep.includes('.glimmer-scoped.css'),
           ),
-          'last_known_good_deps contains scoped CSS URL',
+          'the index row keeps no scoped CSS URL in last_known_good_deps',
         );
 
-        // Now request the HTML again - it should still include scoped CSS from last_known_good_deps
+        // The HTML is still served with the last good render's scoped CSS, from
+        // the prerendered_html row.
         let errorStateResponse = await request
           .get('/test/scoped-css-test')
           .set('Accept', 'text/html');
@@ -1627,11 +1632,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
         assert.ok(
           errorStateResponse.text.includes('data-boxel-scoped-css'),
-          'scoped CSS style tag is still present after error (from last_known_good_deps)',
+          'scoped CSS style tag is still present after error',
         );
         assert.ok(
           errorStateResponse.text.includes('--scoped-css-marker: 1'),
-          'scoped CSS content is preserved from last_known_good_deps after card enters error state',
+          'scoped CSS content is preserved after card enters error state',
         );
       });
 
@@ -2439,10 +2444,22 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         // The bare-path gate consults the routing map for */* requests; if it
         // did so without checking public read, a real route would answer 200
         // (generic shell) while a non-route 404s — enumerating private routes.
-        let routed = await request
-          .get(`${publishedRealmPath}pricing`) // a real rule
-          .set('Host', publishedRealmHost)
-          .set('Accept', '*/*');
+        let events: HostRouteTelemetryEvent[] = [];
+        setHostRouteTelemetrySink((event) => events.push(event));
+        let routed: Response;
+        try {
+          routed = await request
+            .get(`${publishedRealmPath}pricing`) // a real rule
+            .set('Host', publishedRealmHost)
+            .set('Accept', '*/*');
+        } finally {
+          setHostRouteTelemetrySink(undefined);
+        }
+        assert.deepEqual(
+          events,
+          [],
+          'the gate passed the request on, so no route is recorded as answering it',
+        );
         let bogus = await request
           .get(`${publishedRealmPath}not-a-route`) // no rule
           .set('Host', publishedRealmHost)

@@ -9,7 +9,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { guidFor } from '@ember/object/internals';
-import { themeScope, themeScopedCss } from '@cardstack/boxel-ui/helpers';
+import { themeScope, themeScopedCss } from './theme-scoped-css';
 import { Thinking } from './components/thinking';
 import type { ThinkingRow } from './components/thinking';
 import { StreamingText } from './components/streaming-text';

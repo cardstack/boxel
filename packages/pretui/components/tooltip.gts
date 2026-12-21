@@ -1,4 +1,5 @@
-// Pretui — Tooltip: a short description of its trigger, shown on hover and focus.
+// Pretui — Tooltip: a short description of its trigger, shown on keyboard focus and,
+// unless @hover is false, on hover.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { guidFor } from '@ember/object/internals';
@@ -36,6 +37,11 @@ export interface TooltipSignature {
      * covers where it would show. The association stays.
      */
     disabled?: boolean;
+    /**
+     * False opens the tip on keyboard focus alone, for a trigger whose hover
+     * opens something that names it, as a flyout does.
+     */
+    hover?: boolean;
   };
   Blocks: { default: [] };
   Element: HTMLSpanElement;
@@ -90,7 +96,9 @@ export class Tooltip extends Component<TooltipSignature> {
   }
   get shown() {
     return (
-      (this.hovered || this.focused) && !this.dismissed && !this.args.disabled
+      ((this.hovered && this.args.hover !== false) || this.focused) &&
+      !this.dismissed &&
+      !this.args.disabled
     );
   }
   /** Wires the tip onto the yielded trigger and takes it off on teardown. */
@@ -217,7 +225,8 @@ export class Tooltip extends Component<TooltipSignature> {
   onLeave = () => {
     this.pressed = false;
     this.hovered = false;
-    this.dismissed = false;
+    // With hover off, the pointer passing over doesn't undo an Escape.
+    if (this.args.hover !== false) this.dismissed = false;
   };
   // A click focuses the trigger too, but only keyboard focus opens the tip:
   // otherwise it would stay up after the pointer leaves, until focus moves.

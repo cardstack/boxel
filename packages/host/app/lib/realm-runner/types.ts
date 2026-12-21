@@ -1,3 +1,5 @@
+import type { AutomationCaps } from '@cardstack/runtime-common/automation-declaration';
+
 // The guest's `realm.*`, `room.*` and `console.*` calls leave the sandbox as
 // `call` messages. The host does the work and answers with `callResult`; the
 // value is JSON-encoded so it crosses into QuickJS as one string. Which of
@@ -84,6 +86,10 @@ export interface AutomationRunContext {
   webhookPayload?: unknown;
   // True for a Preview: the run's writes are shown and then discarded.
   dryRun: boolean;
+  // The limits the run is held to, by the names the automation card gives
+  // its caps. `seconds` is the run's whole time limit; a run that has waited
+  // on a batch has spent part of it in its earlier passes.
+  caps: AutomationCaps;
 }
 
 export type RealmRunnerCallHandler = (
@@ -148,9 +154,20 @@ export type RealmRunnerResponse =
       id: number;
       method: RealmRunnerCallMethod;
       args: unknown[];
+      // How many `callResult` messages the worker had handed the script when
+      // it made this call: a later pass replaying its journal tells from it
+      // whether the script made the call before it had every journaled
+      // answer (ADR 030 §1.6).
+      settled: number;
     }
-  // A one-way call (progress, console) that waits for no answer.
-  | { type: 'notify'; method: RealmRunnerCallMethod; args: unknown[] }
+  // A one-way call (progress, console) that waits for no answer, with the
+  // worker's `settled` count as a `call` carries it.
+  | {
+      type: 'notify';
+      method: RealmRunnerCallMethod;
+      args: unknown[];
+      settled: number;
+    }
   // How many one-way calls the run has dropped past its limit so far.
   | { type: 'dropped'; count: number }
   // The script ran until it could go no further without an answer: the ids
