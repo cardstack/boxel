@@ -417,11 +417,12 @@ module(basename(import.meta.filename), function () {
     let dbAdapter: PgAdapter;
 
     const PUB_REALM_URL = 'http://pub.localhost/';
+    const PRIVATE_REALM_URL = 'http://private.localhost/';
 
     hooks.afterEach(async function () {
-      testRealmServer?.testingOnlyReconciler.mounted
-        .get(PUB_REALM_URL)
-        ?.unsubscribe();
+      for (let url of [PUB_REALM_URL, PRIVATE_REALM_URL]) {
+        testRealmServer?.testingOnlyReconciler.mounted.get(url)?.unsubscribe();
+      }
       await closeServer(testRealmHttpServer);
     });
 
@@ -469,11 +470,37 @@ module(basename(import.meta.filename), function () {
       ]);
     }
 
+    // A realm of its own, served at a registry URL on the host of `url`.
+    async function mountRegistryRealm(
+      url: string,
+      diskId: string,
+      permissions: Record<string, ('read' | 'write')[]>,
+    ): Promise<void> {
+      let dir = join(testRealmServer.testingOnlyRealmsRootPath, diskId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'realm.json'),
+        realmConfigCardJSON({ name: 'Registry realm' }),
+      );
+      writeFileSync(join(dir, 'hello.txt'), 'hello from the registry realm');
+      await insertSourceRealmInRegistry(dbAdapter, {
+        url,
+        diskId,
+        ownerUsername: 'test-owner',
+      });
+      await insertPermissions(dbAdapter, new URL(url), permissions);
+      await testRealmServer.testingOnlyReconcile();
+    }
+
     function getSource(host: string, path: string) {
       return request
         .get(path)
         .set('Host', host)
         .set('Accept', SupportedMimeType.CardSource);
+    }
+
+    function getPage(host: string, path: string) {
+      return request.get(path).set('Host', host).set('Accept', 'text/html');
     }
 
     // A change is announced to the server's cache asynchronously, so wait for
@@ -544,23 +571,9 @@ module(basename(import.meta.filename), function () {
     test('a host URL is resolved before a registry URL on the same host', async function (assert) {
       // A realm of its own at the registry URL, so the request is served
       // there before the host URL exists.
-      let diskId = 'pub-localhost';
-      let dir = join(testRealmServer.testingOnlyRealmsRootPath, diskId);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, 'realm.json'),
-        realmConfigCardJSON({ name: 'Registry realm' }),
-      );
-      writeFileSync(join(dir, 'hello.txt'), 'hello from the registry realm');
-      await insertSourceRealmInRegistry(dbAdapter, {
-        url: PUB_REALM_URL,
-        diskId,
-        ownerUsername: 'test-owner',
-      });
-      await insertPermissions(dbAdapter, new URL(PUB_REALM_URL), {
+      await mountRegistryRealm(PUB_REALM_URL, 'pub-localhost', {
         '*': ['read'],
       });
-      await testRealmServer.testingOnlyReconcile();
 
       let before = await getSource('pub.localhost', '/hello.txt');
       assert.strictEqual(before.status, 200, 'the registry URL is served');
@@ -612,6 +625,62 @@ module(basename(import.meta.filename), function () {
         await statusOnceSettled('gone.localhost', '/hello.txt', 404),
         404,
         'no longer served',
+      );
+      assert.strictEqual(
+        (await getPage('gone.localhost', '/')).status,
+        404,
+        'its page answers 404',
+      );
+    });
+
+    test('a page on a site-domain host that names no host URL and no realm answers 404', async function (assert) {
+      let home = await getPage('never-claimed.localhost', '/');
+      assert.strictEqual(home.status, 404, 'a host never claimed');
+      assert.ok(
+        home.text.includes('@cardstack/host/config/environment'),
+        'the page is the app, which shows its not-found page',
+      );
+      assert.strictEqual(
+        (await getPage('never-claimed.localhost', '/some/page')).status,
+        404,
+        'at any path',
+      );
+      assert.strictEqual(
+        (
+          await request
+            .head('/')
+            .set('Host', 'never-claimed.localhost')
+            .set('Accept', '*/*')
+        ).status,
+        404,
+        'to a HEAD request that accepts anything',
+      );
+
+      // A realm whose registry URL is on the site domain is still served
+      // there, also when visitors who aren't signed in can't read it.
+      await mountRegistryRealm(PRIVATE_REALM_URL, 'private-localhost', {
+        'test-owner': ['read', 'write'],
+      });
+      assert.strictEqual(
+        (await getPage('private.localhost', '/')).status,
+        200,
+        'a realm at its registry URL',
+      );
+      assert.strictEqual(
+        (
+          await request
+            .head('/')
+            .set('Host', 'private.localhost')
+            .set('Accept', '*/*')
+        ).status,
+        200,
+        'a HEAD request to a realm at its registry URL',
+      );
+
+      assert.strictEqual(
+        (await request.get('/').set('Accept', 'text/html')).status,
+        200,
+        "the realm server's own origin",
       );
     });
 

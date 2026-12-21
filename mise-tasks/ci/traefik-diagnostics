@@ -92,6 +92,27 @@ done
 echo "--- all listening TCP sockets"
 printf '%s\n' "$listeners" | head -60
 
+# Which process holds Traefik's own ports. Traefik cannot start when another
+# process already listens on 80 or 443 on any local address, and the socket
+# list above cannot say what that process is. CI runners allow sudo without a
+# password; elsewhere `-n` makes sudo fail at once instead of prompting, and
+# the section says so.
+section "processes holding ports 80 and 443"
+if command -v ss >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  owners="$(sudo -n ss -ltnpH '( sport = :80 or sport = :443 )' 2>/dev/null || true)"
+  if [ -z "$owners" ]; then
+    echo "(nothing listens on 80 or 443)"
+  else
+    printf '%s\n' "$owners"
+    printf '%s\n' "$owners" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -un |
+      while read -r pid; do
+        ps -o pid=,user=,args= -p "$pid" 2>/dev/null || echo "$pid (exited)"
+      done
+  fi
+else
+  echo "(needs ss and sudo without a password)"
+fi
+
 # Traefik writes its own log and the access log to the same standard output,
 # so `docker logs` returns them interleaved. They are split here rather than
 # read together: the access log records every 4xx (traefik/traefik.yml), and a

@@ -20,8 +20,9 @@
 //    person it acts as kept their sessions, its row says it is running,
 //    owned by the token's attempt, as the token's person, and that person
 //    is a direct writer of its realm (ADR 026 §1.5). For a user, a
-//    credential bound to one realm, a read-only session asked for more, and
-//    on a route for the user's own session, anything else.
+//    credential with a ceiling on a route that runs the caller's code in a
+//    render, a credential bound to one realm, a read-only session asked for
+//    more, and on a route for the user's own session, anything else.
 // 3. A secure session, where the route needs one.
 // 4. The OAuth ceiling against the level (ADR 021 §1.3), unless the call
 //    reaches no realm. The route map is checked before Identify finishes,
@@ -467,6 +468,21 @@ function credentialRefusal(
   posture: ServerPosture,
 ): Refusal | undefined {
   let { via, limits } = requester;
+  // Code the caller chose may run in a render only under a tab token, which
+  // holds it to the grant (ADR 021 §1.5). A route with no tab-token path
+  // refuses every credential with a ceiling, before the ceiling is asked:
+  // more scope wouldn't admit it, so the caller is told what would.
+  if (
+    posture.rendersCallersCode &&
+    (requester.oauth !== undefined || limits.ceiling !== undefined)
+  ) {
+    return refusal(
+      requester,
+      'final',
+      { code: 'render-credential-unavailable' },
+      'this runs code you chose in a render, and no credential your connection can limit exists for it yet',
+    );
+  }
   // A delegated session is good for one realm, and a diagnostic session
   // scoped to its card's realm for that realm alone. Neither is the user's
   // own session with this server, so neither speaks for the user where the

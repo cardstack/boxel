@@ -167,8 +167,8 @@ export const ANONYMOUS_AUTOMATION_VIEW: AnonymousDispatch = {
 };
 // A capability check asks what the caller could invoke and invokes nothing, so
 // it answers an anonymous caller in any realm whose policy opens anything to
-// one. It is counted by the handler, one unit for each pair it asks about,
-// before any is checked (see `AnonymousAdmission.count`).
+// one. The `checkCapabilities` procedure counts it, one unit for each pair it
+// asks about, before any is checked (through the host's `chargeAnonymous`).
 export const ANONYMOUS_CAPABILITY_CHECK: AnonymousDispatch = {
   operations: 'any',
   counted: 'by-handler',
@@ -402,9 +402,10 @@ export class AnonymousAdmission {
   // with: who it is made as, and its count. `cost` units are counted against
   // the caller's budget once every entry is admitted and before anything is
   // written, so a batch the gate refuses costs nothing, and one that doesn't
-  // fit is refused whole. Nothing for any other caller.
+  // fit is refused whole. Nothing for any other caller. `source` is where the
+  // call came from (`anonymousSourceOf`).
   commitOptions(
-    request: Request,
+    source: AnonymousSource,
     requestContext: RequestContext,
     scope: OperationScope,
     cost: () => number,
@@ -422,7 +423,7 @@ export class AnonymousAdmission {
       if (units < 1) {
         return;
       }
-      let counted = await this.chargeCaller(request, caller, units, {
+      let counted = await this.chargeFrom(source, caller, units, {
         actingUsers: scope.anonymousRequest.admitted,
       });
       if (counted.kind !== 'counted') {
@@ -463,10 +464,9 @@ export class AnonymousAdmission {
 
   // Counts `cost` invocations by a caller the realm admitted without a
   // session against its address's budget, and answers in their place when
-  // they don't fit or can't be counted. A request whose cost is known before
-  // it runs, such as a capability check asking about several pairs, is
-  // counted here first, so one that doesn't fit runs nothing. A caller of
-  // ours is recorded and never counted.
+  // they don't fit or can't be counted. Settle counts a call this way once it
+  // is served, as the `SettleHost`'s `count`. A caller of ours is recorded
+  // and never counted.
   async count(
     request: Request,
     requestContext: RequestContext,
@@ -502,7 +502,21 @@ export class AnonymousAdmission {
     cost: number,
     detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
   ): Promise<AnonymousCount> {
-    let source = anonymousSourceOf(request);
+    return await this.chargeFrom(
+      anonymousSourceOf(request),
+      caller,
+      cost,
+      detail,
+    );
+  }
+
+  // The same, for a request the realm read `source` of.
+  async chargeFrom(
+    source: AnonymousSource,
+    caller: AnonymousCaller,
+    cost: number,
+    detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
+  ): Promise<AnonymousCount> {
     let grant = caller.request.charged!;
     if (caller.infra) {
       this.#record(source, caller, {

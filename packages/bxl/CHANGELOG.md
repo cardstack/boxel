@@ -12,6 +12,35 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **Card-input builtins.** A computed field can now read what a JavaScript
+  `computeVia` reached for outside the card's fields: `cardDisplayName()`
+  (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
+  the card last changed, the one metadata key whose indexed value matches a
+  live read), `resolveURL(ref)` /
+  `resolveURL(ref, base)` (a URL resolved against the card's id or a field
+  value's location, keeping a prefix-form id inside its realm),
+  `formatNumber(n)` / `formatNumber(n, decimals)`
+  (`toLocaleString('en-US')`, whatever the host's locale) and
+  `markdownText(s)` (the plain text of a Markdown body). They read the card
+  the formula runs on, or whatever card or field value a path reached, and
+  are allowed in `derive`. They live in a new eager `card-input` library
+  that `DEFAULT_BUILTIN_LIBRARIES` includes. `createLinkedEvaluationPass`
+  answers them too: a `LinkedCardType` and a compound `LinkedFieldDefinition`
+  take a `displayName`, and a `LinkedCard` and a found `LinkedCardRead` take
+  `meta`.
+
+- **Evaluating formulas that read through links, without card-api.**
+  `createLinkedEvaluationPass(reader, options)` evaluates a computed field
+  over cards held as stored data, reading each linked card through a
+  host-supplied async `LinkedCardReader`. It reads only the cards on the
+  paths the formula follows, evaluates a linked card's own computed fields
+  when the path reaches them, and keeps one memo for the whole pass. A
+  missing or broken target reads as `null`, an evaluation error makes the
+  field it happened in `null` with the reason `evaluation-error`, and a
+  computed field that reaches the same card and field again is `null` with
+  the reason `computed-cycle`. Each result lists every linked card it read.
+  Browser evaluation through `bxl()` is unchanged.
+
 - **Request-context builtins for card operations.** A new eager
   `request-context` library gives a program what one request carries:
   `params("key")` reads the payload the caller sent, `actor()` returns the
@@ -119,6 +148,51 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
+  on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run
+  any number of iterations up to the runtime limits. They used to recurse
+  once per iteration and overflow the JavaScript stack after a few hundred,
+  so `0 | until(. >= 200; . + 1)` failed with "Maximum call stack size
+  exceeded" and a loop that never ends did the same instead of stopping at
+  the step limit. Each now stops with the usual step-limit error, and keeps
+  jq's output order and laziness when its condition or update emits several
+  values.
+
+- A recursive `def` stops at a new `maxDepth` runtime limit, 50 nested calls
+  of the program's own `def`s by default (builtins such as `walk` don't
+  count), instead of overflowing the JavaScript stack at a depth that
+  depended on the engine and how warm it was. `IF` and `IFS` are native, so a
+  readable `DEF` that recurses through them uses about as much stack per
+  call as a plain jq `def`, and reaches the limit before the stack too. Recursion the limit
+  doesn't count, such as `..` over deeply nested data, still overflows the
+  stack, and now surfaces as a runtime-limit error too. `try` and `?` no
+  longer catch a runtime-limit error or a stack overflow, so a program can't
+  swallow the limit meant to stop it. A host that needs deeper recursion
+  raises `maxDepth` through `runtimeLimits`.
+
+- `if` is lazy, as in jq: each output of the condition picks its branch
+  before the condition produces the next, and a branch yields each value as
+  it comes. `if . > 2 then ., break $out else . end` used to drop the `.`
+  before the break, and a condition that errored on a later output failed
+  the whole `if` even when a consumer such as `limit` had already stopped.
+
+- Inside a `def`, a parameter takes precedence over a field label of the
+  same name. The readable compiler used to compile such a parameter as the
+  field's path, in the parameter list and in the body, so
+  `def netOf(subtotal; discount): …` failed to parse with "Expecting
+  argument name" on any card with a Subtotal field, and a PascalCase
+  parameter such as `Severity` did the same without a schema. A label that
+  isn't a parameter, including a multi-word label that starts with one
+  (`Discount Percent` beside `discount`), still reads the field. One program
+  that compiled before changes value: a parameter named like a field of a
+  nested item (`def f(price): [Items[] | price]` with an Items field that has
+  a Price) used to read that item field and now reads the argument. A
+  zero-arity helper's name takes precedence the same way, from its own body
+  to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
+  helper on a card with a Qty field instead of failing to compile. A helper
+  with several parameters named like a variadic builtin (`def sum(a; b)`) is
+  refused with an error naming the builtin, since its calls pack their
+  arguments into one array and would run the builtin.
 - A slice keeps the type of what it slices, as in jq. The readable compiler
   used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
   `Name[#1..#4]` failed on text with "string … is not iterable". A

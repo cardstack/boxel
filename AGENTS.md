@@ -226,6 +226,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 ## PR Instructions
 
 - Always run `pnpm lint` in modified packages before committing
+- A change that would leave the prerendered HTML or indexed data of cards indexed before its deploy wrong or broken for users (usually a change to base templates, the Pret UI that host bundles, or what the indexer records) adds a reindex request, and so does a revert of one. A cosmetic change doesn't (ADR 063 §1.5). [reindex-requests/README.md](reindex-requests/README.md) says when and how.
 - Every follow-up a PR defers needs a Linear ticket before the PR merges, linked from the PR description. That covers a "Not in this PR" item, a sentence like "a follow-up will…" or "a separate PR then…", and an open decision left for later. A deferral that exists only in a merged PR's description is lost: nothing tracks it, and no rule that fires on a later change will fire for work that never started.
 
 ### Pre-commit autofix hook
@@ -250,7 +251,7 @@ Five packages publish to npm — `packages/boxel-cli`, `packages/bxl`, `packages
 | `fix:` / `perf:` / `refactor:`                             | patch                            |
 | `chore:` / `docs:` / `test:` / `build:` / `ci:` / `style:` | none                             |
 
-Scopes are allowed: `feat(profile): …`. One title covers every published package a PR touches; each flow decides its own bump from it. Every other package in the monorepo is unaffected — a PR whose diff touches no published package takes a plain descriptive title with no prefix.
+Scopes are allowed: `feat(profile): …`. One title covers every published package a PR touches; each flow decides its own bump from it. While boxel-cli's npm version is on 0.x, a breaking change bumps its minor instead of its major, so a `!` title never moves it to 1.0.0; its plugin manifests, past 0.x, still take the major. Every other package in the monorepo is unaffected — a PR whose diff touches no published package takes a plain descriptive title with no prefix.
 
 A bumpable prefix is necessary but not sufficient: each flow also asks whether the merge changed anything its tarball ships, so a `fix:` touching only tests or CI config publishes nothing.
 

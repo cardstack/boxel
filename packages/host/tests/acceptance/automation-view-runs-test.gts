@@ -15,6 +15,8 @@ import {
   ACTIVE,
   NOTE_MODULE,
   run,
+  runCardResponse,
+  runCardURL,
   openIsolated,
   text,
   waitForStatus,
@@ -50,6 +52,10 @@ module('Acceptance | automation view | runs', function (hooks) {
     runsAsked = [];
     getService('network').virtualNetwork.mount(
       async (request: Request) => {
+        let card = runCardResponse(request);
+        if (card) {
+          return card;
+        }
         let url = new URL(request.url);
         if (!url.pathname.endsWith('/_automation-runs')) {
           return null;
@@ -320,6 +326,15 @@ module('Acceptance | automation view | runs', function (hooks) {
       });
     list([
       refused('balance', 'insufficient-credits', 'balance 2 below 5'),
+      run('by-hand-balance', {
+        state: 'error',
+        step: 'admission',
+        errorReason: 'insufficient-credits',
+        errorMessage: 'balance 2 below 5',
+        startedBy: 'run-now',
+        trigger: null,
+        slot: null,
+      }),
       refused('month', 'monthly-credit-cap-reached', 'cap 500 reached'),
       refused(
         'day',
@@ -352,11 +367,22 @@ module('Acceptance | automation view | runs', function (hooks) {
         'Didn’t start',
         'Didn’t start',
         'Didn’t start',
+        'Didn’t start',
       ],
     );
     assert.ok(
+      runText('by-hand-balance').includes(
+        'Boxel didn’t start the run because the available credits of the person who started it were below the run’s minimum balance.',
+      ),
+      'a Run now is charged to whoever started it, not the payer',
+    );
+    assert.notOk(
+      runText('by-hand-balance').includes('again each minute'),
+      'and nothing starts a Run now again',
+    );
+    assert.ok(
       runText('balance').includes(
-        'Boxel didn’t start the run because the payer’s credit balance was too low.',
+        'Boxel didn’t start the run because the payer’s available credits were below the run’s minimum balance.',
       ),
     );
     assert.ok(
@@ -677,9 +703,7 @@ module('Acceptance | automation view | runs', function (hooks) {
       .doesNotExist('a run whose script reported no milestones says nothing');
 
     assert.dom('[data-test-automation-run-milestones]').doesNotExist();
-    await click(
-      '[data-test-automation-runs] button[aria-label^="Expand nightly run for"][aria-label$=", Running"]',
-    );
+    await click('[data-test-automation-run-open="running"]');
     await waitFor('[data-test-automation-run-milestones]', {
       timeout: 10000,
     });
@@ -953,19 +977,16 @@ module('Acceptance | automation view | runs', function (hooks) {
           .hasAttribute('aria-expanded', 'false', 'Runs is closed');
 
         await click('[data-test-automation-notice-show-run="failed"]');
-        await waitFor('[data-test-automation-run-detail]', {
+        let card = `[data-test-stack-card="${runCardURL('failed')}"]`;
+        await waitFor(`${card} [data-test-automation-run-detail]`, {
           timeout: 10000,
         });
         assert
-          .dom('[data-test-automation-run="failed"]')
-          .exists('the Runs section opens on the run');
-        let opened = document
-          .querySelector('[data-test-automation-run-detail]')
-          ?.closest('li');
-        assert.ok(
-          opened?.querySelector('[data-test-automation-run="failed"]'),
-          'the run the notice is about is the run opened',
-        );
+          .dom(`${card} [data-test-automation-run="failed"]`)
+          .exists('the run the notice is about opens as its own card');
+        assert
+          .dom(`${card} [data-test-automation-run-detail]`)
+          .containsText('Cannot read the import file');
       });
 
       test('a key approval notice opens the secure window’s approve page on the automation itself', async function (assert) {
@@ -1345,12 +1366,15 @@ module('Acceptance | automation view | runs', function (hooks) {
       await click(
         '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
       );
-      await click(
-        `[data-test-automation-runs] button[aria-label^="Expand nightly run for"][aria-label$=", ${label}"]`,
+      await waitFor(
+        `[data-test-automation-run="${id}"][data-test-automation-run-state="${label}"]`,
+        { timeout: 10000 },
       );
-      await waitFor(`[data-test-automation-run-timeline="${id}"]`, {
-        timeout: 10000,
-      });
+      await click(`[data-test-automation-run-open="${id}"]`);
+      await waitFor(
+        `[data-test-stack-card="${runCardURL(id)}"] [data-test-automation-run-timeline="${id}"]`,
+        { timeout: 10000 },
+      );
     }
 
     // Each marker of the opened run's timeline, in order: admission, the
@@ -1583,6 +1607,40 @@ module('Acceptance | automation view | runs', function (hooks) {
       } finally {
         clock.__boxelNow = pinned;
       }
+    });
+
+    test('a run opens as its own card on top of the automation, which nobody edits or deletes', async function (assert) {
+      let done = milestones('done', 'complete', [
+        { name: 'Fetch open issues', ms: 3000 },
+      ]);
+      list([run('done', { step: 'commit', milestones: done })]);
+      reports.set('done', report({ milestones: done }));
+      await openRun('done', 'Complete');
+
+      let card = `[data-test-stack-card="${runCardURL('done')}"]`;
+      assert
+        .dom(`[data-test-stack-card="${AUTOMATION}"]`)
+        .exists('the automation stays on the stack under its run');
+      assert
+        .dom(`${card} [data-test-automation-run-card]`)
+        .containsText('A run is a record of what happened');
+      assert
+        .dom(`${card} [data-test-automation-run="done"]`)
+        .hasAttribute('data-test-automation-run-state', 'Complete');
+      assert
+        .dom('[data-test-automation-runs] [data-test-automation-run-timeline]')
+        .doesNotExist('the run list no longer opens runs in place');
+      assert
+        .dom(`${card} [data-test-edit-button]`)
+        .doesNotExist('a direct writer is offered no edit');
+      await click(`${card} [data-test-more-options-button]`);
+      assert.deepEqual(
+        [...document.querySelectorAll('[data-test-boxel-menu-item-text]')].map(
+          (item) => item.getAttribute('data-test-boxel-menu-item-text'),
+        ),
+        ['Copy Card URL', 'Expand to Full Width'],
+        'the menu offers only what applies to a record: no delete, copy as markdown, pin or standard view',
+      );
     });
 
     test("a finished run shows every step done, the run's calls, the files the run saved, and the run's cost", async function (assert) {
@@ -2632,7 +2690,7 @@ module('Acceptance | automation view | runs', function (hooks) {
           .dom('[data-test-automation-run-batch] button')
           .doesNotExist('the batch links to no other run');
         assert
-          .dom('[data-test-automation-run]')
+          .dom('[data-test-automation-runs] [data-test-automation-run]')
           .exists(
             { count: 1 },
             'the run list has one row for the run, whatever passes the run took',

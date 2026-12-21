@@ -69,7 +69,8 @@ import {
   noteFixedHostRoute,
   withHostRouteTelemetry,
 } from '../lib/host-route-telemetry.ts';
-import { requestHostURL } from '../lib/realm-host-urls.ts';
+import { hostKey, requestHostURL } from '../lib/realm-host-urls.ts';
+import type { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
   prefixRealmURLsOf,
@@ -176,6 +177,24 @@ function isDefaultIndexPlaceholder(html: string, doc: Document): boolean {
   );
 }
 
+// The Vite dev server injects the host's own stylesheets from JavaScript, so a
+// prerendered page links them as one file the dev server serves
+// (`devHostStyles` in the host's vite.config.mjs), which a module from the dev
+// server removes at its first hot update. Only the dev server's index.html
+// loads `/@vite/client`; a built host, served by `vite preview` or in
+// production, links its stylesheets from index.html already and gets no link.
+export function devHostStylesLinks(
+  indexHTML: string,
+  assetsURL: URL,
+): string[] {
+  if (!indexHTML.includes('/@vite/client')) {
+    return [];
+  }
+  return [
+    `<link rel="stylesheet" data-boxel-dev-host-styles href="${new URL('_dev-host-styles.css', assetsURL).href}" />`,
+  ];
+}
+
 function escapeAttribute(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -197,6 +216,8 @@ export type ServeIndexDeps = {
    * `/_prefix-realms` carries the same map to every other client.
    */
   virtualNetwork: PrefixRealmSource;
+  // The domains a host URL can be on, as the host URL resolver reads them.
+  hostURLDomains: HostURLDomains;
   cardSizeLimitBytes: number;
   fileSizeLimitBytes: number;
   audioSizeLimitBytes: number;
@@ -337,6 +358,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     matrixClient,
     getIndexHTML,
     virtualNetwork,
+    hostURLDomains,
     cardSizeLimitBytes,
     fileSizeLimitBytes,
     audioSizeLimitBytes,
@@ -488,6 +510,21 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       `<link href="${webclipURL}" rel="apple-touch-icon" />`,
     ];
   }
+
+  // Whether a request is on a host that a host URL could be on (a Space
+  // subdomain, a site name or a custom domain), but names no host URL. When
+  // it names no realm either, the host is no site, and its page answers 404
+  // (ADR 033 §1.3). Each caller looks up the realm, since one already has.
+  let isOnHostURLDomain = (ctxt: Koa.Context, requestURL: URL) =>
+    !requestHostURL(ctxt) &&
+    hostURLDomains.mayHaveHostURLs(hostKey(requestURL));
+
+  // The page still carries the app, which shows its not-found page. It isn't
+  // stored, so a host URL added there later is served at once.
+  let answerNoSite = (ctxt: Koa.Context) => {
+    ctxt.status = 404;
+    ctxt.set('Cache-Control', 'no-store');
+  };
 
   let serveRoutedIndex = async (ctxt: Koa.Context, next: Koa.Next) => {
     // Derive the request URL via fullRequestURL so the protocol honors
@@ -833,6 +870,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         indexHTML,
         `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
       );
+      if (!routedRealm && isOnHostURLDomain(ctxt, requestURL)) {
+        answerNoSite(ctxt);
+      }
       return;
     }
 
@@ -1298,6 +1338,10 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       );
     }
 
+    if (isolatedHTML != null) {
+      headFragments.push(...devHostStylesLinks(indexHTML, assetsURL));
+    }
+
     let headFragment =
       headHTML != null
         ? doc.createRange().createContextualFragment(headHTML)
@@ -1515,6 +1559,13 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       await retrieveIndexHTML(),
       `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
     );
+    let requestURL = fullRequestURL(ctxt);
+    if (
+      isOnHostURLDomain(ctxt, requestURL) &&
+      !(await findOrMountRealm(requestURL, routingDeps))
+    ) {
+      answerNoSite(ctxt);
+    }
   };
 
   return {

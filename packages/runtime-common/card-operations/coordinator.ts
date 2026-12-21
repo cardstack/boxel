@@ -8,14 +8,7 @@ import type { PolicyAuditOptions } from '../policy-share-audit.ts';
 import type { WriteContext } from '../realm-history.ts';
 import type { AutomationRunWrite } from '../automation-files.ts';
 import { isCardResource } from '../resource-types.ts';
-import {
-  CAPTURE_SERVING_PREFIX,
-  PARTIAL_WRITE_SUFFIX,
-  RealmPaths,
-  isCaptureServingPath,
-  isPartialWritePath,
-  type LocalPath,
-} from '../paths.ts';
+import { RealmPaths, reservedPathReason, type LocalPath } from '../paths.ts';
 import {
   assertCreationPathAllowed,
   createIdentity,
@@ -1932,8 +1925,7 @@ function cardSourcePathOf(
 
 // A batch is the third way into a realm, after direct writes and `/_atomic`,
 // so it holds its staged writes to the same reservations both of those refuse
-// — read from `isCaptureServingPath` and `isPartialWritePath`, which state
-// them once for all three. Removals are not covered, deliberately: they are
+// — read from `reservedPathReason`, which states them once for all three. Removals are not covered, deliberately: they are
 // the recovery path for anything already stored under either name, which is
 // why the other two admit them as well. A core that answers reserved writes
 // in its own terms (`BatchCore.reservedWriteRefusal`) gives the refusal.
@@ -1944,12 +1936,7 @@ function assertWritesAllowed(
 ): void {
   for (let [index, change] of staged.entries()) {
     for (let write of [...change.writes, ...change.appends]) {
-      let reserved = isCaptureServingPath(write.path)
-        ? `"${CAPTURE_SERVING_PREFIX}" is reserved for serving captures`
-        : isPartialWritePath(write.path)
-          ? `"${PARTIAL_WRITE_SUFFIX}" names a file the realm is part-way ` +
-            `through writing, which is no part of the realm`
-          : undefined;
+      let reserved = reservedPathReason(write.path);
       if (reserved) {
         throw atEntry(
           core.reservedWriteRefusal?.(write.path, reserved) ??

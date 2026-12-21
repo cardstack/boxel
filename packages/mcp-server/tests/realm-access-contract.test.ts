@@ -177,6 +177,58 @@ function memoryRealmAccess(
       }
       return { workspaces };
     },
+    // A pair reads where the user may read the workspace, and writes where
+    // they may write it and the connection may write; every other operation
+    // is a write. The workspace holds no policy, so that is the whole answer.
+    async checkCapabilities({ realm, checks = [], grantedPaths = [] }, caller) {
+      let malformed = checks.find(
+        ({ target, operation }) =>
+          !operation ||
+          (typeof target === 'string'
+            ? !target
+            : !target?.module || !target?.name),
+      );
+      if (malformed || checks.length + grantedPaths.length > 100) {
+        return {
+          refused: 'invalid-input',
+          message: malformed
+            ? 'each pair carries a target and an operation'
+            : 'a capability check carries at most 100 questions',
+        };
+      }
+      let found = workspaceOf(store, files, realm, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      let actions =
+        (store.get(caller.user) ?? []).find(
+          (stored) =>
+            stored.url === realm.slice(0, realm.length - found.path.length),
+        )?.actions ?? new Set();
+      let mayWrite =
+        actions.has('write') && caller.scopes.includes('boxel:write');
+      return {
+        checks: checks.map(({ target, operation }) => ({
+          operation,
+          target,
+          allowed: operation === 'read' ? actions.has('read') : mayWrite,
+        })),
+      };
+    },
+    // Every caller is an OAuth caller, which a module check refuses for the
+    // render once the URL names a workspace this store holds.
+    async prerenderModule({ url }) {
+      if (!URL.canParse(url)) {
+        return { refused: 'invalid-input', message: `${url} is not a URL` };
+      }
+      if (![...files.keys()].some((held) => url.startsWith(held))) {
+        return { refused: 'not-found', message: `no workspace holds ${url}` };
+      }
+      return {
+        refused: 'render-credential-unavailable',
+        message: 'a module check runs code you chose in a render',
+      };
+    },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
     searchEntries: async (input) =>
@@ -299,6 +351,8 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'readCard',
       'readFile',
       'listDirectory',
+      'checkCapabilities',
+      'prerenderModule',
     ],
     async readWorkspace() {
       return {
@@ -307,6 +361,10 @@ function harness(): RealmAccessHarness<MemoryCaller> {
           { url: readWorkspaceURL, permission: 'read' },
         ]),
         stranger: await self.userWith([]),
+        readOnlyWriter: await self.userWith(
+          [{ url: readWorkspaceURL, permission: 'write' }],
+          { readOnly: true },
+        ),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {

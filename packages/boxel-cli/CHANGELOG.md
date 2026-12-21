@@ -6,6 +6,77 @@ Entries below are written by CI on each stable promotion — most recent first.
 
 <!-- New entries are inserted directly below this line by the stable job in .github/workflows/boxel-cli-publish.yml. -->
 
+## 2026-12-18 — npm v0.13.0
+
+Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.13.0
+
+## @cardstack/boxel-cli v0.13.0 (npm `latest`)
+
+https://www.npmjs.com/package/@cardstack/boxel-cli/v/0.13.0
+
+## Changes
+
+- fix: put boxel-cli back on the 0.13.0 prerelease line by @habdelra in https://github.com/cardstack/boxel/pull/8265
+- feat: serve Pret UI library modules to cards from host's bundle by @burieberry in https://github.com/cardstack/boxel/pull/8176
+- feat: approve a workspace's waiting automations in one confirmation by @habdelra in https://github.com/cardstack/boxel/pull/8249
+- feat: add `boxel realm revert` and deprecate local checkpoints by @lukemelia in https://github.com/cardstack/boxel/pull/8137
+- feat: show a realm's server-side revisions in boxel realm history and boxel realm show by @lukemelia in https://github.com/cardstack/boxel/pull/8128
+- fix: note that indexing-errors misses broken cross-realm imports by @lucaslyl in https://github.com/cardstack/boxel/pull/8229
+- fix: boxel parse skips .boxel-history and reports type-check timeouts by @lucaslyl in https://github.com/cardstack/boxel/pull/8224
+- feat: group a `boxel realm push` into one revision with push headers by @lukemelia in https://github.com/cardstack/boxel/pull/8091
+- fix: Stop requests waiting out a module's fan-out: author reads, If-Match writes, transforms, and index reports by @habdelra in https://github.com/cardstack/boxel/pull/8174
+- fix: point agents to boxel realm list --all-accessible to find shared realms by @burieberry in https://github.com/cardstack/boxel/pull/8175
+- feat: let webhook and bot command registrations and boxel run-command name the realms a command reads by @habdelra in https://github.com/cardstack/boxel/pull/8146
+- feat: send the write channel, agent, room and tool-call headers from the host and boxel-cli by @lukemelia in https://github.com/cardstack/boxel/pull/8090
+- fix: Fix flaky boxel-cli test: publish a checkpoint history's .git only once it holds a commit by @habdelra in https://github.com/cardstack/boxel/pull/8086
+- fix: refuse an atomic batch with a 4xx naming the card whose type can't load by @lukemelia in https://github.com/cardstack/boxel/pull/8058
+- fix: launch the installed Chrome for boxel test, and narrow two browser relaxations by @lukemelia in https://github.com/cardstack/boxel/pull/8003
+- fix(boxel-cli): realm push refuses to overwrite changes made on the realm by @lukemelia in https://github.com/cardstack/boxel/pull/8008
+- fix: name the scopes a token holds, not only the route's, in every insufficient_scope challenge by @FadhlanR in https://github.com/cardstack/boxel/pull/8024
+- fix: call the key window "the Boxel popup" in key errors, boxel keys output and the experiments cards by @habdelra in https://github.com/cardstack/boxel/pull/7998
+- feat!: let OAuth profiles sign in to Boxel as you, and stop storing Matrix tokens by @FadhlanR in https://github.com/cardstack/boxel/pull/7975
+- feat(profile): save the profile right after a browser sign-in by @FadhlanR in https://github.com/cardstack/boxel/pull/7971
+- fix: refuse a boxel-cli code exchange from another network, behind BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK by @FadhlanR in https://github.com/cardstack/boxel/pull/7968
+- feat(profile): sign in with OAuth by default where the realm server offers it by @FadhlanR in https://github.com/cardstack/boxel/pull/7917
+- fix: say an approval names a share by its label, and point a card type with no definition at boxel lint by @habdelra in https://github.com/cardstack/boxel/pull/7928
+- feat: let a Boxel API OAuth token manage a realm's host URLs and site names by @FadhlanR in https://github.com/cardstack/boxel/pull/7918
+- fix: tell the payer to reconnect when a realm administrator replaces a shared OAuth app by @habdelra in https://github.com/cardstack/boxel/pull/7910
+- fix: replace the key of an active share whose key the service refused by @habdelra in https://github.com/cardstack/boxel/pull/7885
+- feat(boxel-cli): run commands and captures from a profile signed in with OAuth by @FadhlanR in https://github.com/cardstack/boxel/pull/7861
+- feat(browse): open the app from a profile signed in with OAuth by @FadhlanR in https://github.com/cardstack/boxel/pull/7855
+- feat(boxel-cli): let an OAuth profile spend AI credits with --allow-ai-credits by @FadhlanR in https://github.com/cardstack/boxel/pull/7849
+- feat(profile): sign boxel-cli in with a code when there is no browser by @FadhlanR in https://github.com/cardstack/boxel/pull/7847
+- fix(profile): sign out the Matrix token a new sign-in or profile remove drops by @FadhlanR in https://github.com/cardstack/boxel/pull/7845
+- fix(realm): list only the workspaces an OAuth profile can still reach by @FadhlanR in https://github.com/cardstack/boxel/pull/7824
+- feat: boxel realm mount, unmount and host-urls commands by @backspace in https://github.com/cardstack/boxel/pull/7793
+- chore: move every package to ESLint 10 and flat config by @backspace in https://github.com/cardstack/boxel/pull/7813
+- fix: Keep a workspace list entry when two edits overlap by @FadhlanR in https://github.com/cardstack/boxel/pull/7822
+- feat: sign boxel-cli in with OAuth through the browser (--oauth) by @FadhlanR in https://github.com/cardstack/boxel/pull/7782
+- fix: Name the socket error when a run-command request gets no response, and stop the compat proxy forwarding keep-alive by @habdelra in https://github.com/cardstack/boxel/pull/7649
+- fix: transient render failures keep the last good row and are retried by @christse in https://github.com/cardstack/boxel/pull/7609
+- fix: boxel realm-server prompts for the realm secret seed on the terminal when stdin is piped by @habdelra in https://github.com/cardstack/boxel/pull/7600
+- fix(search): say a search filter's module can be in prefix form by @backspace in https://github.com/cardstack/boxel/pull/7570
+- feat: platform secrets, a sealed store for secrets the server reads but never sends, with boxel realm-server secrets by @habdelra in https://github.com/cardstack/boxel/pull/7553
+- fix: Diagnose a flaky software-factory test by reporting why a realm write failed by @habdelra in https://github.com/cardstack/boxel/pull/7544
+- test: hold automation run-token calls to the declaration — declared operations, per-run caps and metering by @habdelra in https://github.com/cardstack/boxel/pull/7437
+- test: give an automation run a token for its realm, and admit its calls in Realm.handleAutomation against the run row by @habdelra in https://github.com/cardstack/boxel/pull/7430
+- feat: accept --realm-secret-seed on boxel file delete by @habdelra in https://github.com/cardstack/boxel/pull/7404
+- feat(profile): accept --profile on every boxel command by @lukemelia in https://github.com/cardstack/boxel/pull/7394
+- fix: skills realm root (2 of 3): serve skills at /skills/<skill>/, not /skills/skills/<skill>/ by @jurgenwerk in https://github.com/cardstack/boxel/pull/7119
+- refactor: rename the API Keys pipeline hooks for automations by @habdelra in https://github.com/cardstack/boxel/pull/7354
+- chore: base no authorization decision on realm-owner; direct writers administer a realm by @habdelra in https://github.com/cardstack/boxel/pull/7344
+- fix: Patch the Chrome that local tooling and CI launch, and keep its sandbox on outside Linux by @lukemelia in https://github.com/cardstack/boxel/pull/7300
+- refactor: drop boxel keys approve's handling for realm servers without fillers or operations by @habdelra in https://github.com/cardstack/boxel/pull/7338
+- fix: name realm owners and seed-mode users by full Matrix id by @lukemelia in https://github.com/cardstack/boxel/pull/7090
+- fix: boxel keys approve offers only the keys the approval batch says fill each slot by @habdelra in https://github.com/cardstack/boxel/pull/7304
+- fix: resolve prefix-form ids on the prefix map in boxel-cli ingest-card and render-token by @backspace in https://github.com/cardstack/boxel/pull/7255
+- feat: Ask for the kind of key a card's operation takes, instead of making the user choose by @habdelra in https://github.com/cardstack/boxel/pull/7231
+- fix: Loader identify reform by @ef4 in https://github.com/cardstack/boxel/pull/6925
+- fix: keep a monthly budget the owner set when the daily budget changes, and show default limits as defaults by @habdelra in https://github.com/cardstack/boxel/pull/7194
+- chore: Name each "Sent to" destination by host and path in the key usage views by @habdelra in https://github.com/cardstack/boxel/pull/7191
+
+**Full Changelog**: https://github.com/cardstack/boxel/compare/boxel-cli-v0.12.0...boxel-cli-v0.13.0
+
 ## 2026-11-04 — npm v0.12.0
 
 Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.12.0

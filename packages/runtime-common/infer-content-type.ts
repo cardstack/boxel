@@ -8,6 +8,11 @@ const CONTENT_TYPE_OVERRIDES: Record<string, string> = {
   // mime-db has no entry for JSON Lines, and an unknown extension resolves to
   // binary content — which a line-oriented format is not.
   '.jsonl': 'application/jsonl',
+  // mime-db's spellings for these (audio/wave, audio/x-flac, audio/x-aac) get
+  // "" from Chrome's canPlayType, so media players refetch the file by URL.
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
 };
 
 export function inferContentType(filename: string): string {

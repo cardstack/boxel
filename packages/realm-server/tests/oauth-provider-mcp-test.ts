@@ -57,6 +57,10 @@ import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
 import { MCP_MAX_BODY_BYTES, MCP_SERVER_NAME } from '../handlers/handle-mcp.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-workspaces';
+import { SEARCH_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search-cards';
+import { SEARCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search';
+import { VIEW_TOOL_NAME } from '@cardstack/mcp-server/src/tools/view';
+import { DOCS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/docs';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   MCP_RESOURCE_PATH,
@@ -151,6 +155,16 @@ function start(args: {
     mcpTools: [TEST_WRITE, TEST_ECHO, TEST_REQUESTER, TEST_THROWS],
   });
 }
+
+// The server's own read tools, which every token holding either scope is
+// listed, in the order the server serves them.
+const SERVER_READ_TOOLS = [
+  LIST_WORKSPACES_TOOL_NAME,
+  SEARCH_CARDS_TOOL_NAME,
+  SEARCH_TOOL_NAME,
+  VIEW_TOOL_NAME,
+  DOCS_TOOL_NAME,
+];
 
 module(basename(import.meta.filename), function (hooks) {
   let server: Server | undefined;
@@ -333,7 +347,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { tools } = await client.listTools();
     assert.deepEqual(
       tools.map(({ name }) => name),
-      [LIST_WORKSPACES_TOOL_NAME, 'test_requester'],
+      [...SERVER_READ_TOOLS, 'test_requester'],
       'and lists only what the read-only connection may call',
     );
     assert.deepEqual(await client.ping(), {}, 'ping answers');
@@ -368,11 +382,11 @@ module(basename(import.meta.filename), function (hooks) {
   // write-only token is listed the read tools as well.
   test('a token with either scope reaches /mcp, and is listed only the tools its scopes allow', async function (assert) {
     for (let [scope, listed] of [
-      ['boxel:read', [LIST_WORKSPACES_TOOL_NAME, 'test_requester']],
+      ['boxel:read', [...SERVER_READ_TOOLS, 'test_requester']],
       [
         'boxel:write',
         [
-          LIST_WORKSPACES_TOOL_NAME,
+          ...SERVER_READ_TOOLS,
           'test_write',
           'test_echo',
           'test_requester',
@@ -441,6 +455,8 @@ module(basename(import.meta.filename), function (hooks) {
         clientId: 'boxel-cli',
         scopes: ['boxel:read'],
         resourceScopes: requester.oauth.resourceScopes,
+        // The grant a capture's tab tokens are bound to.
+        grant: { id: reader.grantId, userId: reader.userId },
       },
       limits: { ceiling: 'read' },
     });
@@ -792,7 +808,7 @@ module(basename(import.meta.filename), function (hooks) {
     let telemetry = await telemetryDuring(async () => {
       let listed = await rpc(token, 'tools/list');
       assert.strictEqual(listed.status, 200);
-      let called = await rpc(token, 'tools/call', { name: 'search' });
+      let called = await rpc(token, 'tools/call', { name: 'not_a_tool' });
       assert.strictEqual(called.status, 200);
       assert.strictEqual(called.body.error.code, ErrorCode.InvalidParams);
       let refused = await callTool(token, 'test_write');
@@ -812,7 +828,7 @@ module(basename(import.meta.filename), function (hooks) {
     for (let scope of ['boxel:read', 'boxel:read boxel:write']) {
       let { token } = await accessToken({ scope });
       let client = await mcpClient(token);
-      for (let name of ['search', 'read_card', 'write_card']) {
+      for (let name of ['not_a_tool', 'read_card', 'write_card']) {
         try {
           await client.callTool({ name, arguments: {} });
           assert.ok(false, `${scope}: ${name} was served`);

@@ -175,8 +175,9 @@ sample decides what the variable should hold (`collectors/spill.ts`):
 - If a pool repository cannot be counted, the sample still decides, with
   `pool_complete: false`. A partial count can turn the spill on, but not off.
 
-GitHub reads the variable when each job is queued, so a change reaches every
-job queued after it, and no job already queued.
+GitHub reads the variable when a run starts, so a change reaches only runs that
+start after it. A run that started before the change keeps the old value for
+every job, also the jobs it queues later.
 
 The collector writes the variable as a GitHub App installed only on the
 repository, with the "Variables: read and write" permission. The App's

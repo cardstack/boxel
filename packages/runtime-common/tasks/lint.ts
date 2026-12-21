@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { freemem, loadavg, totalmem } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 
@@ -200,7 +202,11 @@ export class LintThread {
       resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
     });
     worker.unref();
-    let startup: LintThreadStartup = { startedAt: Date.now(), stages: [] };
+    let startup: LintThreadStartup = {
+      startedAt: Date.now(),
+      stages: [],
+      ioAtStart: snapshotProcessIo(),
+    };
     this.#startup = startup;
     // Every lint sent to a starting thread waits for all of its engines, so
     // the start is progress for each of them.
@@ -222,6 +228,7 @@ export class LintThread {
       }
       if ('ready' in response) {
         startup.readyAt = Date.now();
+        startup.ioAtReady = snapshotProcessIo();
         this.#stopStartTimers();
         return;
       }
@@ -283,6 +290,86 @@ export interface LintThreadStartup {
   startedAt: number;
   stages: EngineStageTiming[];
   readyAt?: number;
+  ioAtStart?: ProcessIoSnapshot;
+  ioAtReady?: ProcessIoSnapshot;
+}
+
+// What the process and its host had waited on by some moment. A start whose
+// steps take far more wall time than CPU time was waiting on something; the
+// difference between the snapshots at the start and at ready says what:
+// - `fsRead`: blocks this process read from disk, not from the page cache.
+//   Thousands over a start mean the engines' packages were read cold.
+// - `majorPageFault`: page faults this process had to wait on I/O for, which
+//   includes pages reclaimed under memory pressure.
+// - `pressure`: Linux pressure-stall totals (microseconds), keyed like
+//   "io some" or "memory full", from /proc/pressure. They cover the whole
+//   host, so they show contention from other processes too. Absent on hosts
+//   without pressure-stall information.
+export interface ProcessIoSnapshot {
+  fsRead: number;
+  majorPageFault: number;
+  pressure: Record<string, number>;
+  loadAverage: number;
+  freeMemoryMb: number;
+}
+
+function snapshotProcessIo(): ProcessIoSnapshot {
+  let { fsRead, majorPageFault } = process.resourceUsage();
+  let pressure: Record<string, number> = {};
+  for (let resource of ['io', 'memory', 'cpu']) {
+    let text: string;
+    try {
+      text = readFileSync(`/proc/pressure/${resource}`, 'utf8');
+    } catch {
+      continue;
+    }
+    for (let line of text.split('\n')) {
+      let match = /^(some|full) .*\btotal=(\d+)/.exec(line);
+      if (match) {
+        pressure[`${resource} ${match[1]}`] = Number(match[2]);
+      }
+    }
+  }
+  return {
+    fsRead,
+    majorPageFault,
+    pressure,
+    loadAverage: loadavg()[0],
+    freeMemoryMb: Math.round(freemem() / 1024 / 1024),
+  };
+}
+
+// "while it started: this process read 15320 blocks from disk and waited on
+// 12 major page faults; host stalls io some 48210ms, …; load 6.1, free memory
+// 2104 of 15990 MB".
+function describeStartupIo({
+  ioAtStart,
+  ioAtReady,
+}: LintThreadStartup): string | undefined {
+  if (!ioAtStart || !ioAtReady) {
+    return undefined;
+  }
+  let stalls = Object.keys(ioAtReady.pressure)
+    .filter((key) => key in ioAtStart.pressure)
+    .map(
+      (key) =>
+        `${key} ${Math.round(
+          (ioAtReady.pressure[key] - ioAtStart.pressure[key]) / 1000,
+        )}ms`,
+    );
+  return [
+    `this process read ${
+      ioAtReady.fsRead - ioAtStart.fsRead
+    } blocks from disk and waited on ${
+      ioAtReady.majorPageFault - ioAtStart.majorPageFault
+    } major page faults`,
+    stalls.length > 0
+      ? `host stalls ${stalls.join(', ')}`
+      : 'no host pressure-stall information',
+    `load ${ioAtReady.loadAverage.toFixed(1)}, free memory ${
+      ioAtReady.freeMemoryMb
+    } of ${Math.round(totalmem() / 1024 / 1024)} MB`,
+  ].join('; ');
 }
 
 let sharedLintThread: LintThread | undefined;
@@ -333,7 +420,10 @@ export const lintSource: Task<LintArgs, LintResult> = ({ reportStatus, log }) =>
     let startup = thread.startup;
     if (startsThread && startup?.readyAt !== undefined) {
       let tookMs = startup.readyAt - startup.startedAt;
-      let message = `${jobIdentity(jobInfo as any)} lint-source started the lint thread, which loaded its engines in ${tookMs} ms before linting ${filename}: ${describeStartup(startup)}`;
+      let io = describeStartupIo(startup);
+      let message = `${jobIdentity(jobInfo as any)} lint-source started the lint thread, which loaded its engines in ${tookMs} ms before linting ${filename}: ${describeStartup(startup)}${
+        io ? `. While it started: ${io}` : ''
+      }`;
       if (tookMs >= SLOW_LINT_THREAD_START_MS) {
         lintThreadLog.warn(message);
       } else {

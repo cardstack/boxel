@@ -242,6 +242,53 @@ module('Integration | card-chooser | paging', function (hooks) {
     assert.dom(`${section} [data-test-show-more-cards]`).doesNotExist();
   });
 
+  test('the create-new tile counts as the first cell of a whole row', async function (assert) {
+    let chosen = chooseCard(
+      {
+        filter: { type: { module: rri(`${baseRealm.url}spec`), name: 'Spec' } },
+      },
+      {
+        offerToCreate: {
+          ref: { module: rri(`${baseRealm.url}spec`), name: 'Spec' },
+          relativeTo: undefined,
+          realmURL: new URL(testRealmURL),
+        },
+      },
+    );
+    // chooseCard is not a test-helper action, so nothing has waited for the
+    // chooser to open and run its search yet.
+    await settled();
+    await waitForSection();
+    await waitFor(`${section} [data-test-item-button-create-new]`);
+    let grid = document.querySelector(
+      `${section} [data-test-search-cards-result]`,
+    )!;
+    let columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+    let results = () =>
+      document.querySelectorAll(
+        `${section} [data-test-item-button]:not([data-test-item-button-create-new])`,
+      ).length;
+
+    assert.strictEqual(
+      (results() + 1) % columns,
+      0,
+      `the tile and ${results()} results fill whole rows of ${columns}`,
+    );
+    assert.true(results() >= columns, 'at least one row of results shows');
+
+    let before = results();
+    await click(`${section} [data-test-show-more-cards]`);
+    await waitUntilLabeled('the next row', () => results() > before);
+    assert.strictEqual(
+      (results() + 1) % columns,
+      0,
+      `after "Show more" the tile and ${results()} results fill whole rows`,
+    );
+
+    await click('[data-test-card-chooser-cancel-button]');
+    await chosen;
+  });
+
   test('Select All keeps a row selected from past the first page', async function (assert) {
     let chosen = chooseCard(
       {

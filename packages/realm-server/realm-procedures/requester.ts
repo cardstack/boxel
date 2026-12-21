@@ -36,7 +36,8 @@ import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 // only (ADR 021 §1.5), as the realm itself holds it. The issue time is the
 // grant's creation: the caller's revocation is its grant's, applied by the
 // provider's lookup on every request (ADR 021 §1.9), never the session
-// cutoff.
+// cutoff. The grant is the one the lookup found: a capture's tab tokens are
+// bound to it.
 export function requesterFromOAuthCaller(
   caller: OAuthCaller,
   resource: { scopes: readonly OAuthScope[] },
@@ -58,6 +59,7 @@ export function requesterFromOAuthCaller(
     oauth: {
       clientId: caller.clientId,
       scopes: caller.scopes,
+      grant: { id: caller.grantId, userId: caller.userId },
       resourceScopes: resource.scopes,
     },
     limits,

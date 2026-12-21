@@ -408,6 +408,7 @@ import {
   oauthIssuer,
 } from '../../lib/oauth-provider/registry.ts';
 import type { RealmOAuthResource } from '@cardstack/runtime-common/oauth-route-admission';
+import { testIndexVisitProducer } from './index-visit-producer.ts';
 export { realmInfoExtraKeys, withoutRealmInfoExtras };
 
 // Asserts the realm-lifecycle timestamps `/_federated-info` adds on top of the
@@ -1910,6 +1911,7 @@ export async function createRealm({
       secretSeed: realmSecretSeed,
       realmServerMatrixUsername: testRealmServerMatrixUsername,
       prerenderer,
+      createIndexVisitProducer: testIndexVisitProducer(),
       createPrerenderAuth: testCreatePrerenderAuth,
       createOAuthTabAuth: testCreateOAuthTabAuth,
       mintRunToken: buildMintRunToken(realmSecretSeed),
@@ -2166,6 +2168,7 @@ export async function runTestRealmServer({
     secretSeed: realmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer,
+    createIndexVisitProducer: testIndexVisitProducer(),
     createPrerenderAuth: testCreatePrerenderAuth,
     createOAuthTabAuth: testCreateOAuthTabAuth,
     mintRunToken: buildMintRunToken(realmSecretSeed),
@@ -2426,6 +2429,7 @@ export async function runTestRealmServerWithRealms({
     secretSeed: realmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer,
+    createIndexVisitProducer: testIndexVisitProducer(),
     createPrerenderAuth: testCreatePrerenderAuth,
     createOAuthTabAuth: testCreateOAuthTabAuth,
     mintRunToken: buildMintRunToken(realmSecretSeed),

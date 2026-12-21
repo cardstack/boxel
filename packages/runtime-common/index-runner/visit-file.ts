@@ -33,6 +33,12 @@ import {
   type WrittenFileRereads,
 } from './written-file-rereads.ts';
 import type { TextFileRef } from '../stream.ts';
+import type { DefinitionLookup } from '../definition-lookup.ts';
+import type {
+  IndexVisitBatch,
+  IndexVisitOutput,
+  IndexVisitProducer,
+} from './index-visit-producer.ts';
 
 interface ReadFileForIndexingOptions {
   url: URL;
@@ -59,13 +65,13 @@ interface RenderFileForIndexingOptions {
   realmURL: URL;
   // The visit's pre-render inputs, from `readFileForIndexing`. The index loop
   // reads a few visits ahead, so this read may have run while earlier visits
-  // rendered.
-  fileRead: IndexVisitFileRead;
+  // rendered. `produceIndexVisit` has resolved a missing modified time.
+  fileRead: IndexVisitFileRead & { lastModified: number };
   // When the loop was ready to render this file and asked for its read.
   // Everything from here to the render request is on the pass's critical
   // path; the part of the read before it ran in the shadow of earlier visits.
   claimedAt: number;
-  batch: Batch;
+  batch: IndexVisitBatch;
   jobInfo: JobInfo;
   // Worker-job priority threaded from `IndexRunner`. Forwarded into
   // the `prerenderVisit` request so the prerender server can route by
@@ -90,14 +96,14 @@ interface RenderFileForIndexingOptions {
   logWarn(message: string): void;
 }
 
-// The tab-bound half of a visit: everything `renderFileForIndexing` produces
-// from the file read + prerender round-trip(s), handed to
-// `routeIndexVisitResult` for the DB-bound half (bookkeeping + row writes).
-// Splitting the two lets the index loop keep the next visit's render in flight
-// while this visit's writes drain — the tab is the scarce resource, and the
-// writes/bookkeeping use only the worker + DB, so they ride in the shadow of a
-// render that happens anyway.
-export interface IndexVisitRenderResult {
+// A visit's result as the pass routes it: the producer's output (see
+// `IndexVisitProducer`), plus the facts from the file's read that every
+// producer shares. `produceIndexVisit` builds it; `routeIndexVisitResult` does
+// the DB-bound half (bookkeeping + row writes). Splitting the two lets the
+// index loop keep the next visit in flight while this visit's writes drain:
+// the writes and bookkeeping use only the worker and the DB, so they ride in
+// the shadow of a visit that happens anyway.
+export interface IndexVisitRenderResult extends IndexVisitOutput {
   localPath: LocalPath;
   lastModified: number;
   resourceCreatedAt: number;
@@ -106,20 +112,6 @@ export interface IndexVisitRenderResult {
   // Present when the file parsed as a card resource — drives the extra
   // `instance` row.
   parsedCardResource: LooseCardResource | undefined;
-  // Merged card sub-result (search-doc side from the index visit, HTML side
-  // from the prerender-html visit). Undefined when no visit produced one.
-  card: RenderResponse | undefined;
-  fileExtract: RenderVisitResponse['fileExtract'];
-  fileRender: FileRenderResponse | undefined;
-  // A page-unusable/auth short-circuit reported by either visit. Used to
-  // synthesize a card error entry when a card resource produced no card
-  // result.
-  pageUnusableError: RenderVisitResponse['pageUnusableError'];
-  // Timing / diagnostic payload flattened from the visits' `response.meta`
-  // (server timings + host-side breadcrumbs + HTTP requestId). Persisted onto
-  // `boxel_index.diagnostics` so operators can investigate slow renders after
-  // the fact.
-  diagnostics: Diagnostics | undefined;
 }
 
 interface RouteIndexVisitCallbacks {
@@ -386,19 +378,17 @@ export async function renderFileForIndexing({
   consumeResetStoreForRender,
   logDebug,
   logWarn,
-}: RenderFileForIndexingOptions): Promise<IndexVisitRenderResult> {
+}: RenderFileForIndexingOptions): Promise<IndexVisitOutput> {
   let start = Date.now();
   logDebug(`${jobIdentity(jobInfo)} begin visit of file ${url.href}`);
   let {
-    localPath,
     content,
+    lastModified,
     resourceCreatedAt,
-    isModule,
     parsedCardResource,
     fileContentHash,
     fileContentSize,
   } = fileRead;
-  let lastModified = fileRead.lastModified;
   // The read's own spans, plus how the read lined up with the visit: its wall,
   // how far ahead of the visit it started, and how long the visit then waited
   // on it.
@@ -422,13 +412,6 @@ export async function renderFileForIndexing({
   // for downstream consumers; the file indexer no longer acts on it).
   // Missing-resource cases are handled downstream by the file indexer.
   let needFileRender = true;
-
-  if (lastModified == null) {
-    logWarn(
-      `${jobIdentity(jobInfo)} No lastModified date available for ${url.href}, using current time`,
-    );
-    lastModified = unixTime(Date.now());
-  }
 
   let fileURL = url.href;
   let fileDefCodeRef = resolveFileDefCodeRef(new URL(fileURL));
@@ -518,6 +501,7 @@ export async function renderFileForIndexing({
     // `markVisitRequestFailure` marker, which the error path records.
     throw err;
   }
+  let indexVisitMs = Date.now() - renderStart;
 
   // The prerender-html visit chains off the index visit: the extract's
   // resource becomes the FileDef rendering's fileData, the extract's types
@@ -591,6 +575,7 @@ export async function renderFileForIndexing({
     ),
     {
       read: readMs,
+      indexVisit: indexVisitMs,
       renderRpc: Math.max(0, renderClientMs - serverRenderMs),
     },
     readSteps,
@@ -601,11 +586,6 @@ export async function renderFileForIndexing({
   );
 
   return {
-    localPath,
-    lastModified,
-    resourceCreatedAt,
-    isModule,
-    parsedCardResource,
     card,
     fileExtract: indexResponse.fileExtract,
     fileRender: fileRenderResult,
@@ -614,9 +594,60 @@ export async function renderFileForIndexing({
   };
 }
 
+// The producer-bound half of a visit: hands the file's read to the pass's
+// producer and attaches the read's facts every producer shares. A file with no
+// recorded modified time is stamped with the visit's own time here, before the
+// producer runs, so whichever producer visits it stamps the same time.
+export async function produceIndexVisit({
+  producer,
+  url,
+  realmURL,
+  fileRead,
+  claimedAt,
+  definitions,
+  jobInfo,
+  priority,
+  logWarn,
+}: {
+  producer: IndexVisitProducer;
+  url: URL;
+  realmURL: URL;
+  fileRead: IndexVisitFileRead;
+  claimedAt: number;
+  definitions: DefinitionLookup;
+  jobInfo: JobInfo;
+  priority: number;
+  logWarn(message: string): void;
+}): Promise<IndexVisitRenderResult> {
+  let lastModified = fileRead.lastModified;
+  if (lastModified == null) {
+    logWarn(
+      `${jobIdentity(jobInfo)} No lastModified date available for ${url.href}, using current time`,
+    );
+    lastModified = unixTime(Date.now());
+  }
+  let output = await producer.produce({
+    url,
+    realmURL,
+    fileRead: { ...fileRead, lastModified },
+    claimedAt,
+    definitions,
+    jobInfo,
+    priority,
+  });
+  return {
+    ...output,
+    localPath: fileRead.localPath,
+    lastModified,
+    resourceCreatedAt: fileRead.resourceCreatedAt,
+    isModule: fileRead.isModule,
+    parsedCardResource: fileRead.parsedCardResource,
+  };
+}
+
 // The DB-bound half of a visit: route the merged render sub-results into the
 // card/file indexers, which do the post-render bookkeeping (dependency-error
-// propagation) and write the rows. Kept separate from `renderFileForIndexing`
+// propagation) and write the rows. Kept separate from `produceIndexVisit`
 // so the index loop can overlap this visit's writes with the next visit's
 // render.
 export async function routeIndexVisitResult(

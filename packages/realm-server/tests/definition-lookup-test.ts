@@ -11,6 +11,7 @@ import {
   logger,
   mintRealmLoaderEpoch,
   trimExecutableExtension,
+  type CacheScope,
   type DefinitionLookup,
   type ErrorEntry,
   type JobInfo,
@@ -381,6 +382,182 @@ module(basename(import.meta.filename), function () {
         prerenderModuleCalls,
         1,
         'prerenderModule was called once',
+      );
+    });
+
+    test('a lookup reads only the entries the tab builder wrote', async function (assert) {
+      // Start from a cold modules cache; see lookupDefinition above.
+      await dbAdapter.execute('DELETE FROM modules');
+      let module = rri(`${realmURL}person.gts`);
+      await definitionLookup.lookupDefinition({ module, name: 'Person' });
+      assert.strictEqual(prerenderModuleCalls, 1, 'the first lookup renders');
+
+      let [{ cache_scope: cacheScope, auth_user_id: authUserId }] =
+        (await dbAdapter.execute(
+          `SELECT cache_scope, auth_user_id FROM modules WHERE url = $1`,
+          { bind: [`${realmURL}person.gts`] },
+        )) as { cache_scope: CacheScope; auth_user_id: string }[];
+      let readBatch = async () =>
+        Object.keys(
+          await definitionLookup.getCachedDefinitionsBatch({
+            moduleUrls: [`${realmURL}person.gts`],
+            cacheScope,
+            authUserId,
+            resolvedRealmURL: realmURL,
+          }),
+        ).length;
+      assert.ok((await readBatch()) > 0, 'a batch read finds the entry');
+
+      await dbAdapter.execute(
+        `UPDATE modules SET builder = 'node', indexer_version = 'v1' WHERE url = $1`,
+        { bind: [`${realmURL}person.gts`] },
+      );
+      assert.strictEqual(
+        await readBatch(),
+        0,
+        'a batch read does not return the node entry',
+      );
+      let definition = await definitionLookup.lookupDefinition({
+        module,
+        name: 'Person',
+      });
+      assert.strictEqual(definition?.displayName, 'Person');
+      assert.strictEqual(
+        prerenderModuleCalls,
+        2,
+        'a node entry is not served, so the lookup renders again',
+      );
+
+      let rows = (await dbAdapter.execute(
+        `SELECT builder, indexer_version FROM modules WHERE url = $1 ORDER BY builder`,
+        { bind: [`${realmURL}person.gts`] },
+      )) as { builder: string; indexer_version: string }[];
+      assert.deepEqual(
+        rows,
+        [
+          { builder: 'node', indexer_version: 'v1' },
+          { builder: 'tab', indexer_version: '' },
+        ],
+        'the tab entry is written beside the node entry without replacing it',
+      );
+    });
+
+    test("a module's error collects only the tab builder's errors from its deps", async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let failingModule = `${realmURL}failing-card.gts`;
+      let nodeDep = `${realmURL}node-dep.gts`;
+      let tabDep = `${realmURL}tab-dep.gts`;
+      for (let [url, builder] of [
+        [nodeDep, 'node'],
+        [tabDep, 'tab'],
+      ]) {
+        await dbAdapter.execute(
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, error_doc, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, '{}', '[]', $4, $5, $6, 'realm-auth', $7)`,
+          {
+            bind: [
+              url,
+              builder,
+              trimExecutableExtension(rri(url)),
+              JSON.stringify(buildModuleError(url, `${builder} dep error`)),
+              Date.now(),
+              realmURL,
+              testUserId,
+            ],
+          },
+        );
+      }
+
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        {
+          async prerenderVisit() {
+            throw new Error('Not implemented in mock');
+          },
+          async runCommand() {
+            throw new Error('Not implemented in mock');
+          },
+          async prerenderModule(args: ModulePrerenderArgs) {
+            let deps = ['./node-dep.gts', './tab-dep.gts'];
+            return buildModuleResponse(
+              args.url,
+              'FailingCard',
+              deps,
+              buildModuleError(args.url, 'failing-card error', deps),
+            );
+          },
+        },
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+
+      await assert.rejects(
+        lookup.lookupDefinition({
+          module: rri(failingModule),
+          name: 'FailingCard',
+        }),
+      );
+      let [row] = (await dbAdapter.execute(
+        `SELECT error_doc FROM modules WHERE url = $1`,
+        { bind: [failingModule], coerceTypes: { error_doc: 'JSON' } },
+      )) as { error_doc: ErrorEntry | null }[];
+      assert.deepEqual(
+        (row?.error_doc?.error.additionalErrors ?? []).map(
+          (error) => error.message,
+        ),
+        ['tab dep error'],
+        "the tab dep's error is collected and the node dep's is not",
+      );
+    });
+
+    test('a module whose URL is longer than a btree index entry can be cached', async function (assert) {
+      // Postgres refuses a btree entry over 2,704 bytes, which is why the key
+      // holds `url_hash` and not `url`.
+      let url = `${realmURL}${'a'.repeat(3000)}.gts`;
+      for (let builder of ['tab', 'node']) {
+        await dbAdapter.execute(
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, '{}', '[]', $4, $5, 'public', '')`,
+          {
+            bind: [
+              url,
+              builder,
+              trimExecutableExtension(rri(url)),
+              Date.now(),
+              realmURL,
+            ],
+          },
+        );
+      }
+      let rows = (await dbAdapter.execute(
+        `SELECT builder FROM modules WHERE url = $1 ORDER BY builder`,
+        { bind: [url] },
+      )) as { builder: string }[];
+      assert.deepEqual(
+        rows.map((row) => row.builder),
+        ['node', 'tab'],
+      );
+    });
+
+    test('a tab entry cannot carry an indexer_version', async function (assert) {
+      // Tab lookups filter on `builder` alone, so a versioned tab entry would
+      // be a second tab entry for the same module.
+      await assert.rejects(
+        dbAdapter.execute(
+          `INSERT INTO modules (url, builder, indexer_version, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, 'tab', 'v1', '{}', '[]', $2, $3, 'public', '')`,
+          { bind: [`${realmURL}versioned.gts`, Date.now(), realmURL] },
+        ),
+        /modules_tab_unversioned/,
       );
     });
 
@@ -1164,11 +1341,29 @@ module(basename(import.meta.filename), function () {
         },
       };
 
-      let entries: { url: string; deps: string[]; definitions: object }[] = [
-        { url: directModule, deps: [leafAlias], definitions: {} },
-        { url: transitiveModule, deps: [directAlias], definitions: {} },
+      // The direct entry is the node builder's, so the walk from leaf to the
+      // transitive entry passes through another builder's entry.
+      let entries: {
+        url: string;
+        builder: 'tab' | 'node';
+        deps: string[];
+        definitions: object;
+      }[] = [
+        {
+          url: directModule,
+          builder: 'node',
+          deps: [leafAlias],
+          definitions: {},
+        },
+        {
+          url: transitiveModule,
+          builder: 'tab',
+          deps: [directAlias],
+          definitions: {},
+        },
         {
           url: unrecordedModule,
+          builder: 'tab',
           deps: [
             trimExecutableExtension(rri(`${realmURL}leaf-field-helpers.gts`)),
           ],
@@ -1178,13 +1373,14 @@ module(basename(import.meta.filename), function () {
           },
         },
       ];
-      for (let { url, deps, definitions } of entries) {
+      for (let { url, builder, deps, definitions } of entries) {
         await dbAdapter.execute(
-          `INSERT INTO modules (url, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
-           VALUES ($1, $2, $3, $4, $5, $6, 'realm-auth', $7)`,
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'realm-auth', $8)`,
           {
             bind: [
               url,
+              builder,
               trimExecutableExtension(rri(url)),
               JSON.stringify(definitions),
               JSON.stringify(deps),

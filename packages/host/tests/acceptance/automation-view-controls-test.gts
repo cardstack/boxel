@@ -14,6 +14,8 @@ import {
   automationJSON,
   ACTIVE,
   run,
+  runCardResponse,
+  runCardURL,
   openIsolated,
   text,
 } from '../helpers/automation-view';
@@ -59,6 +61,10 @@ module('Acceptance | automation view | controls', function (hooks) {
     previewFiles = new Map();
     getService('network').virtualNetwork.mount(
       async (request: Request) => {
+        let card = runCardResponse(request);
+        if (card) {
+          return card;
+        }
         let url = new URL(request.url);
         let route = url.pathname.split('/').pop() ?? '';
         if (route === '_automation-runs') {
@@ -307,12 +313,8 @@ module('Acceptance | automation view | controls', function (hooks) {
       .includesText(
         'A Preview saves nothing to the workspace, and still sends the script’s calls to outside services.',
       );
-    await waitUntil(
-      () =>
-        document
-          .querySelector('[data-test-automation-run="run-preview"]')
-          ?.closest('li')
-          ?.querySelector('button[aria-expanded="true"]'),
+    await waitFor(
+      `[data-test-stack-card="${runCardURL('run-preview')}"] [data-test-automation-run="run-preview"]`,
       { timeout: 10000 },
     );
     assert
@@ -715,9 +717,7 @@ module('Acceptance | automation view | controls', function (hooks) {
     await waitFor('[data-test-automation-run="run-preview"]', {
       timeout: 10000,
     });
-    await click(
-      '[data-test-automation-runs] button[aria-label^="Expand Preview run"]',
-    );
+    await click('[data-test-automation-run-open="run-preview"]');
     await waitFor('[data-test-automation-run-tabs]', { timeout: 10000 });
     let tab = [
       ...document.querySelectorAll(
@@ -910,11 +910,7 @@ module('Acceptance | automation view | controls', function (hooks) {
       await waitFor(`[data-test-automation-run="${id}"]`, {
         timeout: 10000,
       });
-      let expander = document
-        .querySelector(`[data-test-automation-run="${id}"]`)
-        ?.closest('li')
-        ?.querySelector<HTMLElement>('button[aria-expanded]');
-      await click(expander as HTMLElement);
+      await click(`[data-test-automation-run-open="${id}"]`);
       await waitFor(
         `[data-test-automation-run-timeline="${id}"] [data-test-automation-run-tabs]`,
         { timeout: 10000 },
@@ -1051,7 +1047,7 @@ module('Acceptance | automation view | controls', function (hooks) {
         .exists();
     });
 
-    test('a Preview a later Preview replaced says so, and Show the later Preview opens the later Preview on the page that lists the later Preview', async function (assert) {
+    test('a Preview a later Preview replaced says so, and Show the later Preview opens the later Preview as its own card', async function (assert) {
       pagedRuns = [
         [
           preview('run-later', {
@@ -1093,14 +1089,13 @@ module('Acceptance | automation view | controls', function (hooks) {
         .doesNotExist();
 
       await click('[data-test-automation-run-staged-replaced-by="run-later"]');
-      await waitFor(detail('run-later'), { timeout: 10000 });
+      let later = `[data-test-stack-card="${runCardURL('run-later')}"]`;
+      await waitFor(`${later} ${detail('run-later')}`, { timeout: 10000 });
       assert
-        .dom('[data-test-automation-run="run-later"]')
-        .exists('the list shows the page that lists the later Preview');
-      assert
-        .dom('[data-test-automation-runs-pager] [aria-current="page"]')
-        .hasText('1');
-      assert.dom(detail('run-later')).exists('the later Preview opens');
+        .dom(`${later} [data-test-automation-run-preview-badge="run-later"]`)
+        .exists(
+          'the later Preview opens as its own card, wherever it is listed',
+        );
     });
 
     test('a Run now beside a Preview: only the Preview is marked, and the Run now lists the files the run saved', async function (assert) {

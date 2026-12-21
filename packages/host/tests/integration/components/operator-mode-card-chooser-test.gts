@@ -7,6 +7,7 @@ import {
   focus,
   settled,
   triggerEvent,
+  find,
 } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
@@ -154,11 +155,15 @@ module('Integration | operator-mode | card chooser', function (hooks) {
       assert
         .dom(`${recents} [data-test-search-sheet-section-header]`)
         .containsText('Recents');
+      // The grid shows whole rows holding at least 5 results.
+      let columns = getComputedStyle(
+        find(`${recents} [data-test-recent-cards-result]`)!,
+      ).gridTemplateColumns.split(' ').length;
       assert
         .dom(`${recents} [data-test-item-button]`)
         .exists(
-          { count: 5 },
-          'when expanded, recents results are capped at 5 with show more button',
+          { count: Math.ceil(5 / columns) * columns },
+          'when expanded, recents results fill whole rows with a show more button',
         );
       assert.dom(`${recents} [data-test-search-sheet-show-more]`).exists();
     });
