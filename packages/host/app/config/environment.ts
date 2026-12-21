@@ -33,6 +33,10 @@ export default config as {
   APP: Record<string, unknown>;
   matrixURL: string;
   matrixServerName: string;
+  // BOXEL_SINGLE_REALM_SERVER (config/environment.js): realm lists come only
+  // from this host's own realm server, and the realm-list account data is
+  // neither trusted nor written.
+  singleRealmServer: boolean;
 
   realmServerURL: string;
   resolvedBaseRealmURL: string;

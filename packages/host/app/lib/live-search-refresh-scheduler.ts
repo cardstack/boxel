@@ -24,6 +24,12 @@ export const LIVE_SEARCH_REFRESH_MAX_JITTER_MS = isTesting() ? 0 : 1000;
 // clients holding the same query don't all search at once.
 export const LIVE_SEARCH_PROMPT_REFRESH_MAX_JITTER_MS = isTesting() ? 0 : 250;
 
+// The least time between two runs a live search makes early because the
+// store has cards waiting on it (see `SearchResource`'s coverage). A change
+// to many cards reaches a tab as a run of events a few milliseconds apart;
+// this folds them into a few searches rather than one each.
+export const LIVE_SEARCH_HASTE_GAP_MS = isTesting() ? 0 : 400;
+
 // Coalesces schedule() calls into one deferred flush: the first call of a
 // burst arms the timer, later calls ride the armed flush, and the timer is
 // never extended — a continuous event stream still flushes once per window
@@ -42,9 +48,13 @@ export class LiveSearchRefreshScheduler {
     this.#flush = flush;
   }
 
-  schedule(opts?: { prompt?: boolean }): void {
+  // `notBefore` holds a prompt flush back to that time at the earliest.
+  schedule(opts?: { prompt?: boolean; notBefore?: number }): void {
     let delay = opts?.prompt
-      ? Math.random() * LIVE_SEARCH_PROMPT_REFRESH_MAX_JITTER_MS
+      ? Math.max(
+          Math.random() * LIVE_SEARCH_PROMPT_REFRESH_MAX_JITTER_MS,
+          (opts.notBefore ?? 0) - Date.now(),
+        )
       : LIVE_SEARCH_REFRESH_WINDOW_MS +
         Math.random() * LIVE_SEARCH_REFRESH_MAX_JITTER_MS;
     let dueAt = Date.now() + delay;
@@ -68,6 +78,17 @@ export class LiveSearchRefreshScheduler {
         waiter.endAsync(token as Parameters<typeof waiter.endAsync>[0]);
       }
     }, delay);
+  }
+
+  // Whether a flush is armed at all.
+  get armed(): boolean {
+    return this.#timer !== undefined;
+  }
+
+  // Whether a flush is armed to run within `ms` from now: the search will
+  // run again that soon, reading the index as it is by then.
+  dueWithin(ms: number): boolean {
+    return this.#dueAt !== undefined && this.#dueAt - Date.now() <= ms;
   }
 
   // Drops the armed flush without running it. For teardown and for a query

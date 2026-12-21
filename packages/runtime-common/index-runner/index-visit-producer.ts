@@ -102,7 +102,10 @@ export interface IndexVisitPass {
 
 export type IndexVisitBatch = Pick<
   Batch,
-  'loaderEpoch' | 'splitPrerenderHtml' | 'prerenderDefaultIndex'
+  | 'loaderEpoch'
+  | 'splitPrerenderHtml'
+  | 'prerenderDefaultIndex'
+  | 'sourceForRender'
 >;
 
 export type CreateIndexVisitProducer = (

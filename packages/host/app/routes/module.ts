@@ -47,7 +47,6 @@ import {
 // `@cardstack/bxl`, and the barrel deliberately carries only the lowered
 // shapes so no other package type-checks bxl's sources.
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
-
 import {
   serializableError,
   isCardErrorJSONAPI,
@@ -576,7 +575,7 @@ async function makeDefinition(
     let api = await context.loaderService.loader.import<typeof CardAPI>(
       '@cardstack/base/card-api',
     );
-    let { fields, fieldDefs } = getFieldDefinitions(api, def);
+    let { fields, fieldDefs, derivedRefused } = getFieldDefinitions(api, def);
     let codeRef = identifyCard(def) as ResolvedCodeRef;
     let definition: Definition = {
       codeRef,
@@ -584,6 +583,7 @@ async function makeDefinition(
       fieldDefs,
       type: definitionKind(def),
       displayName: definitionDisplayName(def),
+      ...(derivedRefused ? { derivedRefused } : {}),
     };
     let operations = await captureOperations(
       def,

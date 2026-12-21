@@ -357,7 +357,7 @@ export function getContainsManyComponent({
   // Wrap the the components in a function so that the template is reactive
   // to changes in the model (this is essentially a helper)
   let getComponents = () => arrayField.children.map(componentFor);
-  let isComputed = !!field.computeVia;
+  let isComputed = !!field.computeVia || !!field.derived;
   function shouldRenderEditor(
     format: Format | undefined,
     defaultFormat: Format,

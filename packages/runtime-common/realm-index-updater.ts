@@ -83,6 +83,14 @@ export interface IncrementalIndexOptions {
   // next successful swap. Best-effort: a hook failure is logged and the
   // job's own rejection still propagates through `settled`.
   onFailed?: (error: unknown) => Promise<void> | void;
+  // True when the write behind this pass handed its cards to the refresher itself,
+  // so the landing is not reported as one the refresher has yet to hear of. See
+  // `RealmIndexUpdater.onPassLanded`.
+  derivedHandled?: boolean;
+  // For such a pass: resolves once the refresher has patched the write's cards into
+  // their index rows, true when every row holds what the write stored. A card
+  // read does not wait for a pass that says true. See `invalidation/read-gate.ts`.
+  derivedRowsRight?: Promise<boolean>;
   clientRequestId?: string | null;
   // Recorded on this caller's entry in the job so whichever caller announces
   // a shared pass can say what each writer authored. See CoalescedCaller.
@@ -143,6 +151,10 @@ interface PendingPass {
 type IncrementalPass = PendingPass & {
   jobType: 'incremental-index';
   initiatedBy?: string;
+  // See `IncrementalIndexOptions.derivedRowsRight`.
+  derivedRowsRight?: Promise<boolean>;
+  // The files the pass was asked to index.
+  urls: string[];
   // Present while the pass holds the write-path gate, and fulfilled (then
   // removed) when it stops: once its definition phase has run, or when the
   // whole pass settles. See `incrementalIndexingAffectingStaging`.
@@ -231,6 +243,15 @@ export class RealmIndexUpdater {
   #incrementalIndexingDeferreds = new Map<Deferred<void>, IncrementalPass>();
   #incrementalPassSeq = 0;
   #fullIndexingDeferreds = new Map<Deferred<void>, PendingPass>();
+  // Called in this process each time an index pass it was waiting for has
+  // committed, before the pass stops counting as in flight. A from-scratch
+  // pass names nothing. An incremental one names the rows it invalidated
+  // and their types, when the worker reported them.
+  onPassLanded: ((pass: LandedPass) => void) | undefined;
+  // Called with the follow-up job a pass's commit enqueued when its
+  // validation rounds ran out with rows still stale. Nothing in this process
+  // waits for that job otherwise, so without this its landing goes untold.
+  onFollowUp: ((jobId: number) => void) | undefined;
 
   constructor({
     realm,
@@ -478,6 +499,23 @@ export class RealmIndexUpdater {
       return undefined;
     }
     return Promise.all(pending).then((landed) => landed.every(Boolean));
+  }
+
+  // The incremental passes `incrementalIndexingInitiatedBy(user)` awaits, or
+  // with no user every one in flight, each with what the refresher says of the
+  // write behind it. For the read gate of a realm with derived fields on.
+  pendingIncrementalPasses(
+    user?: string,
+  ): { landed: Promise<void>; rowsRight?: Promise<boolean>; urls: string[] }[] {
+    return [...this.#incrementalIndexingDeferreds.entries()]
+      .filter(
+        ([, { initiatedBy }]) => user === undefined || initiatedBy === user,
+      )
+      .map(([deferred, { derivedRowsRight, urls }]) => ({
+        landed: deferred.promise,
+        urls,
+        ...(derivedRowsRight ? { rowsRight: derivedRowsRight } : {}),
+      }));
   }
 
   // Awaits only the incremental passes that can move what a staging
@@ -735,6 +773,11 @@ export class RealmIndexUpdater {
         this.#stats = stats;
         this.#ignoreData = ignoreData;
         this.#ignoreDataVersion++;
+        this.onPassLanded?.({ kind: 'from-scratch' });
+        let followUpJobId = result.phaseTimings?.followUpJobId;
+        if (followUpJobId !== undefined) {
+          this.onFollowUp?.(followUpJobId);
+        }
         let indexingDurationSeconds = (
           (performance.now() - startedAt) /
           1000
@@ -820,7 +863,11 @@ export class RealmIndexUpdater {
       registeredAt: Date.now(),
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
+      urls: changes.map(({ url }) => url.href),
       initiatedBy: opts?.initiatedBy ?? undefined,
+      ...(opts?.derivedHandled && opts.derivedRowsRight
+        ? { derivedRowsRight: opts.derivedRowsRight }
+        : {}),
       seq: ++this.#incrementalPassSeq,
       ...(changedModules.length > 0 || changesRealmConfig
         ? { stagingHold: new Deferred<void>() }
@@ -919,7 +966,24 @@ export class RealmIndexUpdater {
           generation,
           deferredPrerenderHtml,
           sharedPass,
+          phaseTimings,
         } = await job.done;
+        // A pass whose validation rounds ran out committed rows that a later
+        // write's patch may already have replaced with newer ones, so it is
+        // told of even when its own write handed its cards to the refresher.
+        let followUpJobId = phaseTimings?.followUpJobId;
+        if (!opts?.derivedHandled || followUpJobId !== undefined) {
+          this.onPassLanded?.({
+            kind: 'incremental',
+            urls: invalidations,
+            ...(invalidatedTypes !== undefined
+              ? { types: invalidatedTypes }
+              : {}),
+          });
+        }
+        if (followUpJobId !== undefined) {
+          this.onFollowUp?.(followUpJobId);
+        }
         this.#stats = stats;
         // Drop the result if a from-scratch index landed since we snapshotted.
         // Its ignoreData was computed from a stale snapshot and would clobber
@@ -1005,6 +1069,8 @@ export class RealmIndexUpdater {
       | 'readsOwnWrite'
       | 'announcesOwnWrite'
       | 'runIndexing'
+      | 'derivedHandled'
+      | 'derivedRowsRight'
     >,
   ): Promise<void> {
     let { settled } = await this.enqueueChanges(changes, opts);
@@ -1027,6 +1093,18 @@ export class RealmIndexUpdater {
     return isIgnored(this.realmURL, this.ignoreMap, url);
   }
 }
+
+// An index pass that has committed, as `onPassLanded` is told of it.
+export type LandedPass =
+  | { kind: 'from-scratch' }
+  | {
+      kind: 'incremental';
+      // The file URLs of the rows the pass invalidated.
+      urls: string[];
+      // The types of those rows, before and after. Absent when the worker
+      // did not say, which reads as any type.
+      types?: string[];
+    };
 
 // The realm-root files the indexer reads its ignore rules from. A rule can't
 // ignore them: a realm that hid them would read no rules on its next

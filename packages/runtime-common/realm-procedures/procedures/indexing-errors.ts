@@ -64,7 +64,8 @@ export type IndexingFindingType =
   | 'broken-link'
   | 'frontmatter-error'
   | 'tool-schema-error'
-  | 'transient-render-retries-exhausted';
+  | 'transient-render-retries-exhausted'
+  | 'derived-field-refused';
 
 // One finding, as a JSON:API resource.
 export interface IndexingFinding {
@@ -101,6 +102,7 @@ type Reads = Pick<
   | 'drainForIndexReport'
   | 'indexingErrorRows'
   | 'staleRenderingRows'
+  | 'refusedDerivedFields'
 >;
 
 export const indexingErrors: RealmProcedure<
@@ -159,7 +161,23 @@ async function report(
       },
     }),
   );
-  let data = [...renderingFindings, ...rowFindings];
+  // A derived field the realm's card types declare that was refused. The
+  // field is never filled, so its reason belongs beside the other reasons an
+  // index is not what its author meant.
+  let ruleFindings = (await host.refusedDerivedFields()).map(
+    (refused): IndexingFinding => ({
+      type: 'derived-field-refused',
+      id: `rule::${refused.id}`,
+      attributes: {
+        url: refused.ownerType,
+        entryType: 'rule',
+        field: refused.field,
+        code: refused.code,
+        message: refused.message,
+      },
+    }),
+  );
+  let data = [...renderingFindings, ...ruleFindings, ...rowFindings];
   return {
     data,
     meta: {

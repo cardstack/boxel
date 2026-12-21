@@ -28,6 +28,14 @@ export interface ListedWatcherCompletion {
   // Every write a shared pass carried, the announcer's among them. Absent for
   // a pass one write made.
   coalescedWrites?: (CoalescedIndexWrite & { actor: string | undefined })[];
+  // The realm committed the rows itself (a write's row patch or a derived
+  // value commit), not an index pass. It says nothing about any one card, so
+  // a copy carries it as the event does; a host re-runs its live searches
+  // without waiting out their refresh window. A copy never carries the
+  // event's `removed` (a removed card is left out of every copy) or its
+  // `derivedStates`: a watcher's host re-reads the cards its copy names, and
+  // that read gives each derived field's state as the policy allows.
+  atRowCommit?: true;
 }
 
 export interface WatcherWrite {
@@ -87,6 +95,7 @@ export function watcherListedCopy(
     indexType: 'incremental',
     invalidations: readable,
     ...ids.members,
+    ...(completion.atRowCommit ? { atRowCommit: true as const } : {}),
     realmURL,
   };
 }

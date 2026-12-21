@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   formattedError,
   isJsonContentType,
+  Deferred,
   POLICY_AUDIT_CONFIRMATION_HEADER,
   policyShareAuditFromErrorBody,
   REALM_EVENTS_HEADER,
@@ -29,6 +30,10 @@ import {
 } from '@cardstack/runtime-common/write-size-validation';
 
 import LimitedSet from '../lib/limited-set';
+
+// How long a card document a write's answer brought waits for the reload it
+// is for.
+const WRITE_DOCS_KEPT_MS = 3000;
 import { unavailableReadRetryDelayMs } from '../lib/retry-after';
 
 import type EnvironmentService from './environment-service';
@@ -46,6 +51,7 @@ import type {
   Field,
   SerializeOpts,
 } from '@cardstack/base/card-api';
+import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import type * as Searchable from '@cardstack/base/searchable';
 
 export type CardSaveSubscriber = (
@@ -369,9 +375,16 @@ export default class CardService extends Service {
   private async sendWrite(
     url: string | URL,
     init: RequestInit,
+    opts?: { followWriteEvents?: boolean },
   ): Promise<Response> {
+    // When the write left: the cards its answer brings were read after this,
+    // and may not hold an edit the tab saved after it.
+    let sentAt = performance.now();
     let response = await this.network.authedFetch(url, init);
     if (response.status !== 409) {
+      if (opts?.followWriteEvents !== false) {
+        this.#followWriteEvents(response, sentAt);
+      }
       return response;
     }
     let audit = policyShareAuditFromErrorBody(
@@ -386,6 +399,112 @@ export default class CardService extends Service {
     let headers = new Headers(init.headers);
     headers.set(POLICY_AUDIT_CONFIRMATION_HEADER, audit.confirmation);
     return await this.network.authedFetch(url, { ...init, headers });
+  }
+
+  // A realm with derived fields can keep the index events a write caused for
+  // the tab that wrote, and says so with a header naming where to ask. Asked
+  // at once, the answer comes when the write's at-once refreshes are done,
+  // well before the same events arrive by the realm event stream, and its
+  // events are relayed as those would be: the store and the live searches
+  // take them up, and the copies that arrive later are dropped. The answer
+  // carries the cards the refreshes moved, read as this tab would read them,
+  // so the reloads those events start take their documents from it rather
+  // than each reading its card. A write that could move no derived field
+  // carries no header and costs nothing more.
+  #followWriteEvents(response: Response, sentAt: number) {
+    // The realm's `WRITE_EVENTS_HEADER`.
+    let at = response.ok ? response.headers.get('X-Boxel-Derived-Write') : null;
+    if (!at) {
+      return;
+    }
+    let answered = new Deferred<void>();
+    // The realm's own events for it wait for the answer: it is
+    // `<realm>_derived-write-result?...`.
+    let realmURL = at.slice(0, at.indexOf('_derived-write-result'));
+    if (realmURL) {
+      this.messageService.holdRowCommits(realmURL, answered.promise);
+    }
+    void (async () => {
+      try {
+        let answer = await this.network.authedFetch(at, {
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        });
+        if (!answer.ok) {
+          return;
+        }
+        let attributes = (await answer.json())?.data?.attributes;
+        let events = attributes?.events;
+        if (!Array.isArray(events)) {
+          return;
+        }
+        let until = Date.now() + WRITE_DOCS_KEPT_MS;
+        for (let [url, doc] of Object.entries(attributes.cards ?? {})) {
+          this.#writeDocs.set(url.replace(/\.json$/, ''), {
+            doc: doc as CardDocument,
+            until,
+            readAt: sentAt,
+          });
+        }
+        for (let event of events as RealmEventContent[]) {
+          this.messageService.relayAheadOfHold(event);
+        }
+      } catch (error) {
+        // The same events arrive by the realm event stream.
+        console.warn('could not read the events of a write', error);
+      } finally {
+        answered.fulfill();
+      }
+    })();
+  }
+
+  // Card documents a write's answer brought, by card URL, for the reloads the
+  // write's events start. Each is taken once, and only for a short while.
+  // `readAt` is the `performance.now()` its write was sent at: the realm read
+  // the card some time after that, so the document holds no edit the tab
+  // saved after it with certainty.
+  #writeDocs = new Map<
+    string,
+    { doc: CardDocument; until: number; readAt: number }
+  >();
+
+  // Whether a write's answer brought a document for this card that is still
+  // waiting to be taken.
+  hasWriteDoc(id: string): boolean {
+    if (this.#writeDocs.size === 0) {
+      return false;
+    }
+    try {
+      let url = this.network.virtualNetwork
+        .toURL(id)
+        .href.replace(/\.json$/, '');
+      let held = this.#writeDocs.get(url);
+      return held !== undefined && held.until >= Date.now();
+    } catch {
+      return false;
+    }
+  }
+
+  // The document a write's answer brought for this card, if one is waiting,
+  // with the time its write was sent (see `#writeDocs`). Taken, it is gone.
+  takeWriteDoc(id: string): { doc: CardDocument; readAt: number } | undefined {
+    if (this.#writeDocs.size === 0) {
+      return undefined;
+    }
+    let now = Date.now();
+    for (let [url, held] of this.#writeDocs) {
+      if (held.until < now) {
+        this.#writeDocs.delete(url);
+      }
+    }
+    let url: string;
+    try {
+      url = this.network.virtualNetwork.toURL(id).href.replace(/\.json$/, '');
+    } catch {
+      return undefined;
+    }
+    let held = this.#writeDocs.get(url);
+    this.#writeDocs.delete(url);
+    return held ? { doc: held.doc, readAt: held.readAt } : undefined;
   }
 
   // Identifiers stay in the form the caller holds them in until a request is
@@ -536,6 +655,16 @@ export default class CardService extends Service {
       // announces nothing to its subscribers, so no open tab resets its loader
       // for a change its user did not ask for (see `REALM_EVENTS_HEADER`).
       realmEvents?: boolean;
+      // Answer once the request's own index pass has landed, and not as soon
+      // as its files are stored.
+      waitForIndex?: boolean;
+      // An `update` of a card merges into it: the fields it names replace
+      // the card's, and the others are kept. Without this an `update`
+      // replaces the card's document.
+      mergeUpdates?: boolean;
+      // False for a write whose writer takes its events from the realm event
+      // stream only, though the realm offers an answer for it.
+      followWriteEvents?: boolean;
     },
   ) {
     let realmURL = this.toURL(realm);
@@ -554,19 +683,27 @@ export default class CardService extends Service {
     if (opts?.clientRequestId) {
       this.clientRequestIds.add(opts.clientRequestId);
     }
-    let response = await this.sendWrite(`${realmURL.href}_atomic`, {
-      method: 'POST',
-      headers: {
-        Accept: SupportedMimeType.JSONAPI,
-        ...(opts?.clientRequestId
-          ? { 'X-Boxel-Client-Request-Id': opts.clientRequestId }
-          : {}),
-        ...(opts?.realmEvents === false
-          ? { [REALM_EVENTS_HEADER]: 'none' }
-          : {}),
+    let query = new URLSearchParams({
+      ...(opts?.waitForIndex ? { waitForIndex: 'true' } : {}),
+      ...(opts?.mergeUpdates ? { update: 'merge' } : {}),
+    }).toString();
+    let response = await this.sendWrite(
+      `${realmURL.href}_atomic${query ? `?${query}` : ''}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          ...(opts?.clientRequestId
+            ? { 'X-Boxel-Client-Request-Id': opts.clientRequestId }
+            : {}),
+          ...(opts?.realmEvents === false
+            ? { [REALM_EVENTS_HEADER]: 'none' }
+            : {}),
+        },
+        body: JSON.stringify(doc),
       },
-      body: JSON.stringify(doc),
-    });
+      { followWriteEvents: opts?.followWriteEvents },
+    );
     return response.json();
   }
 

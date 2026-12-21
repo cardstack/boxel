@@ -14,6 +14,7 @@ import type {
   Kind,
   RequestContext,
 } from '../realm.ts';
+import type { RefusedRule } from '../invalidation/rules.ts';
 import type { ConnectSessionClaims } from '../connect-session.ts';
 import type {
   ConnectionState,
@@ -141,6 +142,8 @@ export interface RealmProcedureHost {
     user: string | undefined;
     anonymous: boolean;
     duringPrerender: boolean;
+    // The card a read of one card names.
+    card?: URL;
   }): Promise<void>;
   // A run's card+json read of a path it staged, or undefined for a path it
   // hasn't staged and for a run that may only read the realm.
@@ -191,6 +194,9 @@ export interface RealmProcedureHost {
   // ordered by type and URL.
   indexingErrorRows(): Promise<IndexingErrorRow[]>;
   staleRenderingRows(): Promise<StaleRenderingRow[]>;
+  // The derived fields the realm's card types declare that were refused, none
+  // where derived fields are off.
+  refusedDerivedFields(): Promise<RefusedRule[]>;
   // What a run staged at a path in this realm (ADR 027 §1.3): the file's
   // bytes, its removal, or undefined where it staged nothing there and for a
   // run that may only read the realm.
@@ -375,9 +381,10 @@ export interface RealmCodec<I, O> {
   // asked once Clear admits the call, so a caller Clear refuses is refused
   // rather than redirected. Undefined runs the work.
   redirect?(request: Request): string | undefined;
-  // The rest of the input, decoded only once Clear admits the call. An input
-  // that is malformed is a refusal (`invalid-input`), never a throw.
-  input(request: Request): Promise<I | Refusal>;
+  // The rest of the input, decoded only once Clear admits the call, with the
+  // request context Clear opened for it. An input that is malformed is a
+  // refusal (`invalid-input`), never a throw.
+  input(request: Request, requestContext: RequestContext): Promise<I | Refusal>;
   // The response for a result.
   encode(
     result: O,
