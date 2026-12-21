@@ -21,6 +21,9 @@ import {
 export interface Realm {
   url: string;
   catalog: boolean;
+  // a published copy of a source realm: its rows count, its definitions
+  // don't, since they are its source realm's
+  published?: boolean;
 }
 
 export interface ModuleRecord {
@@ -71,6 +74,7 @@ export interface CategoryReport {
 
 export interface SurveyReport {
   realms: number;
+  publishedRealms: number;
   modules: number;
   parseErrors: number;
   definitions: number;
@@ -78,6 +82,9 @@ export interface SurveyReport {
   rowsMatched: number;
   rowsRejected: number; // reach at least one rejecting category
   categories: CategoryReport[];
+  // the file browser walk's gaps, so an incomplete run can't pass for a
+  // complete one
+  walk?: Record<string, number>;
 }
 
 const EXTENSION = /\.(gts|gjs|ts|js)$/;
@@ -139,7 +146,7 @@ export function readSerializerRegistry(
 // Whether a base realm export is a card or field class a definition can
 // extend or contain. card-api also exports components and functions.
 export function isBaseDefinition(mod: string, name: string) {
-  if (mod.includes('components/') || mod.includes('helpers/')) {
+  if (/(^|\/)(components|helpers|default-templates)\//.test(mod)) {
     return false;
   }
   if (mod === 'card-api') {
@@ -296,10 +303,31 @@ export function survey(input: SurveyInput): {
       : resolveImport(m.url, ref.specifier, ref.imported, seen);
   };
 
+  // the realm a called function lives in; undefined for npm and host modules
+  let calleeRealm = (
+    module: ModuleRecord,
+    callee: Ref | undefined,
+  ): Realm | undefined => {
+    if (callee?.kind !== 'import') {
+      return module.realm;
+    }
+    let r = resolveSpecifier(callee.specifier, module.url);
+    return r.kind === 'url' ? realmOf(r.url) : undefined;
+  };
+
   // --- which nodes are definitions
 
   // field types, and parents of classes meant as definitions, are definitions
   let usedAsDefinition = new Set<string>();
+  // a call in a realm (not an npm or host function) bound at module level
+  let isRealmCall = (id: string) => {
+    let { module, cls } = nodes.get(id)!;
+    return (
+      cls.form === 'call' &&
+      (cls.callee?.kind !== 'import' ||
+        resolveSpecifier(cls.callee.specifier, module.url).kind === 'url')
+    );
+  };
   for (let { module, cls } of nodes.values()) {
     let refs = cls.fields.map((f) => f.type);
     if (cls.looksLikeDefinition) {
@@ -310,6 +338,11 @@ export function survey(input: SurveyInput): {
       if (t.kind === 'node') {
         usedAsDefinition.add(t.id);
       }
+    }
+    // `const S = statusField(…); class Sub extends S {}` needs no fields
+    let parent = resolveRef(module, cls.parent);
+    if (parent.kind === 'node' && isRealmCall(parent.id)) {
+      usedAsDefinition.add(parent.id);
     }
   }
 
@@ -329,18 +362,27 @@ export function survey(input: SurveyInput): {
     if (cls.form === 'enumField') {
       result = true;
     } else if (cls.form === 'call') {
-      result = cls.marked || usedAsDefinition.has(id);
+      result =
+        cls.marked ||
+        cls.calleeName === 'enumField' ||
+        usedAsDefinition.has(id);
     } else {
       let parent = resolveRef(module, cls.parent);
       result =
         isDefTarget(parent) ||
         // a class extending an npm or host module, such as a command
-        // extending Command, is a definition only when it declares fields
-        (parent.kind === 'external'
+        // extending Command, or a base export that isn't a card or field,
+        // such as a component, is a definition only when it declares fields
+        (parent.kind === 'external' ||
+        (parent.kind === 'base' && !isBaseDefinition(parent.mod, parent.name))
           ? cls.hasFields
           : cls.looksLikeDefinition) ||
         usedAsDefinition.has(id) ||
-        cls.mixinArgs.some((a) => isDefTarget(resolveRef(module, a)));
+        cls.mixinArgs.some((a) => isDefTarget(resolveRef(module, a))) ||
+        // `class X extends statusField(…) {}`: catalog factories build fields
+        !!(
+          cls.parentCall && calleeRealm(module, cls.parentCall.callee)?.catalog
+        );
     }
     isDefMemo.set(id, result);
     return result;
@@ -365,17 +407,19 @@ export function survey(input: SurveyInput): {
     for (let f of cls.findings) {
       add(f.category, f.detail);
     }
+    if (cls.parentCall) {
+      add(
+        calleeRealm(module, cls.parentCall.callee)?.catalog
+          ? 'catalog-factory'
+          : 'mixin',
+        cls.parentCall.name,
+      );
+    }
     if (cls.form === 'call') {
-      let callee = cls.callee;
-      let calleeRealm: Realm | undefined = module.realm;
-      if (callee?.kind === 'import') {
-        let r = resolveSpecifier(callee.specifier, module.url);
-        calleeRealm = r.kind === 'url' ? realmOf(r.url) : undefined;
-      }
       add(
         cls.calleeName === 'enumField'
           ? 'unexported-enum-field'
-          : calleeRealm?.catalog
+          : calleeRealm(module, cls.callee)?.catalog
             ? 'catalog-factory'
             : 'class-factory',
         cls.calleeName ?? 'call',
@@ -394,7 +438,9 @@ export function survey(input: SurveyInput): {
             ? 'npm package'
             : t.kind === 'node'
               ? 'a class'
-              : 'not a template literal',
+              : t.kind === 'missing'
+                ? 'unresolved'
+                : 'not a template literal',
         );
       }
     }
@@ -542,8 +588,9 @@ export function survey(input: SurveyInput): {
   }
 
   let categories: CategoryReport[] = CATEGORIES.map((category) => {
-    let defs = [...definitions.values()].filter((d) =>
-      d.findings.has(category),
+    // a published realm's definitions are its source realm's
+    let defs = [...definitions.values()].filter(
+      (d) => !d.module.realm.published && d.findings.has(category),
     );
     let details: Record<string, number> = {};
     for (let d of defs) {
@@ -551,7 +598,6 @@ export function survey(input: SurveyInput): {
         details[detail] = (details[detail] ?? 0) + 1;
       }
     }
-    let catalogRoot = input.realms.find((r) => r.catalog)?.url ?? '';
     return {
       category,
       rejecting: !NOT_REJECTING.has(category),
@@ -568,7 +614,9 @@ export function survey(input: SurveyInput): {
         .sort((a, b) => b[1] - a[1])
         .slice(0, 5)
         .map(([id, rows]) => ({
-          definition: id.replace(catalogRoot, '').replace('#', ' '),
+          definition: id
+            .slice(definitions.get(id)!.module.realm.url.length)
+            .replace('#', ' '),
           rows,
         })),
     };
@@ -576,10 +624,15 @@ export function survey(input: SurveyInput): {
 
   return {
     report: {
-      realms: input.realms.length,
-      modules: input.modules.length,
-      parseErrors: input.modules.filter((m) => m.facts.parseError).length,
-      definitions: definitions.size,
+      realms: input.realms.filter((r) => !r.published).length,
+      publishedRealms: input.realms.filter((r) => r.published).length,
+      modules: input.modules.filter((m) => !m.realm.published).length,
+      parseErrors: input.modules.filter(
+        (m) => !m.realm.published && m.facts.parseError,
+      ).length,
+      definitions: [...definitions.values()].filter(
+        (d) => !d.module.realm.published,
+      ).length,
       rowsTotal,
       rowsMatched,
       rowsRejected,
@@ -636,8 +689,17 @@ export function renderMarkdown(report: SurveyReport): string {
     report.rowsTotal ? `${((100 * n) / report.rowsTotal).toFixed(1)}%` : '–';
   let lines: string[] = [];
   lines.push(
-    `${report.definitions} definitions in ${report.modules} modules across ${report.realms} realms; ${report.parseErrors} modules didn't parse.`,
+    `${report.definitions} definitions in ${report.modules} modules across ${report.realms} realms; ${report.parseErrors} modules didn't parse. Published realms (${report.publishedRealms}) are copies of their source realms: their rows count below, their definitions don't.`,
     `${report.rowsTotal} instance rows, ${report.rowsMatched} matched to a scanned definition; ${report.rowsRejected} (${pct(report.rowsRejected)}) reach a definition with a rejecting form below.`,
+  );
+  if (report.walk) {
+    lines.push(
+      `Gaps in the walk: ${Object.entries(report.walk)
+        .map(([k, n]) => `${k} ${n}`)
+        .join(', ')}.`,
+    );
+  }
+  lines.push(
     '',
     '| Category | Module IR reason | Definitions | Modules | Realms | Rows affected | Realms with affected rows | Catalog definitions | Rows through catalog definitions | Definitions in copies of catalog modules |',
     '| -- | -- | --: | --: | --: | --: | --: | --: | --: | --: |',
