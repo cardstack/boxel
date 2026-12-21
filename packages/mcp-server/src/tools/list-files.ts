@@ -159,7 +159,25 @@ function folderOf(
     `./${segments.map((segment) => `${encodePathSegment(segment)}/`).join('')}`,
     root,
   );
+  // The realm reads a URL's path by decoding it and parsing it again, which
+  // turns `\` into `/`, drops tabs and newlines, and resolves the dot
+  // segments that decoding exposes (`RealmPaths.local`). So a spelling such
+  // as `notes\..\.history` names `.history/` only once read that way: check
+  // the path the realm will read, not the one the caller wrote.
+  if (hasHiddenSegment(decodedSegments(asRealmReads(url).pathname))) {
+    return hiddenRefusal('the folder `workspace` and `folder` name');
+  }
   return { url: url.href, path, page };
+}
+
+// The URL as the realm reads it (`RealmPaths.local`), or the URL itself when
+// its path can't be decoded, which the realm then refuses.
+function asRealmReads(url: URL): URL {
+  try {
+    return new URL(url.origin + decodeURI(url.pathname));
+  } catch {
+    return url;
+  }
 }
 
 // The folder's entries as the listing names them, each keyed by its name, a
