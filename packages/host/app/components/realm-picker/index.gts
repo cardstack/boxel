@@ -4,6 +4,8 @@ import { cached } from '@glimmer/tracking';
 
 import { Avatar } from '@cardstack/pretui/components/avatar';
 
+import { eq } from '@cardstack/pretui/helpers';
+
 import { Picker, type PickerOption } from '@cardstack/boxel-ui/components';
 
 import type NetworkService from '@cardstack/host/services/network';
@@ -15,6 +17,7 @@ import {
   realmURLDisplayText,
   resolvedRealmURLHref,
 } from '../../lib/realm-utils';
+import RealmURLTooltip from '../realm-url-tooltip';
 import WithKnownRealmsLoaded from '../with-known-realms-loaded';
 
 export interface RealmFilter {
@@ -123,19 +126,32 @@ export default class RealmPicker extends Component<Signature> {
       <div class='static' data-test-realm-picker data-test-realm-picker-fixed>
         <span class='static-label'>{{if @label @label 'Realm'}}</span>
         {{#each this.pickerSelected as |realm|}}
-          <span class='fixed-realm' title={{realm.tooltip}}>
-            {{! The name is visible beside it, so the mark is decoration. }}
-            <Avatar
-              @name={{realm.label}}
-              @src={{realm.icon}}
-              @size={{16}}
-              @shape='rounded'
-              aria-hidden='true'
-            />
+          {{#if (eq realm.type 'select-all')}}
             <span
+              class='fixed-name'
               data-test-realm-picker-fixed-name={{realm.id}}
-            >{{realm.label}}</span>
-          </span>
+            >{{realm.shortLabel}}</span>
+          {{else}}
+            <RealmURLTooltip
+              class='fixed-realm'
+              @realmURL={{realm.id}}
+              @label={{realm.label}}
+              @announce={{true}}
+            >
+              {{! The name is visible beside it, so the mark is decoration. }}
+              <Avatar
+                @name={{realm.label}}
+                @src={{realm.icon}}
+                @size={{16}}
+                @shape='rounded'
+                aria-hidden='true'
+              />
+              <span
+                class='fixed-name'
+                data-test-realm-picker-fixed-name={{realm.id}}
+              >{{realm.label}}</span>
+            </RealmURLTooltip>
+          {{/if}}
         {{/each}}
       </div>
     {{else}}
@@ -158,7 +174,6 @@ export default class RealmPicker extends Component<Signature> {
         <:loading>
           <div
             class='static loading'
-            aria-label='Realm'
             data-test-realm-picker
             data-test-realm-picker-loading
           >
@@ -173,11 +188,13 @@ export default class RealmPicker extends Component<Signature> {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-xs);
+        min-width: 0;
         padding: 0 var(--boxel-sp-sm);
         font-size: var(--boxel-font-size-sm);
+        letter-spacing: var(--boxel-lsp-sm);
       }
       .loading {
-        color: var(--boxel-450);
+        color: var(--muted-foreground);
       }
       .static-label {
         font-weight: 500;
@@ -187,6 +204,12 @@ export default class RealmPicker extends Component<Signature> {
         align-items: center;
         gap: var(--boxel-sp-4xs);
         min-width: 0;
+        max-width: 100%;
+      }
+      .fixed-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
     </style>
   </template>

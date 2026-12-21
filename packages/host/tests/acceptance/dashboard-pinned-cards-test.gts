@@ -2161,6 +2161,8 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     if (!row) {
       throw new Error('the type menu rendered no option rows');
     }
+    // elementFromPoint only sees the viewport, so keep the check about stacking.
+    row.scrollIntoView({ block: 'nearest' });
     // The menu portals outside the modal at the modal's z-index; it has to
     // paint above the modal, or it opens hidden behind it.
     let { left, top, width, height } = row.getBoundingClientRect();
