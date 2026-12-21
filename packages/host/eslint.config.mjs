@@ -5,7 +5,6 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import {
   CLOUD_PROVIDER_SDK_RULE,
   DATA_TEST_SELECTORS,
-  ESLINT_10_RECOMMENDED_OFF,
   GTS_LANGUAGE_OPTIONS,
   IMPORT_RECOMMENDED,
   IMPORT_TYPESCRIPT,
@@ -32,7 +31,6 @@ const withoutFiles = ({ files, ...config }) => config;
 // the ember preset for the file type.
 const sharedBrowserExtends = (emberPreset) => [
   js.configs.recommended,
-  ESLINT_10_RECOMMENDED_OFF,
   emberPreset,
   ...ts.configs.recommended,
   { rules: { 'ember/template-no-let-reference': 'error' } },

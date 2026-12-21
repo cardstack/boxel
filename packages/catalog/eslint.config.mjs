@@ -87,6 +87,15 @@ export default defineConfig([
     rules: { 'no-constant-binary-expression': 'off' },
   },
   {
+    // ESLint 10 added these to `eslint:recommended`, and they report catalog
+    // code. They are off here until the catalog's code is fixed.
+    files: ['contents/**'],
+    rules: {
+      'no-useless-assignment': 'off',
+      'preserve-caught-error': 'off',
+    },
+  },
+  {
     // Node tooling: this package's own, and the catalog's scripts.
     ...NODE_GLOBALS,
     files: [

@@ -27,8 +27,6 @@ import typescriptSortKeys from 'eslint-plugin-typescript-sort-keys';
 import globals from 'globals';
 import ts from 'typescript-eslint';
 
-import { ESLINT_10_RECOMMENDED_OFF } from '../../eslint/shared.mjs';
-
 const require = createRequire(import.meta.url);
 // CJS modules shared with the other packages in this monorepo
 const boxel = require('@cardstack/eslint-plugin-boxel');
@@ -55,7 +53,6 @@ export default defineConfig([
     '!**/.*',
   ]),
   js.configs.recommended,
-  ESLINT_10_RECOMMENDED_OFF,
   prettier,
   ember.configs.base,
   ember.configs.gjs,
