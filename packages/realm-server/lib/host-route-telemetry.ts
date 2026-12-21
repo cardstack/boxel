@@ -315,15 +315,20 @@ export function withHostRouteTelemetry<T>(
       thrownStatus = statusOfThrown(error);
       throw error;
     } finally {
-      if (recorder.fixed || recorder.dynamic) {
+      // A redirect to the canonical host URL records nothing, though a route
+      // may have been resolved before it: the routes did not decide the
+      // response, and the line would read as a route's own redirect.
+      if (
+        (recorder.fixed || recorder.dynamic) &&
+        !isUntranslatedResponse(ctxt)
+      ) {
         try {
           let match = requestHostURL(ctxt);
           // The boundary translates `Location` to the host URL only after
           // this handler returns, so it is translated here too: the redirect
-          // path recorded is the one the visitor is sent to. A redirect to
-          // the canonical host URL is sent as it is.
+          // path recorded is the one the visitor is sent to.
           let location = ctxt.response.get('Location');
-          if (match && location && !isUntranslatedResponse(ctxt)) {
+          if (match && location) {
             location = translatorFor(match).outboundHeader(
               'Location',
               location,

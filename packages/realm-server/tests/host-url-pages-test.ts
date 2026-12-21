@@ -18,6 +18,10 @@ import type {
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import {
+  setHostRouteTelemetrySink,
+  type HostRouteTelemetryEvent,
+} from '../lib/host-route-telemetry.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   closeServer,
@@ -712,6 +716,28 @@ module(basename(import.meta.filename), function (hooks) {
       'a generic Accept request that gets a page is redirected',
     );
     assert.strictEqual(generic.headers.location, `http://${OPEN_HOST}/landing`);
+
+    // A generic Accept request resolves the route before it is redirected.
+    // The redirect is not the route's, so no host-routes line credits it.
+    let events: HostRouteTelemetryEvent[] = [];
+    setHostRouteTelemetrySink((event) => events.push(event));
+    try {
+      let routed = await page(
+        `${SPACE_PREFIX}people/ada-lovelace`,
+        SPACE_HOST,
+        '*/*',
+      );
+      assert.strictEqual(routed.status, 302, 'a routed address is redirected');
+      assert.deepEqual(events, [], 'the redirect writes no host-routes line');
+      await page('/people/ada-lovelace', OPEN_HOST, '*/*');
+      assert.strictEqual(
+        events.length,
+        1,
+        'the route on the canonical host URL writes its line',
+      );
+    } finally {
+      setHostRouteTelemetrySink(undefined);
+    }
 
     let onCanonical = await page('/landing', OPEN_HOST);
     assert.strictEqual(
