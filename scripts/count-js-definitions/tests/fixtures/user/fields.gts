@@ -26,3 +26,8 @@ export class LinksToMade extends CardDef {
 export class SearchesMade extends CardDef {
   @field made = linksTo(Made, { searchable: true });
 }
+
+export class QuotedSearch extends CardDef {
+  // prettier-ignore
+  @field made = linksTo(Made, { 'searchable': true });
+}

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Counts card and field definitions that rely on JavaScript outside computed
 // fields in a way the Node parser's subset rejects (spec 3.2), weighted by the
-// instance rows that reach each one. Prints counts, and the names of catalog
-// definitions only.
+// instance rows that reach each one. Prints counts, catalog definition
+// names, and the forms each category found, which can name a function, a
+// serializer or an npm package from realm code: read the output before
+// posting it anywhere.
 //
 // Against production, run it through `run.sh`, which opens the tunnels to the
 // read-only database and EFS file browser and feeds it the database rows. It
@@ -57,38 +59,62 @@ function progress(message: string) {
   process.stderr.write(`${message}\n`);
 }
 
+// Unescapes one field of COPY's text format; `\N` is null.
+export function unescapeCopyField(field: string): string | null {
+  if (field === '\\N') {
+    return null;
+  }
+  return field.replace(
+    /\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|.)/g,
+    (_, esc: string) => {
+      let named: Record<string, string> = {
+        b: '\b',
+        f: '\f',
+        n: '\n',
+        r: '\r',
+        t: '\t',
+        v: '\v',
+      };
+      if (esc[0] === 'x') {
+        return String.fromCharCode(parseInt(esc.slice(1), 16));
+      }
+      if (/^[0-7]/.test(esc)) {
+        return String.fromCharCode(parseInt(esc, 8));
+      }
+      return named[esc] ?? esc;
+    },
+  );
+}
+
 // Reads the psql output run.sh writes: the sanity row, COPY text rows, the
-// completion marker. Refuses output that lacks either end.
+// completion marker. Refuses output missing either end, or with anything
+// after the marker.
 export async function readCopyRows(
   file: string,
   label: string,
-): Promise<string[][]> {
+): Promise<(string | null)[][]> {
   let text = '';
   for await (let chunk of createReadStream(file, { encoding: 'utf8' })) {
     text += chunk as string;
   }
+  // COPY escapes newlines inside a field, so `\n` only ends a row
   let lines = text.split('\n').filter((l) => l !== '');
   if (lines[0]?.trim() !== EXPECTED_SANITY) {
     throw new Error(
       `${label}: the connection's sanity check didn't come back as ${EXPECTED_SANITY}; stopping`,
     );
   }
-  if (lines.at(-1) !== COMPLETE_MARKER) {
-    throw new Error(`${label}: the query didn't finish; stopping`);
+  if (
+    lines.at(-1) !== COMPLETE_MARKER ||
+    lines.indexOf(COMPLETE_MARKER) !== lines.length - 1
+  ) {
+    throw new Error(
+      `${label}: the query didn't finish, or output follows its end; stopping`,
+    );
   }
   return lines
     .slice(1, -1)
-    .map((line) =>
-      line
-        .split('\t')
-        .map((f) =>
-          f === '\\N'
-            ? ''
-            : f.replace(/\\(.)/g, (_, c: string) =>
-                c === 't' ? '\t' : c === 'n' ? '\n' : c,
-              ),
-        ),
-    );
+    .map((line) => line.split('\t').map(unescapeCopyField));
 }
 
 class Pool {
@@ -112,7 +138,12 @@ class Pool {
   }
 }
 
-let fetchErrors = 0;
+const walk = {
+  'missing realm directories': 0,
+  'unlistable directories': 0,
+  'files over 2 MB skipped': 0,
+  'requests failed after retries': 0,
+};
 async function fetchText(url: string, init?: RequestInit) {
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
@@ -130,7 +161,7 @@ async function fetchText(url: string, init?: RequestInit) {
     }
     await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
   }
-  fetchErrors++;
+  walk['requests failed after retries']++;
   return undefined;
 }
 
@@ -152,6 +183,9 @@ async function walkRemote(
     }),
   );
   if (listing === undefined) {
+    if (dir === '') {
+      walk['missing realm directories']++;
+    }
     return;
   }
   let entries: { name: string; size: number; is_dir: boolean }[];
@@ -159,6 +193,7 @@ async function walkRemote(
     entries = JSON.parse(listing) ?? [];
   } catch {
     // a directory with an index.html is served as that page, not a listing
+    walk['unlistable directories']++;
     return;
   }
   let work: Promise<void>[] = [];
@@ -170,7 +205,9 @@ async function walkRemote(
     let path = `${dir}${name}`;
     if (entry.is_dir) {
       work.push(walkRemote(pool, fsUrl, realm, diskPath, out, `${path}/`));
-    } else if (SOURCE_FILE.test(name) && entry.size <= MAX_FILE_BYTES) {
+    } else if (SOURCE_FILE.test(name) && entry.size > MAX_FILE_BYTES) {
+      walk['files over 2 MB skipped']++;
+    } else if (SOURCE_FILE.test(name)) {
       work.push(
         pool.run(async () => {
           let text = await fetchText(
@@ -246,7 +283,7 @@ async function main() {
   let rowsRead: Promise<RowGroup[]> = options.rows
     ? readCopyRows(options.rows, 'instance rows').then((lines) =>
         lines.map(([realmUrl, types, count]) => ({
-          realmUrl,
+          realmUrl: realmUrl ?? '',
           types: types ? (JSON.parse(types) as string[]) : [],
           count: Number(count),
         })),
@@ -288,7 +325,11 @@ async function main() {
           catalogUrls.add(withSlash(url));
         }
       }
-      let realm = { url: withSlash(url), catalog: false };
+      let realm = {
+        url: withSlash(url),
+        catalog: false,
+        published: kind === 'published',
+      };
       realms.push(realm);
       walks.push(walkRemote(pool, fsUrl, realm, diskPath, modules));
     }
@@ -323,8 +364,8 @@ async function main() {
     serializers: readSerializerRegistry(),
     rows,
   });
-  if (fetchErrors) {
-    progress(`${fetchErrors} file browser requests failed after retries`);
+  if (options.registry) {
+    report.walk = walk;
   }
   process.stdout.write(
     options.json

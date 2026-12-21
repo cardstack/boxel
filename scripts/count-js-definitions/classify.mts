@@ -97,6 +97,9 @@ export interface ClassFacts {
   parent?: Ref;
   // for a mixin parent, `extends Mixin(CardDef)`, the references passed to it
   mixinArgs: Ref[];
+  // for a parent that is a call to something other than enumField, the
+  // function called; survey.mts tells a catalog factory from a mixin
+  parentCall?: { callee?: Ref; name: string };
   // for form 'call': the function called and whether markDefinition wraps it
   callee?: Ref;
   calleeName?: string;
@@ -347,11 +350,20 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
         facts.mixinArgs = parent.arguments
           .map((a) => refOf(a))
           .filter((r): r is Ref => !!r);
-        let callee = unwrap(parent.expression);
-        facts.findings.push({
-          category: 'mixin',
-          detail: ts.isIdentifier(callee) ? callee.text : 'call',
-        });
+        if (platformName(parent.expression) === 'enum#default') {
+          facts.findings.push({
+            category: 'unexported-enum-field',
+            detail: 'enumField in extends',
+          });
+        } else {
+          facts.parentCall = {
+            callee: refOf(parent.expression),
+            name: calleeLabel(parent.expression).replace(
+              / \((imported|local)\)$/,
+              '',
+            ),
+          };
+        }
       } else {
         facts.findings.push({
           category: 'non-literal-extends',
@@ -467,7 +479,7 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       options.properties.some(
         (p) =>
           p.name !== undefined &&
-          ts.isIdentifier(p.name) &&
+          (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) &&
           p.name.text === 'searchable',
       );
     cls.fields.push({
@@ -607,6 +619,21 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
           }
         }
       }
+    }
+  }
+  // `const Kind = enumField(…); export { Kind };` is an exported enumField
+  for (let cls of facts.classes) {
+    if (
+      cls.form === 'call' &&
+      cls.calleeName === 'enumField' &&
+      [...facts.exports.values()].some(
+        (e) => 'local' in e && e.local === cls.local,
+      )
+    ) {
+      cls.form = 'enumField';
+      cls.callee = undefined;
+      cls.calleeName = undefined;
+      cls.mixinArgs = [];
     }
   }
   return facts;

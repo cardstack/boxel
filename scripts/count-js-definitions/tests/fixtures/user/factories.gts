@@ -28,3 +28,10 @@ export class UsesKinds extends CardDef {
   @field kind = contains(Kind);
   @field localKind = contains(LocalKind);
 }
+
+// Exported by a later `export { … }`, under its own name or another.
+const LaterKind = enumField(StringField, { options: ['d'] });
+const Renamed = enumField(StringField, { options: ['e'] });
+export { LaterKind, Renamed as RenamedKind };
+
+export class InlineEnum extends enumField(StringField, { options: ['f'] }) {}
