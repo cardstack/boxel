@@ -78,6 +78,7 @@ import {
   checkCapabilities,
   type CapabilityCheckResult,
 } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import { lint } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
 import {
   definitionDocument,
   readDefinition,
@@ -356,6 +357,20 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The capabilities could not be checked. Try again.',
           log: 'check capabilities',
+        },
+      }),
+    // Through the realm's own `execute`, as the lint route is served, under
+    // the clearance Clear grants the call for the workspace it names. The
+    // source and the file name reach the lint as the route's body and its
+    // `X-Filename` header carry them, so a source the route refuses as empty
+    // is refused here, as invalid input, and the report is the route's.
+    lint: ({ realm, filename, source }, caller) =>
+      runInRealm(host, realm, lint, caller, {
+        input: () => ({ source, filename }),
+        answer: (report) => report,
+        failure: {
+          answer: 'The source could not be linted. Try again.',
+          log: 'lint a source',
         },
       }),
     // Through the realm's own `execute`, as the card+source route is served,
@@ -1250,6 +1265,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'unavailable';
     case 'invalid-query':
     case 'invalid-capability-check':
+    case 'empty-lint-source':
       return 'invalid-input';
     case 'operation-refused':
     case 'card-write-refused':

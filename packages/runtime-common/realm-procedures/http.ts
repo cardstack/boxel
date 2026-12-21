@@ -277,6 +277,15 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'empty-lint-source':
+      return createResponse({
+        body: JSON.stringify({ error: message }),
+        init: {
+          status: 400,
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+        requestContext,
+      });
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
