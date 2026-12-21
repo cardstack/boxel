@@ -3,8 +3,10 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import { md5 } from 'super-fast-md5';
 import {
+  LINT_FILENAME_HEADER,
   SupportedMimeType,
   archiveRealm,
+  encodeLintFilename,
   createAutomationRun,
   insertPermissions,
   ri,
@@ -12,6 +14,11 @@ import {
   startAutomationRunAttempt,
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks';
+import {
+  LINT_THREAD_START_TIMEOUT_MS,
+  lintSource,
+} from '@cardstack/runtime-common/tasks/lint';
 import { CardError } from '@cardstack/runtime-common/error';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
 import { AuthorizationError } from '@cardstack/runtime-common/router';
@@ -3259,6 +3266,146 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         { allowed: true, reason: undefined },
         'the owner over a writing connection',
       );
+    });
+  });
+
+  module('linting through /mcp', function (hooks) {
+    // The first lint in this process starts the shared lint thread, which
+    // loads every engine before it lints, and has taken longer than a test's
+    // timeout on a busy runner. Starting it here, under the start limit
+    // lint-source itself allows, leaves the test to measure only its lints.
+    hooks.before(async function (assert) {
+      assert.timeout(LINT_THREAD_START_TIMEOUT_MS + 30_000);
+      await lintSource({
+        reportStatus() {},
+        log: { debug() {}, info() {}, warn() {} },
+      } as unknown as TaskArgs)({ source: '', filename: 'start.gts' });
+    });
+
+    // The route and the connector's call run the one procedure under the
+    // realm's Clear, so for each OAuth caller and realm kind they give one
+    // answer: the same report on a source autofix changes, the same
+    // rejection of an empty one, or the same refusal.
+    test('answers as the lint route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read',
+          { origin },
+        );
+        callers.push([`${label}, boxel:read`, token]);
+      }
+      let filename = 'answer.ts';
+      let sources = {
+        unformatted: 'export const answer=42',
+        empty: '  \n',
+      };
+      let reports = 0;
+      let rejected = 0;
+      let refusals = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          for (let [shape, source] of Object.entries(sources)) {
+            let response = await target.handle(
+              new Request(`${target.url}_lint`, {
+                method: 'POST',
+                headers: {
+                  Accept: SupportedMimeType.JSON,
+                  'X-HTTP-Method-Override': 'QUERY',
+                  [LINT_FILENAME_HEADER]: encodeLintFilename(filename),
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+                body: source,
+              }),
+            );
+            if (!response) {
+              throw new Error(`${target.url}_lint is not served`);
+            }
+            let route: unknown;
+            if (response.status === 200) {
+              route = JSON.parse(await response.text());
+              reports++;
+            } else if (response.status === 400) {
+              route = { refused: 'invalid-input' };
+              rejected++;
+            } else if (response.status === 404) {
+              route = { refused: 'not-found' };
+              refusals++;
+            } else {
+              refusals++;
+              let worded = await refusalFromHttpResponse(response);
+              if (!worded) {
+                throw new Error(
+                  `${kind} | ${label} | ${shape}: no refusal reads from the route's ${response.status}`,
+                );
+              }
+              route = {
+                refused: connectorRefusal({
+                  refusal: true,
+                  kind: 'final',
+                  reason: worded.reason,
+                  ...(worded.shown ? { shown: worded.shown } : {}),
+                  requester: caller.requester,
+                  message: '',
+                }).refused,
+              };
+            }
+            let connector = await access.lint(
+              { realm: target.url, filename, source },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : connector,
+              route,
+              `${kind} | ${label} | ${shape}: ${response.status}`,
+            );
+            if (response.status === 200) {
+              assert.strictEqual(
+                (connector as { output: string }).output,
+                'export const answer = 42;\n',
+                `${kind} | ${label}: the source as autofix left it`,
+              );
+            }
+          }
+        }
+      }
+      assert.ok(reports > 0, 'some caller is answered with a report');
+      assert.ok(rejected > 0, 'an empty source is rejected');
+      assert.ok(refusals > 0, 'some caller is refused');
     });
   });
 

@@ -1,0 +1,63 @@
+// `lint`: a module's source, linted and autofixed, as a procedure (ADR 055
+// §1.1, §1.3). The work of the lint route (`QUERY _lint`). The route serves it
+// through `Realm.serve`, and `/mcp`'s in-process access runs it through
+// `Realm.execute`, each under the clearance the realm's Clear granted the
+// call, so both give one answer for one requester (ADR 057 §1.1).
+//
+// Lint reads only the source it is sent, under the file name it is sent with,
+// which picks the parser; it writes nothing. A source that is empty, or only
+// whitespace, is refused (`empty-lint-source`).
+
+import type { Clearance } from '../clearance.ts';
+import { defineProcedure } from '../contract.ts';
+import type {
+  RealmDescriptor,
+  RealmProcedure,
+  RealmProcedureHost,
+} from '../procedure.ts';
+import type { Refusal } from '../refusal-value.ts';
+import { workRefusal } from '../work-refusal.ts';
+import type { LintResult } from '../../tasks/lint.ts';
+
+export interface LintInput {
+  // The text to lint.
+  source: string;
+  // The name of the file the text is for, which picks the parser. A call
+  // that names none is linted as a `.gts` module.
+  filename: string | undefined;
+}
+
+// The file name a call that names none is linted under.
+export const DEFAULT_LINT_FILENAME = 'input.gts';
+
+// Lint analyzes the realm's modules for code mode, which a caller works in
+// only with the realm's own read, so the realm ACL alone decides who may lint
+// (`RouteOptions.aclOnly`).
+export const LINT: RealmDescriptor = {
+  name: 'lint.check',
+  level: 'read',
+  posture: { aclOnly: true },
+};
+
+type Reads = Pick<RealmProcedureHost, 'lint'>;
+
+export const lint: RealmProcedure<LintInput, LintResult, Reads> =
+  defineProcedure(LINT, run);
+
+async function run(
+  { source, filename }: LintInput,
+  clearance: Clearance,
+  host: Reads,
+): Promise<LintResult | Refusal> {
+  if (source.trim() === '') {
+    return workRefusal(
+      clearance,
+      { code: 'empty-lint-source' },
+      'Empty source code provided',
+    );
+  }
+  return await host.lint({
+    source,
+    filename: filename ?? DEFAULT_LINT_FILENAME,
+  });
+}

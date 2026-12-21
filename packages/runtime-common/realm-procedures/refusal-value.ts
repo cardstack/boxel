@@ -131,6 +131,9 @@ export type RefusalReason =
   // refused whole: answered at the error's status with the error, as the
   // capability check route words its own answers.
   | { code: 'invalid-capability-check'; error: OperationError }
+  // A lint whose source is empty, or only whitespace: there is nothing to
+  // lint. Answered 400, as the lint route words its own answers.
+  | { code: 'empty-lint-source' }
   // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
   // tells the site whether the visitor signs in again or is signed out.
   | {
@@ -186,6 +189,7 @@ export const REFUSAL_REASON_CODES = [
   'operation-refused',
   'invalid-query',
   'invalid-capability-check',
+  'empty-lint-source',
   'connect-session-dead',
   'render-credential-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];

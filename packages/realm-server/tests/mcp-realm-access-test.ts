@@ -248,6 +248,7 @@ module(basename(import.meta.filename), function (hooks) {
       'indexingErrors',
       'readFile',
       'checkCapabilities',
+      'lint',
       'prerenderModule',
       'capture',
     ],
@@ -685,6 +686,7 @@ module(basename(import.meta.filename), function (hooks) {
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
+      'empty-lint-source': 'invalid-input',
       'connect-session-dead': 'authentication-required',
       'render-credential-unavailable': 'render-credential-unavailable',
     };
