@@ -1,0 +1,1334 @@
+{
+  "apiVersion": "dashboard.grafana.app/v1beta1",
+  "kind": "Dashboard",
+  "metadata": {
+    "annotations": {
+      "grafana.app/folder": "defd2d156sav4d"
+    },
+    "name": "boxel-indexing-speedup"
+  },
+  "spec": {
+    "annotations": {
+      "list": [
+        {
+          "builtIn": 1,
+          "datasource": {
+            "type": "grafana",
+            "uid": "-- Grafana --"
+          },
+          "enable": true,
+          "hide": true,
+          "iconColor": "rgba(0, 211, 255, 1)",
+          "name": "Annotations & Alerts",
+          "type": "dashboard"
+        }
+      ]
+    },
+    "description": "The Indexing Speed Up project's dashboard: what indexing costs per card and end to end. Read with the indexing-diagnostics skill (Mode S).",
+    "editable": true,
+    "fiscalYearStartMonth": 0,
+    "graphTooltip": 1,
+    "links": [
+      {
+        "asDropdown": false,
+        "icon": "external link",
+        "includeVars": false,
+        "keepTime": true,
+        "tags": [
+          "workflow:indexing"
+        ],
+        "title": "Indexing",
+        "type": "dashboards"
+      },
+      {
+        "asDropdown": false,
+        "icon": "external link",
+        "includeVars": false,
+        "keepTime": true,
+        "tags": [
+          "workflow:prerender-html"
+        ],
+        "title": "Prerender HTML",
+        "type": "dashboards"
+      }
+    ],
+    "panels": [
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 0
+        },
+        "id": 1,
+        "panels": [],
+        "title": "Per-card browser cost",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 8,
+          "x": 0,
+          "y": 1
+        },
+        "id": 2,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Per-card cost p50",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 8,
+          "x": 8,
+          "y": 1
+        },
+        "id": 3,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Per-card cost p95",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "short",
+            "decimals": 0
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 8,
+          "x": 16,
+          "y": 1
+        },
+        "id": 4,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT count(*) AS cards\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Cards measured",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. Bucketed by when each row was indexed.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "per-card cost",
+              "axisPlacement": "auto",
+              "drawStyle": "line",
+              "fillOpacity": 0,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "always",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "none"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 5
+        },
+        "id": 5,
+        "options": {
+          "legend": {
+            "calcs": [
+              "mean",
+              "max"
+            ],
+            "displayMode": "table",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT $__unixEpochGroupAlias(bi.indexed_at / 1000, $__interval),\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Per-card cost over time (p50 / p95)",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. `total` is the sum of every card's cost, which ranks where the indexer's browser time goes.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "max"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "total"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 13
+        },
+        "id": 6,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "total",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT REGEXP_REPLACE(bi.realm_url, '^https?://', '') AS realm,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       max((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS max,\n       sum((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS total\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY total DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Per-card cost by realm",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. The definition is the card's own type, the first entry of `boxel_index.types`. `total` is the sum of every card's cost, which ranks where the indexer's browser time goes.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "total"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 22
+        },
+        "id": 7,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "total",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       count(DISTINCT bi.realm_url) AS realms,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       sum((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS total\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY total DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Per-card cost by definition",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 31
+        },
+        "id": 8,
+        "panels": [],
+        "title": "Write to queryable",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How long a write takes to become searchable: `jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` jobs that a write published (their result names the publishes in `coalescedCallers`), from the job's enqueue to the commit that made its rows queryable, queue wait included. A pass that handed its work on records none, and a coalesced pass reports its earliest write. Bucketed by when the job finished.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "write to queryable",
+              "axisPlacement": "auto",
+              "drawStyle": "line",
+              "fillOpacity": 0,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "always",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "none"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 32
+        },
+        "id": 9,
+        "options": {
+          "legend": {
+            "calcs": [
+              "mean",
+              "max"
+            ],
+            "displayMode": "table",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT $__timeGroupAlias(j.finished_at, $__interval),\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p95\n  FROM jobs j\n WHERE j.job_type = 'incremental-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Write-to-queryable latency (p50 / p95)",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How long a write takes to become searchable: `jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` jobs that a write published (their result names the publishes in `coalescedCallers`), from the job's enqueue to the commit that made its rows queryable, queue wait included. A pass that handed its work on records none, and a coalesced pass reports its earliest write. Bucketed by when the job finished. `queue_p50` is the part spent waiting for a worker (`queueClaim.queueWaitMs`): when it is most of the latency, Mode P says who held the pass.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "queue_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 7,
+          "w": 24,
+          "x": 0,
+          "y": 40
+        },
+        "id": 10,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "p95",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT REGEXP_REPLACE(j.args->>'realmURL', '^https?://', '') AS realm,\n       count(*) AS passes,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'queueClaim'->>'queueWaitMs')::numeric) AS queue_p50\n  FROM jobs j\n WHERE j.job_type = 'incremental-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n GROUP BY 1\n ORDER BY p95 DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Write-to-queryable latency by realm",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 47
+        },
+        "id": 11,
+        "panels": [],
+        "title": "Full reindex",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "A realm's full-reindex time: `jobs.result.phaseTimings.enqueueToCommitMs` on `from-scratch-index` jobs, from the job's enqueue to the commit that made the realm searchable on the new index, queue wait included. The realm's HTML follows on the spawned `prerender_html` job (see Commit to prerender HTML).\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 0,
+          "y": 48
+        },
+        "id": 12,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p50\n  FROM jobs j\n WHERE j.job_type = 'from-scratch-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Full reindex p50 (per realm)",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "A realm's full-reindex time: `jobs.result.phaseTimings.enqueueToCommitMs` on `from-scratch-index` jobs, from the job's enqueue to the commit that made the realm searchable on the new index, queue wait included. The realm's HTML follows on the spawned `prerender_html` job (see Commit to prerender HTML).\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 6,
+          "y": 48
+        },
+        "id": 13,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p95\n  FROM jobs j\n WHERE j.job_type = 'from-scratch-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Full reindex p95 (per realm)",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "A realm's full-reindex time: `jobs.result.phaseTimings.enqueueToCommitMs` on `from-scratch-index` jobs, from the job's enqueue to the commit that made the realm searchable on the new index, queue wait included. The realm's HTML follows on the spawned `prerender_html` job (see Commit to prerender HTML). Counts jobs, so a realm reindexed twice in the range counts twice.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "short",
+            "decimals": 0
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 12,
+          "y": 48
+        },
+        "id": 14,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT count(*) AS reindexes\n  FROM jobs j\n WHERE j.job_type = 'from-scratch-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Realms reindexed",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "A realm's full-reindex time: `jobs.result.phaseTimings.enqueueToCommitMs` on `from-scratch-index` jobs, from the job's enqueue to the commit that made the realm searchable on the new index, queue wait included. The realm's HTML follows on the spawned `prerender_html` job (see Commit to prerender HTML). Across every from-scratch job in the range: narrow the range to one fleet reindex (a deploy's, or a `_full-reindex`) to read that wave's wall time.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 18,
+          "y": 48
+        },
+        "id": 15,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT EXTRACT(EPOCH FROM max(j.created_at + make_interval(secs => (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric / 1000)) - min(j.created_at)) * 1000 AS span\n  FROM jobs j\n WHERE j.job_type = 'from-scratch-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "First enqueue to last commit",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "A realm's full-reindex time: `jobs.result.phaseTimings.enqueueToCommitMs` on `from-scratch-index` jobs, from the job's enqueue to the commit that made the realm searchable on the new index, queue wait included. The realm's HTML follows on the spawned `prerender_html` job (see Commit to prerender HTML). One row per job, slowest first. `queue_wait` is the part spent waiting for a worker, and `visit_loop` the serial visit loop (Mode K breaks down the rest).\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "full_reindex"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "queue_wait"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "visit_loop"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 52
+        },
+        "id": 16,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "full_reindex",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT REGEXP_REPLACE(j.args->>'realmURL', '^https?://', '') AS realm,\n       j.finished_at AS finished,\n       (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS full_reindex,\n       (j.result->'queueClaim'->>'queueWaitMs')::numeric AS queue_wait,\n       (j.result->'phaseTimings'->>'visitLoopMs')::numeric AS visit_loop,\n       j.id AS job_id\n  FROM jobs j\n WHERE j.job_type = 'from-scratch-index'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n ORDER BY full_reindex DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Full reindexes",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 61
+        },
+        "id": 17,
+        "panels": [],
+        "title": "Commit to prerender HTML",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How far HTML trails the index: `jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs, from the latest commit among the job's spawning index passes to the job's own commit of its HTML rows. HTML rendering stays in the browser, and its goal is not to get slower. The two ends come from two workers' clocks; a job that merged several passes reports the latest, and a reconcile repair has no spawning pass and no number. Bucketed by when the job finished.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "commit to HTML",
+              "axisPlacement": "auto",
+              "drawStyle": "line",
+              "fillOpacity": 0,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "always",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "none"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 62
+        },
+        "id": 18,
+        "options": {
+          "legend": {
+            "calcs": [
+              "mean",
+              "max"
+            ],
+            "displayMode": "table",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT $__timeGroupAlias(j.finished_at, $__interval),\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'indexCommitToHtmlMs')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'indexCommitToHtmlMs')::numeric) AS p95\n  FROM jobs j\n WHERE j.job_type = 'prerender_html'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'indexCommitToHtmlMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Commit-to-HTML latency (p50 / p95)",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How far HTML trails the index: `jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs, from the latest commit among the job's spawning index passes to the job's own commit of its HTML rows. HTML rendering stays in the browser, and its goal is not to get slower. The two ends come from two workers' clocks; a job that merged several passes reports the latest, and a reconcile repair has no spawning pass and no number. Bucketed by when the job finished. A rising lag with flat render times means HTML jobs queue longer: read `queue_p50` and the prerender-html lane in Mode P.\n\nRead with `indexing-diagnostics` Mode S.",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "queue_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 7,
+          "w": 24,
+          "x": 0,
+          "y": 70
+        },
+        "id": 19,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "p95",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT REGEXP_REPLACE(j.args->>'realmURL', '^https?://', '') AS realm,\n       count(*) AS jobs,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'indexCommitToHtmlMs')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'indexCommitToHtmlMs')::numeric) AS p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (j.result->'queueClaim'->>'queueWaitMs')::numeric) AS queue_p50\n  FROM jobs j\n WHERE j.job_type = 'prerender_html'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'indexCommitToHtmlMs'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n GROUP BY 1\n ORDER BY p95 DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Commit-to-HTML latency by realm",
+        "type": "table"
+      }
+    ],
+    "refresh": "",
+    "schemaVersion": 42,
+    "tags": [
+      "workflow:indexing",
+      "indexing-speedup"
+    ],
+    "templating": {
+      "list": [
+        {
+          "current": {
+            "selected": true,
+            "text": [
+              "All"
+            ],
+            "value": [
+              "$__all"
+            ]
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "cef5v5sl9k7i8f"
+          },
+          "definition": "SELECT REGEXP_REPLACE(url, '^https?://', '') AS __text, url AS __value FROM realm_registry ORDER BY 1;",
+          "description": "Limit every panel to these realms.",
+          "hide": 0,
+          "includeAll": true,
+          "allValue": "'__all'",
+          "label": "Realm",
+          "multi": true,
+          "name": "realm",
+          "options": [],
+          "query": "SELECT REGEXP_REPLACE(url, '^https?://', '') AS __text, url AS __value FROM realm_registry ORDER BY 1;",
+          "refresh": 1,
+          "regex": "",
+          "skipUrlSync": false,
+          "sort": 1,
+          "type": "query"
+        }
+      ]
+    },
+    "time": {
+      "from": "now-24h",
+      "to": "now"
+    },
+    "timepicker": {},
+    "timezone": "browser",
+    "title": "Indexing speedup",
+    "weekStart": ""
+  }
+}
