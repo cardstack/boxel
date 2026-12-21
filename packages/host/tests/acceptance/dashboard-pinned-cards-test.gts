@@ -2128,8 +2128,16 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
   });
 
   test("the Workspace Home's pin chooser shows its realm as fixed and opens its type dropdown above the modal", async function (assert) {
-    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
-    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
+    // The Home draws the pin row, and its "Pin a card…" tile, once a pin exists.
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './roadmap' } },
+        }),
+      ),
+    );
     await visitOperatorMode({
       stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
     });
