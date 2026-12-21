@@ -564,6 +564,60 @@ await check(
   },
 );
 
+await check(
+  'a map over links whose computeds read further links matches a run from the root',
+  async () => {
+    // The root's run reaches several pending computeds at once, one per item,
+    // each a chain of a different length, so it runs again from its start each
+    // round instead of waiting on one of them.
+    const Item: LinkedCardType = {
+      fields: {
+        name: { type: 'contains' },
+        next: { type: 'linksTo' },
+        w: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .next == null then .name else .next.w end',
+          },
+        },
+      },
+    };
+    const List: LinkedCardType = {
+      fields: {
+        items: { type: 'linksToMany' },
+        all: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '[.items[] | .w]' },
+        },
+      },
+    };
+    const { reader, reads } = memoryReader({
+      p1: found(Item, { name: 'P1', next: 'p2' }),
+      p2: found(Item, { name: 'P2', next: 'p3' }),
+      p3: found(Item, { name: 'P3' }),
+      q1: found(Item, { name: 'Q1' }),
+      s1: found(Item, { name: 'S1', next: 'missing' }),
+    });
+    const p = createLinkedEvaluationPass(reader);
+    const result = await p.evaluateField(
+      { id: 'l', type: List, fields: { items: ['p1', 'q1', 's1'] } },
+      'all',
+    );
+    deepStrictEqual(result.value, ['P3', 'Q1', 'S1']);
+    deepStrictEqual(result.cardsRead.sort(), [
+      'missing',
+      'p1',
+      'p2',
+      'p3',
+      'q1',
+      's1',
+    ]);
+    deepStrictEqual(reads.sort(), ['missing', 'p1', 'p2', 'p3', 'q1', 's1']);
+    strictEqual(p.stats().evaluations, 6);
+  },
+);
+
 await check('linksToMany targets are read in one round', async () => {
   const Order: LinkedCardType = {
     fields: {
