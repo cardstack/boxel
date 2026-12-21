@@ -121,8 +121,8 @@ export default class Directory extends Component<Args> {
     {{/if}}
     <style scoped>
       .level {
-        --icon-length: 0.875rem;
-        --icon-margin: var(--boxel-sp-xxxs);
+        --_directory-icon-length: 0.875rem;
+        --_directory-icon-margin: var(--boxel-sp-3xs);
 
         padding-left: 0em;
       }
@@ -152,10 +152,11 @@ export default class Directory extends Component<Args> {
         min-width: 0;
         background: transparent;
         border: 0;
-        padding: var(--boxel-sp-xxxs);
+        padding: var(--boxel-sp-3xs);
         /* a file name starts where a directory name starts after its chevron */
         padding-inline-start: calc(
-          var(--boxel-sp-xxxs) + var(--icon-length) + var(--icon-margin)
+          var(--boxel-sp-3xs) + var(--_directory-icon-length) +
+            var(--_directory-icon-margin)
         );
         text-align: start;
         white-space: nowrap;
@@ -168,7 +169,7 @@ export default class Directory extends Component<Args> {
       .file-menu-trigger {
         flex-shrink: 0;
         visibility: hidden;
-        margin-right: var(--boxel-sp-xxxs);
+        margin-right: var(--boxel-sp-3xs);
       }
 
       .file-row:hover .file-menu-trigger,
@@ -184,7 +185,7 @@ export default class Directory extends Component<Args> {
         border-radius: var(--boxel-border-radius-xs);
         background: transparent;
         border: 0;
-        padding: var(--boxel-sp-xxxs);
+        padding: var(--boxel-sp-3xs);
         width: 100%;
         text-align: start;
         white-space: nowrap;
@@ -198,13 +199,14 @@ export default class Directory extends Component<Args> {
 
       /* the icon component renders the svg, outside this template's scope */
       .directory :deep(.icon) {
-        width: var(--icon-length);
-        height: var(--icon-length);
-        margin-inline-end: var(--icon-margin);
+        width: var(--_directory-icon-length);
+        height: var(--_directory-icon-length);
+        margin-inline-end: var(--_directory-icon-margin);
         margin-bottom: -0.125rem;
         padding: 0 0.125rem;
       }
 
+      /* same reason as the rule above */
       .directory :deep(.icon.closed) {
         transform: rotate(-90deg);
       }

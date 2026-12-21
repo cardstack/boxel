@@ -429,9 +429,11 @@ module('Acceptance | code submode | file-tree tests', function (hooks) {
       return range.getBoundingClientRect().left;
     };
 
-    assert.strictEqual(
-      Math.round(nameLeft('[data-test-directory="Person/"]')),
-      Math.round(nameLeft('[data-test-file="person.gts"]')),
+    assert.ok(
+      Math.abs(
+        nameLeft('[data-test-directory="Person/"]') -
+          nameLeft('[data-test-file="person.gts"]'),
+      ) < 0.5,
       'the directory name lines up with the file name',
     );
     let directoryRow = find('[data-test-directory="Person/"]')!;
