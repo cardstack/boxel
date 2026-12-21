@@ -199,9 +199,12 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('the pool recovers: a runaway card fails alone, and later cards evaluate', async function (assert) {
+    // The allocation spends a few hundred milliseconds collecting garbage
+    // before it reaches the heap limit on a busy runner, so the time budget
+    // leaves it room to fail on memory, not time.
     pool = new BxlEvaluationPool({
       threads: 2,
-      timeBudgetMs: 300,
+      timeBudgetMs: 2_000,
       heapLimitMb: 64,
     });
     let pass = pool.beginPass(reader());
