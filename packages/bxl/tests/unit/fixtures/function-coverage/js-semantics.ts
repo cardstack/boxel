@@ -96,7 +96,8 @@ const roundValues: unknown[] = [
   10n,
 ];
 
-// The operands for `-`, `*`, `/`, `%`, `<` and `<=`: zero divisors and
+// The operands for `-`, `*`, `/`, `%`, `<`, `<=`, `Math.pow`, `Math.max` and
+// `Math.min`: zero divisors and
 // remainders of fractions, `null` and booleans as numbers, numeric and
 // non-numeric strings, strings compared with strings (by UTF-16 code unit, so
 // an astral character sorts below U+FFFF), and bigints alone and mixed.
@@ -130,7 +131,15 @@ const jsTruthy = (value: any) => !!value;
 const jsString = (value: any) => `${value}`;
 const jsAdd = (a: any, b: any) => a + b;
 const jsRound = (value: any) => Math.round(value);
+const mathFunctions: [string, (value: any) => unknown][] = [
+  ['js_floor', (value) => Math.floor(value)],
+  ['js_ceil', (value) => Math.ceil(value)],
+  ['js_abs', (value) => Math.abs(value)],
+];
 const binaryOperators: [string, (a: any, b: any) => unknown][] = [
+  ['js_pow', (a, b) => Math.pow(a, b)],
+  ['js_max', (a, b) => Math.max(a, b)],
+  ['js_min', (a, b) => Math.min(a, b)],
   ['js_sub', (a, b) => a - b],
   ['js_mul', (a, b) => a * b],
   ['js_div', (a, b) => a / b],
@@ -256,6 +265,16 @@ export const jsSemanticsCases: CoverageCase[] = [
       input: { value },
       ...javaScriptGives(() => -(value as any)),
     }),
+  ),
+  ...mathFunctions.flatMap(([name, fn]) =>
+    roundValues.map(
+      (value): CoverageCase => ({
+        covers: `${name}/1`,
+        source: `${name}(.value)`,
+        input: { value },
+        ...javaScriptGives(() => fn(value)),
+      }),
+    ),
   ),
   ...binaryOperators.flatMap(([name, operator]) =>
     arithmeticOperands.flatMap((left) =>

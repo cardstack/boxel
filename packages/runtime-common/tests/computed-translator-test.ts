@@ -265,7 +265,7 @@ const translates: Record<string, Translates> = {
     source: `computeVia (this: MortgageCalculator) {
       return (this.loanAmount * ((this.monthlyInterestRate * Math.pow(1 + this.monthlyInterestRate, this.numberOfPayments)) / (Math.pow(1 + this.monthlyInterestRate, this.numberOfPayments) - 1)));
     }`,
-    bxl: 'js_mul(.loanAmount; js_div(js_mul(.monthlyInterestRate; pow(js_number(js_add(1; .monthlyInterestRate)); js_number(.numberOfPayments))); js_sub(pow(js_number(js_add(1; .monthlyInterestRate)); js_number(.numberOfPayments)); 1)))',
+    bxl: 'js_mul(.loanAmount; js_div(js_mul(.monthlyInterestRate; js_pow(js_add(1; .monthlyInterestRate); .numberOfPayments)); js_sub(js_pow(js_add(1; .monthlyInterestRate); .numberOfPayments); 1)))',
     inputs: [
       {
         loanAmount: 320000,
@@ -285,7 +285,7 @@ const translates: Record<string, Translates> = {
       if (r === 0) return L / n;
       return L * ((r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1));
     }`,
-    bxl: '(if .monthlyInterestRate == null then 0 else .monthlyInterestRate end) as $r | (if .numberOfPayments == null then 0 else .numberOfPayments end) as $n | (if .loanAmount == null then 0 else .loanAmount end) as $L | if ((js_truthy($L) | not) or (js_truthy($n) | not)) then 0 else if ($r == 0) then js_div($L; $n) else js_mul($L; js_div(js_mul($r; pow(js_number(js_add(1; $r)); js_number($n))); js_sub(pow(js_number(js_add(1; $r)); js_number($n)); 1))) end end',
+    bxl: '(if .monthlyInterestRate == null then 0 else .monthlyInterestRate end) as $r | (if .numberOfPayments == null then 0 else .numberOfPayments end) as $n | (if .loanAmount == null then 0 else .loanAmount end) as $L | if ((js_truthy($L) | not) or (js_truthy($n) | not)) then 0 else if ($r == 0) then js_div($L; $n) else js_mul($L; js_div(js_mul($r; js_pow(js_add(1; $r); $n)); js_sub(js_pow(js_add(1; $r); $n); 1))) end end',
     inputs: [
       { loanAmount: 320000, monthlyInterestRate: 0.005, numberOfPayments: 360 },
       { loanAmount: 320000, monthlyInterestRate: 0, numberOfPayments: 360 },
@@ -336,11 +336,24 @@ const translates: Record<string, Translates> = {
     source: `function(this: Ledger) {
       return Math.abs((this.debits ?? 0) - (this.credits ?? 0)) < 0.005 ? 'balanced' : 'unbalanced';
     }`,
-    bxl: 'if js_lt((js_number(js_sub(if .debits == null then 0 else .debits end; if .credits == null then 0 else .credits end)) | fabs); 0.005) then "balanced" else "unbalanced" end',
+    bxl: 'if js_lt(js_abs(js_sub(if .debits == null then 0 else .debits end; if .credits == null then 0 else .credits end)); 0.005) then "balanced" else "unbalanced" end',
     inputs: [
       { debits: 100, credits: 100.001 },
       { debits: 100, credits: 90 },
       { debits: null, credits: -5 },
+    ],
+  },
+  'Math.max, Math.min and Math.floor': {
+    source: `function(this: Invoice) {
+      const balance = Math.max(0, (this.total ?? 0) - (this.paid ?? 0));
+      return Math.floor(Math.min(balance, this.cap ?? Infinity, 1000) * 100) / 100;
+    }`,
+    bxl: '(js_max(0; js_sub(if .total == null then 0 else .total end; if .paid == null then 0 else .paid end))) as $balance | js_div(js_floor(js_mul(js_min(js_min($balance; if .cap == null then infinite else .cap end); 1000); 100)); 100)',
+    inputs: [
+      { total: 120.456, paid: 20, cap: null },
+      { total: 50, paid: 80, cap: 10 },
+      { total: 5000, paid: '0', cap: null },
+      { total: null, paid: null, cap: 3 },
     ],
   },
   'a switch over string literals': {
@@ -415,7 +428,8 @@ const translates: Record<string, Translates> = {
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
-      const authorName = (this.author as any)?.cardInfo?.title || 'Author';
+      type Name = string;
+      const authorName: Name = (this.author as any)?.cardInfo?.title || 'Author';
       return authorName!;
     }`,
     bxl: '(if js_truthy(.author.cardInfo.title) then .author.cardInfo.title else "Author" end) as $authorName | $authorName',
@@ -460,8 +474,8 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     at: 'roundCurrency(this.total)',
   },
   'unsupported-builtin': {
-    source: 'function() { return Math.max(0, this.total); }',
-    at: 'Math.max(0, this.total)',
+    source: 'function() { return parseFloat(this.total); }',
+    at: 'parseFloat(this.total)',
   },
   'free-variable': {
     source: 'function() { return this.rate * TAX_RATE; }',
@@ -644,6 +658,66 @@ tests['every reason code has a fixture that gives exactly that code'] = async (
     }
   }
 };
+
+// Bodies that look translatable but would give a different value, so each
+// must be rejected, with the reasons and the text they point at.
+const mustReject: Record<string, { source: string; reasons: string[][] }> = {
+  'a var redeclared in a block assigns the outer one': {
+    source: 'function() { var x = 1; if (this.c) { var x = 2; } return x; }',
+    reasons: [['mutation', 'var x = 2;']],
+  },
+  'an argument JavaScript evaluates and ignores': {
+    source: 'function() { return String(this.a, helper()); }',
+    reasons: [['helper-call', 'helper()']],
+  },
+  'an argument of a logging call': {
+    source: 'function() { console.log(this.n++); return this.n; }',
+    reasons: [['mutation', 'this.n++']],
+  },
+  'a constant read before its declaration in a block': {
+    source:
+      'function() { const x = this.a; { const y = x + 1; const x = 2; return y; } }',
+    reasons: [['free-variable', 'x']],
+  },
+  'a switch case that falls through, with the reasons inside it': {
+    source:
+      "function() { switch (this.k) { case 'a': foo(); case 'b': return 2; } }",
+    reasons: [
+      ['helper-call', 'foo()'],
+      [
+        'unsupported-statement',
+        "switch (this.k) { case 'a': foo(); case 'b': return 2; }",
+      ],
+    ],
+  },
+  'a getter': {
+    source: 'get computeVia() { return this.a; }',
+    reasons: [['not-a-function', 'get computeVia() { return this.a; }']],
+  },
+  'unary plus, which refuses a bigint where Number() converts one': {
+    source: 'function() { return +this.a; }',
+    reasons: [['unsupported-operator', '+this.a']],
+  },
+  'exponentiation, which keeps a bigint where Math.pow refuses one': {
+    source: 'function() { return this.a ** 2; }',
+    reasons: [['unsupported-operator', 'this.a ** 2']],
+  },
+};
+
+for (let [name, { source, reasons }] of Object.entries(mustReject)) {
+  tests[`rejects ${name}`] = async (assert) => {
+    let result = translateComputeVia(source);
+    assert.deepEqual(
+      result.status === 'rejected'
+        ? result.reasons.map(({ code, span }) => [
+            code,
+            source.slice(span.start, span.end),
+          ])
+        : result,
+      reasons,
+    );
+  };
+}
 
 tests['a rejected body reports every reason it holds'] = async (assert) => {
   let source = `computeVia (this: Invoice) {

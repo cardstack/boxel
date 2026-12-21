@@ -16,8 +16,9 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // against a label. JavaScript's coercions come from the js-semantics helpers
 // in `@cardstack/bxl`: `js_truthy` for every condition, `js_add` for `+`,
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
-// arithmetic, `js_lt` and `js_le` for comparisons, and `js_number`,
-// `js_string` and `js_round` for `Number()`, `String()` and `Math.round`.
+// arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
+// `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
+// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -152,14 +153,20 @@ const JS_GLOBALS = new Set([
   'window',
 ]);
 
-// Math functions with a jq counterpart that matches them on numbers, applied
-// after `js_number` converts the argument as JavaScript does.
-const MATH_FILTERS: Record<string, string> = {
-  floor: 'floor',
-  ceil: 'ceil',
-  trunc: 'trunc',
-  abs: 'fabs',
+// The `Math` functions with a js-semantics builtin, which converts each
+// argument as `Math` does. `max` and `min` take any number of arguments and
+// are handled apart.
+const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
+  round: { builtin: 'js_round', arity: 1 },
+  floor: { builtin: 'js_floor', arity: 1 },
+  ceil: { builtin: 'js_ceil', arity: 1 },
+  abs: { builtin: 'js_abs', arity: 1 },
+  pow: { builtin: 'js_pow', arity: 2 },
 };
+
+// Marks a block's `let` or `const` name before its declaration, where
+// JavaScript refuses to read it.
+const UNINITIALIZED = '';
 
 const JQ_KEYWORDS = new Set([
   'and',
@@ -190,6 +197,9 @@ class Translator {
   private offset: number;
   // An arrow function's `this` is its definition's, not the card.
   private thisIsCard = true;
+  // The function body's own statements, the only place a `var` is scoped
+  // the way a translated binding is.
+  private topLevel = new Set<t.Statement>();
 
   constructor(offset: number) {
     this.offset = offset;
@@ -213,6 +223,11 @@ class Translator {
       this.reject(fn, 'not-a-function');
       return '';
     }
+    if (fn.type === 'ObjectMethod' && fn.kind !== 'method') {
+      // A getter's value is what it returns, not a function.
+      this.reject(fn, 'not-a-function');
+      return '';
+    }
     this.thisIsCard = fn.type !== 'ArrowFunctionExpression';
     if (fn.async || fn.generator) {
       this.reject(fn, 'async-or-generator');
@@ -226,7 +241,34 @@ class Translator {
     if (fn.body.type !== 'BlockStatement') {
       return this.expression(fn.body, new Map()).code;
     }
-    return this.statements(fn.body.body, 0, new Map(), () => 'null');
+    this.topLevel = new Set(fn.body.body);
+    return this.statements(
+      fn.body.body,
+      0,
+      this.enterBlock(fn.body.body, new Map()),
+      () => 'null',
+    );
+  }
+
+  // The scope at the start of a block: its `let` and `const` names are
+  // uninitialized until their declarations, so an earlier read of one is
+  // rejected rather than reaching a binding of the same name outside.
+  private enterBlock(list: t.Statement[], scope: Scope): Scope {
+    let names = list.flatMap((statement) =>
+      statement.type === 'VariableDeclaration' && statement.kind !== 'var'
+        ? statement.declarations.flatMap((declarator) =>
+            bindingNames(declarator.id),
+          )
+        : [],
+    );
+    if (names.length === 0) {
+      return scope;
+    }
+    let inner = new Map(scope);
+    for (let name of names) {
+      inner.set(name, UNINITIALIZED);
+    }
+    return inner;
   }
 
   // Translates `list[index…]`, then `rest` when control reaches the end of
@@ -255,10 +297,21 @@ class Translator {
       case 'ExpressionStatement':
         // A statement's value is discarded, so one that translates has no
         // effect, and logging changes no value; both are dropped. Anything
-        // else is rejected by what it does, such as an assignment.
-        if (!isConsoleCall(statement.expression)) {
+        // else is rejected by what it does, such as an assignment, and so is
+        // a logged argument.
+        if (isConsoleCall(statement.expression, scope)) {
+          for (let arg of statement.expression.arguments) {
+            this.expression(
+              arg.type === 'SpreadElement' ? arg.argument : arg,
+              scope,
+            );
+          }
+        } else {
           this.expression(statement.expression, scope);
         }
+        return next();
+      case 'TSTypeAliasDeclaration':
+      case 'TSInterfaceDeclaration':
         return next();
       case 'VariableDeclaration':
         return this.declaration(statement, scope, next);
@@ -266,7 +319,7 @@ class Translator {
         return this.statements(
           statement.body,
           0,
-          scope,
+          this.enterBlock(statement.body, scope),
           once(() => next()),
         );
       case 'IfStatement':
@@ -310,6 +363,11 @@ class Translator {
     scope: Scope,
     next: (scope: Scope) => string,
   ): string {
+    if (statement.kind === 'var' && !this.topLevel.has(statement)) {
+      // A `var` in a block belongs to the whole function, so declaring it
+      // there assigns to any `var` of the same name outside the block.
+      this.reject(statement, 'mutation');
+    }
     let bindings: string[] = [];
     let inner = new Map(scope);
     for (let declarator of statement.declarations) {
@@ -400,8 +458,21 @@ class Translator {
     if (pending.length > 0) {
       groups.push({ tests: pending, body: [] });
     }
+    let switchScope = this.enterBlock(
+      statement.cases.flatMap((switchCase) => switchCase.consequent),
+      scope,
+    );
     let defaultIndex = groups.findIndex((group) => group.tests.includes(null));
     if (defaultIndex !== -1 && defaultIndex !== groups.length - 1) {
+      // Still translated, for any other reasons they hold.
+      for (let group of groups) {
+        for (let test of group.tests) {
+          if (test) {
+            this.expression(test, switchScope);
+          }
+        }
+        this.statements(withoutBreak(group.body), 0, switchScope, () => 'null');
+      }
       this.reject(statement, 'unsupported-statement');
       return 'null';
     }
@@ -415,16 +486,17 @@ class Translator {
     }
 
     let translateBody = (body: t.Statement[], isLast: boolean) => {
-      let last = body[body.length - 1];
-      if (last?.type === 'BreakStatement' && !last.label) {
-        return this.statements(body.slice(0, -1), 0, scope, rest);
+      let statements = withoutBreak(body);
+      if (statements !== body) {
+        return this.statements(statements, 0, switchScope, rest);
       }
       if (!isLast && !alwaysReturns(body)) {
         // Falls through into the next case's statements.
+        this.statements(body, 0, switchScope, () => 'null');
         this.reject(statement, 'unsupported-statement');
         return 'null';
       }
-      return this.statements(body, 0, scope, rest);
+      return this.statements(body, 0, switchScope, rest);
     };
 
     let otherwise = defaultIndex === -1 ? rest() : undefined;
@@ -437,15 +509,15 @@ class Translator {
         continue;
       }
       let matches = group.tests.map((test) => {
-        if (isNullish(test!, scope)) {
+        if (isNullish(test!, switchScope)) {
           this.reject(test!, 'strict-nullish-equality');
           return 'false';
         }
-        if (!isEqualityLiteral(test!, scope)) {
+        if (!isEqualityLiteral(test!, switchScope)) {
           this.reject(test!, 'equality-without-literal');
           return 'false';
         }
-        return `${discriminant.code} == ${this.expression(test!, scope).code}`;
+        return `${discriminant.code} == ${this.expression(test!, switchScope).code}`;
       });
       code = checked(
         `if ${matches.join(' or ')} then ${body} else ${code} end`,
@@ -529,6 +601,9 @@ class Translator {
 
   private identifier(node: t.Identifier, scope: Scope): Out {
     let bound = scope.get(node.name);
+    if (bound === UNINITIALIZED) {
+      return this.reject(node, 'free-variable');
+    }
     if (bound) {
       return { code: bound, kind: 'value', cheap: true };
     }
@@ -585,18 +660,26 @@ class Translator {
       return this.reject(node, 'unsupported-expression');
     }
     let args = node.arguments as t.Expression[];
-    let arg = (index: number) => this.expression(args[index], scope);
+    // The first `count` arguments, translated. JavaScript evaluates any
+    // further ones and ignores their values, so they are translated only for
+    // the reasons they hold.
+    let leading = (count: number) =>
+      args.map((arg) => this.expression(arg, scope)).slice(0, count);
 
     if (callee.type === 'Identifier' && !scope.has(callee.name)) {
       switch (callee.name) {
         case 'Number':
-          return args.length === 0 ? literal('0') : call('js_number', arg(0));
+          return args.length === 0
+            ? literal('0')
+            : call('js_number', ...leading(1));
         case 'String':
-          return args.length === 0 ? literal('""') : call('js_string', arg(0));
+          return args.length === 0
+            ? literal('""')
+            : call('js_string', ...leading(1));
         case 'Boolean':
           return args.length === 0
             ? { code: 'false', kind: 'bool', cheap: true }
-            : { ...call('js_truthy', arg(0)), kind: 'bool' };
+            : { ...call('js_truthy', ...leading(1)), kind: 'bool' };
       }
       return this.reject(
         node,
@@ -619,22 +702,24 @@ class Translator {
           if (method === 'random') {
             return this.reject(node, 'reads-random');
           }
-          if (method === 'round' && args.length === 1) {
-            return call('js_round', arg(0));
+          let math = MATH_FUNCTIONS[method];
+          if (math && args.length >= math.arity) {
+            return call(math.builtin, ...leading(math.arity));
           }
-          if (MATH_FILTERS[method] && args.length === 1) {
-            return {
-              code: `(js_number(${arg(0).code}) | ${MATH_FILTERS[method]})`,
-              kind: 'value',
-              cheap: false,
-            };
-          }
-          if (method === 'pow' && args.length === 2) {
-            return {
-              code: `pow(js_number(${arg(0).code}); js_number(${arg(1).code}))`,
-              kind: 'value',
-              cheap: false,
-            };
+          if (method === 'max' || method === 'min') {
+            // `Math.max(a, b, c)` is `max(max(a, b), c)`, and with one
+            // argument it is that argument against `-Infinity`.
+            let builtin = `js_${method}`;
+            let identity = literal(
+              method === 'max' ? '(-infinite)' : 'infinite',
+            );
+            let outs = leading(args.length);
+            if (outs.length < 2) {
+              return outs.length === 0
+                ? identity
+                : call(builtin, outs[0], identity);
+            }
+            return outs.reduce((left, right) => call(builtin, left, right));
           }
           return this.reject(node, 'unsupported-builtin');
         }
@@ -667,8 +752,6 @@ class Translator {
         }
         return call('js_neg', this.expression(argument, scope));
       }
-      case '+':
-        return call('js_number', this.expression(node.argument, scope));
       case 'delete':
         return this.reject(node, 'mutation');
       default:
@@ -695,14 +778,6 @@ class Translator {
         return call('js_div', ...operands());
       case '%':
         return call('js_mod', ...operands());
-      case '**': {
-        let [left, right] = operands();
-        return {
-          code: `pow(js_number(${left.code}); js_number(${right.code}))`,
-          kind: 'value',
-          cheap: false,
-        };
-      }
       case '<': {
         let [left, right] = operands();
         return { ...call('js_lt', left, right), kind: 'bool' };
@@ -880,16 +955,42 @@ function memberOf(base: Out | undefined, key: string | number): Out {
   return { code: `(${base.code})${suffix}`, kind: 'value', cheap: false };
 }
 
-function isConsoleCall(node: t.Expression): boolean {
-  node = unwrap(node) as t.Expression;
+function isConsoleCall(
+  node: t.Expression,
+  scope: Scope,
+): node is t.CallExpression | t.OptionalCallExpression {
   return (
     (node.type === 'CallExpression' ||
       node.type === 'OptionalCallExpression') &&
     (node.callee.type === 'MemberExpression' ||
       node.callee.type === 'OptionalMemberExpression') &&
     node.callee.object.type === 'Identifier' &&
-    node.callee.object.name === 'console'
+    node.callee.object.name === 'console' &&
+    !scope.has('console')
   );
+}
+
+// The statements of a `switch` case without the `break` that ends them, or
+// the same array when there is none.
+function withoutBreak(body: t.Statement[]): t.Statement[] {
+  let last = body[body.length - 1];
+  return last?.type === 'BreakStatement' && !last.label
+    ? body.slice(0, -1)
+    : body;
+}
+
+function bindingNames(id: t.Node): string[] {
+  if (id.type === 'Identifier') {
+    return [id.name];
+  }
+  if (id.type === 'ObjectPattern') {
+    return id.properties.flatMap((property) =>
+      property.type === 'ObjectProperty' && property.value.type === 'Identifier'
+        ? [property.value.name]
+        : [],
+    );
+  }
+  return [];
 }
 
 // A literal on one side of `===` makes jq's `==` agree with JavaScript.

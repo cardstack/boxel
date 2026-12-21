@@ -624,11 +624,13 @@ computed field resolves them. Seven rules hold them together:
 
 The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
-`js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2` and
-`js_le/2`. They reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b`,
-`Math.round(v)`, `Number(v)`, the other arithmetic operators and `<` and
-`<=`, coercions included, for the translator that turns JavaScript
-`computeVia` bodies into BXL: a translation must give the value the
+`js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
+`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2` and
+`js_min/2`. They reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b`,
+`Math.round(v)`, `Number(v)`, the other arithmetic operators, `<` and `<=`,
+and `Math.floor`, `ceil`, `abs`, `pow`, `max` and `min`, coercions
+included, for the translator that turns JavaScript `computeVia` bodies into
+BXL: a translation must give the value the
 JavaScript did, and BXL's own rules differ in exactly these places. jq
 truthiness makes `0` and `""` true, `tostring` prints an array as JSON, `+`
 refuses a number and a string, Excel's `ROUND` rounds `-2.5` to `-3` where
@@ -641,6 +643,10 @@ as `0`. Hand-written formulas aren't expected to call them.
   ToPrimitive (`jsPrimitive`) and then apply JavaScript's own operator, so
   ToNumeric, the bigint rules and string comparison by UTF-16 code unit hold
   by construction rather than by reimplementation. Keep new ones that way.
+- `js_number` is `Number()`, which converts a bigint, while the `Math`
+  builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
+  does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
+  so the translator rejects them rather than map them onto these.
 
 - They are in `DEFAULT_BUILTIN_LIBRARIES`, so a translated card formula
   resolves them, and they are classified `boundedScalar`, so `derive` allows

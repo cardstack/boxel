@@ -36,7 +36,13 @@
  * - `js_round(v)`: `Math.round(v)`, after converting `v` to a number. Halves
  *   round toward positive infinity, so `-2.5` gives `-2`.
  * - `js_number(v)`: `Number(v)`. `null` and `""` are `0`, `true` is `1`, a
- *   numeric string is its number, and anything else is `NaN`.
+ *   numeric string is its number, a bigint is its value as a number, and
+ *   anything else is `NaN`.
+ * - `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a; b)`, `js_max(a; b)`
+ *   and `js_min(a; b)`: the `Math` functions of those names, after
+ *   converting each argument to a number as `Math` does, which refuses a
+ *   bigint where `Number()` converts one. `Math.max(a, b, c)` is
+ *   `js_max(js_max(a; b); c)`.
  * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
  *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
@@ -183,6 +189,24 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_mod/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a % b);
+  },
+  *'js_floor/1'(_input, value) {
+    yield Math.floor(jsNumber(value));
+  },
+  *'js_ceil/1'(_input, value) {
+    yield Math.ceil(jsNumber(value));
+  },
+  *'js_abs/1'(_input, value) {
+    yield Math.abs(jsNumber(value));
+  },
+  *'js_pow/2'(_input, base, exponent) {
+    yield Math.pow(jsNumber(base), jsNumber(exponent));
+  },
+  *'js_max/2'(_input, left, right) {
+    yield Math.max(jsNumber(left), jsNumber(right));
+  },
+  *'js_min/2'(_input, left, right) {
+    yield Math.min(jsNumber(left), jsNumber(right));
   },
   *'js_lt/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a < b);

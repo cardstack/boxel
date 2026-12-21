@@ -23,7 +23,7 @@ export const TRANSLATOR_REASONS = {
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.max`, `parseFloat` or `JSON`.',
   'free-variable':
-    'An identifier is read that is not a local constant, such as a module-level constant or an import.',
+    'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
@@ -39,12 +39,12 @@ export const TRANSLATOR_REASONS = {
   'strict-nullish-equality':
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
-    'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, a bitwise operator or the comma operator.',
+    'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
   'new-expression': 'The body constructs an object with `new`.',
   callback:
     'The body defines a function, such as a callback or a nested helper.',
   mutation:
-    'The body assigns to a variable or property, increments or decrements, or deletes.',
+    "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
   'try-catch': 'The body uses `try`.',
   throw: 'The body throws.',
