@@ -1,7 +1,7 @@
 // The worker's `BxlEvaluator`: evaluates each card's computed fields in a pool
 // of worker threads, with a per-card time and memory budget, so a runaway
-// formula fails its own card instead of stalling the index pass (indexing
-// speed-up spec 3.9, ADR 064 §1.4). The Node indexer core calls it through the
+// formula fails its own card instead of stalling the index pass (ADR 064
+// §1.4). The Node indexer core calls it through the
 // `BxlEvaluator` interface in runtime-common and doesn't know it runs in
 // threads.
 //
@@ -22,10 +22,12 @@
 //   expression, is terminated and replaced. A formula run that outlasts BXL's
 //   own `maxMillis` answers the same reason without costing the thread.
 // - **Memory.** Each thread has a heap limit of `heapLimitMb`. A thread that
-//   exceeds it dies with the evaluation running on it, which answers
-//   `bxl-memory-budget`, and the pool starts a replacement. The memo of the
-//   passes a thread holds lives in the same heap, so the limit is set well
-//   above what a pass's memo needs.
+//   exceeds it dies with the evaluation running on it, and the pool starts a
+//   replacement. The memos of the passes a thread holds live in the same heap
+//   and grow with every card a pass reads, so a large pass can fill the heap
+//   under an ordinary card. The card that was running then gets one more try
+//   on a fresh thread, whose memos are empty, and answers `bxl-memory-budget`
+//   only if it runs out there too.
 //
 // A thread runs one card at a time, so terminating it fails only the card
 // that ran out of budget. Each thread keeps one memo per index pass, so a pass
@@ -34,7 +36,7 @@
 // Telemetry goes to the `boxel:node-index` channel as JSON lines: one
 // `bxl-over-budget` line per card stopped, and a `bxl-pool` summary per
 // `reportIntervalMs` window in which anything ran, with queue wait, busy
-// threads and over-budget evaluations by definition (spec 7.1). Each card's
+// threads and over-budget evaluations by definition. Each card's
 // own queue wait and evaluation time come back in its result, for the row's
 // diagnostics.
 
@@ -125,6 +127,9 @@ interface Job {
   // compute time is measured from.
   startedUtilization?: EventLoopUtilization;
   timer?: ReturnType<typeof setTimeout>;
+  // Set once the job ran out of memory and went back on the queue for a
+  // fresh thread.
+  retriedForMemory?: boolean;
 }
 
 interface Thread {
@@ -362,11 +367,24 @@ export class BxlEvaluationPool implements BxlEvaluator {
       this.#onMessage(thread, response),
     );
     worker.on('error', (e: Error & { code?: string }) => {
-      if (e.code === 'ERR_WORKER_OUT_OF_MEMORY' && thread.job) {
-        this.#overBudgetStop(thread.job, 'bxl-memory-budget');
+      let job = thread.job;
+      if (e.code === 'ERR_WORKER_OUT_OF_MEMORY' && job) {
+        if (job.retriedForMemory) {
+          this.#overBudgetStop(job, 'bxl-memory-budget');
+        } else {
+          this.#retryOnFreshThread(job);
+        }
       } else {
         this.#die(thread, e);
       }
+    });
+    // A message this thread can't decode, such as a result nested too deep
+    // to clone back, would otherwise leave the card waiting with its thread
+    // idle, where the compute clock never reaches the budget. The thread
+    // bounds a result's depth before it posts it, so this is a backstop.
+    worker.on('messageerror', (e) => {
+      void worker.terminate();
+      this.#die(thread, e as Error);
     });
     worker.on('exit', (code) => {
       this.#die(thread, new Error(`the BXL thread exited with code ${code}`));
@@ -487,6 +505,24 @@ export class BxlEvaluationPool implements BxlEvaluator {
       computedMs,
     );
     this.#replace();
+  }
+
+  // Puts a job whose thread ran out of memory back at the head of the queue,
+  // for a fresh thread with no pass memos, so a card that only ran out
+  // because the memos filled the heap still evaluates.
+  #retryOnFreshThread(job: Job) {
+    let thread = job.thread!;
+    clearTimeout(job.timer);
+    this.#remove(thread);
+    void thread.worker.terminate();
+    thread.job = undefined;
+    job.thread = undefined;
+    job.startedAt = undefined;
+    job.startedUtilization = undefined;
+    job.retriedForMemory = true;
+    this.#queue.unshift(job);
+    this.#replace();
+    this.#dispatch();
   }
 
   // `computedMs` is the thread's compute time for the card, when it could

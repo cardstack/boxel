@@ -195,7 +195,11 @@ module(basename(import.meta.filename), function (hooks) {
       definition: 'https://example.test/realm/post/Huge',
     });
     assert.strictEqual(outcome(evaluation), 'bxl-memory-budget');
-    assert.strictEqual(pool.stats().restarts, 1, 'the dead thread is replaced');
+    assert.strictEqual(
+      pool.stats().restarts,
+      2,
+      'the card is tried once more on a fresh thread, and both are replaced',
+    );
   });
 
   test('the pool recovers: a runaway card fails alone, and later cards evaluate', async function (assert) {
@@ -247,7 +251,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(evaluated(evaluation), { byline: 'Engines by Ada' });
     }
     let stats = pool.stats();
-    assert.strictEqual(stats.restarts, 2);
+    assert.strictEqual(stats.restarts, 3, 'one for time, two for memory');
     assert.strictEqual(stats.threads, 2, 'the pool is back to its size');
     assert.strictEqual(stats.busyThreads, 0);
     assert.strictEqual(stats.evaluations, 8);
@@ -342,6 +346,77 @@ module(basename(import.meta.filename), function (hooks) {
     await pool.close();
     await rejections;
     assert.strictEqual(pool.stats().threads, 0);
+  });
+
+  test('a value nested too deep to send back fails only its field', async function (assert) {
+    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 1_000 });
+    let pass = pool.beginPass(reader());
+    let evaluation = await pass.evaluateCard({
+      card: card({
+        nested: 'reduce range(0; 4000) as $i (0; [.])',
+        shout: '.title | ascii_upcase',
+      }),
+      fields: ['nested', 'shout'],
+      definition: 'https://example.test/realm/post/Post',
+    });
+    assert.strictEqual(outcome(evaluation), 'evaluated');
+    let fields = evaluation.status === 'evaluated' ? evaluation.fields : {};
+    assert.strictEqual(fields.nested?.value, null);
+    assert.strictEqual(fields.nested?.reason, 'evaluation-error');
+    assert.strictEqual(fields.shout?.value, 'ENGINES');
+    assert.strictEqual(pool.stats().restarts, 0);
+  });
+
+  test('an ordinary card survives a pass whose memo fills the heap', async function (assert) {
+    pool = new BxlEvaluationPool({
+      threads: 1,
+      timeBudgetMs: 5_000,
+      heapLimitMb: 64,
+    });
+    // Each card links its own 200 KB target, which the thread's memo for the
+    // pass keeps, so the memo outgrows the heap every few hundred cards.
+    let blob = 'x'.repeat(200_000);
+    let pass = pool.beginPass({
+      async read(id) {
+        return {
+          status: 'found',
+          type: {
+            fields: {
+              name: { type: 'contains' },
+              blob: { type: 'contains' },
+            },
+          },
+          fields: { name: id, blob: blob + id },
+        };
+      },
+    });
+    let outcomes = new Set<string>();
+    for (let i = 0; i < 1_000; i++) {
+      let evaluation = await pass.evaluateCard({
+        card: {
+          id: `https://example.test/realm/Post/${i}`,
+          type: {
+            fields: {
+              target: { type: 'linksTo' },
+              targetName: {
+                type: 'contains',
+                computed: { mode: 'jq', source: '.target.name' },
+              },
+            },
+          },
+          fields: { target: `https://example.test/realm/Blob/${i}` },
+        },
+        fields: ['targetName'],
+        definition: 'https://example.test/realm/post/Post',
+      });
+      outcomes.add(outcome(evaluation));
+    }
+    assert.deepEqual([...outcomes], ['evaluated']);
+    assert.ok(
+      pool.stats().restarts > 0,
+      `the memo filled a thread's heap (${pool.stats().restarts} restarts)`,
+    );
+    assert.deepEqual(pool.stats().overBudget, []);
   });
 
   test('reports queue wait, busy threads and over-budget cards by definition', async function (assert) {

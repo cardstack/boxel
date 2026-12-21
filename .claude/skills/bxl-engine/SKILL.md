@@ -520,8 +520,7 @@ path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
 
 ## The evaluation budget the indexer enforces
 
-Applies from stage 1 (shadow) of the indexing speed-up onward. The pool has no
-caller until the Node index producer lands.
+The pool is the worker's evaluator for the Node indexer.
 
 The Node indexer evaluates a card's computed fields through the
 `BxlEvaluator` interface (`packages/runtime-common/bxl-evaluator.ts`), one
@@ -546,10 +545,10 @@ reduce range(0; 40) as $i ([0]; . + .)        40 steps, terabytes of array
 
 So the pool enforces its own budget, by terminating the thread:
 
-| Budget                                | Default  | Over it                                                  |
-| ------------------------------------- | -------- | -------------------------------------------------------- |
-| Compute time per card, `timeBudgetMs` | 1,000 ms | `bxl-time-budget`; the thread is terminated and replaced |
-| Heap per thread, `heapLimitMb`        | 128 MB   | `bxl-memory-budget`; the thread dies and is replaced     |
+| Budget                                | Default  | Over it                                                                             |
+| ------------------------------------- | -------- | ----------------------------------------------------------------------------------- |
+| Compute time per card, `timeBudgetMs` | 1,000 ms | `bxl-time-budget`; the thread is terminated and replaced                            |
+| Heap per thread, `heapLimitMb`        | 128 MB   | One retry on a fresh thread, then `bxl-memory-budget`; each dead thread is replaced |
 
 - **The clock is the thread's own compute.** A card's time is its thread's
   event-loop active time since the card started
@@ -577,9 +576,19 @@ So the pool enforces its own budget, by terminating the thread:
   rejects its card, which is a host failure, not a verdict on the card.
 - **The memory budget is the thread's heap, not the card's.** V8 can't meter
   one evaluation's allocation, and the memos of the passes a thread holds
-  live in the same heap. A loaded thread holds about 17 MB, so the default
-  leaves about 110 MB for a card and its pass memos. Lowering the limit much
-  further starts failing honest cards in big passes on the memo's account.
+  live in the same heap and grow with every card a pass reads, so a large
+  pass fills the heap under an ordinary card every few thousand cards. That
+  is why a card that runs a thread out of memory gets one more try on a
+  fresh thread, whose memos are empty, before it answers `bxl-memory-budget`:
+  the runaway runs out alone, and any other card evaluates. Removing the
+  retry would fail ordinary cards in big passes on the memo's account.
+- **A result is bounded in depth before it leaves the thread.** Cloning a
+  value back to the worker's thread, and serializing it there, recurse on the
+  stack, so a value nested deeper than `MAX_RESULT_DEPTH` (256) becomes an
+  `evaluation-error` for its field. Without the bound, a result too deep to
+  clone arrives as a `messageerror` (the pool's backstop stops the thread and
+  rejects the card), and one just shallower arrives whole and overflows
+  `JSON.stringify` on the worker's thread.
 - **The pool never passes `runtimeLimits`.** Explicit limits force every
   formula onto the streaming route (see above), which would slow every card
   to bound a few; the thread budget bounds them instead.

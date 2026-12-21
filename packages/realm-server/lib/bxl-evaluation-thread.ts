@@ -59,6 +59,13 @@ export type BxlThreadResponse =
       clockLimit: boolean;
     };
 
+// How deep a field's value may nest. Posting a value clones it, and both
+// cloning it back on the worker's thread and serializing it there recurse on
+// the stack, so a formula such as `reduce range(0; 4000) as $i (0; [.])`
+// would overflow them. A value nested deeper becomes an evaluation error for
+// its field, like any other formula failure.
+export const MAX_RESULT_DEPTH = 256;
+
 let passes = new Map<number, LinkedEvaluationPass>();
 let reads = new Map<
   number,
@@ -68,6 +75,39 @@ let nextReadId = 0;
 // The evaluation running now. Reads happen only inside an evaluation, and
 // the pool sends one at a time, so every read belongs to it.
 let currentEvaluationId: number | undefined;
+
+function nestedDeeperThan(value: unknown, limit: number): boolean {
+  let stack: [unknown, number][] = [[value, 0]];
+  while (stack.length > 0) {
+    let [current, depth] = stack.pop()!;
+    if (current === null || typeof current !== 'object') {
+      continue;
+    }
+    if (depth >= limit) {
+      return true;
+    }
+    for (let child of Object.values(current)) {
+      stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
+
+function boundDepth(
+  fields: Record<string, LinkedFieldEvaluation>,
+): Record<string, LinkedFieldEvaluation> {
+  for (let [name, evaluation] of Object.entries(fields)) {
+    if (nestedDeeperThan(evaluation.value, MAX_RESULT_DEPTH)) {
+      fields[name] = {
+        value: null,
+        reason: 'evaluation-error',
+        error: `the value is nested deeper than ${MAX_RESULT_DEPTH} levels`,
+        cardsRead: evaluation.cardsRead,
+      };
+    }
+  }
+  return fields;
+}
 
 function post(response: BxlThreadResponse) {
   parentPort!.postMessage(response);
@@ -122,7 +162,9 @@ parentPort?.on('message', async (request: BxlThreadRequest) => {
         response = {
           type: 'result',
           evaluationId,
-          fields: await evaluateCardFields(passFor(passId), card, fields),
+          fields: boundDepth(
+            await evaluateCardFields(passFor(passId), card, fields),
+          ),
         };
       } catch (e) {
         response = {
