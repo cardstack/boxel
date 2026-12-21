@@ -501,6 +501,21 @@ export function realmAccessContract<C extends McpCaller>(
       };
       assert.strictEqual(data.id, card);
       assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+      assert.strictEqual((outcome as CardDocument).file, undefined);
+    };
+    tests[
+      'readCard: a path that holds a file is its metadata, marked as a file'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+      let outcome = await reads.readCard(reader, file);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { document, file: marked } = outcome as CardDocument;
+      assert.strictEqual(marked, true);
+      assert.strictEqual(
+        (document.data as { type?: unknown } | null)?.type,
+        'file-meta',
+      );
     };
     tests[
       'readCard: a card carries its validator, and the version of its stored file that readFile answers'

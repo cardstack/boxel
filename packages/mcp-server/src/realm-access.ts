@@ -147,9 +147,17 @@ export interface ReadCardInput {
 // card, which is answered with the file's metadata document. The document's
 // `data.meta.version` is the content hash of the stored file, which an
 // `/_operations` write names as its base version.
+//
+// The realm says which of these it answered, so a reader never tells them
+// apart by the document's shape: `file` marks a file's metadata document, and
+// `projected` a card document a `read` operation's `output` reshaped, which
+// is held only to a `data` object and may lack a card's `id`, `type` or
+// members. A projected read still carries the card's validator.
 export interface CardDocument {
   document: JsonApiDocument;
   etag?: string;
+  file?: true;
+  projected?: true;
 }
 
 // A card whose own index row records an error, because it failed to index:

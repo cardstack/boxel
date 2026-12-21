@@ -132,7 +132,7 @@ async function contentHashOf<C extends McpCaller>(
   realmAccess: ToolContext<C>['realmAccess'],
 ): Promise<string | undefined> {
   let read = await realmAccess.readCard({ url }, caller);
-  if (isRealmRefusal(read) || !('document' in read)) {
+  if (isRealmRefusal(read) || !('document' in read) || !read.file) {
     return undefined;
   }
   let data = read.document.data;

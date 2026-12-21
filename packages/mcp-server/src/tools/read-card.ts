@@ -46,6 +46,7 @@ export const readCardTool: McpTool = {
       '- `etag` is left out where the realm gives none, as for a card that reads another workspace.',
       '- `can` lists what you may do to the card now (`update`, `delete`). It is advisory: each call is judged again when it is made.',
       '- A card that failed to index answers its `error` instead of its fields. Read its file with `fetch`, fix it, and read the card again.',
+      '- A workspace may reshape what a read of its cards answers. Then `projected` is true, and `card` is the card as the workspace gave it, which may lack any of the members above.',
       '- After writing the card, pass the writeId the write answered as `afterWrite`. The read waits up to 5 seconds for the write to index, and `check` says how it went, as `boxel_check` answers it.',
       "- For a file, or a card's `.json` file as it is saved, use `fetch`.",
     ].join('\n'),
@@ -132,12 +133,7 @@ async function readCard<C extends McpCaller>(
       limits,
     );
   }
-  let resource = Array.isArray(read.document.data)
-    ? undefined
-    : (read.document.data ?? undefined);
-  let card =
-    resource && resource.type === 'card' ? cardOf(resource) : undefined;
-  if (!resource || !card) {
+  if (read.file) {
     // The path holds a file, which the realm answers with its metadata.
     return refusedResult(
       {
@@ -146,6 +142,31 @@ async function readCard<C extends McpCaller>(
         next: 'Read it with `fetch`.',
       },
       report,
+    );
+  }
+  let resource = Array.isArray(read.document.data)
+    ? undefined
+    : (read.document.data ?? undefined);
+  let card = resource && !read.projected ? cardOf(resource) : undefined;
+  if (!resource || !card) {
+    // A card the workspace's `read` operation reshaped, which may lack any
+    // member an ordinary card has: answered as the realm gave it (ADR 057
+    // §1.2), and named by its URL.
+    let id = url.replace(/\.json$/, '');
+    let can = resource
+      ? await canOf(realmAccess, caller, resource, id)
+      : undefined;
+    return boundedCardAnswer(
+      {
+        id,
+        ...(read.projected ? { projected: true } : {}),
+        card: read.document.data ?? null,
+        ...(read.etag !== undefined ? { etag: read.etag } : {}),
+        ...(can ? { can } : {}),
+        ...checked,
+      },
+      report,
+      limits,
     );
   }
   let contentVersion = resource.meta?.version;

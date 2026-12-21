@@ -255,6 +255,51 @@ test('a card that failed to index is named by its URL, even when it was asked fo
   assert.equal('path' in value, false);
 });
 
+test('a card its workspace reshaped is answered as the workspace gave it, though it has no id or type', async () => {
+  let report: McpCallReport = {};
+  let result = await call(
+    { url: `${CARD}.json` },
+    answering({
+      // A projection is held only to a `data` object, so it needn't fit
+      // `JsonApiResource`.
+      document: {
+        data: { type: 'card', at: 'Asia/Jakarta' },
+      } as unknown as JsonApiDocument,
+      etag: '"v1"',
+      projected: true,
+    }),
+    report,
+  );
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.structuredContent, {
+    id: CARD,
+    projected: true,
+    card: { type: 'card', at: 'Asia/Jakarta' },
+    etag: '"v1"',
+  });
+  assert.equal(report.refused, undefined);
+});
+
+test('a reshaped card keeps every member the workspace gave it, and says what may be done to it', async () => {
+  let data = {
+    id: CARD,
+    type: 'card',
+    attributes: { firstName: 'Mango' },
+    summary: 'a person',
+    meta: { realmURL: REALM },
+  };
+  let result = await call(
+    { url: CARD },
+    answering({ document: { data }, projected: true }),
+    {},
+  );
+  let value = result.structuredContent as Record<string, unknown>;
+  assert.deepEqual(value.card, data);
+  assert.equal(value.projected, true);
+  assert.deepEqual(value.can, ['update']);
+  assert.equal('attributes' in value, false);
+});
+
 test('a URL that holds a file is not a card, and the model is pointed at fetch', async () => {
   let report: McpCallReport = {};
   let result = await call(
@@ -267,6 +312,7 @@ test('a URL that holds a file is not a card, and the model is pointed at fetch',
           attributes: { name: 'photo.png', contentType: 'image/png' },
         },
       },
+      file: true,
     }),
     report,
   );

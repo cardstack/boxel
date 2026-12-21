@@ -982,9 +982,10 @@ function cardDocumentOf(
       return {
         document: JSON.parse(read.runBody ?? assembly.body),
         ...(assembly.etag !== undefined ? { etag: assembly.etag } : {}),
+        ...(assembly.projected ? { projected: true } : {}),
       };
     case 'file-meta':
-      return { document: JSON.parse(assembly.body) };
+      return { document: JSON.parse(assembly.body), file: true };
     case 'not-found':
     case 'redirect':
       return notThere;

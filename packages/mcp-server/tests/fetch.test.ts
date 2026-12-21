@@ -45,6 +45,7 @@ function fileMeta(url: string, name: string, contentType: string): CardRead {
         meta: { realmURL: REALM },
       },
     },
+    file: true,
   };
 }
 

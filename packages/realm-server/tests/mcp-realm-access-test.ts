@@ -163,6 +163,28 @@ const READ_REALM_FILES = {
   }),
   [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]:
     READ_WORKSPACE.fileContent,
+  // A type whose `read` reshapes its cards, leaving out the `id` and the
+  // fields a reader isn't shown.
+  'projected.gts': `
+    import { contains, field, CardDef } from "@cardstack/base/card-api";
+    import StringField from "@cardstack/base/string";
+    import { operation, bxl } from "@cardstack/base/operations";
+    export class Report extends CardDef {
+      @field headline = contains(StringField);
+      @field salary = contains(StringField);
+      @operation static read = {
+        base: 'read',
+        output: bxl\`{data: {type: "card", attributes: {headline: .data.attributes.headline}}}\`,
+      };
+    }
+  `,
+  'report.json': JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { headline: 'Quarterly Review', salary: '120000' },
+      meta: { adoptsFrom: { module: './projected', name: 'Report' } },
+    },
+  }),
 };
 
 // A type written to the read workspace after it was indexed, so the
@@ -570,6 +592,25 @@ module(basename(import.meta.filename), function (hooks) {
       structuredContent: Record<string, unknown>;
     };
   }
+
+  test('boxel_read_card answers a card its workspace reshapes as the workspace gave it, though it has no id', async function (assert) {
+    let card = `${READ_REALM}report`;
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let read = await callTool(readCardTool, { url: card }, reader);
+    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
+    let value = read.structuredContent;
+    assert.strictEqual(value.id, card);
+    assert.true(value.projected, 'the read says it was reshaped');
+    assert.deepEqual(value.card, {
+      type: 'card',
+      attributes: { headline: 'Quarterly Review' },
+    });
+    assert.strictEqual(
+      typeof value.etag,
+      'string',
+      'the card still has its validator',
+    );
+  });
 
   test("boxel_read_card answers a card with its computed fields, the route's validator, its stored file's version, and what the token may do", async function (assert) {
     let card = `${READ_REALM}${READ_WORKSPACE.card}`;

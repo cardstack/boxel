@@ -61,6 +61,23 @@ function memoryRealmAccess(
       }
       let stored = found.files.get(`${found.path}.json`);
       if (typeof stored !== 'string') {
+        // A path that holds a file is answered with its metadata.
+        let file = found.files.get(found.path);
+        if (file !== undefined) {
+          return {
+            document: {
+              data: {
+                id: url,
+                type: 'file-meta',
+                attributes: {
+                  name: found.path.split('/').pop(),
+                  contentHash: createHash('md5').update(file).digest('hex'),
+                },
+              },
+            },
+            file: true,
+          };
+        }
         return { refused: 'not-found', message: `there is no card at ${url}` };
       }
       let { data } = JSON.parse(stored) as { data: JsonApiResource };
