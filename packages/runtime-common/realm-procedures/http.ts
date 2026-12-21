@@ -182,9 +182,18 @@ export function httpResponseFor(
         requestContext,
       );
     case 'conflict':
-    case 'already-exists':
       return responseWithError(
         new CardError(message, { status: 409 }),
+        requestContext,
+      );
+    // As the realm answers a write at a path that holds a resource.
+    case 'already-exists':
+      return responseWithError(
+        new CardError(message, {
+          status: 409,
+          title: 'Resource already exists',
+          id: reason.id,
+        }),
         requestContext,
       );
     case 'unprocessable':

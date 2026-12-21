@@ -335,32 +335,41 @@ export function assertIsRealmCreationJSON(
   if (!('attributes' in data || typeof data.attributes !== 'object')) {
     throw new Error(`json.data is missing "attributes" object`);
   }
-  let { attributes } = data;
+  let problem = realmCreationAttributesProblem(data.attributes);
+  if (problem) {
+    throw new Error(`json.data.attributes.${problem}`);
+  }
+}
+
+// What is wrong with a realm's attributes, named from the attribute on (`name
+// is required and must be a string`), or undefined when nothing is. The
+// route's body check and the connector's input check share it.
+export function realmCreationAttributesProblem(
+  attributes: any,
+): string | undefined {
   if (!('name' in attributes) || typeof attributes.name !== 'string') {
-    throw new Error(
-      `json.data.attributes.name is required and must be a string`,
-    );
+    return `name is required and must be a string`;
   }
   if (!('endpoint' in attributes) || typeof attributes.endpoint !== 'string') {
-    throw new Error(
-      `json.data.attributes.endpoint is required and must be a string`,
-    );
+    return `endpoint is required and must be a string`;
   }
   if (
     'backgroundURL' in attributes &&
     typeof attributes.backgroundURL !== 'string'
   ) {
-    throw new Error(`json.data.attributes.backgroundURL must be a string`);
+    return `backgroundURL must be a string`;
   }
   if ('iconURL' in attributes && typeof attributes.iconURL !== 'string') {
-    throw new Error(`json.data.attributes.iconURL must be a string`);
+    return `iconURL must be a string`;
   }
+  return undefined;
 }
 
 // Why `createRealm` made no realm, for a reason of the call's rather than
 // the server's: a realm already at this server's origin, an endpoint with
 // characters a realm URL can't hold, or a realm already at the endpoint,
-// whose URL `existingRealmURL` names. Its `status` is the route's 400.
+// whose URL `existingRealmURL` names. Its `status` is 400, for a caller that
+// lets it escape to Koa.
 export class RealmCreationRefused extends Error {
   readonly status = 400;
   readonly existingRealmURL?: string;

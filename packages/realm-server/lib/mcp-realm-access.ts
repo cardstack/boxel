@@ -121,7 +121,7 @@ import {
   createdWorkspaceDocument,
   createWorkspace,
 } from '../realm-procedures/procedures/create-workspace.ts';
-import { assertIsRealmCreationJSON } from '../handlers/create-realm.ts';
+import { realmCreationAttributesProblem } from '../handlers/create-realm.ts';
 import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
@@ -268,8 +268,8 @@ export function inProcessRealmAccess(
     prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
     // Through the realm server's `execute`, as `/_create-realm` is served.
     // The input mirrors the route's attributes, and is checked as the route
-    // checks them once Clear admits the caller, worded for the model without
-    // the body's path. The answer is the route's document. An endpoint that
+    // checks them once Clear admits the caller, named from the attribute on.
+    // The answer is the route's document. An endpoint that
     // exists is `already-exists`, so a retry whose first attempt landed makes
     // no second workspace.
     createWorkspace: (input, caller) =>
@@ -280,20 +280,11 @@ export function inProcessRealmAccess(
         {
           target: { kind: 'caller' },
           input: async () => {
-            try {
-              assertIsRealmCreationJSON({
-                data: { type: 'realm', attributes: input },
-              });
-            } catch (e: any) {
-              return invalidInput(
-                caller,
-                String(e?.message ?? e).replace(
-                  /^json\.data\.attributes\./,
-                  '',
-                ),
-              );
-            }
-            return input;
+            let problem =
+              typeof input === 'object' && input !== null
+                ? realmCreationAttributesProblem(input)
+                : 'the workspace is named by an object';
+            return problem ? invalidInput(caller, problem) : input;
           },
         },
         {

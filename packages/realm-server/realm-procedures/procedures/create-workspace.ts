@@ -1,6 +1,6 @@
 // `createWorkspace`: a new workspace for the caller, as a procedure. The work
 // of `POST /_create-realm`, which the route's adapter (`handlers/
-// create-realm.ts`) and the connector's `RealmAccess` call alike, so both
+// handle-create-realm.ts`) and the connector's `RealmAccess` call alike, so both
 // give one answer for one caller.
 //
 // The workspace is a source realm at the endpoint the call names, under the
@@ -51,6 +51,7 @@ import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 import { alreadyExists, invalidInput } from '../work-refusals.ts';
+import { pseudonym } from '../../lib/oauth-provider/events.ts';
 
 const log = logger('realm-server');
 
@@ -129,15 +130,21 @@ async function createWorkspaceRun(
   host: Host,
 ): Promise<CreatedWorkspace | Refusal> {
   let { requester } = clearance;
+  // The caller owns what it creates: nothing in the input names an owner.
   let ownerUserId = requester.bearer;
   let oauth = requester.oauth !== undefined;
+  // A `/mcp` call's lines name its caller only by pseudonym and hold none of
+  // its input (ADR 054 §1.4); its failure is reported where `/mcp` answers
+  // it. The route's lines are its own.
+  let overHTTP = clearance.transport === 'http';
+  let { endpoint, name, backgroundURL, iconURL } = input;
   let url: string;
   let info: Partial<RealmInfo>;
   let start = Date.now();
   try {
     ({ url, info } = await createRealm(
       { ...host, serverURL: new URL(host.serverURL) },
-      { ...input, ownerUserId },
+      { ownerUserId, endpoint, name, backgroundURL, iconURL },
     ));
     log.debug(`created new realm ${url} in ${Date.now() - start} ms`);
   } catch (e: any) {
@@ -150,17 +157,18 @@ async function createWorkspaceRun(
       }
       return alreadyExists(requester, e.existingRealmURL, e.message);
     }
-    log.error(
-      `Error creating realm '${input.name}' for user ${ownerUserId}`,
-      e,
-    );
+    if (overHTTP) {
+      log.error(`Error creating realm '${name}' for user ${ownerUserId}`, e);
+    }
     throw e;
   } finally {
     let creationTimeMs = Date.now() - start;
     if (creationTimeMs > 30_000) {
-      let msg = `it took a long time, ${creationTimeMs} ms, to create realm for ${ownerUserId}, ${JSON.stringify(
-        input,
-      )}`;
+      let msg = overHTTP
+        ? `it took a long time, ${creationTimeMs} ms, to create realm for ${ownerUserId}, ${JSON.stringify(
+            input,
+          )}`
+        : `it took a long time, ${creationTimeMs} ms, to create a realm for user ${pseudonym(ownerUserId)} over /mcp`;
       console.error(msg);
       Sentry.captureMessage(msg);
     }

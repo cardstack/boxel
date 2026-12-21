@@ -501,7 +501,6 @@ const tests = Object.freeze({
       let requestContext = context();
       for (let [reason, status, title] of [
         [{ code: 'conflict' }, 409, 'Conflict'],
-        [{ code: 'already-exists', id: `${REALM}notes/` }, 409, 'Conflict'],
         [{ code: 'unprocessable' }, 422, 'Unprocessable Entity'],
         [{ code: 'too-early' }, 425, 'Too Early'],
       ] as const) {
@@ -522,6 +521,31 @@ const tests = Object.freeze({
         );
       }
     },
+
+  'a create of what is already there is the realm’s 409, naming it': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let id = `${REALM}notes/`;
+    let response = httpResponseFor(
+      refusal({ code: 'already-exists', id }, `${id} already exists`),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 409);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        responseWithError(
+          new CardError(`${id} already exists`, {
+            status: 409,
+            title: 'Resource already exists',
+            id,
+          }),
+          requestContext,
+        ),
+      ),
+    );
+  },
 
   'a run refused a report for what it staged is the route’s own 406': async (
     assert,

@@ -8,6 +8,7 @@ import Koa from 'koa';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  fetchRealmPermissions,
   param,
   query,
   SupportedMimeType,
@@ -152,8 +153,9 @@ function setupServer(
     server: Server;
     dbAdapter: PgAdapter;
     realmsRootPath: string;
-    // What `/mcp`'s in-process access makes a workspace with on this server.
-    search: SearchHost;
+    // This server's realms, and where it finds and mounts them, which
+    // `/mcp`'s in-process access searches and makes a workspace with.
+    realmsHost: SearchHost;
   };
 
   async function start({
@@ -188,7 +190,7 @@ function setupServer(
     return {
       server: testRealmHttpServer,
       realmsRootPath,
-      search: { realms, reconciler, realmsRootPath, virtualNetwork },
+      realmsHost: { realms, reconciler, realmsRootPath, virtualNetwork },
     };
   }
 
@@ -205,7 +207,7 @@ function setupServer(
       let started = await start({ dbAdapter, publisher, runner });
       context.server = started.server;
       context.realmsRootPath = started.realmsRootPath;
-      context.search = started.search;
+      context.realmsHost = started.realmsHost;
       context.dbAdapter = dbAdapter;
     },
     afterEach: async () => {
@@ -280,7 +282,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           context.dbAdapter,
           issuer,
           async () => undefined,
-          context.search,
+          context.realmsHost,
         ),
       );
       let endpoint = `mcp-${uuidv4()}`;
@@ -323,6 +325,13 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         [OTHER_WORKSPACE, realmURL],
         'the new workspace is on its owner’s list',
       );
+      assert.deepEqual(
+        await access.listWorkspaces({}, writer),
+        {
+          workspaces: [{ url: realmURL, archived: false, permission: 'write' }],
+        },
+        'and the connection may write it',
+      );
 
       let again = await access.createWorkspace(
         { endpoint, name: 'Notes' },
@@ -337,6 +346,41 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         [OTHER_WORKSPACE, realmURL],
         'the retry made no second workspace',
       );
+    });
+
+    test('the caller owns the workspace it creates, whatever its attributes name', async function (assert) {
+      let caller = await registerListUser('list-caller');
+      let other = await registerListUser('list-other');
+      let endpoint = `owned-${uuidv4()}`;
+      let response = await supertest(context.server)
+        .post('/_create-realm')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Content-Type', 'application/json')
+        .set('Authorization', `Bearer ${sessionToken(caller.userId)}`)
+        .send(
+          JSON.stringify({
+            data: {
+              type: 'realm',
+              attributes: {
+                name: 'Owned',
+                endpoint,
+                ownerUserId: other.userId,
+              },
+            },
+          }),
+        );
+      assert.strictEqual(response.status, 202, response.text);
+      let realmURL = realmURLFor(
+        new URL(testRealmURL.origin),
+        caller.userId,
+        endpoint,
+      );
+      assert.strictEqual(response.body.data.id, realmURL);
+      let permissions = await fetchRealmPermissions(
+        context.dbAdapter,
+        new URL(realmURL),
+      );
+      assert.deepEqual(Object.keys(permissions), [caller.userId]);
     });
 
     test('creating and deleting a workspace with a session token leave the list to the caller', async function (assert) {

@@ -37,6 +37,7 @@ import {
   type CreateWorkspaceInput,
 } from '../realm-procedures/procedures/create-workspace.ts';
 import type { RealmServerDeps } from '../realm-procedures/server.ts';
+import { guardOf, tagGuard } from '../lib/route-guards.ts';
 import { assertIsRealmCreationJSON } from './create-realm.ts';
 
 export default function handleCreateRealmRequest(
@@ -73,16 +74,23 @@ export default function handleCreateRealmRequest(
       },
     };
   let served = serve(createWorkspace, server, codec);
-  // A failure the work didn't word (the database, the disk) is answered as
-  // the route always answered one: a `500` naming the error, or a `503`
-  // with `Retry-After` for a write lock that timed out. The work logged it.
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  // A failure no one worded for the caller (the database or the disk didn't
+  // answer) is answered with the route's own error: a `500` naming it, or a
+  // `503` with `Retry-After` for a write lock that timed out. The handler
+  // carries `serve`'s `cleared` tag, so the refusal matrix lists the route
+  // by the posture its descriptor declares.
+  let handler = async function (ctxt: Koa.Context, next: Koa.Next) {
     try {
       await served(ctxt, next);
     } catch (e: any) {
       await sendResponseForSystemError(ctxt, `${e.message}: at ${e.stack}`, e);
     }
   };
+  let guard = guardOf(served);
+  if (!guard) {
+    throw new Error('serve() returned a handler without its guard tag');
+  }
+  return tagGuard(handler, guard);
 }
 
 // The body's attributes, or why the body is no realm's JSON:API document,

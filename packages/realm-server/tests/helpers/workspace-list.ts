@@ -193,8 +193,9 @@ export type CreateHost = Pick<
   'sendEvent' | 'hostURLResolver' | 'changeJournal'
 >;
 
-// A create host for a test that makes no workspace on disk: a call that gets
-// as far as deleting one fails the test.
+// A create host that tells nobody of a new workspace and has nothing to
+// delete one again with: a call that gets as far as deleting one fails the
+// test.
 export function noWorkspaceDeletion(): CreateHost {
   return {
     sendEvent: async () => {},
