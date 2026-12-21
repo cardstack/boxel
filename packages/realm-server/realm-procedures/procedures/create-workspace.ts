@@ -184,10 +184,17 @@ async function createWorkspaceRun(
   try {
     await host.sendEvent(ownerUserId, REALMS_LIST_UPDATED_EVENT_TYPE);
   } catch (e: any) {
-    log.error(
-      `Failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} event after creating ${names.realm(url)} for ${names.user}`,
-      e,
-    );
+    if (names.overHTTP) {
+      log.error(
+        `Failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} event after creating ${names.realm(url)} for ${names.user}`,
+        e,
+      );
+    } else {
+      log.error(
+        `Failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} event after creating ${names.realm(url)} for ${names.user}: ${names.error(e)}`,
+      );
+      Sentry.captureException(e);
+    }
   }
 
   // `createRealm` wrote the realm's directory and its `realm_registry` row,
@@ -198,23 +205,33 @@ async function createWorkspaceRun(
   return { url, attributes: { ...input, ...info, status: 'pending' } };
 }
 
-// How the work's log lines name the caller and a realm. Over HTTP they are
-// the route's lines, naming both as it always did. A `/mcp` call's lines name
-// the caller only by pseudonym, as the connector's own lines do, and name no
-// realm URL, which holds the owner's username and the endpoint the call chose.
+// How the work's log lines name the caller, a realm and an error. Over HTTP
+// they are the route's lines, naming all three as it always did. A `/mcp`
+// call's lines name the caller only by pseudonym, as the connector's own
+// lines do, and name no realm URL, which holds the owner's username and the
+// endpoint the call chose, and no error text, which a Matrix error fills with
+// the user's id: the line says the error is in Sentry, and each line that
+// ends that way sends it there.
 interface LogNames {
   overHTTP: boolean;
   user: string;
   realm(url: string): string;
+  error(e: unknown): string;
 }
 
 function logNamesFor(transport: string, ownerUserId: string): LogNames {
   return transport === 'http'
-    ? { overHTTP: true, user: ownerUserId, realm: (url) => `realm ${url}` }
+    ? {
+        overHTTP: true,
+        user: ownerUserId,
+        realm: (url) => `realm ${url}`,
+        error: (e) => `${(e as any)?.message ?? e}`,
+      }
     : {
         overHTTP: false,
         user: `user ${pseudonym(ownerUserId)}`,
         realm: () => 'a workspace over /mcp',
+        error: () => 'the error is in Sentry',
       };
 }
 
@@ -230,7 +247,7 @@ async function addToOwnersList(
     await addToWorkspaceList(host, ownerUserId, url);
   } catch (e: any) {
     log.error(
-      `could not add ${names.realm(url)} to the workspace list of ${names.user}, so it is deleted again: ${e?.message ?? e}`,
+      `could not add ${names.realm(url)} to the workspace list of ${names.user}, so it is deleted again: ${names.error(e)}`,
     );
     Sentry.captureException(e);
     let deleted = await deleteUnlistedRealm(host, url, ownerUserId, names);
@@ -241,7 +258,7 @@ async function addToOwnersList(
         await removeFromWorkspaceList(host, ownerUserId, url);
       } catch (removeError: any) {
         log.error(
-          `${names.realm(url)} was deleted, and could not be taken off the workspace list of ${names.user}: ${removeError?.message ?? removeError}`,
+          `${names.realm(url)} was deleted, and could not be taken off the workspace list of ${names.user}: ${names.error(removeError)}`,
         );
         Sentry.captureException(removeError);
       }
@@ -277,8 +294,11 @@ async function addOwnRealmToList(
     await addToWorkspaceList(host, user, realmURL);
   } catch (e: any) {
     log.warn(
-      `could not add the existing ${names.realm(realmURL)} to the workspace list of ${names.user}: ${e?.message ?? e}`,
+      `could not add the existing ${names.realm(realmURL)} to the workspace list of ${names.user}: ${names.error(e)}`,
     );
+    if (!names.overHTTP) {
+      Sentry.captureException(e);
+    }
   }
 }
 
@@ -307,7 +327,7 @@ async function deleteUnlistedRealm(
     return true;
   } catch (e: any) {
     log.error(
-      `could not delete ${names.realm(url)} after its workspace list edit failed, so it exists off the list of ${names.user}: ${e?.message ?? e}`,
+      `could not delete ${names.realm(url)} after its workspace list edit failed, so it exists off the list of ${names.user}: ${names.error(e)}`,
     );
     Sentry.captureException(e);
     return false;
