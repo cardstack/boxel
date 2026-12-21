@@ -10,6 +10,7 @@ import {
 import type { IndexVisitOutput } from '@cardstack/runtime-common/index-runner/index-visit-producer';
 import { assertRowParity } from '@cardstack/runtime-common/helpers/row-parity';
 import type { BrokenLinkSummary } from '@cardstack/runtime-common';
+import { runNativeJq } from '@cardstack/bxl';
 
 const realm = 'http://test-realm/';
 const personModule = `${realm}person`;
@@ -523,6 +524,111 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  module('omitted fields', function () {
+    // The card's file omits `tax` and `lastName`. A JavaScript computeVia
+    // reads an omitted field as `undefined`, and its translation reads it as
+    // `null`.
+    let stored = { price: 5, firstName: 'Ada' };
+    let fromFile = stored as typeof stored & {
+      tax?: number;
+      lastName?: string;
+    };
+    // The JavaScript bodies, `this.price + this.tax` and
+    // `` `${this.firstName} ${this.lastName}` ``, stored as JSON.
+    let javascript = JSON.parse(
+      JSON.stringify({
+        total: fromFile.price + (fromFile.tax as number),
+        fullName: `${fromFile.firstName} ${fromFile.lastName}`,
+      }),
+    );
+    // Their translations, run over the file's fields.
+    let bxl = {
+      total: runNativeJq('js_add(.price; .tax)', stored).outputs[0],
+      fullName: runNativeJq(
+        'js_add(js_add(js_string(.firstName); " "); js_string(.lastName))',
+        stored,
+      ).outputs[0],
+    };
+    let resultWith = (computed: Record<string, unknown>) =>
+      cardResult({
+        serialized: { data: { attributes: { ...stored, ...computed } } },
+        searchDoc: { ...stored, ...computed },
+      });
+
+    test('the JavaScript and its translation differ on an omitted string and number field', function (assert) {
+      assert.deepEqual(javascript, { total: null, fullName: 'Ada undefined' });
+      assert.deepEqual(bxl, { total: 5, fullName: 'Ada null' });
+    });
+
+    test('a difference in a computed field that read an omitted field is omitted-field-read', function (assert) {
+      let comparison = compare(resultWith(javascript), {
+        ...resultWith(bxl),
+        omittedFieldReads: ['total', 'fullName'],
+      });
+      assert.deepEqual(comparison, {
+        verdict: 'match',
+        differences: [
+          {
+            column: 'pristine_doc',
+            path: 'data.attributes.fullName',
+            code: 'omitted-field-read',
+          },
+          {
+            column: 'pristine_doc',
+            path: 'data.attributes.total',
+            code: 'omitted-field-read',
+          },
+          {
+            column: 'search_doc',
+            path: 'fullName',
+            code: 'omitted-field-read',
+          },
+          { column: 'search_doc', path: 'total', code: 'omitted-field-read' },
+        ],
+      });
+      assert.strictEqual(
+        compare(resultWith(javascript), resultWith(bxl)).verdict,
+        'mismatch',
+        'without the Node producer reporting the reads, the same values are a mismatch',
+      );
+      assert.deepEqual(
+        compare(resultWith(javascript), {
+          ...resultWith(bxl),
+          omittedFieldReads: ['total'],
+        }).differences.filter((d) => !d.code),
+        [
+          { column: 'pristine_doc', path: 'data.attributes.fullName' },
+          { column: 'search_doc', path: 'fullName' },
+        ],
+        'only the reported fields are allowed to differ',
+      );
+    });
+
+    test('covers a reported field and its value, not a field whose name extends it', function (assert) {
+      let comparison = compare(
+        resultWith({ summary: { label: 'x', count: null }, summaryNote: 'a' }),
+        {
+          ...resultWith({
+            summary: { label: 'y', count: 2 },
+            summaryNote: 'b',
+          }),
+          omittedFieldReads: ['summary'],
+        },
+      );
+      assert.deepEqual(
+        comparison.differences
+          .filter((d) => d.column === 'search_doc')
+          .map(({ path, code }) => [path, code ?? null]),
+        [
+          ['summary.count', 'omitted-field-read'],
+          ['summary.label', 'omitted-field-read'],
+          ['summaryNote', null],
+        ],
+      );
+      assert.strictEqual(comparison.verdict, 'mismatch');
+    });
+  });
+
   module('verdicts', function () {
     test('a different source content hash is superseded', function (assert) {
       let node = cardResult({
@@ -782,6 +888,23 @@ module(basename(import.meta.filename), function () {
           code: 'narrower-index-edge',
         },
       ]);
+      assert.deepEqual(
+        results.map((r) => r.result),
+        [true],
+      );
+    });
+
+    test('carries the omitted-field reads the Node producer reports', function (assert) {
+      let { assert: recording, results } = recordingAssert();
+      assertRowParity(
+        recording,
+        visitOutput({ searchDoc: { fullName: 'Ada undefined' } }),
+        {
+          ...visitOutput({ searchDoc: { fullName: 'Ada null' } }),
+          omittedFieldReads: ['fullName'],
+        },
+        options,
+      );
       assert.deepEqual(
         results.map((r) => r.result),
         [true],

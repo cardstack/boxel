@@ -37,6 +37,14 @@ export type AllowedDifferenceCode =
   // its linked cards' included, imports statically: a bug in today's
   // dependency tracking rather than a mismatch.
   | 'browser-overcapture'
+  // A difference in a computed field translated from JavaScript whose
+  // evaluation read a field the card's file omits. The JavaScript read that
+  // field as `undefined` and BXL reads it as `null`, so the two coerce it
+  // differently: `price + tax` is `NaN`, stored as `null`, where BXL gives
+  // `price`, and a template literal prints "undefined" where BXL prints
+  // "null". Saving the card through the host writes `null` for every unset
+  // field, after which the JavaScript gives what BXL gives.
+  | 'omitted-field-read'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
   // A difference in a result that read a card in another realm on this
@@ -124,6 +132,11 @@ export interface NodeIndexResultFacts {
     field: string;
     reason: 'fallback-null' | 'computed-cycle';
   }[];
+  // Computed fields translated from JavaScript whose evaluation read a field
+  // the card's file omits, directly or through another computed field, by
+  // field path as the search doc spells it. Every difference at such a field
+  // or inside its value is `omitted-field-read`.
+  omittedFieldReads?: string[];
   // Cards read from outside the snapshot, such as from another server.
   offSnapshotReads?: string[];
   // Cards read from the committed rows of another realm on this server, each
@@ -184,22 +197,32 @@ export function compareIndexResults(
 
   let differences: IndexResultDifference[] = [];
   if (browser.kind === 'card' && node.kind === 'card') {
-    let fallbacks = new Set<string>();
-    for (let { field, reason } of node.nulledFields ?? []) {
-      if (reason === 'fallback-null') {
-        let segments = field.split('.');
-        fallbacks.add(`search_doc:${segments.reduce(joinKey, '')}`);
-        fallbacks.add(
-          `pristine_doc:${segments.reduce(joinKey, 'data.attributes')}`,
-        );
-      }
-    }
+    let fallbacks = new Set(
+      (node.nulledFields ?? [])
+        .filter(({ reason }) => reason === 'fallback-null')
+        .flatMap(({ field }) => documentPaths(field)),
+    );
+    let omittedReads = (node.omittedFieldReads ?? []).flatMap(documentPaths);
     let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
       diffJSON(column, '', a, b, fallbacks, differences);
     diff('pristine_doc', browser.serialized, node.serialized);
     diff('search_doc', browser.searchDoc, node.searchDoc);
     diff('types', browser.types, node.types);
     diff('display_names', browser.displayNames, node.displayNames);
+    for (let difference of differences) {
+      let at = `${difference.column}:${difference.path}`;
+      if (
+        !difference.code &&
+        omittedReads.some(
+          (field) =>
+            at === field ||
+            at.startsWith(`${field}.`) ||
+            at.startsWith(`${field}[`),
+        )
+      ) {
+        difference.code = 'omitted-field-read';
+      }
+    }
     differences.push(
       ...compareDeps(browser.deps, node, options),
       ...compareRelationshipLinks(browser, node),
@@ -222,6 +245,15 @@ export function compareIndexResults(
   }
 
   return { verdict: verdictFor(differences), differences };
+}
+
+// Where a field, given by its search-doc path, sits in each compared document.
+function documentPaths(field: string): string[] {
+  let segments = field.split('.');
+  return [
+    `search_doc:${segments.reduce(joinKey, '')}`,
+    `pristine_doc:${segments.reduce(joinKey, 'data.attributes')}`,
+  ];
 }
 
 function readCodeFor(
