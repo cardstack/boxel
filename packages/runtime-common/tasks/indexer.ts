@@ -34,6 +34,8 @@ import {
   skipsPrerenderHtml,
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
+import { enqueueShadowIndexJob } from '../jobs/shadow-index.ts';
+import type { PrerenderedHtmlChange } from '../index.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
@@ -733,6 +735,39 @@ function spawningIndexPassFor(
   return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
 }
 
+// Enqueue the stage 1 shadow check of the URLs a pass invalidated, beside its
+// prerender_html job and on the same signal. Fire-and-forget: the enqueue
+// never throws, the pass never waits on it, and with the shadow off it does
+// nothing (see jobs/shadow-index.ts).
+function spawnShadowIndex(
+  queuePublisher: TaskArgs['queuePublisher'],
+  log: TaskArgs['log'],
+  {
+    realmURL,
+    realmUsername,
+    jobInfo,
+    changes,
+    passId,
+  }: {
+    realmURL: string;
+    realmUsername: string;
+    jobInfo: JobInfo | undefined;
+    changes: PrerenderedHtmlChange[];
+    passId: string;
+  },
+): void {
+  void enqueueShadowIndexJob(queuePublisher, {
+    realmURL,
+    realmUsername,
+    urls: changes
+      .filter(({ operation }) => operation === 'update')
+      .map(({ url }) => url),
+    spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
+    jobInfo,
+    log,
+  });
+}
+
 // The args of the follow-up job a pass's commit enqueues when peer commits
 // keep leaving its rows stale (see `CommitValidation.followUpJobArgs`). No
 // publisher waits on it, so it carries no callers, and it announces its own
@@ -831,6 +866,13 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
         passId,
         provisionalGeneration,
       }) => {
+        spawnShadowIndex(queuePublisher, log, {
+          realmURL,
+          realmUsername,
+          jobInfo,
+          changes,
+          passId,
+        });
         if (skipsPrerenderHtml(realmURL, skipPrerenderHtmlRealms)) {
           // Configured off for this realm. Says so out loud: a realm whose
           // HTML never renders reads, from every other vantage point, exactly
@@ -1094,6 +1136,13 @@ const incrementalIndex: Task<
         passId,
         provisionalGeneration,
       }) => {
+        spawnShadowIndex(queuePublisher, log, {
+          realmURL,
+          realmUsername,
+          jobInfo,
+          changes: htmlChanges,
+          passId,
+        });
         let changes = htmlChanges.map(({ url, operation }) => ({
           url,
           operation,

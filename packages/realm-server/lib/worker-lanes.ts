@@ -1,5 +1,6 @@
 import {
   automationInitiatedPriority,
+  shadowIndexPriority,
   systemInitiatedPrerenderHtmlPriority,
   systemInitiatedPriority,
   userInitiatedPrerenderHtmlPriority,
@@ -13,6 +14,7 @@ export interface WorkerLaneCounts {
   automationCount: number;
   systemIndexCount: number;
   allPriorityCount: number;
+  shadowIndexCount: number;
 }
 
 export type WorkerLaneName =
@@ -20,14 +22,17 @@ export type WorkerLaneName =
   | 'high-priority'
   | 'automation'
   | 'system-index'
-  | 'all-priority';
+  | 'all-priority'
+  | 'shadow-index';
 
 // One worker to start: the lane it belongs to, the priority floor it claims
-// jobs at, and whether it registers only the indexing job types.
+// jobs at, and whether it registers only the indexing job types or only the
+// shadow index job type.
 export interface WorkerSpec {
   lane: WorkerLaneName;
   priority: number;
   indexJobsOnly: boolean;
+  shadowIndexOnly?: true;
 }
 
 // The lanes, highest floor first. Each lane's floor is a dequeue floor: its
@@ -52,12 +57,19 @@ export interface WorkerSpec {
 //   never waits on HTML rendering: on a single all-priority worker, which
 //   claims oldest-first, an index job queued after a large realm's HTML pass
 //   waits out that whole pass.
-// - all-priority floors at the lowest tier and serves everything.
+// - all-priority floors at the lowest tier and serves everything, except the
+//   shadow index, which sits below that tier and which it doesn't register.
+// - shadow-index floors at the shadow index tier and registers only the
+//   `shadow_index` job type, so it runs the stage 1 shadow indexer and nothing
+//   else, and no other lane ever runs a shadow job. With no shadow-index
+//   workers, shadow jobs queue unclaimed (see jobs/shadow-index.ts in
+//   runtime-common).
 const LANES: {
   lane: WorkerLaneName;
   count: keyof WorkerLaneCounts;
   priority: number;
   indexJobsOnly: boolean;
+  shadowIndexOnly?: true;
 }[] = [
   {
     lane: 'user-index',
@@ -89,16 +101,28 @@ const LANES: {
     priority: systemInitiatedPrerenderHtmlPriority,
     indexJobsOnly: false,
   },
+  {
+    lane: 'shadow-index',
+    count: 'shadowIndexCount',
+    priority: shadowIndexPriority,
+    indexJobsOnly: false,
+    shadowIndexOnly: true,
+  },
 ];
 
 // Every worker the manager starts, in start order. A lane whose count is 0
 // (or not a positive whole number) contributes none.
 export function workerSpecs(counts: WorkerLaneCounts): WorkerSpec[] {
   let specs: WorkerSpec[] = [];
-  for (let { lane, count, priority, indexJobsOnly } of LANES) {
+  for (let { lane, count, priority, indexJobsOnly, shadowIndexOnly } of LANES) {
     let n = Math.max(0, Math.floor(counts[count] || 0));
     for (let i = 0; i < n; i++) {
-      specs.push({ lane, priority, indexJobsOnly });
+      specs.push({
+        lane,
+        priority,
+        indexJobsOnly,
+        ...(shadowIndexOnly ? { shadowIndexOnly } : {}),
+      });
     }
   }
   return specs;

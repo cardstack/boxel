@@ -1,0 +1,112 @@
+import { shadowIndexPriority, type QueuePublisher } from '../queue.ts';
+import type { JobInfo } from '../worker.ts';
+import type { SpawningIndexPass } from './prerender-html.ts';
+import type { ShadowIndexArgs } from '../tasks/shadow-index.ts';
+import { jobIdentity } from '../utils.ts';
+
+// The stage 1 shadow indexer runs as its own queue job, beside the browser
+// indexer and off its critical path (spec 4.1 of the Indexing Speed Up
+// project). An index pass enqueues a `shadow_index` job for its invalidation
+// set; the job waits until the pass's commit is on the `realm_index_commits`
+// ledger, then checks each URL and records a verdict in `shadow_index`. The
+// job never writes `boxel_index`, and nothing a pass does waits on it or fails
+// with it.
+//
+// Isolation rests on three things:
+//
+// - The enqueue is fire-and-forget: a pass never awaits it, and an enqueue
+//   that throws is logged and dropped (`enqueueShadowIndexJob`).
+// - The job runs at `shadowIndexPriority`, below every other lane's floor, so
+//   only the shadow-index lane (`--shadowIndexCount`) claims it, and that lane
+//   registers no other job type. A deployment with no shadow-index workers
+//   lets the jobs queue unclaimed rather than run them on an indexing worker.
+// - The switch below, off unless the worker turns it on
+//   (`SHADOW_INDEX=true`), stops the enqueue entirely.
+
+let shadowIndexEnabled = false;
+
+// Turns the shadow on or off for this process. The worker sets it from
+// `SHADOW_INDEX` when it boots; off, no pass enqueues a `shadow_index` job.
+export function enableShadowIndex(enabled: boolean): void {
+  shadowIndexEnabled = enabled;
+}
+
+export function shadowIndexIsEnabled(): boolean {
+  return shadowIndexEnabled;
+}
+
+// The group a realm's shadow jobs run in, one at a time. It belongs to no lane
+// family of indexing or rendering, so a shadow job never waits on, or holds
+// up, either. Pending jobs of one realm coalesce into one (see
+// `chooseShadowIndexCoalesceDecision`).
+export function shadowIndexConcurrencyGroup(realmURL: string): string {
+  return `shadow-index:${realmURL}`;
+}
+
+// A shadow job's deadline. The job heartbeats while it waits on its spawning
+// passes and between URLs, so this bounds how long it may go without
+// progress, not how long it runs.
+export const SHADOW_INDEX_JOB_TIMEOUT_SEC = 10 * 60;
+
+// The union of two URL lists, in first-seen order.
+export function mergeShadowIndexUrls(
+  existing: string[],
+  incoming: string[],
+): string[] {
+  return [...new Set([...existing, ...incoming])];
+}
+
+// Enqueue a `shadow_index` job for the URLs an index pass invalidated, or do
+// nothing when the shadow is off. Never throws and never makes the pass wait
+// on the publish: the returned promise settles once the publish has, but a
+// caller ignores it. Deletions carry no URL here, since a deleted card has no
+// row for the shadow to check.
+export function enqueueShadowIndexJob(
+  queuePublisher: QueuePublisher,
+  {
+    realmURL,
+    realmUsername,
+    urls,
+    spawningIndexPass,
+    jobInfo,
+    log,
+  }: {
+    realmURL: string;
+    realmUsername: string;
+    urls: string[];
+    spawningIndexPass: SpawningIndexPass | null;
+    jobInfo: JobInfo | undefined;
+    log: { warn: (message: string) => void };
+  },
+): Promise<void> {
+  if (!shadowIndexEnabled || urls.length === 0) {
+    return Promise.resolve();
+  }
+  let args: ShadowIndexArgs = {
+    realmURL,
+    realmUsername,
+    urls,
+    spawningIndexPasses: spawningIndexPass ? [spawningIndexPass] : [],
+    coalescedPublishes: null,
+  };
+  let publish: Promise<unknown>;
+  try {
+    publish = queuePublisher.publish({
+      jobType: 'shadow_index',
+      concurrencyGroup: shadowIndexConcurrencyGroup(realmURL),
+      priority: shadowIndexPriority,
+      timeout: SHADOW_INDEX_JOB_TIMEOUT_SEC,
+      args,
+    });
+  } catch (e) {
+    publish = Promise.reject(e);
+  }
+  return publish.then(
+    () => undefined,
+    (e) => {
+      log.warn(
+        `${jobIdentity(jobInfo)} failed to enqueue shadow_index job for ${realmURL}: ${(e as Error)?.message}`,
+      );
+    },
+  );
+}
