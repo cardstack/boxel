@@ -2,6 +2,7 @@ import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { service } from '@ember/service';
+import { buildWaiter } from '@ember/test-waiters';
 import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 
@@ -51,6 +52,39 @@ import type { RealmSectionPager } from './realm-section-pager';
 
 import type { ModifierLike } from '@glint/template';
 
+// Reports how many tiles fit in a row of the grid view, on insert and
+// whenever the grid is resized, so "Show More" can page by rows. Only a
+// section laid out as a grid reports: the sections share one count, so one
+// that falls back to a strip (no rows to show) or is collapsed must not
+// overwrite what a grid measured.
+const measureColumnsWaiter = buildWaiter('result-section:measure-columns');
+const measureColumnsModifier = modifier(
+  (
+    element: HTMLElement,
+    [isGrid, onColumnsChange]: [boolean, ((columns: number) => void)?],
+  ) => {
+    if (!isGrid || !onColumnsChange) return;
+    let token: unknown = measureColumnsWaiter.beginAsync();
+    let observer = new ResizeObserver(() => {
+      let style = getComputedStyle(element);
+      if (style.display === 'grid') {
+        onColumnsChange(style.gridTemplateColumns.split(' ').length);
+      }
+      if (token) {
+        measureColumnsWaiter.endAsync(token);
+        token = undefined;
+      }
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      if (token) {
+        measureColumnsWaiter.endAsync(token);
+      }
+    };
+  },
+);
+
 // Tracks which realm URLs we've already warned about to keep the diagnostic
 // to one-per-realm-per-test-run. Only populated under `isTesting()` (the
 // warning is silenced in production), so growth is bounded by realms
@@ -93,6 +127,9 @@ interface Signature {
     onFocusSection?: (sectionId: string | null) => void;
     getDisplayedCount?: (sectionId: string, totalCount: number) => number;
     onShowMore?: (sectionId: string, totalCount: number) => void;
+    // How many results "Show More" reveals; whole rows in the grid view.
+    showMoreStep?: number;
+    onColumnsChange?: (columns: number) => void;
     // Loads a realm section's rows past the first page the main search
     // returned.
     pager?: RealmSectionPager;
@@ -276,7 +313,10 @@ export default class ResultSection extends Component<Signature> {
   }
 
   get nextShowMoreCount() {
-    return Math.min(SECTION_SHOW_MORE_INCREMENT, this.remainingCount);
+    return Math.min(
+      this.args.showMoreStep ?? SECTION_SHOW_MORE_INCREMENT,
+      this.remainingCount,
+    );
   }
 
   get isMini(): boolean {
@@ -288,7 +328,17 @@ export default class ResultSection extends Component<Signature> {
   // variant wants every row to fill the chooser's narrow envelope, same
   // as strip-view does in the full search sheet.
   get useFullWidthItem(): boolean {
-    return this.viewClass === 'strip-view' || this.isMini;
+    return this.viewClass === 'strip-view' || this.isMini || this.isGridView;
+  }
+
+  get isGridView(): boolean {
+    return this.viewClass === 'grid-view';
+  }
+
+  // GridContainer's own grid columns have a fixed width, so the grid view
+  // leaves @size off and sizes its columns in the `.grid-view` rule below.
+  get containerSize(): FittedFormatId | undefined {
+    return this.isGridView ? undefined : this.cardSize;
   }
 
   get viewClass() {
@@ -461,7 +511,8 @@ export default class ResultSection extends Component<Signature> {
         <GridContainer
           class='cards {{this.viewClass}}'
           @viewFormat={{this.viewFormat}}
-          @size={{this.cardSize}}
+          @size={{this.containerSize}}
+          {{measureColumnsModifier this.isGridView @onColumnsChange}}
           data-test-search-cards-result
         >
           {{#if (this.showCreateForRealm this.realmSection.realmUrl)}}
@@ -528,7 +579,7 @@ export default class ResultSection extends Component<Signature> {
         <GridContainer
           class='cards {{this.viewClass}}'
           @viewFormat={{this.viewFormat}}
-          @size={{this.cardSize}}
+          @size={{this.containerSize}}
         >
           <ResultTile
             @card={{this.urlSection.card}}
@@ -565,14 +616,19 @@ export default class ResultSection extends Component<Signature> {
 
         {{#if (eq this.recentsSection.kind 'prerendered')}}
           <GridContainer
-            class='cards {{this.viewClass}}'
+            class='cards recent-cards {{this.viewClass}}'
             @items={{this.displayedPrerenderedRecents}}
             @viewFormat={{this.viewFormat}}
-            @size={{this.cardSize}}
+            @size={{this.containerSize}}
             @fullWidthItem={{this.useFullWidthItem}}
+            {{measureColumnsModifier this.isGridView @onColumnsChange}}
+            data-test-recent-cards-result
             as |card GridItem|
           >
-            <GridItem class={{if @isCompact 'recent-card-item--compact'}}>
+            <GridItem
+              class={{if @isCompact 'recent-card-item--compact'}}
+              @size={{this.cardSize}}
+            >
               <:default>
                 <ResultTile
                   @entry={{card}}
@@ -614,14 +670,19 @@ export default class ResultSection extends Component<Signature> {
           </GridContainer>
         {{else}}
           <GridContainer
-            class='cards {{this.viewClass}}'
+            class='cards recent-cards {{this.viewClass}}'
             @items={{this.displayedLiveRecents}}
             @viewFormat={{this.viewFormat}}
-            @size={{this.cardSize}}
+            @size={{this.containerSize}}
             @fullWidthItem={{this.useFullWidthItem}}
+            {{measureColumnsModifier this.isGridView @onColumnsChange}}
+            data-test-recent-cards-result
             as |card GridItem|
           >
-            <GridItem class={{if @isCompact 'recent-card-item--compact'}}>
+            <GridItem
+              class={{if @isCompact 'recent-card-item--compact'}}
+              @size={{this.cardSize}}
+            >
               <:default>
                 <ResultTile
                   @card={{card}}
@@ -705,6 +766,18 @@ export default class ResultSection extends Component<Signature> {
       .search-result-block--collapsed .cards,
       .search-result-block--collapsed .show-more {
         display: none;
+      }
+      /* Columns grow from the cardsgrid-tile size (170px × 250px) to share
+         the leftover width, so each row reaches the right edge. Recents rows
+         carry a realm caption under the tile, so their height stays auto. */
+      .grid-view {
+        grid-template-columns: repeat(
+          auto-fill,
+          minmax(min(10.625rem, 100%), 1fr)
+        );
+      }
+      .grid-view:not(.recent-cards) {
+        grid-auto-rows: 15.625rem;
       }
       .grid-view :deep(.create-new-button) {
         flex-direction: column;

@@ -521,6 +521,10 @@ export default class PanelContent extends Component<Signature> {
         flex-direction: column;
         flex: 1;
         overflow-y: auto;
+        /* The grid view's column count sets how many results show, so the
+           width must not change when a scrollbar appears, or the two would
+           keep flipping each other. */
+        scrollbar-gutter: stable;
         overscroll-behavior: none;
         height: 100%;
         background-color: var(--boxel-light);
