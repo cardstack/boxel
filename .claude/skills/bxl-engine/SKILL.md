@@ -401,7 +401,41 @@ hasn't been read, or a formula not yet prepared, reads as `null` for that
 attempt and is queued. If the attempt queued anything, its result is
 discarded, the queue drains in parallel, and the formula runs again. Only an
 attempt that queued nothing is kept, so a map over many links reads all of them
-in one round. Three rules keep this correct:
+in one round.
+
+**What a round re-runs.** Each round discovers one more hop, because a hop's
+target is known only after the previous hop is read, so a chain through `d`
+links takes `d` rounds of reads. A round need not re-run the whole path. A
+computed whose run queued anything stays pending (`Pending`), and it waits on
+at most one pending computed (`child`), so the pending computeds of an
+evaluation form one chain and each round resumes its bottom. It waits on a
+pending computed its run reached only when that one child accounts for
+everything its run queued (`queuings`). In that case every later run from the
+root would reach the child the same way, because the reads before it are all
+resolved, so resuming the child on its own (`#resume`) does what that run
+would. The parent runs again in the same round the child gets a kept result.
+Anything else the run queued may come from a branch taken on the child's
+placeholder `null`, so a computed with more than that runs again from its start
+next round, as a run from the root would, and never follows a branch further
+than a run from the root does.
+
+So each formula on a chain runs about three times: nested in the run that first
+reaches its card, resumed while its link is read, and once more when the
+computed below it is kept. That is O(d) runs; a 40-card chain takes about 120.
+A formula that reaches several pending computeds, such as a map over links
+whose targets have computeds that read further links, re-runs from its start
+each round, as do the computeds nested in it.
+
+A resumed computed runs with its pending ancestors standing on the stack below
+it (frames with `resumes` set), so that reaching one of them is the cycle it
+would be in a run from the root. Such a run is discarded and that ancestor runs
+again from its start (`#rerunFrom`), so the loop's `computed-cycle` verdicts and
+their `cardsRead` come out as a run from the root gives them. For the same
+reason the outermost frame of a cycle seen in a run never waits on a child: it
+runs again from its start, instead of resuming a computed that would only
+re-enter it.
+
+Three rules keep this correct:
 
 - **A nested computed whose run queued anything must not be memoized.** It saw
   a placeholder `null`. The pass counts every queuing (`#queuings`), not just
