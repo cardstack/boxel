@@ -20022,7 +20022,8 @@ export class Realm {
   // status it chose for the caller. A caller the realm ACL declined may be
   // told only what such a caller may be told (see `#refusalSeenBy`): a path
   // no grant admits them to is the not-found a path holding nothing gets.
-  // Anything else, a failure included, is thrown on.
+  // A failure (a 5xx), the batch's included, is thrown: the batch's as the
+  // `CardError` the router answers and logs, like every other.
   #fileWriteRefusal(
     err: unknown,
     url: string,
@@ -20040,6 +20041,16 @@ export class Realm {
           { code: 'not-found', id: url },
           `Could not find ${url}`,
         );
+      }
+      if (error.status >= 500) {
+        let failure = new CardError(error.detail ?? err.message, {
+          status: error.status,
+          title: error.title,
+        });
+        if (error.meta) {
+          failure.meta = error.meta;
+        }
+        throw failure;
       }
       return fileWriteRefused(clearance, {
         as: 'error',
@@ -20061,11 +20072,12 @@ export class Realm {
     throw err;
   }
 
-  // A refusal of a card+source removal by a caller the realm ACL declined, as such a caller may be told it (see `#refusalSeenBy`): a path
-  // no grant admits them to is the not-found a path holding nothing gets,
-  // byte for byte. Anything that is not an operation's refusal is the
-  // router's to answer.
-  #sourceWriteRefusal(
+  // A refusal of a card+source removal by a caller the realm ACL declined,
+  // as such a caller may be told it (see `#refusalSeenBy`): a path no grant
+  // admits them to is the not-found a path holding nothing gets, byte for
+  // byte. Anything that is not an operation's refusal is the router's to
+  // answer.
+  #sourceRemovalRefusal(
     err: unknown,
     request: Request,
     requestContext: RequestContext,
@@ -20752,7 +20764,7 @@ export class Realm {
           run.grantedRealm !== '',
         );
         if (refusal) {
-          return this.#sourceWriteRefusal(
+          return this.#sourceRemovalRefusal(
             new OperationFailure({
               status: refusal.status,
               code: refusal.code ?? 'run-write-refused',
@@ -20843,7 +20855,7 @@ export class Realm {
         });
       }
     } catch (err: unknown) {
-      return this.#sourceWriteRefusal(
+      return this.#sourceRemovalRefusal(
         await admission.seenBy(err),
         request,
         requestContext,
@@ -20909,7 +20921,7 @@ export class Realm {
         }
       }
     } catch (err: unknown) {
-      return this.#sourceWriteRefusal(err, request, requestContext);
+      return this.#sourceRemovalRefusal(err, request, requestContext);
     }
     return createResponse({
       body: null,
@@ -24475,22 +24487,11 @@ export class Realm {
     };
   }
 
-  // The card+json `POST` and `PATCH`: the document as the body holds it, and
-  // the card the write leaves as the response. A created card is answered
-  // 201, an updated one 200 with the card+json read's cache directive and,
-  // where the index spoke for it, the validator a `GET` would carry.
-  //
-  // Each request's write-timing line (see `#emitWriteTiming`) is kept here:
-  // the clock starts once Clear has admitted the call, the work times its
-  // stages into the timings the input hands it, and `finish` writes the line
-  // with how the write ended (`writeTimingStatus`). A call Clear refused has
-  // no clock, and gets no line.
   // The verbatim file writes' codec (`writeSource`, `writeBinary`): the
   // file's URL, its bytes unread and the headers the write reads in; a 204
   // carrying the file's modification and creation times, and where a type's
   // own `create` minted the card, out. A refusal of the realm's own error is
-  // logged as the router logs a handler's thrown error, as these routes'
-  // refusals always were.
+  // logged as the router logs a handler's thrown `CardError`.
   #fileWriteCodec(): RealmCodec<FileWriteInput, FileWritten> {
     return {
       target: (request) => ({ url: request.url }),
@@ -24537,6 +24538,16 @@ export class Realm {
     };
   }
 
+  // The card+json `POST` and `PATCH`: the document as the body holds it, and
+  // the card the write leaves as the response. A created card is answered
+  // 201, an updated one 200 with the card+json read's cache directive and,
+  // where the index spoke for it, the validator a `GET` would carry.
+  //
+  // Each request's write-timing line (see `#emitWriteTiming`) is kept here:
+  // the clock starts once Clear has admitted the call, the work times its
+  // stages into the timings the input hands it, and `finish` writes the line
+  // with how the write ended (`writeTimingStatus`). A call Clear refused has
+  // no clock, and gets no line.
   #cardWriteCodec(
     method: 'POST' | 'PATCH',
   ): RealmCodec<CardWriteInput, CardWritten> {

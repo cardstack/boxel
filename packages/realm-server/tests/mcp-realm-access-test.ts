@@ -378,8 +378,6 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
-  // A read takes no more of a file than a result can hold
-  // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
   test("an OAuth caller's write that would change the realm's policy is refused, and nothing is written", async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
@@ -452,6 +450,8 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  // A read takes no more of a file than a result can hold
+  // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
   test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
     let resultBytes = 2048;
     let ceiling = readBytesWithin(resultBytes);

@@ -320,8 +320,8 @@ export function cardWriteCardError({
   return error;
 }
 
-// A file write's refusal, in the form the verbatim write routes have always
-// answered it in (see `FileWriteError`).
+// A file write's refusal, in the form its `FileWriteError` names: the
+// realm's own `CardError`, a run's JSON:API error, or plain text.
 function fileWriteRefusalResponse(
   error: FileWriteError,
   requestContext: RequestContext,
@@ -357,7 +357,7 @@ function fileWriteRefusalResponse(
 }
 
 // The realm's own error a file write refused with (`as: 'error'`), as the
-// `CardError` the write routes have always thrown for it.
+// `CardError` the write routes answer it with.
 export function fileWriteCardError({
   status,
   title,

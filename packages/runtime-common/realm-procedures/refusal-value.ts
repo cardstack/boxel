@@ -107,8 +107,8 @@ export type RefusalReason =
   // as the write decided it: the policy gate's "not permitted", bytes over
   // the realm's size limit for the file's kind, a policy audit's conflict, an
   // automation run's write that the run's commit would refuse. `error` is
-  // the refusal at the status the write chose, in the form the route has
-  // always answered it in.
+  // the refusal at the status the write chose, in the form the route
+  // answers it in.
   | { code: 'file-write-refused'; error: FileWriteError }
   // An automation run asked for a report on the whole realm from the index
   // after staging files there (ADR 027 §1.3): the index holds only what the

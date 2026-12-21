@@ -429,7 +429,7 @@ export function inProcessRealmAccess(
     // Through the realm's own `execute`, as the card+source and octet-stream
     // writes are served, so the tool and the route write alike and refuse
     // alike for one user (ADR 057 §1.1). The realm holds the bytes to its
-    // own size limit for the file's kind (W9), and an OAuth caller's write
+    // own size limit for the file's kind, and an OAuth caller's write
     // that would change what a realm's policy admits is refused `forbidden`
     // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
     // does. The answer is where the file now is (where the card's type
@@ -648,8 +648,9 @@ const FILE_WRITE_FAILURE = {
 // A file write's input, as the route's adapter decodes the route's request:
 // the bytes as its body, and as its call the headers an `/mcp` write has an
 // answer for. The write is made through `/mcp`, which the realm's history
-// records, waits for no index pass (the route's writes never do), and sends
-// the version the caller read as `If-Match`.
+// records, and sends the version the caller read as `If-Match`. It doesn't
+// wait for the index: a verbatim write never does, whatever
+// `skipsIndexWait` says.
 function fileWriteOf<C>(
   url: string,
   accept: SupportedMimeType,
