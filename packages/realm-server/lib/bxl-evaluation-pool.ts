@@ -1,0 +1,610 @@
+// The worker's `BxlEvaluator`: evaluates each card's computed fields in a pool
+// of worker threads, with a per-card time and memory budget, so a runaway
+// formula fails its own card instead of stalling the index pass (indexing
+// speed-up spec 3.9, ADR 064 §1.4). The Node indexer core calls it through the
+// `BxlEvaluator` interface in runtime-common and doesn't know it runs in
+// threads.
+//
+// The budgets cover what BXL's own runtime limits can't. Those limits meter
+// the streaming evaluator's loops, so an infinite `until` already ends in a
+// step-limit error that blanks one field. They don't meter the compiled
+// scalar route, regular expressions, formula preparation or allocation, and
+// nothing on one thread can stop synchronous code running on it. The pool
+// can: it terminates the thread.
+//
+// - **Time.** A card may compute for `timeBudgetMs`. Time the thread spends
+//   waiting on the linked-card reader, which runs on this thread and reads
+//   the database, doesn't count, so a slow database never fails a card. When
+//   the budget runs out the card's evaluation answers `bxl-time-budget`, and
+//   the thread, which may be stuck in a regular expression, is terminated and
+//   replaced. A formula run that outlasts BXL's own `maxMillis` answers the
+//   same reason without costing the thread.
+// - **Memory.** Each thread has a heap limit of `heapLimitMb`. A thread that
+//   exceeds it dies with the evaluation running on it, which answers
+//   `bxl-memory-budget`, and the pool starts a replacement. The memo of the
+//   passes a thread holds lives in the same heap, so the limit is set well
+//   above what a pass's memo needs.
+//
+// A thread runs one card at a time, so terminating it fails only the card
+// that ran out of budget. Each thread keeps one memo per index pass, so a pass
+// spread over several threads shares its memo within each thread.
+//
+// Telemetry goes to the `boxel:node-index` channel as JSON lines: one
+// `bxl-over-budget` line per card stopped, and a `bxl-pool` summary per
+// `reportIntervalMs` window in which anything ran, with queue wait, busy
+// threads and over-budget evaluations by definition (spec 7.1). Each card's
+// own queue wait and evaluation time come back in its result, for the row's
+// diagnostics.
+
+import { Worker } from 'node:worker_threads';
+
+import { logger } from '@cardstack/runtime-common';
+import type {
+  BxlCardEvaluation,
+  BxlCardEvaluationRequest,
+  BxlEvaluationPass,
+  BxlEvaluator,
+  BxlOverBudgetReason,
+} from '@cardstack/runtime-common/bxl-evaluator';
+import type { BuiltinLibraryName, LinkedCardReader } from '@cardstack/bxl';
+
+import type {
+  BxlThreadData,
+  BxlThreadRequest,
+  BxlThreadResponse,
+} from './bxl-evaluation-thread.ts';
+
+export const NODE_INDEX_CHANNEL = 'boxel:node-index';
+
+// Two threads keep one runaway card from halving a worker's evaluation
+// throughput while its replacement starts. The worker's CPU sizing decides
+// the real number once the Node indexer runs.
+export const BXL_POOL_DEFAULT_THREADS = 2;
+
+// A card's formulas take well under a millisecond in the common case (the
+// spike measured 0.068 ms median, 0.156 ms p95 for a whole row), so a second
+// of compute is only ever spent by a formula that won't finish.
+export const BXL_CARD_TIME_BUDGET_MS = 1_000;
+
+// A thread holds about 17 MB once BXL has loaded and evaluated a formula,
+// which leaves about 110 MB for one card's evaluation and the memos of the
+// passes the thread holds.
+export const BXL_THREAD_HEAP_LIMIT_MB = 128;
+
+export const BXL_POOL_REPORT_INTERVAL_MS = 60_000;
+
+export interface BxlEvaluationPoolOptions {
+  threads?: number;
+  timeBudgetMs?: number;
+  heapLimitMb?: number;
+  libraries?: BuiltinLibraryName[];
+  reportIntervalMs?: number;
+}
+
+export interface BxlOverBudgetCount {
+  definition: string;
+  reason: BxlOverBudgetReason;
+  count: number;
+}
+
+export interface BxlEvaluationPoolStats {
+  // Threads started and not yet stopped, ready or still loading BXL.
+  threads: number;
+  busyThreads: number;
+  queued: number;
+  // Cards evaluated since the pool started, over budget included.
+  evaluations: number;
+  // Threads replaced after they were terminated or died.
+  restarts: number;
+  overBudget: BxlOverBudgetCount[];
+}
+
+interface PassState {
+  id: number;
+  reader: LinkedCardReader;
+  closed: boolean;
+  // Threads holding a memo for this pass, told when it closes.
+  threads: Set<Thread>;
+}
+
+interface Job {
+  id: number;
+  pass: PassState;
+  request: BxlCardEvaluationRequest;
+  queuedAt: number;
+  resolve: (evaluation: BxlCardEvaluation) => void;
+  reject: (error: Error) => void;
+  // Set once a thread picks the job up.
+  thread?: Thread;
+  startedAt?: number;
+  // Compute time so far, excluding reads, and since when the clock has been
+  // running again, if it is.
+  computedMs: number;
+  computingSince?: number;
+  outstandingReads: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface Thread {
+  worker: Worker;
+  ready: boolean;
+  job?: Job;
+}
+
+interface ReportWindow {
+  startedAt: number;
+  evaluations: number;
+  queueWaits: number[];
+  maxQueued: number;
+  maxBusy: number;
+  // Busy threads integrated over time, for the window's mean.
+  busyThreadMs: number;
+  busySince: number;
+  restarts: number;
+  overBudget: Map<string, BxlOverBudgetCount>;
+}
+
+const log = logger(NODE_INDEX_CHANNEL);
+
+export class BxlEvaluationPool implements BxlEvaluator {
+  readonly size: number;
+  readonly timeBudgetMs: number;
+  readonly heapLimitMb: number;
+  readonly reportIntervalMs: number;
+  #libraries: BuiltinLibraryName[] | undefined;
+  #threads = new Set<Thread>();
+  #queue: Job[] = [];
+  #passes = new Map<number, PassState>();
+  #nextPassId = 0;
+  #nextJobId = 0;
+  #closed = false;
+  #evaluations = 0;
+  #restarts = 0;
+  #overBudget = new Map<string, BxlOverBudgetCount>();
+  #window: ReportWindow;
+  #reportTimer: ReturnType<typeof setInterval>;
+
+  constructor({
+    threads = BXL_POOL_DEFAULT_THREADS,
+    timeBudgetMs = BXL_CARD_TIME_BUDGET_MS,
+    heapLimitMb = BXL_THREAD_HEAP_LIMIT_MB,
+    libraries,
+    reportIntervalMs = BXL_POOL_REPORT_INTERVAL_MS,
+  }: BxlEvaluationPoolOptions = {}) {
+    this.size = threads;
+    this.timeBudgetMs = timeBudgetMs;
+    this.heapLimitMb = heapLimitMb;
+    this.reportIntervalMs = reportIntervalMs;
+    this.#libraries = libraries;
+    this.#window = this.#newWindow();
+    this.#reportTimer = setInterval(() => this.report(), reportIntervalMs);
+    this.#reportTimer.unref();
+  }
+
+  beginPass(reader: LinkedCardReader): BxlEvaluationPass {
+    let pass: PassState = {
+      id: this.#nextPassId++,
+      reader,
+      closed: false,
+      threads: new Set(),
+    };
+    this.#passes.set(pass.id, pass);
+    return {
+      evaluateCard: (request) => this.#enqueue(pass, request),
+      close: () => {
+        pass.closed = true;
+        this.#passes.delete(pass.id);
+        for (let thread of pass.threads) {
+          if (thread.job?.pass !== pass) {
+            this.#post(thread, { type: 'close-pass', passId: pass.id });
+            pass.threads.delete(thread);
+          }
+        }
+      },
+    };
+  }
+
+  stats(): BxlEvaluationPoolStats {
+    return {
+      threads: this.#threads.size,
+      busyThreads: this.#busyCount(),
+      queued: this.#queue.length,
+      evaluations: this.#evaluations,
+      restarts: this.#restarts,
+      overBudget: [...this.#overBudget.values()].map((c) => ({ ...c })),
+    };
+  }
+
+  // Logs the current window's summary, if anything ran in it, and starts a
+  // new window. Runs every `reportIntervalMs`; tests call it directly.
+  report(): void {
+    let window = this.#window;
+    let now = performance.now();
+    this.#accrueBusy(now);
+    this.#window = this.#newWindow();
+    if (window.evaluations === 0 && window.restarts === 0) {
+      return;
+    }
+    let waits = [...window.queueWaits].sort((a, b) => a - b);
+    let windowMs = now - window.startedAt;
+    log.info(
+      JSON.stringify({
+        channel: NODE_INDEX_CHANNEL,
+        event: 'bxl-pool',
+        windowMs: Math.round(windowMs),
+        size: this.size,
+        threads: this.#threads.size,
+        busyThreadsMean: round(window.busyThreadMs / Math.max(windowMs, 1)),
+        busyThreadsMax: window.maxBusy,
+        queuedMax: window.maxQueued,
+        queueWaitMs: {
+          p50: round(percentile(waits, 0.5)),
+          p95: round(percentile(waits, 0.95)),
+          max: round(waits[waits.length - 1] ?? 0),
+        },
+        evaluations: window.evaluations,
+        restarts: window.restarts,
+        overBudget: [...window.overBudget.values()],
+      }),
+    );
+  }
+
+  // Stops every thread. Cards still queued or running reject.
+  async close(): Promise<void> {
+    this.#closed = true;
+    clearInterval(this.#reportTimer);
+    let error = new Error('the BXL evaluation pool is closed');
+    for (let job of this.#queue.splice(0)) {
+      job.reject(error);
+    }
+    let threads = [...this.#threads];
+    for (let thread of threads) {
+      this.#remove(thread);
+      if (thread.job) {
+        this.#settle(thread.job, () => thread.job!.reject(error));
+      }
+    }
+    await Promise.all(threads.map((t) => t.worker.terminate()));
+  }
+
+  #enqueue(
+    pass: PassState,
+    request: BxlCardEvaluationRequest,
+  ): Promise<BxlCardEvaluation> {
+    if (pass.closed) {
+      return Promise.reject(new Error('this BXL evaluation pass is closed'));
+    }
+    if (this.#closed) {
+      return Promise.reject(new Error('the BXL evaluation pool is closed'));
+    }
+    return new Promise((resolve, reject) => {
+      this.#queue.push({
+        id: this.#nextJobId++,
+        pass,
+        request,
+        queuedAt: performance.now(),
+        resolve,
+        reject,
+        computedMs: 0,
+        outstandingReads: 0,
+      });
+      this.#window.maxQueued = Math.max(
+        this.#window.maxQueued,
+        this.#queue.length,
+      );
+      this.#dispatch();
+    });
+  }
+
+  #dispatch() {
+    while (this.#queue.length > 0) {
+      let idle = [...this.#threads].find((t) => t.ready && !t.job);
+      if (!idle) {
+        // A thread still loading BXL takes the next job once it's ready, so
+        // only start another when the starting ones can't cover the queue.
+        let starting = [...this.#threads].filter((t) => !t.ready).length;
+        if (this.#threads.size < this.size && starting < this.#queue.length) {
+          this.#start();
+          continue;
+        }
+        return;
+      }
+      this.#run(idle, this.#queue.shift()!);
+    }
+  }
+
+  #run(thread: Thread, job: Job) {
+    let now = performance.now();
+    this.#accrueBusy(now);
+    thread.job = job;
+    job.thread = thread;
+    job.startedAt = now;
+    this.#window.queueWaits.push(now - job.queuedAt);
+    this.#window.maxBusy = Math.max(this.#window.maxBusy, this.#busyCount());
+    job.pass.threads.add(thread);
+    // A busy thread holds the process open, or a caller awaiting its result
+    // could see the process exit under it; an idle one must not.
+    thread.worker.ref();
+    this.#post(thread, {
+      type: 'evaluate',
+      evaluationId: job.id,
+      passId: job.pass.id,
+      card: job.request.card,
+      fields: job.request.fields,
+    });
+    this.#resumeClock(job);
+  }
+
+  #start() {
+    let worker = new Worker(
+      new URL('./bxl-evaluation-thread.ts', import.meta.url),
+      {
+        workerData: { libraries: this.#libraries } satisfies BxlThreadData,
+        resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
+      },
+    );
+    worker.unref();
+    let thread: Thread = { worker, ready: false };
+    this.#threads.add(thread);
+    worker.on('message', (response: BxlThreadResponse) =>
+      this.#onMessage(thread, response),
+    );
+    worker.on('error', (e: Error & { code?: string }) => {
+      if (e.code === 'ERR_WORKER_OUT_OF_MEMORY' && thread.job) {
+        this.#overBudgetStop(thread.job, 'bxl-memory-budget');
+      } else {
+        this.#die(thread, e);
+      }
+    });
+    worker.on('exit', (code) => {
+      this.#die(thread, new Error(`the BXL thread exited with code ${code}`));
+    });
+  }
+
+  #onMessage(thread: Thread, response: BxlThreadResponse) {
+    if (response.type === 'ready') {
+      thread.ready = true;
+      this.#dispatch();
+      return;
+    }
+    let job = thread.job;
+    if (!job || job.id !== response.evaluationId) {
+      return;
+    }
+    switch (response.type) {
+      case 'read':
+        this.#read(thread, job, response.readId, response.id);
+        return;
+      case 'result':
+        this.#settle(job, () =>
+          job.resolve({
+            status: 'evaluated',
+            fields: response.fields,
+            timings: timings(job),
+          }),
+        );
+        return;
+      case 'error':
+        if (response.clockLimit) {
+          this.#finishOverBudget(job, 'bxl-time-budget', response.error);
+        } else {
+          this.#settle(job, () => job.reject(new Error(response.error)));
+        }
+        return;
+    }
+  }
+
+  #read(thread: Thread, job: Job, readId: number, id: string) {
+    if (job.outstandingReads++ === 0) {
+      this.#pauseClock(job);
+    }
+    let answer = (message: BxlThreadRequest) => {
+      if (thread.job !== job) {
+        return;
+      }
+      this.#post(thread, message);
+      if (--job.outstandingReads === 0) {
+        this.#resumeClock(job);
+      }
+    };
+    job.pass.reader.read(id).then(
+      (result) =>
+        answer({ type: 'read-result', evaluationId: job.id, readId, result }),
+      (e) =>
+        answer({
+          type: 'read-error',
+          evaluationId: job.id,
+          readId,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+    );
+  }
+
+  #resumeClock(job: Job) {
+    job.computingSince = performance.now();
+    job.timer = setTimeout(
+      () => this.#overBudgetStop(job, 'bxl-time-budget'),
+      Math.max(this.timeBudgetMs - job.computedMs, 0),
+    );
+  }
+
+  #pauseClock(job: Job) {
+    clearTimeout(job.timer);
+    if (job.computingSince !== undefined) {
+      job.computedMs += performance.now() - job.computingSince;
+      job.computingSince = undefined;
+    }
+  }
+
+  // Stops a card that went over budget along with its thread, which may be
+  // stuck in code nothing else can interrupt, or already out of memory.
+  #overBudgetStop(job: Job, reason: BxlOverBudgetReason) {
+    let thread = job.thread!;
+    // Removed first, so settling the job doesn't hand the thread another.
+    this.#remove(thread);
+    void thread.worker.terminate();
+    this.#finishOverBudget(
+      job,
+      reason,
+      reason === 'bxl-time-budget'
+        ? `the card's formulas computed for more than ${this.timeBudgetMs} ms`
+        : `the card's evaluation ran out of its thread's ${this.heapLimitMb} MB heap`,
+    );
+    this.#replace();
+  }
+
+  #finishOverBudget(job: Job, reason: BxlOverBudgetReason, message: string) {
+    this.#settle(job, () => {
+      let { definition, card } = job.request;
+      let key = `${reason} ${definition}`;
+      for (let counts of [this.#overBudget, this.#window.overBudget]) {
+        let count = counts.get(key) ?? { definition, reason, count: 0 };
+        count.count++;
+        counts.set(key, count);
+      }
+      let jobTimings = timings(job);
+      log.info(
+        JSON.stringify({
+          channel: NODE_INDEX_CHANNEL,
+          event: 'bxl-over-budget',
+          definition,
+          card: card.id,
+          reason,
+          timeBudgetMs: this.timeBudgetMs,
+          heapLimitMb: this.heapLimitMb,
+          computedMs: round(job.computedMs),
+          ...roundTimings(jobTimings),
+        }),
+      );
+      job.resolve({
+        status: 'over-budget',
+        reason,
+        message,
+        timings: jobTimings,
+      });
+    });
+  }
+
+  // Ends a running job: stops its clock, frees its thread and counts it, then
+  // answers the caller.
+  #settle(job: Job, answer: () => void) {
+    this.#pauseClock(job);
+    let thread = job.thread!;
+    if (thread.job === job) {
+      this.#accrueBusy(performance.now());
+      thread.job = undefined;
+      thread.worker.unref();
+      if (job.pass.closed) {
+        this.#post(thread, { type: 'close-pass', passId: job.pass.id });
+        job.pass.threads.delete(thread);
+      }
+    }
+    this.#evaluations++;
+    this.#window.evaluations++;
+    answer();
+    this.#dispatch();
+  }
+
+  // A thread that died on its own, not because the pool stopped it.
+  #die(thread: Thread, error: Error) {
+    if (!this.#threads.has(thread)) {
+      return;
+    }
+    let { job, ready } = thread;
+    this.#remove(thread);
+    if (job) {
+      this.#settle(job, () => job.reject(error));
+    }
+    if (!ready) {
+      // A thread that can't start is likely to fail the same way again, so
+      // the cards waiting on it fail instead of waiting on endless restarts.
+      for (let queued of this.#queue.splice(0)) {
+        queued.reject(error);
+      }
+      return;
+    }
+    this.#replace();
+  }
+
+  #remove(thread: Thread) {
+    this.#accrueBusy(performance.now());
+    this.#threads.delete(thread);
+    for (let pass of this.#passes.values()) {
+      pass.threads.delete(thread);
+    }
+  }
+
+  #replace() {
+    if (this.#closed) {
+      return;
+    }
+    this.#restarts++;
+    this.#window.restarts++;
+    // Settling the stopped thread's card may already have started one for
+    // the queue.
+    if (this.#threads.size < this.size) {
+      this.#start();
+    }
+  }
+
+  #post(thread: Thread, request: BxlThreadRequest) {
+    thread.worker.postMessage(request);
+  }
+
+  #busyCount() {
+    let busy = 0;
+    for (let thread of this.#threads) {
+      if (thread.job) {
+        busy++;
+      }
+    }
+    return busy;
+  }
+
+  #accrueBusy(now: number) {
+    this.#window.busyThreadMs +=
+      this.#busyCount() * (now - this.#window.busySince);
+    this.#window.busySince = now;
+  }
+
+  #newWindow(): ReportWindow {
+    let now = performance.now();
+    return {
+      startedAt: now,
+      evaluations: 0,
+      queueWaits: [],
+      maxQueued: this.#queue.length,
+      maxBusy: this.#busyCount(),
+      busyThreadMs: 0,
+      busySince: now,
+      restarts: 0,
+      overBudget: new Map(),
+    };
+  }
+}
+
+function timings(job: Job) {
+  let startedAt = job.startedAt ?? job.queuedAt;
+  return {
+    queueWaitMs: startedAt - job.queuedAt,
+    evaluationMs: performance.now() - startedAt,
+  };
+}
+
+function roundTimings(t: { queueWaitMs: number; evaluationMs: number }) {
+  return {
+    queueWaitMs: round(t.queueWaitMs),
+    evaluationMs: round(t.evaluationMs),
+  };
+}
+
+function round(n: number) {
+  return Math.round(n * 100) / 100;
+}
+
+function percentile(sorted: number[], p: number) {
+  if (sorted.length === 0) {
+    return 0;
+  }
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+}
