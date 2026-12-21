@@ -41,12 +41,12 @@ import {
   scrollNavItemIntoView,
   unreachableRealmServersMessage,
 } from '@cardstack/host/lib/workspace-list';
-import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
+import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 
 import AddWorkspace from './add-workspace';
 import Agents from './agents';

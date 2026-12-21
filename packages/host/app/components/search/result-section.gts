@@ -24,11 +24,11 @@ import { codeRefWithAbsoluteIdentifier } from '@cardstack/runtime-common/code-re
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
-import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
 import { UNKNOWN_REALM_NAME } from '@cardstack/host/services/realm';
+import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 
 import type {
   OfferToCreate,
@@ -519,6 +519,7 @@ export default class ResultSection extends Component<Signature> {
         >
           {{#if (this.showCreateForRealm this.realmSection.realmUrl)}}
             <ResultTile
+              class='result-tile'
               @newCard={{this.newCardArgs this.realmSection.realmUrl}}
               @newCardRealmName={{this.realmSection.realmInfo.name}}
               @isSelected={{this.isCreateNewSelected}}
@@ -533,6 +534,7 @@ export default class ResultSection extends Component<Signature> {
           {{#each this.displayedRealmCards as |card i|}}
             {{#unless card.isError}}
               <ResultTile
+                class='result-tile'
                 @entry={{card}}
                 @isSelected={{this.isCardSelected card.id}}
                 @showSelectedCheckmark={{this.showSelectedCheckmark card.id}}
@@ -584,6 +586,7 @@ export default class ResultSection extends Component<Signature> {
           @size={{this.containerSize}}
         >
           <ResultTile
+            class='result-tile'
             @card={{this.urlSection.card}}
             @isSelected={{this.isCardSelected this.urlSection.card.id}}
             @multiSelect={{@multiSelect}}
@@ -633,6 +636,7 @@ export default class ResultSection extends Component<Signature> {
             >
               <:default>
                 <ResultTile
+                  class='result-tile'
                   @entry={{card}}
                   @isSelected={{this.isCardSelected card.id}}
                   @multiSelect={{@multiSelect}}
@@ -687,6 +691,7 @@ export default class ResultSection extends Component<Signature> {
             >
               <:default>
                 <ResultTile
+                  class='result-tile'
                   @card={{card}}
                   @isSelected={{this.isCardSelected card.id}}
                   @multiSelect={{@multiSelect}}
@@ -783,6 +788,11 @@ export default class ResultSection extends Component<Signature> {
       }
       .grid-view:not(.recent-cards) {
         grid-auto-rows: var(--_tile-height);
+      }
+      /* A tile's 1px border sits outside its 100% size, so in the grid it
+         would spill 2px past its cell and past the grid's edge. */
+      .grid-view .result-tile {
+        box-sizing: border-box;
       }
       .grid-view :deep(.create-new-button) {
         flex-direction: column;
