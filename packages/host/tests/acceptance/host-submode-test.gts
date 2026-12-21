@@ -604,6 +604,43 @@ module('Acceptance | host submode', function (hooks) {
       }
     });
 
+    test('the publish modal asks again only while it is open', async function (assert) {
+      // Longer than the pause between checks, in real time: the pause is not
+      // on the run loop, so settled() does not wait for it.
+      let longerThanAPause = () =>
+        new Promise((resolve) => setTimeout(resolve, 1500));
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await waitUntil(() => stub.checks >= 1);
+        await longerThanAPause();
+        assert.strictEqual(
+          stub.checks,
+          1,
+          'the closed modal checks once and does not ask again',
+        );
+
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        await waitUntil(() => stub.checks >= 3, { timeout: 5000 });
+        assert.true(stub.checks >= 3, 'the open modal asks again');
+
+        await click('[data-test-publish-realm-modal] [data-test-close-modal]');
+        let checksWhenClosed = stub.checks;
+        await longerThanAPause();
+        assert.strictEqual(
+          stub.checks,
+          checksWhenClosed,
+          'closing the modal stops the checks',
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
     test('an empty selection reports itself as empty, not as unpublishable', async function (assert) {
       await visitOperatorMode({
         submode: 'host',

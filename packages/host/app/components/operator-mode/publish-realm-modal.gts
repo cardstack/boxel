@@ -2,6 +2,7 @@ import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
+import { schedule } from '@ember/runloop';
 
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
@@ -242,6 +243,28 @@ export default class PublishRealmModal extends Component<Signature> {
       !this.shouldShowPrivateDependencyWarning &&
       !this.shouldShowErrorDocumentWarning
     );
+  }
+
+  // The component stays mounted while the dialog is closed, and the task stops
+  // asking while it is closed. The dialog's contents render only while it is
+  // open, so this runs each time it opens, and starts the task again when the
+  // last report said the workspace was still indexing. The check waits for
+  // the render to finish, because starting the task changes state the render
+  // read.
+  private checkAgainOnOpen = modifier(() => {
+    schedule('afterRender', this, this.checkAgainIfIndexPending);
+  });
+
+  private checkAgainIfIndexPending() {
+    if (
+      this.isDestroying ||
+      !this.args.isOpen ||
+      !this.shouldShowIndexPendingWarning ||
+      this.checkPrivateDependenciesTask.isRunning
+    ) {
+      return;
+    }
+    this.checkPrivateDependenciesTask.perform();
   }
 
   private focusOnInsert = modifier(
@@ -634,7 +657,9 @@ export default class PublishRealmModal extends Component<Signature> {
 
   // A report answered while the workspace is still indexing can miss the
   // violations the pending pass adds, so the task asks again until a report
-  // no longer says `index-pending`, showing each report as it arrives.
+  // no longer says `index-pending`, showing each report as it arrives. It asks
+  // again only while the dialog is open: each report scans the realm's
+  // instances, which adds work while indexing is already busy.
   private checkPrivateDependenciesTask = restartableTask(async () => {
     this.privateDependencyCheckError = null;
     let deadline = Date.now() + INDEX_PENDING_RECHECK_TIMEOUT_MS;
@@ -651,13 +676,19 @@ export default class PublishRealmModal extends Component<Signature> {
         this.errorDocumentViolations = violations.filter(
           (violation) => violation.kind === 'error-document',
         ) as ErrorDocumentViolation[];
-        if (!this.shouldShowIndexPendingWarning || Date.now() >= deadline) {
+        if (!this.shouldShowIndexPendingWarning) {
           return;
         }
         this.sawIndexPending = true;
+        if (!this.args.isOpen || Date.now() >= deadline) {
+          return;
+        }
         // Off the run loop, so test helpers that wait for the app to settle
         // do not also wait out every re-check until the deadline.
         await rawTimeout(INDEX_PENDING_RECHECK_PAUSE_MS);
+        if (!this.args.isOpen) {
+          return;
+        }
       }
     } catch (error) {
       console.error(
@@ -1102,7 +1133,11 @@ export default class PublishRealmModal extends Component<Signature> {
             </div>
           </div>
         {{/if}}
-        <div role='status' data-test-publishability-status>
+        <div
+          role='status'
+          {{this.checkAgainOnOpen}}
+          data-test-publishability-status
+        >
           {{#if this.privateDependencyCheckError}}
             <div
               class='publish-warning error'
