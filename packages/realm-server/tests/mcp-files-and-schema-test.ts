@@ -176,6 +176,8 @@ interface Answer<T = Record<string, unknown>> {
 interface FilesAnswer {
   url: string;
   entries: { name: string; path: string; kind: string }[];
+  total: number;
+  page: number;
   truncated: boolean;
 }
 
