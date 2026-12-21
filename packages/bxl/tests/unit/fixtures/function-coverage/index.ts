@@ -6,7 +6,7 @@
  * structural and numeric halves, the eager Excel library splits by Excel
  * category, and each lazily chunked family and the validator.js and
  * authorization libraries get a file of their own, as do the card-input
- * builtins.
+ * builtins and the JavaScript-semantics helpers.
  */
 import type { CoverageCase } from './case.ts';
 import { authorizationCases } from './authorization.ts';
@@ -23,6 +23,7 @@ import { formulaMathCases } from './formula-math.ts';
 import { formulaStatisticalCases } from './formula-statistical.ts';
 import { formulaStatsCases } from './formula-stats.ts';
 import { formulaTextCases } from './formula-text.ts';
+import { jsSemanticsCases } from './js-semantics.ts';
 import { requestContextCases } from './request-context.ts';
 import { validationCases } from './validation.ts';
 
@@ -43,6 +44,7 @@ export const functionCoverageCases: CoverageCase[] = [
   ...authorizationCases,
   ...requestContextCases,
   ...cardInputCases,
+  ...jsSemanticsCases,
 ];
 
 /**

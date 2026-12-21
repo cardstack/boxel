@@ -75,6 +75,20 @@ versions may change syntax behavior until `1.0.0`.
   is now a prepare followed by one run, so a one-shot call parses once
   instead of twice.
 
+- **JavaScript-semantics helpers for translated computed fields.** A new
+  eager `js-semantics` library, in the set cards resolve against, adds
+  `js_truthy(v)`, `js_string(v)`, `js_add(a, b)` and `js_round(v)`. They
+  reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b` and
+  `Math.round(v)`, coercions included, so a `computeVia` body translated
+  from JavaScript gives the value the JavaScript did where BXL's own rules
+  differ (jq truthiness, `tostring` on arrays, `+` on a number and a string,
+  Excel's half-away-from-zero `ROUND`). A `bigint` throws where JavaScript
+  throws, and a `Date` converts to its epoch milliseconds for `js_round`;
+  `js_string` and `js_add` refuse a `Date`, whose JavaScript string depends on
+  the host time zone. They are allowed in `derive`, run on the scalar fast
+  path, and take `,` or `;` between arguments. Hand-written formulas aren't
+  expected to use them.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked

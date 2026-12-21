@@ -133,7 +133,7 @@ The coverage gate (`tests/unit/fixtures/function-coverage/gate.ts`) checks all
 of this before any case runs, in both directions, so a drift fails loudly.
 
 **Shadowing is a decision, not an accident.** The default card set resolves
-`core` then `formula`, so Excel's `INDEX/2` wins over jq's object-builder —
+`core`, then `formula`, then `card-input` and `js-semantics`, so Excel's `INDEX/2` wins over jq's object-builder —
 and takes jq's `INDEX/1` with it, since that definition delegates to whichever
 `INDEX/2` resolved:
 
@@ -619,6 +619,53 @@ computed field resolves them. Seven rules hold them together:
   240 KB. Each inline pattern caps what it may cross, the emphasis loop stops
   after `EMPHASIS_PASSES`, and the coverage cases include a large body of
   unclosed openers.
+
+## JavaScript-semantics builtins
+
+The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
+`js_truthy/1`, `js_string/1`, `js_add/2` and `js_round/1`. They reproduce
+JavaScript's `Boolean(v)`, `String(v)`, `a + b` and `Math.round(v)`, coercions
+included, for the translator that turns JavaScript `computeVia` bodies into
+BXL: a translation must give the value the JavaScript did, and
+BXL's own rules differ in exactly these places. jq truthiness makes `0` and
+`""` true, `tostring` prints an array as JSON, `+` refuses a number and a
+string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
+`-2`. Hand-written formulas aren't expected to call them.
+
+- They are in `DEFAULT_BUILTIN_LIBRARIES`, so a translated card formula
+  resolves them, and they are classified `boundedScalar`, so `derive` allows
+  them explicitly rather than by the unclassified default.
+- Each yields exactly once, so all four are in
+  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body stays on the
+  compiled scalar path.
+- `js_string` walks arrays element by element instead of calling `String()`
+  on them, so its Date refusal reaches a Date nested in an array.
+  `String([date])` would quietly give the host-zone string, and a coverage
+  case pins the refusal.
+- `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
+  dispatch as helpers and take `,` or `;` between arguments. Without that
+  entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
+  `js_truthy(a, b)` silently emits two values.
+- Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
+  `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
+  its string form depends on the host time zone, so `js_string` and `js_add`
+  throw on one rather than give a value that varies between indexing and the
+  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript does: added to a number, or passed to `js_round`.
+- BXL has no `undefined`, and this is a known divergence. A field the card's
+  JSON omits is `undefined` to the JavaScript (card-api's `emptyValue`), but
+  `materializeCardInput` hands it to every builtin as `null`, so
+  `price + tax` with `tax` omitted gives `price` here and `NaN` in
+  JavaScript, and a template literal prints `"null"` for `"undefined"`. The
+  difference is gone before the program runs, so the translator can't
+  restore it either; row parity will see it until that is decided.
+- Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
+  compute every expected value, or the error expected, by running the
+  JavaScript operator on the same input. The `Date` refusals are the one
+  written-down exception. Keep it that way: a case written down from what the helper returned
+  would ratify a divergence from JavaScript, which is the one defect these
+  helpers exist to prevent.
 
 ## Key files
 
