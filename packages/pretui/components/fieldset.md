@@ -50,7 +50,7 @@ Governing pattern: the HTML `<fieldset>` / `<legend>` pairing, which is what APG
 
 From the host theme, bare: `--foreground` (the legend), `--muted-foreground` (the description, and the legend while disabled).
 
-Kit tokens, each named once on the root: `--space-3` (the default gap), `--text-ui-md` (the legend), `--text-ui-sm` (the description), `--weight-strong` (the legend).
+Kit tokens: `--space-3` (the default gap), `--text-ui-md` and `--weight-strong` (the legend), `--text-ui-sm` (the description).
 
 Component knob: `--pretui-fieldset-gap` sets the gap between the controls, and three quarters of it sits under a visible legend. It defaults to `var(--space-3, 0.5rem)`. Set it on the fieldset (a `class` reaches its root) to match the forms beside it, e.g. `--pretui-fieldset-gap: var(--boxel-sp-lg)` for base's default field edit template.
 
