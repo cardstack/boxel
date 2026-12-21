@@ -80,6 +80,7 @@ import {
   shareUsage,
   windowContext,
   type ApprovalBatch,
+  type AutomationLimit,
   type BatchFillers,
   type BatchOperation,
   type BatchSlot,
@@ -188,6 +189,18 @@ function slotLabel(choice: SlotChoice): string {
   let [, name] = choice.slot.split(':');
   return name ? `Shared key: ${name}${forCard}` : `Shared key${forCard}`;
 }
+
+// Whether an automation's limits list the ceilings its last approval
+// recorded, which a first approval has none of.
+const replacesApproval = (limits: AutomationLimit[]) =>
+  limits.some((limit) => limit.approved);
+
+// The limits an automation raised above what was last approved, as the
+// disclosure's trigger counts them: "", or "· 2 raised".
+const raisedPhrase = (limits: AutomationLimit[]) => {
+  let raised = limits.filter((limit) => limit.raised).length;
+  return raised ? `· ${raised} raised` : '';
+};
 
 // "A", "A and B", "A, B and C".
 const listPhrase = (items: string[]) =>
@@ -479,11 +492,69 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                 {{#if this.compact}}
                   <ul class='automation-names' aria-label='Automations'>
                     {{#each this.batch.automations as |automation|}}
-                      <li data-test-approve-automation>{{if
-                          automation.title
-                          automation.title
-                          automation.id
-                        }}</li>
+                      <li data-test-approve-automation-item>
+                        <span data-test-approve-automation>{{if
+                            automation.title
+                            automation.title
+                            automation.id
+                          }}</span>
+                        {{#if automation.limits.length}}
+                          <Disclosure
+                            class='limits-toggle'
+                            data-test-approve-limits-toggle
+                          >
+                            <:trigger><span class='summary'>Limits
+                                <span
+                                  class='raised-count'
+                                  data-test-approve-limits-raised
+                                >{{raisedPhrase
+                                    automation.limits
+                                  }}</span></span></:trigger>
+                            <:default>
+                              <table class='limits' data-test-approve-limits>
+                                <thead>
+                                  <tr>
+                                    <th>Limit</th>
+                                    <th>{{if
+                                        (replacesApproval automation.limits)
+                                        'Now'
+                                        'You approve'
+                                      }}</th>
+                                    {{#if (replacesApproval automation.limits)}}
+                                      <th>Last approved</th>
+                                    {{/if}}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {{#each automation.limits as |limit|}}
+                                    <tr data-test-approve-limit={{limit.cap}}>
+                                      <th scope='row'>{{limit.label}}</th>
+                                      <td>
+                                        {{limit.text}}
+                                        {{#if limit.raised}}
+                                          <span
+                                            class='changed'
+                                            data-test-approve-limit-raised
+                                          >Raised</span>
+                                        {{/if}}
+                                      </td>
+                                      {{#if
+                                        (replacesApproval automation.limits)
+                                      }}
+                                        <td>{{if
+                                            limit.approved
+                                            limit.approved.text
+                                            '—'
+                                          }}</td>
+                                      {{/if}}
+                                    </tr>
+                                  {{/each}}
+                                </tbody>
+                              </table>
+                            </:default>
+                          </Disclosure>
+                        {{/if}}
+                      </li>
                     {{/each}}
                   </ul>
                 {{/if}}
@@ -872,7 +943,33 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         gap: inherit;
       }
       .automation-names {
+        display: grid;
+        gap: var(--boxel-sp-xs);
         padding-inline-start: var(--boxel-sp);
+      }
+      .limits-toggle {
+        --pretui-collapsible-caret-align: baseline;
+      }
+      .raised-count {
+        color: var(--foreground);
+        font-weight: 600;
+      }
+      .limits {
+        width: 100%;
+        margin-top: var(--boxel-sp-xs);
+        border-collapse: collapse;
+        font-size: var(--boxel-font-size-xs);
+      }
+      .limits th,
+      .limits td {
+        padding: var(--boxel-sp-4xs) var(--boxel-sp-xs);
+        border: 1px solid var(--border);
+        text-align: start;
+      }
+      .limits thead th,
+      .limits tbody th {
+        font-weight: 400;
+        color: var(--muted-foreground);
       }
       .automation-changes {
         display: grid;
@@ -1257,9 +1354,11 @@ class Approve extends Component<{ Args: ApproveArgs }> {
     let automations = this.batch?.automations?.length ?? 1;
     let calls = this.tickedOperations.length;
     let callsPhrase = `${calls} ${calls === 1 ? 'call' : 'calls'}`;
+    // One automation's limits sit beside its calls behind the toggle; with
+    // several, each automation lists its own.
     return automations > 1
       ? `the ${automations} automations and ${callsPhrase}`
-      : `the ${callsPhrase}`;
+      : `the limits and ${callsPhrase}`;
   }
 
   // Opened from the AI assistant, the CLI or the workspace's settings, the
