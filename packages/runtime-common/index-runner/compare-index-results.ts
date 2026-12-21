@@ -25,6 +25,9 @@ export type AllowedDifferenceCode =
   // The Node result is `null` where a JavaScript try/catch returned fallback
   // text.
   | 'fallback-null'
+  // The same, where the browser's fallback wasn't a literal the Node producer
+  // could report, so the browser's value can't be checked against it.
+  | 'fallback-null-unverified'
   // The Node result is `null` where the browser render failed on a computed
   // cycle.
   | 'computed-cycle'
@@ -35,7 +38,10 @@ export type AllowedDifferenceCode =
   | 'extra-broken-links'
   // A module in the browser's `deps` that no definition the card reaches,
   // its linked cards' included, imports statically: a bug in today's
-  // dependency tracking rather than a mismatch.
+  // dependency tracking rather than a mismatch. A module reached only
+  // through a dynamic `import()` whose target isn't a literal is in no static
+  // graph either, so it is counted here too; a literal target is in the
+  // caller's graph, so dropping it is a mismatch.
   | 'browser-overcapture'
   // A difference in a computed field translated from JavaScript whose value
   // a read reached that JavaScript sees as `undefined` and BXL as `null`: a
@@ -49,7 +55,8 @@ export type AllowedDifferenceCode =
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
   // A difference in a result that read a card in another realm on this
-  // server whose row was written after the browser's row. A pass re-indexes
+  // server whose row became visible after the browser's visit started. A
+  // pass re-indexes
   // only its own realm, so the browser's row may have been built from an
   // older version of that card.
   | 'stale-cross-realm-read';
@@ -68,6 +75,8 @@ export type IndexResultColumn =
 // One difference between the two results. It says where the results differ,
 // never what either holds there, so differences are safe to log and store.
 export interface IndexResultDifference {
+  // Set for a difference in the file row; absent for the card's instance row.
+  row?: 'file';
   column: IndexResultColumn;
   // Where in the column, as a JSON path such as
   // `data.attributes.items[1].name`, or '' for the column as a whole. For
@@ -104,11 +113,13 @@ export interface ComparedCardResult {
   // the serialized document. Compared when either side supplies them.
   relationshipLinks?: string[];
   brokenLinks: BrokenLinkSummary[];
-  // On the browser's result, when the visit wrote its committed row: the
-  // row's `diagnostics.indexedAt`, not its `indexed_at` column, which a
-  // render-only restamp moves without a new visit. Absent when unknown, and
-  // then every cross-realm read counts as newer.
-  writtenAt?: number;
+  // On the browser's result, when the visit that built its committed row
+  // started, before it read any linked card: the row's
+  // `diagnostics.indexedAt` less the visit's elapsed time. Not the
+  // `indexed_at` column, which a render-only restamp moves without a new
+  // visit. Absent when unknown, and then every cross-realm read counts as
+  // newer.
+  visitStartedAt?: number;
 }
 
 export interface ComparedCardError {
@@ -118,8 +129,10 @@ export interface ComparedCardError {
   // typed marker that says how it failed, such as `stack-overflow`.
   error: { type: string; status: number; code?: string };
   deps: string[];
-  // See `ComparedCardResult.writtenAt`.
-  writtenAt?: number;
+  // The type chain of a partial result, when the producer got that far.
+  types?: string[] | null;
+  // See `ComparedCardResult.visitStartedAt`.
+  visitStartedAt?: number;
 }
 
 // What only the Node producer reports.
@@ -129,9 +142,12 @@ export interface NodeIndexResultFacts {
   renderEdgeModules?: string[];
   // Fields that evaluated to `null` for a reason row parity allows, by field
   // path as the search doc spells it, such as `address.city`.
+  // For `fallback-null`, `fallback` is the text the JavaScript's `catch`
+  // returned when it was a literal; absent otherwise.
   nulledFields?: {
     field: string;
     reason: 'fallback-null' | 'computed-cycle';
+    fallback?: string;
   }[];
   // Computed fields translated from JavaScript whose value a read reached
   // that JavaScript sees as `undefined` and BXL as `null` (see
@@ -149,7 +165,7 @@ export interface NodeIndexResultFacts {
   offSnapshotReads?: string[];
   // Cards read from the committed rows of another realm on this server, each
   // with when its row became visible to other realms, on the clock of the
-  // browser result's `writtenAt`. Null when the card has no row, which the
+  // browser result's `visitStartedAt`. Null when the card has no row, which the
   // browser can't have read an older version of either.
   crossRealmReads?: readonly { id: string; writtenAt: number | null }[];
 }
@@ -163,14 +179,24 @@ export type NodeIndexResult =
 
 export interface CompareIndexResultsOptions {
   // Every module reachable through the static import graph of any definition
-  // the card reaches, its linked cards' included. A module the browser loaded
-  // that isn't in it is `browser-overcapture`. It must hold every module in
-  // the Node result's render edge, which is a part of it.
+  // the card reaches, its linked cards' included, with the targets of
+  // literal `import('…')` calls, which a parser sees. A module the browser
+  // loaded that isn't in it is `browser-overcapture`. It must hold every
+  // module in the Node result's render edge, which is a part of it.
   staticImportGraph: ReadonlySet<string>;
+  // Whether a module is in the card's schema closure: the definitions the
+  // card reaches (ancestors, field types, helper imports). The Node `deps`
+  // must hold every such module the browser's do; only modules outside it,
+  // such as template-only imports, may be `narrower-index-edge`.
+  isSchemaModule(dep: string): boolean;
   // Whether a dependency names a module rather than a card or a file. A dep's
   // spelling can't settle it: a card in another realm is spelled without an
   // extension, as a module is.
   isModule(dep: string): boolean;
+  // The forms a link reference takes in `deps`, so a broken link's target
+  // can be found among the cards the browser loaded. Defaults to the
+  // reference and its `.json` form.
+  depFormsForReference?(reference: string): string[];
 }
 
 export function compareIndexResults(
@@ -189,14 +215,17 @@ export function compareIndexResults(
       `compareIndexResults: staticImportGraph is missing modules the Node render edge holds: ${outsideGraph.join(', ')}`,
     );
   }
-  // An error result has no source behind it, so only two card results must
-  // both carry the hash.
+  // Two card results must both carry the same hash; nothing else shows they
+  // were built from the same bytes. An error result has no source behind it,
+  // so a hash is compared there only when both sides have one.
   let bothCards = browser.kind === 'card' && node.kind === 'card';
-  if (
-    (bothCards ||
-      (browser.sourceContentHash != null && node.sourceContentHash != null)) &&
-    browser.sourceContentHash !== node.sourceContentHash
-  ) {
+  let hashesDiffer = bothCards
+    ? browser.sourceContentHash == null ||
+      browser.sourceContentHash !== node.sourceContentHash
+    : browser.sourceContentHash != null &&
+      node.sourceContentHash != null &&
+      browser.sourceContentHash !== node.sourceContentHash;
+  if (hashesDiffer) {
     return {
       verdict: 'superseded',
       differences: [{ column: 'source_content_hash', path: '' }],
@@ -206,10 +235,14 @@ export function compareIndexResults(
   let differences: IndexResultDifference[] = [];
   if (browser.kind === 'card' && node.kind === 'card') {
     let allowances: FieldAllowances = {
-      fallbacks: new Set(
+      // Each fallback-null field, with its fallback text when the Node
+      // producer knows it.
+      fallbacks: new Map(
         (node.nulledFields ?? [])
           .filter(({ reason }) => reason === 'fallback-null')
-          .flatMap(({ field }) => documentPaths(field)),
+          .flatMap(({ field, fallback }) =>
+            documentPaths(field).map((key) => [key, fallback] as const),
+          ),
       ),
       undefinedReads: (node.undefinedReads ?? []).flatMap(documentPaths),
     };
@@ -220,20 +253,33 @@ export function compareIndexResults(
     diff('types', browser.types, node.types);
     diff('display_names', browser.displayNames, node.displayNames);
     differences.push(
-      ...compareDeps(browser.deps, node, options),
+      ...compareDeps(browser, node, options, 'both-ways'),
       ...compareRelationshipLinks(browser, node),
-      ...compareBrokenLinks(browser.brokenLinks, node.brokenLinks),
+      ...compareBrokenLinks(browser, node.brokenLinks, options),
     );
   } else {
-    differences.push(...compareErrors(browser, node));
+    let errorDifferences = compareErrors(browser, node);
+    differences.push(...errorDifferences);
     if (browser.kind === 'error' && node.kind === 'error') {
-      differences.push(...compareDeps(browser.deps, node, options));
+      differences.push(...compareDeps(browser, node, options, 'both-ways'));
+    } else if (
+      browser.kind === 'error' &&
+      node.kind === 'card' &&
+      errorDifferences.every((d) => d.code === 'computed-cycle')
+    ) {
+      // A stack overflow can leave the browser's deps and types partial, so
+      // the Node result need only cover them.
+      differences.push(...compareDeps(browser, node, options, 'one-way'));
+      let partialTypes = browser.types ?? [];
+      if (partialTypes.some((type, i) => (node.types ?? [])[i] !== type)) {
+        differences.push({ column: 'types', path: '' });
+      }
     }
   }
 
   // The Node producer reports which reads it made, not which values they
   // fed, so every difference in a result with such a read traces to it.
-  let readCode = readCodeFor(browser.writtenAt, node);
+  let readCode = readCodeFor(browser.visitStartedAt, node);
   if (readCode) {
     for (let difference of differences) {
       difference.code ??= readCode;
@@ -253,7 +299,7 @@ function documentPaths(field: string): string[] {
 }
 
 function readCodeFor(
-  rowWrittenAt: number | undefined,
+  visitStartedAt: number | undefined,
   node: NodeIndexResultFacts,
 ): AllowedDifferenceCode | undefined {
   if (node.offSnapshotReads?.length) {
@@ -262,7 +308,7 @@ function readCodeFor(
   let stale = node.crossRealmReads?.some(
     ({ writtenAt }) =>
       writtenAt !== null &&
-      (rowWrittenAt === undefined || writtenAt > rowWrittenAt),
+      (visitStartedAt === undefined || writtenAt > visitStartedAt),
   );
   return stale ? 'stale-cross-realm-read' : undefined;
 }
@@ -321,8 +367,9 @@ function valueAt(doc: unknown, path: string[]): unknown {
 
 // The fields whose differences may be allowed, each as `column:fieldPath`.
 interface FieldAllowances {
-  // Fields the Node producer nulled in place of fallback text.
-  fallbacks: Set<string>;
+  // Fields the Node producer nulled in place of fallback text, each with its
+  // fallback text when the producer knows it.
+  fallbacks: Map<string, string | undefined>;
   // Computed fields whose value a read JavaScript sees as `undefined` reached.
   undefinedReads: string[];
 }
@@ -387,17 +434,24 @@ function diffJSON(
   }
   let field = `${column}:${fieldPath}`;
   // `fallback-null`: the Node producer nulled a field where the browser's
-  // JavaScript caught an error and returned fallback text.
+  // JavaScript caught an error and returned fallback text. It is verified
+  // only when the browser holds the very text the `catch` returns.
+  let code: AllowedDifferenceCode | undefined;
   if (typeof a === 'string' && b === null && allowances.fallbacks.has(field)) {
-    out.push({ column, path, code: 'fallback-null' });
+    let fallback = allowances.fallbacks.get(field);
+    code =
+      fallback === undefined
+        ? 'fallback-null-unverified'
+        : fallback === a
+          ? 'fallback-null'
+          : undefined;
   } else if (
     readsUndefined(allowances, field) &&
     isUndefinedReadDivergence(a, b)
   ) {
-    out.push({ column, path, code: 'undefined-read' });
-  } else {
-    out.push({ column, path });
+    code = 'undefined-read';
   }
+  out.push(code ? { column, path, code } : { column, path });
 }
 
 // Whether a field is, or sits inside the value of, a computed field whose
@@ -447,22 +501,29 @@ function hasValue(object: Record<string, unknown>, key: string): boolean {
 }
 
 // A module in the browser's deps that the Node deps leave out is allowed
-// when the Node render edge holds it, or when no definition the card reaches
-// imports it. A card or file dep on one side only is a mismatch.
+// when it is outside the card's schema and the Node render edge holds it, or
+// when no definition the card reaches imports it. A card or file dep on one
+// side only is a mismatch, and so is a schema module, which the modules of
+// the browser's own `types` always are. One way, the Node deps need only
+// cover the browser's.
 function compareDeps(
-  browserDeps: string[],
+  browser: { deps: string[]; types?: string[] | null },
   node: { deps: string[] } & NodeIndexResultFacts,
-  { staticImportGraph, isModule }: CompareIndexResultsOptions,
+  { staticImportGraph, isModule, isSchemaModule }: CompareIndexResultsOptions,
+  direction: 'both-ways' | 'one-way',
 ): IndexResultDifference[] {
   let differences: IndexResultDifference[] = [];
   let nodeDeps = new Set(node.deps);
-  let browserSet = new Set(browserDeps);
+  let browserSet = new Set(browser.deps);
   let renderEdge = new Set(node.renderEdgeModules ?? []);
+  let typeModules = new Set(
+    (browser.types ?? []).map((type) => type.slice(0, type.lastIndexOf('/'))),
+  );
   for (let dep of [...browserSet].sort()) {
     if (nodeDeps.has(dep)) {
       continue;
     }
-    if (!isModule(dep)) {
+    if (!isModule(dep) || isSchemaModule(dep) || typeModules.has(dep)) {
       differences.push({ column: 'deps', path: '', url: dep });
     } else if (renderEdge.has(dep)) {
       differences.push({
@@ -484,7 +545,7 @@ function compareDeps(
       differences.push({ column: 'relationship_deps', path: '', url: dep });
     }
   }
-  for (let dep of [...nodeDeps].sort()) {
+  for (let dep of direction === 'both-ways' ? [...nodeDeps].sort() : []) {
     if (!browserSet.has(dep)) {
       differences.push({ column: 'deps', path: '', url: dep });
     }
@@ -511,11 +572,18 @@ function compareRelationshipLinks(
 }
 
 // The Node list may be a superset of the browser's: it checks every link in
-// the card's data, where the render records only the links it loaded.
+// the card's data, where the render records only the links it loaded. A link
+// whose target the browser loaded, which puts it in the browser's deps, isn't
+// one the render never loaded, so Node calling it broken is a mismatch.
 function compareBrokenLinks(
-  browser: BrokenLinkSummary[],
+  browserResult: ComparedCardResult,
   node: BrokenLinkSummary[],
+  {
+    depFormsForReference = (reference) => [reference, `${reference}.json`],
+  }: CompareIndexResultsOptions,
 ): IndexResultDifference[] {
+  let browser = browserResult.brokenLinks;
+  let browserDeps = new Set(browserResult.deps);
   let keyOf = (l: BrokenLinkSummary) =>
     JSON.stringify([l.fieldName, l.reference, l.kind]);
   let browserKeys = new Set(browser.map(keyOf));
@@ -532,15 +600,66 @@ function compareBrokenLinks(
   }
   for (let link of node) {
     if (!browserKeys.has(keyOf(link))) {
+      let loaded = depFormsForReference(link.reference).some((form) =>
+        browserDeps.has(form),
+      );
       differences.push({
         column: 'diagnostics.brokenLinks',
         path: link.fieldName,
         url: link.reference,
-        code: 'extra-broken-links',
+        ...(loaded ? {} : { code: 'extra-broken-links' as const }),
       });
     }
   }
   return differences;
+}
+
+// What a file row is compared on: the base extractors' result, which every
+// producer runs the same way.
+export interface ComparedFileResult {
+  status: 'ready' | 'error';
+  errorStatus?: number;
+  searchDoc: unknown;
+  resource: unknown;
+  types: string[] | null;
+  displayNames: string[] | null;
+  deps: string[];
+}
+
+// Compares two producers' file rows, which must match exactly: there are no
+// allowed differences. `undefined` is a producer that returned no file
+// result.
+export function compareFileResults(
+  browser: ComparedFileResult | undefined,
+  node: ComparedFileResult | undefined,
+): IndexResultDifference[] {
+  if (!browser || !node) {
+    return browser === node
+      ? []
+      : [{ row: 'file', column: 'search_doc', path: '' }];
+  }
+  if (
+    browser.status !== node.status ||
+    browser.errorStatus !== node.errorStatus
+  ) {
+    return [{ row: 'file', column: 'error_doc', path: '' }];
+  }
+  let differences: IndexResultDifference[] = [];
+  let none: FieldAllowances = { fallbacks: new Map(), undefinedReads: [] };
+  let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
+    diffJSON(column, '', '', a, b, none, differences);
+  diff('search_doc', browser.searchDoc, node.searchDoc);
+  diff('pristine_doc', browser.resource, node.resource);
+  diff('types', browser.types, node.types);
+  diff('display_names', browser.displayNames, node.displayNames);
+  let browserDeps = new Set(browser.deps);
+  let nodeDeps = new Set(node.deps);
+  for (let dep of [...new Set([...browserDeps, ...nodeDeps])].sort()) {
+    if (browserDeps.has(dep) !== nodeDeps.has(dep)) {
+      differences.push({ column: 'deps', path: '', url: dep });
+    }
+  }
+  return differences.map((d) => ({ row: 'file', ...d }));
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
