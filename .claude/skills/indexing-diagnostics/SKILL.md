@@ -2251,20 +2251,20 @@ Telemetry here carries URLs, type keys, counts and timings, never field values.
 
 The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) charts these numbers for the time range, limited by its Realm picker. Its panels run the queries in the steps below, so start there for a trend or a ranking, and come back to SQL to filter further or to drill into one job. Each panel answers one question:
 
-| Row                      | Panel                                                | What it answers                                                                                                |
-| ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Per-card browser cost    | Per-card cost (p50, p95, Cards measured)             | What one card costs the browser indexer, over the cards whose latest visit ran in the range (Step 1).          |
-|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving, bucketed by `diagnostics.indexedAt`.                                              |
-|                          | Per-card cost by realm                               | Which realms the browser indexer spends its time on: `total` is the sum of their cards' costs.                 |
-|                          | Per-card cost by definition                          | Which definitions cost the most, by `types->>0`, with the realms each appears in.                              |
-| Write to queryable       | Write-to-queryable latency (p50 / p95)               | How long a write takes to become searchable, bucketed by when its pass finished (Step 2).                      |
-|                          | Write-to-queryable latency by realm                  | Which realms wait longest, and how much of it is queue wait (`queue_p50`); hand a queue-bound realm to Mode P. |
-| Full reindex             | Full reindex p50 / p95 (per realm), Realms reindexed | How long a realm's from-scratch pass takes to make it searchable (Step 3).                                     |
-|                          | First enqueue to last commit                         | A fleet reindex's wall time, once the range is narrowed to that one wave.                                      |
-|                          | Full reindexes                                       | Each from-scratch job, slowest first, with its queue wait and visit loop; `job_id` feeds Mode K.               |
-| Commit to prerender HTML | Commit-to-HTML latency (p50 / p95), by realm         | How far HTML trails the index, and which realms' HTML queues longest (Step 4).                                 |
+| Row                      | Panel                                                | What it answers                                                                                                                        |
+| ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Per-card browser cost    | Per-card cost (p50, p95, Cards measured)             | What one card costs the browser indexer, over the cards whose latest visit ran in the range (Step 1).                                  |
+|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving since the last full reindex, bucketed by `diagnostics.indexedAt`.                                          |
+|                          | Per-card cost by realm                               | Which realms the browser indexer spends its time on: `total` is the sum of their cards' costs, and `errors` counts visits that failed. |
+|                          | Per-card cost by definition                          | Which definitions cost the most, by `types->>0`, with the realms each appears in.                                                      |
+| Write to queryable       | Write-to-queryable latency (p50 / p95)               | How long a write takes to become searchable, bucketed by when its pass finished (Step 2).                                              |
+|                          | Write-to-queryable latency by realm                  | Which realms wait longest, and how much of it is queue wait (`queue_p50`); hand a queue-bound realm to Mode P.                         |
+| Full reindex             | Full reindex p50 / p95 (per realm), Realms reindexed | How long a realm's from-scratch pass takes to make it searchable, and how many realms were reindexed (Step 3).                         |
+|                          | First enqueue to last commit                         | A fleet reindex's wall time, once the range is narrowed to that one wave.                                                              |
+|                          | Full reindexes                                       | Each from-scratch job, slowest first, with its queue wait and visit loop; `job_id` feeds Mode K.                                       |
+| Commit to prerender HTML | Commit-to-HTML latency (p50 / p95), by realm         | How far HTML trails the index, and which realms' HTML queues longest (Step 4).                                                         |
 
-The per-card panels read `boxel_index`, which keeps only each card's newest row: a card counts once, at its latest visit, and a card re-indexed after the range ends drops out of it. They filter and bucket on `diagnostics.indexedAt`, when that visit ran, because `indexed_at` also moves when a render-only dependent's row is re-stamped without a visit.
+The per-card panels read `boxel_index`, which keeps only each card's newest row: a card counts once, at its latest visit, and a card re-indexed after the range ends drops out of it. They filter and bucket on `diagnostics.indexedAt`, when that visit ran, because `indexed_at` also moves when a render-only dependent's row is re-stamped without a visit. A visit whose render failed or timed out is counted at the time it took, since the browser paid it; a timeout can move p95 and `total` on its own, so check `errors` first. A full reindex replaces every card's row, so the over-time chart starts at the last one, and visits during it include the fleet's wait for a tab.
 
 ### Step 1: per-card cost by realm and by definition
 
