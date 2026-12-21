@@ -11,9 +11,14 @@
 // process sets it here; code in runtime-common reads it with
 // `indexerVersion()`.
 
+// The hash covers everything the code under these paths runs: a realm-server
+// test fails when a file under an input imports, other than as a type, a
+// module outside the inputs or a package not in `INDEXER_VERSION_PACKAGES`.
+// Add the resolver's and the Node indexer's directories, and what they
+// import, as they land.
+
 // Repo-relative paths whose files are hashed, each a directory walked
-// recursively or a single file. Add the resolver's and the Node indexer's
-// directories here when they land. A path that doesn't exist yet still
+// recursively or a single file. A path that doesn't exist yet still
 // contributes its name, so creating it changes the hash.
 export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // `@cardstack/bxl`: the formula compiler and runtime. Its package.json is
@@ -21,16 +26,15 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/bxl/src',
   // The Module IR parser.
   'packages/runtime-common/module-ir',
-  // The named serializers the Node indexer serializes primitives through.
-  'packages/runtime-common/serializers',
 ];
 
-// Repo-relative package directories whose installed npm dependencies are
-// hashed, by the store entry pnpm installed each one as (its version, its
-// peers and any patch), transitively. BXL evaluation runs this code too.
-export const INDEXER_VERSION_DEPENDENCIES_OF: readonly string[] = [
-  'packages/bxl',
-];
+// npm packages the inputs import, each resolved from a repo-relative package
+// directory and hashed by the store entry pnpm installed it as (its version,
+// its peers and any patch), with everything it depends on.
+export const INDEXER_VERSION_PACKAGES: readonly {
+  from: string;
+  names: readonly string[];
+}[] = [{ from: 'packages/bxl', names: ['bessel', 'jstat', 'validator'] }];
 
 let current: string | undefined;
 
