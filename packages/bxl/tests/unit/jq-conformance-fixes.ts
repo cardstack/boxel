@@ -310,6 +310,15 @@ ok(
   'deeply nested data stops with a runtime-limit error',
 );
 
+// 11. A filter parameter shadows a builtin of the same name inside its def,
+// and only there.
+deepStrictEqual(outputs('def f(floor): floor; f(3)'), [3]);
+deepStrictEqual(
+  outputs('def f(floor): [floor, (2.5 | floor)]; f(3), (2.5 | floor)'),
+  [[3, 3], 2],
+);
+deepStrictEqual(outputs('def f(length): length; f(7)', 'ab'), [7]);
+
 console.log(
-  'jq conformance: prototype, keywords, escapes, clock, gsub, strftime flag, iterative loops, lazy if, call depth',
+  'jq conformance: prototype, keywords, escapes, clock, gsub, strftime flag, iterative loops, lazy if, call depth, parameter shadowing',
 );

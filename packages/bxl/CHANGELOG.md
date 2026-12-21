@@ -156,6 +156,10 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- A `def`'s filter parameter shadows a builtin of the same name in its body,
+  as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where
+  it used to call the builtin `floor/0` on the helper's input.
+
 - `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
   on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run
   any number of iterations up to the runtime limits. They used to recurse
