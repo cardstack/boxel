@@ -1197,10 +1197,19 @@ function invalidInput(caller: RealmServerMcpCaller, message: string): Refusal {
   };
 }
 
-// A failure the work worded (ADR 055 §1.3), with its words: the work
-// reported it where it decided it, so it isn't reported again.
+// A failure the work worded (ADR 055 §1.3), with its words, and when to call
+// again where the work said (`meta.retryAfterSeconds`, which HTTP sends as
+// `Retry-After`): the work reported it where it decided it, so it isn't
+// reported again.
 function failureRefusal(failure: ProcedureFailure): RealmRefusal {
-  return { refused: 'unavailable', message: failure.message };
+  let retryAfter = failure.detail.meta?.retryAfterSeconds;
+  return {
+    refused: 'unavailable',
+    message: failure.message,
+    ...(typeof retryAfter === 'number'
+      ? { next: waitThenCallAgain(retryAfter) }
+      : {}),
+  };
 }
 
 // The indexing errors report as the connector's answer: the route's JSON:API

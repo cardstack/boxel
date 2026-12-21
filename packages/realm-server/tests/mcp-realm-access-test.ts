@@ -56,6 +56,7 @@ import {
   takeMcpBucket,
   type McpLimits,
 } from '../lib/mcp-limits.ts';
+import { uploadStaging } from '../lib/upload-staging.ts';
 import { readDefinition } from '@cardstack/runtime-common/realm-procedures/procedures/read-definition';
 import {
   DEFAULT_LIMITS,
@@ -476,6 +477,34 @@ module(basename(import.meta.filename), function (hooks) {
       write?.outcome,
       'no-index-pass',
       "an indexing carries the write's id",
+    );
+  });
+
+  test('a binary write the staging area has no room for is unavailable, and says when to call again', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let staging = uploadStaging as unknown as { limit: number };
+    let limit = staging.limit;
+    staging.limit = 1;
+    let outcome;
+    try {
+      outcome = await access.writeBinary(
+        {
+          url: `${READ_REALM}no-room/blob.bin`,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array([1, 2, 3, 4]),
+        },
+        writer,
+      );
+    } finally {
+      staging.limit = limit;
+    }
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'unavailable');
+    assert.strictEqual(refused.message, 'Upload staging capacity exhausted');
+    assert.strictEqual(
+      refused.next,
+      'Wait 1 second, then call this tool again.',
     );
   });
 
