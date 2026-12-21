@@ -12,6 +12,14 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
+  `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
+  interpolations are typed `never[]`, so a JavaScript `${…}` fails type
+  checking and throws if it reaches the tag; BXL's own `\(…)`
+  interpolation is kept. The call form, its `{ as }` option, and the
+  `expression` / `expr` aliases are unchanged; the aliases keep the
+  call form's type.
+
 - **Card-input builtins.** A computed field can now read what a JavaScript
   `computeVia` reached for outside the card's fields: `cardDisplayName()`
   (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when

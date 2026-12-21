@@ -851,6 +851,12 @@ function isTaggedSource(value: unknown): value is BxlTaggedSource {
   );
 }
 
+function isTemplateStrings(value: unknown): value is TemplateStringsArray {
+  return (
+    Array.isArray(value) && Array.isArray((value as { raw?: unknown }).raw)
+  );
+}
+
 function makeTagged(
   mode: 'jq' | 'fx',
   strings: TemplateStringsArray,
@@ -1035,13 +1041,36 @@ function objectMemoKey(value: unknown): object | null {
  * });
  * ```
  *
+ * `bxl` is also a tag: `` bxl`Subtotal * 2` `` is the same formula as
+ * `` bxl(fx`Subtotal * 2`) `` with no options. Its interpolations are
+ * typed `never`, so a JavaScript `${…}` fails type checking, and one
+ * that reaches it at runtime throws; BXL's own `\(…)` interpolation is
+ * kept verbatim. Use the call form for `jq` or `{ as }`.
+ *
  * Aliased as {@link expression} and {@link expr} — pick whichever
  * reads best at the call site.
  */
 export function bxl(
+  strings: TemplateStringsArray,
+  ...values: never[]
+): BxlComputeFunction;
+export function bxl(
   input: string | BxlTaggedSource,
-  options: BxlOptions = {},
+  options?: BxlOptions,
+): BxlComputeFunction;
+export function bxl(
+  input: string | BxlTaggedSource | TemplateStringsArray,
+  ...rest: unknown[]
 ): BxlComputeFunction {
+  if (isTemplateStrings(input)) {
+    if (rest.length > 0) {
+      throw new Error(
+        "bxl`…` does not accept JavaScript ${…} interpolation; write the value into the formula, or use BXL's own \\(…) interpolation",
+      );
+    }
+    return bxl(makeTagged('fx', input, []));
+  }
+  const options = (rest[0] as BxlOptions | undefined) ?? {};
   const tagged = isTaggedSource(input) ? input : null;
   const source = tagged ? tagged.source : (input as string);
   // Default readable-syntax mode is determined by the tag:
@@ -1183,9 +1212,12 @@ function isExcelErrorMessage(error: unknown): boolean {
  * });
  * ```
  */
-export const expression = bxl;
+export const expression: (
+  input: string | BxlTaggedSource,
+  options?: BxlOptions,
+) => BxlComputeFunction = bxl;
 /** Shorthand alias of {@link bxl}. */
-export const expr = bxl;
+export const expr: typeof expression = bxl;
 
 /**
  * Tagged template marking the expression as plain jq. Two purposes:

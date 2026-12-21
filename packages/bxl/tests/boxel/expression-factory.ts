@@ -10,8 +10,10 @@
 //          sources, true otherwise.
 //   §11a — tag dispatch (`jq` / `fx` / plain string), `as`
 //          materialization, and Excel-error tolerance.
+//   §11b — `bxl` as a tag reads as `bxl(fx…)` and refuses a
+//          JavaScript `${…}`; the call form is unchanged beside it.
 
-import { ok, strictEqual } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import {
   beginBxlComputeCycle,
   bxl,
@@ -164,6 +166,47 @@ check('§11 expression factory rejects raw jq error()', () => {
   }
   ok(message.includes('derive-call-banned'));
   ok(message.includes('error'));
+});
+
+// ---------------------------------------------------------------- §11b
+
+check('§11b bxl`…` evaluates the same as bxl(fx`…`)', () => {
+  const tag = bxl`ROUND(BpSystolic / BpDiastolic, 2) & " " & Severity`;
+  const call = bxl(fx`ROUND(BpSystolic / BpDiastolic, 2) & " " & Severity`);
+  const card = { ...baselinePatient.vitals, severity: 'Moderate' };
+  strictEqual(tag.call(card), '1.57 Moderate');
+  strictEqual(tag.call(card), call.call(card));
+  strictEqual(tag.bxl.source, call.bxl.source);
+  strictEqual(tag.bxl.compiledSource, call.bxl.compiledSource);
+});
+
+check('§11b bxl`…` keeps BXL \\(…) interpolation verbatim', () => {
+  const compute = bxl`"\(.firstName)/\(.lastName)"`;
+  strictEqual(compute.bxl.source, '"\\(.firstName)/\\(.lastName)"');
+  strictEqual(compute.call(baselinePatient), 'Margaret/Okonkwo');
+});
+
+check('§11b bxl`…` enforces the derive profile', () => {
+  throws(() => bxl`NOW()`, /derive-call-banned/);
+});
+
+check('§11b bxl`…` rejects a JavaScript interpolation', () => {
+  const label = 'Severity';
+  throws(
+    // @ts-expect-error the tag types its interpolations as never[]
+    () => bxl`${label} & "!"`,
+    /does not accept JavaScript \$\{…\} interpolation/,
+  );
+});
+
+check('§11b the call form is unchanged beside the tag', () => {
+  strictEqual(bxl('Severity').call(baselinePatient), 'Moderate');
+  strictEqual(bxl(jq`.severity`).call(baselinePatient), 'Moderate');
+  strictEqual(
+    bxl(fx`Severity`, { memoize: false }).bxl.memoize,
+    false,
+    'options still reach the call form',
+  );
 });
 
 // ---------------------------------------------------------------- §11a
