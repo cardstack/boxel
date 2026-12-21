@@ -15,7 +15,7 @@ const THEME = {
   '--boxel-button-disabled-border': '1px solid rgb(68, 64, 81)',
   '--boxel-button-disabled-opacity': '1',
   '--boxel-font-size-sm': '14px',
-  '--boxel-button-touch': '48px',
+  '--boxel-button-tall': '40px',
 };
 
 function paintTheme() {
@@ -78,7 +78,7 @@ module('Integration | AuthButton', function (hooks) {
     );
   });
 
-  test('its label is at the small size, on a touch-tall button', async function (assert) {
+  test('it is the tall size, with its label at the small font', async function (assert) {
     await render(
       <template>
         <AuthButton @variant='primary' data-test-btn>Sign In</AuthButton>
@@ -87,10 +87,7 @@ module('Integration | AuthButton', function (hooks) {
     let button = style('[data-test-btn]');
     assert.strictEqual(button.fontSize, '14px', 'the small button size');
     assert.strictEqual(button.fontWeight, '600');
-    assert.true(
-      parseFloat(button.height) >= 44,
-      `at least a 44px touch target (was ${button.height})`,
-    );
+    assert.strictEqual(button.height, '40px', 'the tall button height');
   });
 
   test('given an address, it is a link', async function (assert) {

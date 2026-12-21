@@ -1829,7 +1829,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 136393,
+      "bytes": 136392,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1945,15 +1945,15 @@
         },
         {
           "package": "@cardstack/secure-origin",
-          "module": "src/components/270c1094a2.css"
-        },
-        {
-          "package": "@cardstack/secure-origin",
           "module": "src/components/2a8ba28b2a.css"
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/components/38a8c7f015.css"
+        },
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/components/908de7c442.css"
         },
         {
           "package": "@cardstack/secure-origin",
