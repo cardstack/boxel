@@ -822,13 +822,14 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   @tracked private show: AutomationShow = 'all';
   @tracked private sort: AutomationSort = 'ran';
   @tracked private page = 1;
-  // The automations' ids in the order the reader last saw them sorted. The
-  // list is read again on every run event, and Most recently run moves an
-  // automation to the top when its run starts, so the section keeps this
-  // order until the reader changes Sort or Show or goes back to the first
-  // page. Otherwise a row could move onto a page the reader already read,
-  // and paging forward would skip it or show another row twice.
-  @tracked private heldOrder: string[] | undefined;
+  // The ids of the automations Show lists, in the order the reader last saw
+  // them sorted. The list is read again on every run event, and Most
+  // recently run moves an automation to the top when its run starts, so
+  // while the list has more than one page the section keeps this order until
+  // the reader changes Sort or Show or goes back to the first page.
+  // Otherwise a row could move onto a page the reader already read, and
+  // paging forward would skip it or show another row twice.
+  @tracked private heldOrder: string[] = [];
 
   // The last reveal request the section took, so a re-render never takes
   // the same request again.
@@ -894,9 +895,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
           // and says so, so that viewer sees no section.
           this.visible = document?.meta?.directWriter === true;
           this.automations = this.visible ? [...(document?.data ?? [])] : [];
-          if (!this.heldOrder) {
-            this.resort();
-          }
+          this.holdOrder();
           this.readers =
             this.visible && readers.ok
               ? [
@@ -1055,25 +1054,40 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     }));
   }
 
-  // The automations the filter shows, in the order the reader last saw them
-  // sorted. An automation listed since then follows them, in the chosen
-  // order.
+  // The automations Show lists, in the order the reader last saw them.
   private get matches(): Automation[] {
-    let sorted = sortAutomations(
+    let byId = new Map(this.automations.map((a) => [a.id, a]));
+    return this.heldOrder.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  // The ids of the automations Show lists, in the chosen order.
+  private get sortedIds(): string[] {
+    return sortAutomations(
       this.automations.filter((a) => automationShows(this.show, a)),
       this.sort,
-    );
-    let held = new Map((this.heldOrder ?? []).map((id, i) => [id, i]));
-    let rank = (a: Automation) => held.get(a.id) ?? held.size;
-    return sorted.sort((a, b) => rank(a) - rank(b));
+    ).map((a) => a.id);
   }
 
   // Sorts the automations again, for a reader who changed Sort or Show or
   // went back to the first page.
   private resort() {
-    this.heldOrder = sortAutomations(this.automations, this.sort).map(
-      (a) => a.id,
-    );
+    this.heldOrder = this.sortedIds;
+  }
+
+  // After a read, keeps the order the reader saw: an automation Show no
+  // longer lists drops out, and one it lists now for the first time goes
+  // after the others. A list that fits on one page has no page to skip a row
+  // on, so it is sorted again instead.
+  private holdOrder() {
+    let sorted = this.sortedIds;
+    if (sorted.length <= AUTOMATION_PAGE_SIZE) {
+      this.heldOrder = sorted;
+      return;
+    }
+    let listed = new Set(sorted);
+    let kept = this.heldOrder.filter((id) => listed.has(id));
+    let seen = new Set(kept);
+    this.heldOrder = [...kept, ...sorted.filter((id) => !seen.has(id))];
   }
 
   private get pages(): number {
@@ -1361,6 +1375,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               <LayoutControl
                 @label='Find automations'
                 @overflowLabel='Show and sort'
+                role='search'
                 data-test-realm-automations-controls
                 as |lc|
               >

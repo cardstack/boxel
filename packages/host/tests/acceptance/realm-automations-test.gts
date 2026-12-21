@@ -496,6 +496,41 @@ module('Acceptance | realm config | Automations', function (hooks) {
       );
     });
 
+    test('a list that fits on one page moves an automation whose run starts to the top', async function (assert) {
+      let many = twelveAutomations().slice(0, 3);
+      let a = automationAt;
+      answer = { status: 200, data: many };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation]');
+      assert.deepEqual(listedIds(), [a(2), a(1), a(0)]);
+
+      answer = {
+        status: 200,
+        data: many.map((automation) =>
+          automation.id === a(0)
+            ? summary(a(0), {
+                ...(automation.attributes as Record<string, unknown>),
+                currentRun: {
+                  runId: 'run-a0',
+                  startedAt: '2031-01-01T00:00:00.000Z',
+                  milestone: null,
+                  task: null,
+                },
+              })
+            : automation,
+        ),
+      };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: 'run-a0',
+        automation: a(0),
+        state: 'running',
+        step: 'script',
+      });
+      await waitUntil(() => listedIds()[0] === a(0));
+      assert.deepEqual(listedIds(), [a(0), a(2), a(1)]);
+    });
+
     test('on a narrow card, Show keeps its first chips and the chosen one on one line, and lists the rest behind +N', async function (assert) {
       let failed = summary(`${testRealmURL}automations/failed`, {
         title: 'Failed import',
@@ -541,6 +576,18 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert
         .dom('[data-test-realm-automations-show] input[value="failed"]')
         .isChecked('the chosen chip joins the row');
+      // The chosen chip makes Show wider, so the row fits itself again.
+      await waitUntil(() => controls.scrollWidth <= controls.clientWidth);
+      let chipsAfter = [
+        ...controls.querySelectorAll(
+          '[data-test-realm-automations-show] label, [data-test-pretui-filter-chips-more]',
+        ),
+      ].map((chip) => chip.getBoundingClientRect());
+      assert.ok(
+        Math.max(...chipsAfter.map((r) => r.top)) <
+          Math.min(...chipsAfter.map((r) => r.bottom)),
+        'with the chosen chip, the chips still sit on one line',
+      );
     });
 
     test('Soonest next run and Most recently changed order the automations', async function (assert) {
