@@ -379,7 +379,9 @@ in one round.
 **What a round re-runs.** Each round discovers one more hop, because a hop's
 target is known only after the previous hop is read, so a chain through `d`
 links takes `d` rounds of reads. A round need not re-run the whole path. A
-computed whose run queued anything stays pending (`Pending`). It waits on a
+computed whose run queued anything stays pending (`Pending`), and it waits on
+at most one pending computed (`child`), so the pending computeds of an
+evaluation form one chain and each round resumes its bottom. It waits on a
 pending computed its run reached only when that one child accounts for
 everything its run queued (`queuings`). In that case every later run from the
 root would reach the child the same way, because the reads before it are all
