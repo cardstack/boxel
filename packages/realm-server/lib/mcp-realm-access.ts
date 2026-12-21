@@ -253,26 +253,25 @@ export function inProcessRealmAccess(
     prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
-    // wait does. The filter to one write's pass is not served.
-    indexingErrors: (input, caller) => {
-      let filter = (['touchedBy', 'waitMs'] as const).filter(
-        (key) => input[key] !== undefined,
-      );
-      if (filter.length > 0) {
-        return Promise.resolve({
-          refused: 'not-implemented',
-          message: `indexingErrors does not take ${filter.join(' or ')}`,
-        });
-      }
-      return runInRealm(host, input.realm, indexingErrors, caller, {
-        input: ({ url }) => ({ url, skipIndexWait: false }),
+    // wait does. `touchedBy` and `waitMs` reach the procedure as the route's
+    // query reads them, so the report on one write, and a filter it refuses
+    // `invalid-input`, are the route's.
+    indexingErrors: (input, caller) =>
+      runInRealm(host, input.realm, indexingErrors, caller, {
+        input: ({ url }) => ({
+          url,
+          skipIndexWait: false,
+          ...(input.touchedBy !== undefined
+            ? { touchedBy: input.touchedBy }
+            : {}),
+          ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
+        }),
         answer: reportOf,
         failure: {
           answer: 'The indexing errors could not be read. Try again.',
           log: 'read indexing errors',
         },
-      });
-    },
+      }),
     // Through the realm's own `execute`, as the capability check route is
     // served, under the clearance Clear grants the call for the workspace
     // the call names (ADR 057 §1.1). The questions reach the check as the

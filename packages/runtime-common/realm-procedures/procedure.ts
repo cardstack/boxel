@@ -48,6 +48,7 @@ import type { PrerenderedHtmlFormat } from '../prerendered-html-format.ts';
 import type { HtmlQuery } from '../resource-types.ts';
 import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
+import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
 import type {
   CardCreateDocument,
@@ -186,11 +187,19 @@ export interface RealmProcedureHost {
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
+  // How the indexing of the write a client request id names went, waiting up
+  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
+  // table, so it answers the same on every replica.
+  writeIndexOutcome(
+    clientRequestId: string,
+    waitMs: number,
+  ): Promise<WriteIndexOutcome>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
-  // ordered by type and URL.
-  indexingErrorRows(): Promise<IndexingErrorRow[]>;
-  staleRenderingRows(): Promise<StaleRenderingRow[]>;
+  // ordered by type and URL. Given `urls` (spelled as `boxel_index.url`),
+  // only the rows at those URLs.
+  indexingErrorRows(urls?: string[]): Promise<IndexingErrorRow[]>;
+  staleRenderingRows(urls?: string[]): Promise<StaleRenderingRow[]>;
   // What a run staged at a path in this realm (ADR 027 §1.3): the file's
   // bytes, its removal, or undefined where it staged nothing there and for a
   // run that may only read the realm.

@@ -235,29 +235,53 @@ export function realmAccessContract<C extends McpCaller>(
 
   // A workspace's indexing errors, where the implementation serves them. The
   // findings are the route's to test; these hold whatever a workspace
-  // stores. The filter to one write's index pass is refused until an
-  // implementation serves it, so a caller is never answered unfiltered when
-  // it asked for one write.
+  // stores. A filter to one write is answered as a report on that write
+  // (`meta.write`), never as the whole workspace's, and a filter that isn't
+  // well formed is refused.
   if (served.has('indexingErrors')) {
-    tests['indexingErrors: a filter to one write is refused not-implemented'] =
-      async (assert) => {
-        let at = unique();
-        let realm = workspaceURL(at, 'own');
-        let caller = await harness.userWith([
-          { url: realm, permission: 'read' },
-        ]);
-        for (let filter of [{ touchedBy: 'client-request-1' }, { waitMs: 1 }]) {
-          let outcome = await harness
-            .access()
-            .indexingErrors({ realm, ...filter }, caller);
-          assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
-          assert.strictEqual(
-            (outcome as { refused: string }).refused,
-            'not-implemented',
-            `${Object.keys(filter)[0]} is refused not-implemented`,
-          );
-        }
+    tests[
+      'indexingErrors: a filter to one write is answered as a report on that write'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await harness
+        .access()
+        .indexingErrors(
+          { realm: url, touchedBy: `no-such-write-${unique()}`, waitMs: 0 },
+          reader,
+        );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let document = outcome as {
+        data: unknown[];
+        meta?: { write?: { outcome?: string } };
       };
+      assert.deepEqual(document.data, [], 'no findings for an unknown write');
+      assert.strictEqual(
+        document.meta?.write?.outcome,
+        'no-index-pass',
+        'a write no index pass carries is reported as such',
+      );
+    };
+    tests[
+      'indexingErrors: a filter that is not well formed is refused invalid-input'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      for (let filter of [
+        { waitMs: 1 },
+        { touchedBy: 'client-request-1', waitMs: -1 },
+        { touchedBy: 'client-request-1', waitMs: 50_001 },
+        { touchedBy: '' },
+      ]) {
+        let outcome = await harness
+          .access()
+          .indexingErrors({ realm: url, ...filter }, reader);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'invalid-input',
+          `${JSON.stringify(filter)} is refused invalid-input`,
+        );
+      }
+    };
     tests["indexingErrors: a workspace this server doesn't hold is not found"] =
       async (assert) => {
         let caller = await harness.userWith([]);
