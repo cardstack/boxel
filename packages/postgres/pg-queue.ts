@@ -331,6 +331,14 @@ export class PgQueuePublisher implements QueuePublisher {
     }
     if (update.priority !== undefined) {
       setClauses.push(['priority=', param(update.priority)]);
+      // Stamped only when the join raises the priority. The right-hand side
+      // of every SET clause reads the row as it was before the UPDATE, so
+      // `priority` here is the old value.
+      setClauses.push([
+        'priority_raised_at = CASE WHEN',
+        param(update.priority),
+        '> priority THEN NOW() ELSE priority_raised_at END',
+      ]);
     }
     if (update.timeout !== undefined) {
       setClauses.push(['timeout=', param(update.timeout)]);
@@ -895,8 +903,10 @@ export class PgQueueRunner implements QueueRunner {
             // queue_wait_ms is computed against the database clock — the same
             // clock that stamped created_at — so it needs no client-side
             // timestamp parsing (created_at arrives as a timezone-less string
-            // on some adapters).
-            `SELECT j.id, (EXTRACT(EPOCH FROM (NOW() - j.created_at)) * 1000)::bigint AS queue_wait_ms
+            // on some adapters). wait_at_priority_ms is null unless a
+            // coalesce join raised the job's priority.
+            `SELECT j.id, (EXTRACT(EPOCH FROM (NOW() - j.created_at)) * 1000)::bigint AS queue_wait_ms,
+                    (EXTRACT(EPOCH FROM (NOW() - j.priority_raised_at)) * 1000)::bigint AS wait_at_priority_ms
              FROM jobs j
              WHERE j.id =`,
             param(jobToRun.id),
@@ -908,7 +918,11 @@ export class PgQueueRunner implements QueueRunner {
                  AND r.completed_at IS NULL
              )
              FOR UPDATE`,
-          ])) as { id: number; queue_wait_ms: number | string }[];
+          ])) as {
+            id: number;
+            queue_wait_ms: number | string;
+            wait_at_priority_ms: number | string | null;
+          }[];
           if (jobIsStillEligible.length === 0) {
             await query(['ROLLBACK']);
             continue;
@@ -1017,9 +1031,17 @@ export class PgQueueRunner implements QueueRunner {
           // behind it, and a large wait on a user-initiated job is the direct
           // signal of that — without it a stalled dequeue is indistinguishable
           // from slow job execution.
+          //
+          // A job that a coalesce join raised also reports how long it has
+          // waited at its current priority. Without that, a sweep job that a
+          // user's publish joined reads as a user who waited for the sweep's
+          // whole age.
           let queueWaitMs = Number(jobIsStillEligible[0].queue_wait_ms);
+          let rawWaitAtPriority = jobIsStillEligible[0].wait_at_priority_ms;
+          let waitAtPriorityMs =
+            rawWaitAtPriority == null ? NaN : Number(rawWaitAtPriority);
           log.info(
-            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s in queue`,
+            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s in queue%s`,
             this.#workerId,
             jobToRun.id,
             jobToRun.job_type,
@@ -1029,6 +1051,9 @@ export class PgQueueRunner implements QueueRunner {
             Number.isFinite(queueWaitMs)
               ? `${queueWaitMs}ms`
               : 'an unknown wait',
+            Number.isFinite(waitAtPriorityMs)
+              ? ` (${waitAtPriorityMs}ms since its priority was raised to ${jobToRun.priority})`
+              : '',
           );
           log.debug(
             `%s: claimed job %s, reservation %s`,
