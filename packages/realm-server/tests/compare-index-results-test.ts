@@ -971,6 +971,55 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('differences in a result that read a same-realm card at a later generation are stale-same-realm-read', function (assert) {
+      let browser = cardResult({
+        searchDoc: { name: 'Mango', friend: { name: 'old' } },
+        generation: 7,
+      });
+      let node = (generation: number | null): NodeIndexResult => ({
+        ...cardResult({
+          searchDoc: { name: 'Mango', friend: { name: 'new' } },
+        }),
+        sameRealmReads: [{ id: `${realm}Person/2`, generation }],
+      });
+      assert.deepEqual(compare(browser, node(8)), {
+        verdict: 'superseded',
+        differences: [
+          {
+            column: 'search_doc',
+            path: 'friend.name',
+            code: 'stale-same-realm-read',
+          },
+        ],
+      });
+      for (let notNewer of [7, 6, null]) {
+        assert.strictEqual(
+          compare(browser, node(notNewer)).verdict,
+          'mismatch',
+          `a target at generation ${notNewer} excuses nothing`,
+        );
+      }
+    });
+
+    test('differences in a result that read a card unreadable under a policy are set aside', function (assert) {
+      assert.deepEqual(
+        compare(cardResult({ searchDoc: { name: 'A' } }), {
+          ...cardResult({ searchDoc: { name: 'B' } }),
+          unreadableUnderPolicyReads: [`${realm}Secret/1`],
+        }),
+        {
+          verdict: 'superseded',
+          differences: [
+            {
+              column: 'search_doc',
+              path: 'name',
+              code: 'unreadable-under-policy',
+            },
+          ],
+        },
+      );
+    });
+
     test('a card result without a source content hash is superseded', function (assert) {
       assert.deepEqual(
         compare(cardResult(), cardResult({ sourceContentHash: null })),

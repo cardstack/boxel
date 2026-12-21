@@ -59,7 +59,14 @@ export type AllowedDifferenceCode =
   // pass re-indexes
   // only its own realm, so the browser's row may have been built from an
   // older version of that card.
-  | 'stale-cross-realm-read';
+  | 'stale-cross-realm-read'
+  // A difference in a result that read a card in its own realm whose row is
+  // at a later generation than the browser's row. A commit that keeps
+  // meeting peer commits can leave rows stale for a follow-up job.
+  | 'stale-same-realm-read'
+  // A difference in a result that read a card it may not read in a realm
+  // with a policy, where the browser's anonymous read may have been served.
+  | 'unreadable-under-policy';
 
 export type IndexResultColumn =
   | 'pristine_doc'
@@ -120,6 +127,9 @@ export interface ComparedCardResult {
   // visit. Absent when unknown, and then every cross-realm read counts as
   // newer.
   visitStartedAt?: number;
+  // On the browser's result, its committed row's generation. Absent when
+  // unknown, and then every same-realm read counts as newer.
+  generation?: number;
 }
 
 export interface ComparedCardError {
@@ -131,8 +141,9 @@ export interface ComparedCardError {
   deps: string[];
   // The type chain of a partial result, when the producer got that far.
   types?: string[] | null;
-  // See `ComparedCardResult.visitStartedAt`.
+  // See `ComparedCardResult.visitStartedAt` and `generation`.
   visitStartedAt?: number;
+  generation?: number;
 }
 
 // What only the Node producer reports.
@@ -168,6 +179,11 @@ export interface NodeIndexResultFacts {
   // browser result's `visitStartedAt`. Null when the card has no row, which the
   // browser can't have read an older version of either.
   crossRealmReads?: readonly { id: string; writtenAt: number | null }[];
+  // Cards read from the committed rows of the card's own realm, each with its
+  // row's generation. Null when the card has no row.
+  sameRealmReads?: readonly { id: string; generation: number | null }[];
+  // Cards the reader couldn't read in a realm that names a policy.
+  unreadableUnderPolicyReads?: readonly string[];
 }
 
 export type BrowserIndexResult = ComparedCardResult | ComparedCardError;
@@ -279,7 +295,7 @@ export function compareIndexResults(
 
   // The Node producer reports which reads it made, not which values they
   // fed, so every difference in a result with such a read traces to it.
-  let readCode = readCodeFor(browser.visitStartedAt, node);
+  let readCode = readCodeFor(browser, node);
   if (readCode) {
     for (let difference of differences) {
       difference.code ??= readCode;
@@ -298,28 +314,38 @@ function documentPaths(field: string): string[] {
   ];
 }
 
+// Which reads, if any, every difference in the result traces to. Each
+// supersedes the comparison: the two producers didn't read the same inputs.
 function readCodeFor(
-  visitStartedAt: number | undefined,
+  { visitStartedAt, generation }: BrowserIndexResult,
   node: NodeIndexResultFacts,
 ): AllowedDifferenceCode | undefined {
   if (node.offSnapshotReads?.length) {
     return 'off-snapshot-read';
   }
-  let stale = node.crossRealmReads?.some(
-    ({ writtenAt }) =>
-      writtenAt !== null &&
-      (visitStartedAt === undefined || writtenAt > visitStartedAt),
-  );
-  return stale ? 'stale-cross-realm-read' : undefined;
+  if (node.unreadableUnderPolicyReads?.length) {
+    return 'unreadable-under-policy';
+  }
+  let newer = (target: number | null, since: number | undefined) =>
+    target !== null && (since === undefined || target > since);
+  if (node.crossRealmReads?.some((r) => newer(r.writtenAt, visitStartedAt))) {
+    return 'stale-cross-realm-read';
+  }
+  if (node.sameRealmReads?.some((r) => newer(r.generation, generation))) {
+    return 'stale-same-realm-read';
+  }
+  return undefined;
 }
 
+const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
+  'off-snapshot-read',
+  'unreadable-under-policy',
+  'stale-cross-realm-read',
+  'stale-same-realm-read',
+]);
+
 function verdictFor(differences: IndexResultDifference[]): IndexResultVerdict {
-  if (
-    differences.some(
-      (d) =>
-        d.code === 'off-snapshot-read' || d.code === 'stale-cross-realm-read',
-    )
-  ) {
+  if (differences.some((d) => supersedingCodes.has(d.code))) {
     return 'superseded';
   }
   return differences.some((d) => !d.code) ? 'mismatch' : 'match';
