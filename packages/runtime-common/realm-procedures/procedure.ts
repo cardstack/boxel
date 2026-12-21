@@ -282,8 +282,16 @@ export interface RealmProcedureHost {
       duringPrerender: boolean;
       resolveLinksOnly: boolean;
       unshareableFormats: PrerenderedHtmlFormat[];
+      // Serve the markup rendered as a visitor who isn't signed in under this
+      // publicly readable prerender epoch, and no markup where the card has
+      // no such copy (see `publicly-readable-prerender.ts`).
+      publiclyReadablePrerenderEpoch?: number;
     },
   ): Promise<EntrySingleDocument | undefined>;
+  // The realm's publicly readable prerender epoch where it has a host URL,
+  // or undefined where it has none and so holds no markup rendered as a
+  // visitor who isn't signed in.
+  publiclyReadablePrerenderEpoch(): Promise<number | undefined>;
   // The hash of the realm info the realm last read, which a validator over
   // documents carrying it folds in.
   realmInfoHash(): string | undefined;

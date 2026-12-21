@@ -985,6 +985,68 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("a visitor's card+html read is served the markup rendered for visitors, and none once the realm's epoch moves, while a signed-in reader keeps the realm's own", async function (assert) {
+    await query(db, [
+      `UPDATE prerendered_html
+          SET isolated_html = '<p>Realm markup</p>',
+              publicly_readable_prerender_isolated_html = '<p>Visitor markup</p>'
+        WHERE url =`,
+      param(`${OPEN}landing.json`),
+      `AND type = 'instance'`,
+    ]);
+    let read = (authorization?: string, ifNoneMatch?: string) => {
+      let req = request
+        .get(`${new URL(OPEN).pathname}landing?format=isolated&fields=html`)
+        .set('Accept', SupportedMimeType.CardHtml);
+      if (authorization) req = req.set('Authorization', authorization);
+      if (ifNoneMatch) req = req.set('If-None-Match', ifNoneMatch);
+      return req;
+    };
+    let markup = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          type: string;
+          attributes?: { html?: string | null };
+        }[]
+      )
+        .filter((resource) => resource.type === 'html')
+        .map((resource) => resource.attributes?.html ?? '')
+        .join('');
+
+    let visitor = await read();
+    assert.strictEqual(visitor.status, 200, visitor.text);
+    assert.true(markup(visitor.text).includes('Visitor markup'));
+    assert.false(markup(visitor.text).includes('Realm markup'));
+
+    let owner = await read(
+      `Bearer ${createJWT(realms.find((realm) => realm.url === OPEN)!, OWNER, [
+        'read',
+        'write',
+        'realm-owner',
+      ])}`,
+    );
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.true(markup(owner.text).includes('Realm markup'));
+    assert.notStrictEqual(
+      owner.headers.etag,
+      visitor.headers.etag,
+      "the realm's own markup and the visitor's have different validators",
+    );
+
+    await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
+    let after = await read(undefined, visitor.headers.etag);
+    assert.strictEqual(
+      after.status,
+      200,
+      'the validator issued before the move does not match',
+    );
+    assert.strictEqual(
+      markup(after.text),
+      '',
+      'the markup rendered before the move is not served',
+    );
+  });
+
   test("a page whose card the realm's policy does not open renders in the browser", async function (assert) {
     let response = await page('/secret', GOVERNED_HOST);
 

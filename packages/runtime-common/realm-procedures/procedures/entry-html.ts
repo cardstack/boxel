@@ -9,7 +9,10 @@
 //
 // The read serves what the index holds for a path without running an
 // operation, so no policy grant's `read` is consulted: the realm ACL alone
-// decides who may read it (`RouteOptions.aclOnly`). It waits first, scoped to
+// decides who may read it (`RouteOptions.aclOnly`). A caller who isn't signed
+// in is served a card's markup as a page on the realm's host URL is: the copy
+// rendered as such a visitor where the realm has a host URL, and no markup
+// where the card has no current copy (ADR 062 §1.2). It waits first, scoped to
 // the requester and bounded, on their own in-flight indexing. A query that
 // selects no rendering it knows is refused as a malformed query
 // (`invalid-query`); a run's read of a path it staged something for is
@@ -64,6 +67,11 @@ export interface EntryValidatorFacts {
   // Who the read reached other realms as, which an item-bearing document's
   // validator names.
   crossRealmReader: CrossRealmReader | undefined;
+  // The publicly readable prerender epoch the markup was served under, where
+  // it is the copy rendered as a visitor who isn't signed in. The copy stops
+  // being served when the epoch moves, while the card's generations stand
+  // still, so the validator names it.
+  publiclyReadablePrerenderEpoch?: number;
 }
 
 export type EntryHtmlRead =
@@ -93,6 +101,7 @@ type Reads = Pick<
   | 'crossRealmReader'
   | 'searchEntry'
   | 'realmInfoHash'
+  | 'publiclyReadablePrerenderEpoch'
 >;
 
 function readOf(kind: EntryKind) {
@@ -174,6 +183,11 @@ async function read(
     kind === 'file' ? dbURL : host.paths.fileURL(cardPath),
   );
   let crossRealmReader = await host.crossRealmReader(clearance);
+  // A file has one rendering, which every reader is served.
+  let publiclyReadablePrerenderEpoch =
+    kind === 'instance' && !clearance.effectiveUser
+      ? await host.publiclyReadablePrerenderEpoch()
+      : undefined;
   let doc = await host.searchEntry(
     dbURL,
     { htmlQuery, fieldset, kind },
@@ -182,6 +196,9 @@ async function read(
       duringPrerender: input.duringPrerender,
       resolveLinksOnly,
       unshareableFormats,
+      ...(publiclyReadablePrerenderEpoch !== undefined
+        ? { publiclyReadablePrerenderEpoch }
+        : {}),
     },
   );
   if (!doc) {
@@ -206,6 +223,9 @@ async function read(
           })
         : [],
       crossRealmReader,
+      ...(publiclyReadablePrerenderEpoch !== undefined
+        ? { publiclyReadablePrerenderEpoch }
+        : {}),
     },
   };
 }
