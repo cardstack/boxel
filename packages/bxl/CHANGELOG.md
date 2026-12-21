@@ -17,8 +17,9 @@ versions may change syntax behavior until `1.0.0`.
   `bxl` tag or `bxl(fx/jq, { as })` call with those helpers in scope:
   ``bxl.with({ netOf })`netOf(Subtotal; 10)` ``. Only the keys passed are in
   scope, and a call to any other non-builtin name throws when the compute
-  function is built; each key must equal its helper's `def` name; a helper
-  cycle across modules is refused as `derive-def-recursive`. `bxl.with` takes
+  function is built; each key must equal its helper's `def` name, which
+  can't be an Excel function's; a helper cycle across modules is refused as
+  `derive-def-recursive`. `bxl.with` takes
   `Record<string, BxlHelper>`, so a non-helper value is a type error. The
   compute function's `.bxl.helpers` holds each helper's source by key.
 

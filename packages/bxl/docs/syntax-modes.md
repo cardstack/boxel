@@ -16,8 +16,10 @@ BXL's own `\(…)` interpolation is kept verbatim. Plain jq and
 `bxl.with({ netOf })` returns the same tag and call with imported
 helpers in scope, so ``bxl.with({ netOf })`netOf(Subtotal; 10)` `` and
 ``bxl.with({ netOf })(jq`netOf(.subtotal; 10)`)`` both call the helper,
-whichever mode the helper itself was written in. The README's "Sharing
-helpers between modules" section has the rules.
+whichever mode the helper itself was written in, as long as its name
+isn't an Excel function's (`sum`, `round`, `value`), which `bxl.with`
+refuses. The README's "Sharing helpers between modules" section has the
+rules.
 
 This document is the canonical reference for what each mode does,
 why you'd pick one over another, and what surprises to watch for.

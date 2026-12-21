@@ -399,8 +399,8 @@ separately, because a helper and the formula calling it may be written in
 different modes, then joins them into one program, every helper ahead of the
 helpers and formula that call it. From there the formula is an ordinary
 program with `def`s in it: the `derive` check, the recursion check and
-preparation see it exactly as if the author had written the defs inline. Four
-things hold that together:
+preparation see it exactly as if the author had written the defs inline. These
+things hold it together:
 
 - **Order is load-bearing.** jq resolves a call only to a def that comes
   before it, so a helper placed after its caller fails as `'name/n' is not
@@ -413,21 +413,37 @@ defined`. The order comes from each helper's body calls, not the key order.
   `compileReadableSyntax`'s `boundHelpers` binds each zero-arity helper the
   way an inline `def` binds its name. Drop it and `fee` reads the card's Fee
   field on any card that has one, and stays a helper call everywhere else.
-- **The scope check knows every builtin, lazy ones included.**
-  `assertCallsInScope` refuses a call that names neither a def or parameter
-  in the joined program nor a builtin, so an out-of-scope helper fails when
-  the field is built, not when a card reads it. Its builtin set is the
-  resolved registry plus every lazy family's manifest (`LAZY_BUILTIN_FILTERS`),
-  because the sync `bxl.with` runs before the host loads those chunks. A lazy
-  family added to the roster but not to that list makes every `bxl.with`
-  formula that calls it throw. The check runs only under `bxl.with`, so a
-  plain `bxl` keeps failing such a call at evaluation as it always has.
+- **The scope check is lexical and knows every builtin, lazy ones
+  included.** `assertCallsInScope` walks the joined tree the way jq scopes it,
+  a def's name visible in its body and after it and its parameters only in
+  its body, and refuses a call nothing in scope or the registry answers. So
+  an out-of-scope helper fails when the field is built, not when a card reads
+  it. Its builtin set is the resolved registry plus `LAZY_BUILTIN_FILTER_SETS`
+  from `lazy-formulas.ts`, because the sync `bxl.with` runs before the host
+  loads those chunks; a lazy family left out of that list makes every
+  `bxl.with` formula that calls it throw. It runs after the `derive` check,
+  so a helper cycle reports as `derive-def-recursive` rather than as the call
+  the cycle places later. It runs only under `bxl.with`, so a plain `bxl`
+  keeps failing such a call at evaluation as it always has.
+- **A helper can't take an Excel function's name.** The readable compiler
+  dispatches a call by name in any case, so `sum(a; b)` in an fx formula
+  becomes `SUM([a, b])` and an fx `def round(x; n)` is spelled `ROUND`.
+  Inline, `tryCompileDef` refuses such a def; across modes nothing would, and
+  the formula would quietly run the builtin. `parseWithHelpers` refuses a
+  helper whose compiled def name, or whose readable call, differs from its
+  key.
+- **`$root` is bound once, at the head.** Under a schema the readable
+  compiler prefixes a body that reads a root field from inside a pipe with
+  `. as $root |`. Each helper and the formula are stripped of it and the
+  joined program binds it once before every def, where `.` is the card.
 - **A filter parameter shadows a builtin in the def's body.**
   `annotateBuiltinFilters` adds a def's filter parameters to its local names
   before annotating the body. Without that, a parameter named like a builtin
   (`floor`, `length`) is stamped with the builtin, and the body calls
   `floor/0` on its input instead of reading the argument. A `$x` parameter
-  binds only the variable, so it never needed this.
+  binds only the variable, so it never needed this. The `derive` check
+  doesn't scope this way: a parameter spelled like a banned call (`now`) is
+  still refused, which is stricter than evaluation but safe.
 
 The joined program is what `.bxl.compiledSource` reports; `.bxl.source` stays
 the formula as written and `.bxl.helpers` holds each helper's source by key.

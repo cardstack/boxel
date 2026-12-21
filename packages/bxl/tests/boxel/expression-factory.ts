@@ -306,6 +306,61 @@ check('§11c a call to a helper not passed to bxl.with is refused', () => {
   );
 });
 
+check('§11c scope is lexical: a call into another def is refused', () => {
+  // `amount` is netOf's parameter, visible only inside netOf's body.
+  throws(
+    () =>
+      bxl.with({ netOf, leak: jq`def leak: amount;` })(
+        jq`netOf(.subtotal; 10) + leak`,
+      ),
+    /amount\/0 is not a builtin or a helper in scope/,
+  );
+  throws(
+    () => bxl.with({})(jq`length(1)`),
+    /the builtin length takes 0 arguments, but a call passes 1/,
+  );
+});
+
+check('§11c a helper named like an Excel function is refused', () => {
+  // A readable call `sum(a; b)` compiles to SUM([a, b]), so the helper would
+  // be silently skipped; an fx `def round(x; n)` compiles to ROUND.
+  throws(
+    () => bxl.with({ sum: jq`def sum(a; b): a + b;` })`sum(Subtotal; 1)`,
+    /helper sum shares its name with a builtin/,
+  );
+  throws(
+    () => bxl.with({ round: fx`def round(x; n): x;` })(jq`round(.subtotal; 2)`),
+    /helper round compiles to def ROUND\/2/,
+  );
+});
+
+check('§11c an fx helper that reads a root field under a schema', () => {
+  const schema = {
+    fields: [
+      { key: 'subtotal', label: 'Subtotal' },
+      {
+        key: 'items',
+        label: 'Items',
+        kind: 'array' as const,
+        item: { fields: [{ key: 'price', label: 'Price' }] },
+      },
+    ],
+  };
+  // Inside the select, `Subtotal` is the card's, so the helper binds $root.
+  const overSubtotal = fx`def overSubtotal: [Items[] | select(.price > Subtotal)] | length;`;
+  const compute = bxl.with({ overSubtotal })(fx`overSubtotal`, { schema });
+  strictEqual(
+    compute.call({ subtotal: 10, items: [{ price: 5 }, { price: 20 }] }),
+    1,
+  );
+});
+
+check('§11c a helper may open with a # comment', () => {
+  const commented = jq`# the net after a discount
+def commented(x): x - 1; # trailing`;
+  strictEqual(bxl.with({ commented })`commented(Subtotal)`.call(invoice), 199);
+});
+
 check('§11c a helper cycle across two modules is refused', () => {
   throws(
     () => bxl.with({ halve, double })`halve(Subtotal)`,

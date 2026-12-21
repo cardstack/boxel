@@ -429,7 +429,8 @@ import * as tax from './tax';
   helper that calls another helper reaches it only when the formula passes
   both.
 - Each key must equal its helper's `def` name, and each helper literal holds
-  exactly one `def`.
+  exactly one `def`. A helper can't take an Excel function's name (`sum`,
+  `round`, `value`), because a readable call to it would reach the builtin.
 - `bxl.with` takes `Record<string, BxlHelper>`, so a value that isn't an `fx`
   or `jq` literal is a type error.
 - Helpers are checked against `derive` with the formula: a banned call inside
@@ -437,6 +438,8 @@ import * as tax from './tax';
   modules or not.
 - A helper's parameters take precedence over the card's field labels and over
   builtins of the same name, so `floor` above is the argument, not `floor/0`.
+  The one exception is a name `derive` refuses, such as `now`: a parameter
+  spelled like it is refused too, so pick another name.
 
 ### Reading the card itself
 

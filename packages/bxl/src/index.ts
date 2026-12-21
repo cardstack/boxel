@@ -62,17 +62,15 @@ import {
   DEFAULT_BUILTIN_LIBRARIES,
   resolveBuiltinRegistry,
 } from './bxl/registry/index.ts';
-import { FORMULA_BESSEL_FILTERS } from './bxl/bridge/formula-bessel-manifest.ts';
-import { FORMULA_ENGINEERING_FILTERS } from './bxl/bridge/formula-engineering-manifest.ts';
-import { FORMULA_FINANCIAL_FILTERS } from './bxl/bridge/formula-financial-manifest.ts';
-import { FORMULA_STATISTICAL_FILTERS } from './bxl/bridge/formula-statistical-manifest.ts';
-import { VALIDATION_FILTERS } from './bxl/bridge/validation-manifest.ts';
+import { LAZY_BUILTIN_FILTER_SETS } from './bxl/bridge/lazy-formulas.ts';
 import {
   assertValidBxlProfile,
+  bxlAstChildNodes,
   bxlAstProgramFromNativeParsed,
   parseBxlAst,
   validateBxlAst,
   visitBxlAst,
+  type BxlAstNode,
   type BxlAstOptions,
   type BxlAstProgram,
   type BxlAttachment,
@@ -1114,6 +1112,11 @@ function computeViaFor(
     ? parseWithHelpers(source, helpers, merged)
     : parseNativeJqForRuntime(source, nativeOptions);
   assertComputeViaDeriveProfile(parsedNative, merged);
+  if (helpers) {
+    // After the derive check, so a helper cycle reports as one rather than
+    // as a call to a helper the cycle places later.
+    assertCallsInScope(parsedNative, merged);
+  }
   const preparedNative = prepareParsedNativeJq(parsedNative, nativeOptions);
   const prepared = preparedBxlFromNative(preparedNative, merged);
   const ShapeClass = options.as;
@@ -1263,7 +1266,12 @@ bxl.with = function bxlWith(
   } as BxlWithHelpers;
 };
 
-const HELPER_HEAD = /^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\()?/;
+// Leading whitespace and `#` comments, then `def name`, then `(` when the
+// helper takes parameters.
+const HELPER_HEAD =
+  /^(?:\s+|#[^\n]*(?:\n|$))*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\()?/;
+
+const ROOT_BINDING = /^\s*\. as \$root \|\s*/;
 
 interface PreparedHelper {
   key: string;
@@ -1306,6 +1314,33 @@ function parseWithHelpers(
     .filter((head) => head.zeroArity)
     .map((head) => head.key);
 
+  // A readable call that names an Excel function in any case is dispatched
+  // to it (`sum(a; b)` becomes `SUM([a, b])`), and an fx `def round(x; n)`
+  // is spelled `ROUND`. Inline, the readable compiler refuses such a def;
+  // across modes nothing would, so the formula would quietly run the builtin
+  // or miss the helper. Refuse the name instead.
+  const assertNameReachable = (key: string, arity: number) => {
+    if (arity === 0) {
+      return;
+    }
+    const args = Array.from({ length: arity }, (_, i) => `a${i}`).join('; ');
+    const call = compileReadableSyntax(`${key}(${args})`).source;
+    if (call.replace(/\s+/g, '') !== `${key}(${args})`.replace(/\s+/g, '')) {
+      throw new Error(
+        `bxl.with: helper ${key} shares its name with a builtin, so a readable formula's call ${key}(…) compiles to ${call}; rename the helper`,
+      );
+    }
+  };
+
+  let needsRoot = false;
+  const withoutRoot = (jq: string) => {
+    if (!ROOT_BINDING.test(jq)) {
+      return jq;
+    }
+    needsRoot = true;
+    return jq.replace(ROOT_BINDING, '');
+  };
+
   const prepared = new Map<string, PreparedHelper>();
   for (const { key, helper } of heads) {
     const compiled =
@@ -1315,10 +1350,10 @@ function parseWithHelpers(
             boundHelpers,
           })
         : { source: helper.source, warnings: [] };
+    const jq = withoutRoot(compiled.source);
+    // The newline keeps a trailing `#` comment from swallowing the probe.
     const body = bxlAstProgramFromNativeParsed(
-      parseNativeJqForRuntime(`${compiled.source} .`, {
-        readableSyntax: false,
-      }),
+      parseNativeJqForRuntime(`${jq}\n.`, { readableSyntax: false }),
     ).body;
     const next = body?.type === 'def' ? body.next : undefined;
     if (
@@ -1331,6 +1366,13 @@ function parseWithHelpers(
         `bxl.with: helper ${key} must hold exactly one def and nothing else`,
       );
     }
+    const arity = body.args.length;
+    if (body.name !== `${key}/${arity}`) {
+      throw new Error(
+        `bxl.with: helper ${key} compiles to def ${body.name}, which shares its name with a builtin; rename the helper`,
+      );
+    }
+    assertNameReachable(key, arity);
     const calls = new Set<string>();
     visitBxlAst(body.body, (node) => {
       if (node.type === 'call') {
@@ -1339,7 +1381,7 @@ function parseWithHelpers(
     });
     prepared.set(key, {
       key,
-      jq: compiled.source,
+      jq,
       defines: body.name,
       calls,
       warnings: compiled.warnings,
@@ -1373,13 +1415,17 @@ function parseWithHelpers(
   const formula = options.readableSyntax
     ? compileReadableSyntax(source, { schema: options.schema, boundHelpers })
     : { source, warnings: [] };
-  const program = [...ordered.map((helper) => helper.jq), formula.source].join(
-    ' ',
-  );
-  const parsed = parseNativeJqForRuntime(program, { readableSyntax: false });
-  assertCallsInScope(parsed, options);
+  const formulaJq = withoutRoot(formula.source);
+  // A readable body that reads a root field from inside a pipe binds `$root`
+  // at its head; one binding at the head of the joined program serves the
+  // helpers and the formula alike, since `.` there is the card.
+  const program = [
+    ...(needsRoot ? ['. as $root |'] : []),
+    ...ordered.map((helper) => helper.jq),
+    formulaJq,
+  ].join('\n');
   return {
-    ...parsed,
+    ...parseNativeJqForRuntime(program, { readableSyntax: false }),
     source,
     readableWarnings: [
       ...ordered.flatMap((helper) => helper.warnings),
@@ -1388,64 +1434,81 @@ function parseWithHelpers(
   };
 }
 
-const LAZY_BUILTIN_FILTERS = [
-  FORMULA_STATISTICAL_FILTERS,
-  FORMULA_BESSEL_FILTERS,
-  FORMULA_ENGINEERING_FILTERS,
-  FORMULA_FINANCIAL_FILTERS,
-  VALIDATION_FILTERS,
-];
-
 // Only the helpers passed to `bxl.with` are in scope, so a call that names
-// neither a builtin, a lazily loaded builtin, nor a def or parameter in the
-// program fails here, when the compute function is built, rather than when a
-// card first reads the field. A def anywhere in the program counts wherever
-// the call sits, which over-approximates jq's scoping the way the derive
-// recursion check does; evaluation still refuses a call out of its scope.
+// neither a builtin, a lazily loaded builtin, nor a def or parameter in scope
+// where it is made fails here, when the compute function is built, rather
+// than when a card first reads the field. Scope is jq's: a def's name is
+// visible in its own body and after it, and its parameters only in its body.
 function assertCallsInScope(parsed: ParsedNativeProgram, options: BxlOptions) {
   const registry = resolveBuiltinRegistry(
     options.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
   );
-  const defined = new Set<string>();
-  const called = new Set<string>();
-  const body = bxlAstProgramFromNativeParsed(parsed).body;
-  if (!body) {
-    return;
-  }
-  visitBxlAst(body, (node) => {
+  const isBuiltin = (name: string) =>
+    name in registry.jq ||
+    name in registry.native ||
+    LAZY_BUILTIN_FILTER_SETS.some((filters) => filters.has(name));
+  const problems: string[] = [];
+  const visit = (node: BxlAstNode, scope: ReadonlySet<string>) => {
     if (node.type === 'def') {
-      defined.add(node.name);
+      const named = new Set(scope).add(node.name);
+      const inBody = new Set(named);
       for (const arg of node.args) {
         if (arg.type === 'filter') {
-          defined.add(arg.name);
+          inBody.add(arg.name);
         }
       }
-    } else if (node.type === 'call') {
-      called.add(`${node.name}/${node.arity}`);
+      visit(node.body, inBody);
+      if (node.next) {
+        visit(node.next, named);
+      }
+      return;
     }
-  });
-  const unknown = [...called].filter(
-    (name) =>
-      !defined.has(name) &&
-      !(name in registry.jq) &&
-      !(name in registry.native) &&
-      !LAZY_BUILTIN_FILTERS.some((filters) => filters.has(name)),
-  );
-  if (unknown.length > 0) {
-    throw new Error(
-      unknown
-        .map((name) => {
-          const helper = name.slice(0, name.lastIndexOf('/'));
-          const arities = [...defined]
-            .filter((def) => def.startsWith(`${helper}/`))
-            .map((def) => def.slice(helper.length + 1));
-          return arities.length > 0
-            ? `bxl.with: ${helper} takes ${arities.join(' or ')} arguments, but a call passes ${name.slice(helper.length + 1)}; separate a helper's arguments with ";"`
-            : `bxl.with: ${name} is not a builtin or a helper in scope; only the helpers passed to bxl.with are, as in bxl.with({ ${helper} })`;
-        })
-        .join('\n'),
-    );
+    if (node.type === 'call') {
+      const name = `${node.name}/${node.arity}`;
+      if (!scope.has(name) && !isBuiltin(name)) {
+        problems.push(
+          unknownCallMessage(node.name, node.arity, scope, registry),
+        );
+      }
+    }
+    for (const child of bxlAstChildNodes(node)) {
+      visit(child, scope);
+    }
+  };
+  const body = bxlAstProgramFromNativeParsed(parsed).body;
+  if (body) {
+    visit(body, new Set());
   }
+  if (problems.length > 0) {
+    throw new Error([...new Set(problems)].join('\n'));
+  }
+}
+
+function unknownCallMessage(
+  name: string,
+  arity: number,
+  scope: ReadonlySet<string>,
+  registry: { jq: object; native: object },
+): string {
+  const aritiesIn = (names: Iterable<string>) => [
+    ...new Set(
+      [...names]
+        .filter((defined) => defined.startsWith(`${name}/`))
+        .map((defined) => defined.slice(name.length + 1)),
+    ),
+  ];
+  const helperArities = aritiesIn(scope);
+  if (helperArities.length > 0) {
+    return `bxl.with: ${name} takes ${helperArities.join(' or ')} arguments, but a call passes ${arity}; separate a helper's arguments with ";"`;
+  }
+  const builtinArities = aritiesIn([
+    ...Object.keys(registry.jq),
+    ...Object.keys(registry.native),
+  ]);
+  if (builtinArities.length > 0) {
+    return `bxl.with: the builtin ${name} takes ${builtinArities.join(' or ')} arguments, but a call passes ${arity}`;
+  }
+  return `bxl.with: ${name}/${arity} is not a builtin or a helper in scope; only the helpers passed to bxl.with are, as in bxl.with({ ${name} })`;
 }
 
 const EXCEL_ERROR_SENTINELS = new Set([
