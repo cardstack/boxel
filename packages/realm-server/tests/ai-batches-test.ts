@@ -31,13 +31,16 @@ import {
   VirtualNetwork,
   type AutomationRun,
   type DefinitionLookup,
+  dbAdapterQuerier,
 } from '@cardstack/runtime-common';
 import {
   holdAutomationRunCredits,
   recordAutomationRunAdmitted,
+  releaseAutomationRunCreditHold,
   type AutomationRunHeldCaps,
 } from '@cardstack/runtime-common/automation-runs';
 import {
+  endCoveredCreditWaits,
   getAutomation,
   switchOnAutomation,
 } from '@cardstack/runtime-common/automations';
@@ -50,7 +53,9 @@ import { pauseAutomation } from '@cardstack/runtime-common/automations';
 import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
+  addToCreditsLedger,
   getUserByMatrixUserId,
+  sumUpAvailableCredits,
   sumUpCreditsLedger,
 } from '@cardstack/billing/billing-queries';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -72,6 +77,12 @@ import {
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
+import {
+  aiHoldEstimate,
+  buildEndCreditWaits,
+} from '../lib/automation-spending.ts';
+import { runCostCeiling } from '../lib/automation-estimate.ts';
+import { currentPricing } from '../lib/pricing.ts';
 import { outboundSettings } from '../lib/outbound/client.ts';
 import { submitAIBatchCodec } from '../handlers/handle-ai-batches.ts';
 import {
@@ -1241,8 +1252,11 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
     });
 
-    test('a scheduled first run whose batch the balance doesn’t cover ends for credits, and its automation waits for credits', async function (assert) {
-      await switchOn();
+    test('a scheduled first run whose batch the balance doesn’t cover ends for credits, and its automation waits until the balance covers what the run needed', async function (assert) {
+      // Two requests of up to 50,000 output tokens, reserved at the batch and
+      // the listed price: about 1,500 credits, past the 1,000-credit floor of
+      // the minimum balance, so the minimum grows once the run records it.
+      await switchOn(AUTOMATION, true, 10_000);
       let { run, token } = await runningRun();
       // A first run holds no AI (its automation has no history) and its
       // compute and network hold takes the payer's whole balance, so any AI
@@ -1254,8 +1268,19 @@ module(basename(import.meta.filename), function () {
         Math.max(0, Math.floor(await payerCredits())),
         0,
       );
+      let bigBody = (content: string) => ({
+        ...chatBody(content),
+        max_tokens: 50_000,
+      });
 
-      let refused = await submit(token, twoRequests());
+      let refused = await submit(token, {
+        model: MODEL,
+        deadlineSeconds: 3600,
+        requests: [
+          { customId: 'ticket-1', body: bigBody('Classify ticket one') },
+          { customId: 'ticket-2', body: bigBody('Classify ticket two') },
+        ],
+      });
 
       assert.strictEqual(refused.status, 403, refused.text);
       assert.ok(
@@ -1289,6 +1314,62 @@ module(basename(import.meta.filename), function () {
         "the ended run's token sends none of the batch's requests at the normal price",
       );
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+
+      // The minimum balance before the refusal, with no AI history, and
+      // after it, holding what the refused run needed though it spent
+      // nothing.
+      let estimate = await aiHoldEstimate(
+        dbAdapterQuerier(dbAdapter),
+        AUTOMATION,
+        10_000,
+      );
+      assert.ok(
+        (estimate ?? 0) > 1_000,
+        `the estimate holds what the run needed: ${estimate}`,
+      );
+      let pricing = currentPricing()!;
+      let minimumWith = (aiCredits: number) =>
+        Math.max(
+          Math.ceil(
+            runCostCeiling(
+              { seconds: 300, responseBytes: 1_000_000, aiCredits },
+              pricing,
+            ).totalCredits,
+          ),
+          pricing.values.minimumBalanceFloorCredits,
+        );
+      let before = minimumWith(0);
+      let after = minimumWith(estimate!);
+      assert.ok(after > before, `${after} > ${before}`);
+
+      // The ended run's hold is released, and the payer's balance is set to
+      // what the old minimum needed: the tick leaves the wait.
+      await releaseAutomationRunCreditHold(dbAdapter, run.id);
+      let { id: payerId } = (await getUserByMatrixUserId(dbAdapter, PAYER))!;
+      let topUp = async (credits: number) =>
+        await addToCreditsLedger(dbAdapter, {
+          userId: payerId,
+          creditAmount: credits,
+          creditType: 'extra_credit',
+          subscriptionCycleId: null,
+        });
+      await topUp(before - (await sumUpAvailableCredits(dbAdapter, payerId)));
+      let endWaits = () =>
+        endCoveredCreditWaits(dbAdapter, buildEndCreditWaits({ dbAdapter }));
+      await endWaits();
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, AUTOMATION))?.state,
+        'waiting-for-credits',
+        'a balance that covers only the old minimum doesn’t end the wait',
+      );
+
+      await topUp(after - before);
+      await endWaits();
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, AUTOMATION))?.state,
+        'active',
+        'one that covers what the run needed does',
+      );
     });
 
     test('a run whose person loses direct write mid-run is refused its next batch call, which ends the run', async function (assert) {

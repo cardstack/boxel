@@ -446,7 +446,8 @@ their other runs' checks, and in order:
    (`ai_credits_spent`, a Run now or Preview counting like any run, a run
    still waiting on a batch left out), no more than the cap. It is recorded
    as `automation_runs.ai_hold_credits`, 0 when no recent run spent
-   anything on AI.
+   anything on AI. A recent run the balance refused AI partway through
+   counts at its `ai_credits_needed` (not doubled) when that is more.
 
    While the run has spent less than its estimate, the estimate covers its
    AI. Once `ai_credits_spent` reaches it, each AI request
@@ -457,7 +458,11 @@ their other runs' checks, and in order:
    the run (`endRunForCredits` in `realm-server/lib/automation-spending.ts`):
    reason `insufficient-credits`, which no failure streak counts, and, for a
    run of the automation's own (not a Preview or Run now), the automation
-   moves to `waiting-for-credits` as after a refusal at admission. The
+   moves to `waiting-for-credits` as after a refusal at admission. The run
+   records what it needed (`automation_runs.ai_credits_needed`: spent and
+   reserved, plus the refused reservation at what it would hold), and
+   `aiHoldEstimate` never drops below it, so neither the next admission nor
+   `buildEndCreditWaits` ends the wait before the balance covers it. The
    ended run's later calls are refused `run-not-running`, so a refused
    batch's requests are never sent at the normal price. So with no
    history every reservation is checked, and a run that spends past its

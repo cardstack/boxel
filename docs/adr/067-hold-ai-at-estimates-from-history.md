@@ -60,10 +60,13 @@ spending cap counts the reservation itself.
 A run's admission MUST hold, for its AI, a pessimistic estimate from its
 automation's history: `AI_HOLD_FACTOR` (2) times the most any of the
 automation's last `AI_HOLD_HISTORY_RUNS` (20) finished runs spent on AI,
-whoever started them, and no more than its AI spending cap, or 0 when none
-of them spent anything. Its minimum balance MUST be that estimate plus the
-most its compute and network can cost, never below the floor. The run MUST
-record the estimate.
+whoever started them, and no more than its AI spending cap, or 0 when none of
+them spent anything. A run the balance refused AI partway through MUST count
+at what it needed, when that is more: what it had spent and reserved, plus
+the reservation refused, counted at what it would hold (§1.1). That need MUST
+NOT be multiplied by the factor, since it is already what the run asked for.
+Its minimum balance MUST be that estimate plus the most its compute and
+network can cost, never below the floor. The run MUST record the estimate.
 
 While what the run has spent and reserved on AI is within its estimate, its
 hold MUST NOT grow with what its AI requests and batches reserve. An AI
@@ -75,12 +78,16 @@ refused when it doesn't. The refusal MUST end the run with the reason
 `insufficient-credits`, which counts toward no failure streak, and a refused
 batch's requests MUST NOT be sent at the normal price. When the run is one of
 its automation's own, not a Preview or a Run now, the automation MUST then
-wait for credits, as after a refusal at admission. A batch's reservation
-counts here at what the batch holds (§1.1). The run's hold MUST count what it
-has spent and reserved past the estimate, and its batches MUST then hold all
-of what they hold. A later pass of the run MUST hold at least what the run
-has already spent and reserved on AI, less what the ledger has charged it,
-even when its estimate is lower.
+wait for credits, as after a refusal at admission. The run MUST record what
+it needed, so neither the next run's admission nor the ending of waits for
+credits counts a minimum balance below it, and the wait lasts until the
+balance covers the run that was refused. Moving the automation MUST NOT
+change the refusal the caller gets. A batch's reservation counts here at what
+the batch holds (§1.1). The run's hold MUST count what it has spent and
+reserved past the estimate, and its batches MUST then hold all of what they
+hold. A later pass of the run MUST hold at least what the run has already
+spent and reserved on AI, less what the ledger has charged it, even when its
+estimate is lower.
 
 A run's hold MUST be reduced by what the ledger has charged it for AI, plain
 and batched. A run admitted before runs recorded an estimate MUST keep the

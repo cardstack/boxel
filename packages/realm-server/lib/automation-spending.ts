@@ -28,7 +28,9 @@ import {
   type DBAdapter,
   type Querier,
   type RealmResourceIdentifier,
+  logger,
   param,
+  query,
   type Expression,
 } from '@cardstack/runtime-common';
 import {
@@ -46,6 +48,8 @@ import {
 } from '@cardstack/runtime-common/automation-spend';
 import { runCostCeiling, type RunCostCaps } from './automation-estimate.ts';
 import { currentPricing, type Pricing } from './pricing.ts';
+
+const log = logger('automation-spending');
 
 // An automation run's spending check, the last step of its admission (ADR 029
 // §1.5). Under the cost lock of the person the run acts as, in order:
@@ -652,12 +656,8 @@ export async function reserveRunAICreditsWithinBalance(
     if (!current || current.aiHoldCredits === null) {
       return await reserve();
     }
-    let pastEstimate = Math.min(
-      held,
-      (await runAICreditsCommitted(querier, runId)) +
-        held -
-        current.aiHoldCredits,
-    );
+    let needed = (await runAICreditsCommitted(querier, runId)) + held;
+    let pastEstimate = Math.min(held, needed - current.aiHoldCredits);
     if (pastEstimate <= 0) {
       return await reserve();
     }
@@ -666,6 +666,15 @@ export async function reserveRunAICreditsWithinBalance(
       (await creditsHeldByRunsInFlight(querier, { actsAs })) -
       (await creditsHeldByUnsettledAIBatches(querier, { actsAs }));
     if (available < pastEstimate) {
+      // What the run needed, which later runs' estimate never drops below
+      // (`aiHoldEstimate`), so a wait for credits lasts until the balance
+      // covers it.
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_needed = GREATEST(COALESCE(ai_credits_needed, 0),',
+        param(needed),
+        ') WHERE id =',
+        param(runId),
+      ]);
       return { kind: 'insufficient-credits' as const, available };
     }
     return await reserve();
@@ -714,12 +723,20 @@ export async function endRunForCredits(
   }
   await reportRunChange?.(runId);
   if (ended.trigger !== MANUAL_RUN_TRIGGER) {
-    await setAutomationWaitingForCredits(
-      dbAdapter,
-      ended.automationId,
-      { payer: ended.actsAs, waiting: true },
-      { reportAutomationChange },
-    );
+    // The run has ended either way, so a failure here is logged and the
+    // refusal still says so; the next run's admission moves the automation.
+    try {
+      await setAutomationWaitingForCredits(
+        dbAdapter,
+        ended.automationId,
+        { payer: ended.actsAs, waiting: true },
+        { reportAutomationChange },
+      );
+    } catch (e: any) {
+      log.error(
+        `run ${runId}: couldn't move automation ${ended.automationId} to waiting for credits: ${e?.message ?? e}`,
+      );
+    }
   }
 }
 
@@ -747,8 +764,10 @@ export const AI_HOLD_FACTOR = 2;
 // `AI_HOLD_FACTOR` times the most any of its last `AI_HOLD_HISTORY_RUNS`
 // finished runs spent, whoever started them (a Run now or a Preview tells as
 // much as a scheduled run), and no more than the cap. A run still waiting on
-// a batch isn't read, since what it spent isn't final. Null when none of
-// those runs spent anything on AI, so there is nothing to estimate from.
+// a batch isn't read, since what it spent isn't final. A run the balance
+// refused AI partway through counts at what it needed, when that is more.
+// Null when none of those runs spent or needed anything on AI, so there is
+// nothing to estimate from.
 //
 // The cap is the most a run's AI may cost, not what it costs, so holding it
 // held hundreds of times what runs spend. A run can spend more than its
@@ -760,16 +779,22 @@ export async function aiHoldEstimate(
   aiCreditsCap: number,
 ): Promise<number | null> {
   let [row] = await querier([
-    'SELECT MAX(ai_credits_spent) AS largest FROM (SELECT ai_credits_spent FROM automation_runs WHERE automation_id =',
+    'SELECT MAX(ai_credits_spent) AS largest, MAX(ai_credits_needed) AS needed FROM (SELECT ai_credits_spent, ai_credits_needed FROM automation_runs WHERE automation_id =',
     param(automationId),
     'AND finished_at IS NOT NULL AND ai_credits_reserved = 0',
     'ORDER BY finished_at DESC LIMIT',
     param(AI_HOLD_HISTORY_RUNS),
     ') recent',
   ] as Expression);
-  let largest = Number(row?.largest ?? 0);
-  if (!(largest > 0)) {
+  // A run the balance refused AI partway through needed what it recorded
+  // (`ai_credits_needed`), though it spent less. The estimate counts that
+  // need as it is, not doubled: it's already what the run asked for.
+  let estimate = Math.max(
+    Number(row?.largest ?? 0) * AI_HOLD_FACTOR,
+    Number(row?.needed ?? 0),
+  );
+  if (!(estimate > 0)) {
     return null;
   }
-  return Math.min(Math.ceil(largest * AI_HOLD_FACTOR), Math.ceil(aiCreditsCap));
+  return Math.min(Math.ceil(estimate), Math.ceil(aiCreditsCap));
 }
