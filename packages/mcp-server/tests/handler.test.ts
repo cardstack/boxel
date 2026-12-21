@@ -26,10 +26,13 @@ import type {
   ToolContext,
 } from '../src/types.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
+import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
+import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -69,7 +72,7 @@ function buildHandler(
     outcomes: {},
     limits,
     telemetry,
-    docs: {},
+    docs: NO_DOCS,
     ...(tools ? { tools } : {}),
     ...(scopeIncludes ? { scopeIncludes } : {}),
   });
@@ -171,6 +174,8 @@ test("tools/list lists the server's own tools", async () => {
     LIST_WORKSPACES_TOOL_NAME,
     SEARCH_CARDS_TOOL_NAME,
     SEARCH_TOOL_NAME,
+    VIEW_TOOL_NAME,
+    DOCS_TOOL_NAME,
   ]);
 });
 
@@ -189,7 +194,7 @@ test('a tool is handed the realm access the handler was built with', async () =>
     outcomes: {},
     limits: DEFAULT_LIMITS,
     telemetry: NO_TELEMETRY,
-    docs: {},
+    docs: NO_DOCS,
     tools: [tool],
   });
   let { status } = await rpc(handler, 'tools/call', {
@@ -1023,6 +1028,92 @@ test('a result over the size limit is refused result-too-large, and recorded as 
   );
 });
 
+test('a result whose images are over the image limit is refused result-too-large, and recorded as truncated', async () => {
+  let { calls, telemetry } = recording();
+  let image = (characters: number) => ({
+    content: [
+      {
+        type: 'image' as const,
+        data: 'A'.repeat(characters),
+        mimeType: 'image/png',
+      },
+      {
+        type: 'text' as const,
+        text: '{"url":"https://boxel.example/u/notes/a"}',
+      },
+    ],
+  });
+  let handler = buildHandler(
+    [
+      toolAnswering('test_large_image', async () => image(104)),
+      toolAnswering('test_small_image', async () => image(100)),
+    ],
+    telemetry,
+    undefined,
+    { ...DEFAULT_LIMITS, imageBytes: 100 },
+  );
+  let { body: large } = await rpc(handler, 'tools/call', {
+    name: 'test_large_image',
+    arguments: {},
+  });
+  assert.equal(large.result.isError, true);
+  assert.equal(large.result.structuredContent.refused, 'result-too-large');
+  assert.match(large.result.structuredContent.message, /100 bytes of base64/);
+  assert.match(large.result.structuredContent.next, /smaller image/);
+  assert.ok(
+    !JSON.stringify(large).includes('A'.repeat(104)),
+    'the image is not answered',
+  );
+  let { body: small } = await rpc(handler, 'tools/call', {
+    name: 'test_small_image',
+    arguments: {},
+  });
+  assert.equal(small.result.isError, undefined);
+  assert.equal(small.result.content[0].type, 'image');
+  assert.equal(small.result.content[0].data, 'A'.repeat(100));
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_large_image',
+        scopes: WRITER.scopes,
+        outcome: 'refused',
+        refusal: 'result-too-large',
+        resultBytes: bytesOf(large.result),
+        truncated: true,
+      },
+      {
+        tool: 'test_small_image',
+        scopes: WRITER.scopes,
+        outcome: 'ok',
+        resultBytes: bytesOf(small.result),
+      },
+    ],
+  );
+});
+
+test("an image is not counted toward the size limit of a result's text", async () => {
+  let handler = buildHandler(
+    [
+      toolAnswering('test_image', async () => ({
+        content: [
+          { type: 'image', data: 'A'.repeat(1000), mimeType: 'image/png' },
+          { type: 'text', text: 'a picture' },
+        ],
+      })),
+    ],
+    NO_TELEMETRY,
+    undefined,
+    { ...DEFAULT_LIMITS, resultBytes: 100 },
+  );
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_image',
+    arguments: {},
+  });
+  assert.equal(body.result.isError, undefined);
+  assert.equal(body.result.content[0].data, 'A'.repeat(1000));
+});
+
 test('a tool is handed the limits the handler was built with', async () => {
   let handed: Limits | undefined;
   let limits = { ...DEFAULT_LIMITS, resultBytes: 1234 };
@@ -1056,7 +1147,7 @@ function rateLimited(
     outcomes: {},
     limits: DEFAULT_LIMITS,
     telemetry,
-    docs: {},
+    docs: NO_DOCS,
     tools: [
       {
         ...testTool('test_read', 'boxel:read'),

@@ -33,6 +33,7 @@ import { resolveRangeHeader } from './http-range.ts';
 import { isPlainObject } from './is-plain-object.ts';
 import {
   awaitRealmIndexSettled,
+  awaitWriteIndexed,
   INDEX_WRITING_JOB_TYPES,
   indexLag,
   readLaneHoldersBestEffort,
@@ -400,6 +401,7 @@ import {
   param,
   dbExpression,
   dbAdapterQuerier,
+  type Expression,
   mintRealmLoaderEpoch,
   type Querier,
   type CodeRef,
@@ -4281,7 +4283,9 @@ function automationRunCardCodec(
 
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
-// index as it stands. The stored error documents lose their stacks for a
+// index as it stands. `?touchedBy=<client request id>&waitMs=<n>` asks for
+// the report on that one write; a `waitMs` that isn't a whole number reaches
+// the procedure as one it refuses. The stored error documents lose their stacks for a
 // caller the realm withholds them from (`Disclosure.withholdStacks`), as a
 // 200 that reports them.
 const indexingErrorsCodec: RealmCodec<
@@ -4289,10 +4293,19 @@ const indexingErrorsCodec: RealmCodec<
   IndexingErrorsReport
 > = {
   target: (request) => ({ url: request.url }),
-  input: async (request) => ({
-    url: request.url,
-    skipIndexWait: skipsIndexWait(request),
-  }),
+  input: async (request) => {
+    let search = new URL(request.url).searchParams;
+    let touchedBy = search.get('touchedBy');
+    let waitMs = search.get('waitMs');
+    return {
+      url: request.url,
+      skipIndexWait: skipsIndexWait(request),
+      ...(touchedBy !== null ? { touchedBy } : {}),
+      ...(waitMs !== null
+        ? { waitMs: /^\d+$/.test(waitMs) ? Number(waitMs) : NaN }
+        : {}),
+    };
+  },
   encode: (report, { requestContext }) => {
     if (withholdsStacksFrom(requestContext)) {
       removeStacks(report.data);
@@ -4927,6 +4940,22 @@ export interface ServedRealm {
   // The realm, mounted if it is not. One found among the realms this process
   // has already published may still be starting.
   mount(): Promise<Realm | undefined>;
+}
+
+// Narrows a query of an index table to the rows at `urls`, or leaves it
+// whole where there are none to narrow to. One parameter however many URLs a
+// write's indexing rewrote, since a module's fan-out can reach more rows than
+// a statement takes parameters. Postgres only: a list comes from the jobs
+// table, which only Postgres has.
+function urlsPredicate(urls: string[] | undefined): Expression {
+  if (!urls) {
+    return [];
+  }
+  return [
+    `AND url IN (SELECT jsonb_array_elements_text(CAST(`,
+    param(JSON.stringify(urls)),
+    `AS jsonb)))`,
+  ];
 }
 
 // An index row or rendering whose run of transient render failures has used up
@@ -11215,6 +11244,9 @@ export class Realm {
       history?: WriteContext;
       // See `WriteOptions.broadcastRealmEvents`.
       broadcastRealmEvents?: boolean;
+      // The client request id the removal's index pass records, so a report
+      // on this write (`_indexing-errors?touchedBy=`) finds it.
+      clientRequestId?: string | null;
     },
   ): Promise<void> {
     await this.#dbAdapter.withFileWriteLocks(this.url, [path], () =>
@@ -11229,6 +11261,7 @@ export class Realm {
       initiatingUser?: string | null;
       history?: WriteContext;
       broadcastRealmEvents?: boolean;
+      clientRequestId?: string | null;
     },
   ): Promise<void> {
     let url = this.paths.fileURL(path);
@@ -11264,6 +11297,7 @@ export class Realm {
           [{ url, operation: 'delete' }],
           {
             initiatedBy: options?.initiatingUser ?? null,
+            clientRequestId: options?.clientRequestId ?? null,
             broadcastRealmEvents,
             announcesOwnWrite: true,
           },
@@ -11285,6 +11319,7 @@ export class Realm {
         [{ url, operation: 'delete' }],
         {
           initiatedBy: options?.initiatingUser ?? null,
+          clientRequestId: options?.clientRequestId ?? null,
           broadcastRealmEvents,
           onSettled: (deferredInvalidations, meta) => {
             this.broadcastIncrementalInvalidationEvent(deferredInvalidations, {
@@ -15858,13 +15893,19 @@ export class Realm {
         ? 'public, max-age=60, stale-while-revalidate=86400'
         : `${cacheVisibility}, max-age=60, must-revalidate`
       : `${cacheVisibility}, max-age=0`;
+    // The content type is part of the validator: a 304 doesn't resend it, so a
+    // cache holding the file under a type the realm no longer serves would
+    // otherwise keep that type for as long as the bytes stay the same.
+    let etagVariant =
+      [options?.etagVariant, contentType].filter(Boolean).join(':') ||
+      undefined;
     let etag = quotedEtag(
       buildEtag(
         totalEtagBase(
           options?.etagBase,
           ref.lastModifiedMs ?? ref.lastModified,
         ) ?? ref.lastModified,
-        options?.etagVariant,
+        etagVariant,
       ),
     );
     let lastModified = formatRFC7231(ref.lastModified * 1000);
@@ -20681,6 +20722,7 @@ export class Realm {
       initiatingUser: requestContext.authenticatedUser ?? null,
       history: writeContextFromHeaders(request.headers),
       broadcastRealmEvents: !realmEventsSuppressed(request),
+      clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
     };
     // The removal of the file the path resolved to, as the operation it
     // amounts to: a card's document is removed as the card's `delete`, which
@@ -25324,6 +25366,9 @@ export class Realm {
         [staged],
         {
           ...admission.batch,
+          // So a report on this write (`_indexing-errors?touchedBy=`) finds
+          // its index pass.
+          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
           history: writeContextFromHeaders(request.headers),
           // A 204 reads nothing from the index, so the removal's own pass is
           // waited for only as long as `indexWaitOptions` allows.
@@ -25902,6 +25947,12 @@ export class Realm {
         return key ? await this.#runHasStaged(key) : false;
       },
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
+      writeIndexOutcome: (clientRequestId, waitMs) =>
+        awaitWriteIndexed(this.#dbAdapter, this.url, clientRequestId, {
+          timeoutMs: waitMs,
+        }),
+      indexingErrorRows: (urls) => this.#indexingErrorRows(urls),
+      staleRenderingRows: (urls) => this.#staleRenderingRows(urls),
       automationRunCard: async (runId, viewer) => {
         // Loaded on first use, like the run list it answers beside.
         let { answerAutomationRunCard } =
@@ -25918,8 +25969,6 @@ export class Realm {
       },
       sessionRevoked: (user, issuedAt) =>
         isSessionRevoked(this.#dbAdapter, user, issuedAt),
-      indexingErrorRows: () => this.#indexingErrorRows(),
-      staleRenderingRows: () => this.#staleRenderingRows(),
       stagedFile: async (run, path) => {
         let key = overlay(run);
         return key
@@ -27124,11 +27173,15 @@ export class Realm {
   }
 
   // The realm's index rows that failed to index or carry a finding, for the
-  // indexing errors report (`indexingErrors`).
-  async #indexingErrorRows(): Promise<IndexingErrorRow[]> {
+  // indexing errors report (`indexingErrors`); given `urls`, only those rows.
+  async #indexingErrorRows(urls?: string[]): Promise<IndexingErrorRow[]> {
+    if (urls?.length === 0) {
+      return [];
+    }
     return (await query(this.#dbAdapter, [
       `SELECT url, type, has_error, error_doc, diagnostics FROM boxel_index WHERE realm_url =`,
       param(ensureTrailingSlash(this.url)),
+      ...urlsPredicate(urls),
       `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       `AND (`,
       `  has_error = TRUE`,
@@ -27152,10 +27205,14 @@ export class Realm {
   // same test. One that had a good render keeps it and reads as healthy, so
   // the report is where that shows; one that had none (`noGoodRowToKeep`)
   // shows as errored as well.
-  async #staleRenderingRows(): Promise<StaleRenderingRow[]> {
+  async #staleRenderingRows(urls?: string[]): Promise<StaleRenderingRow[]> {
+    if (urls?.length === 0) {
+      return [];
+    }
     return (await query(this.#dbAdapter, [
       `SELECT url, type, diagnostics FROM prerendered_html WHERE realm_url =`,
       param(ensureTrailingSlash(this.url)),
+      ...urlsPredicate(urls),
       `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       `AND ${transientRetriesExhaustedSQL}`,
       `ORDER BY type, url`,

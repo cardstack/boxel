@@ -44,6 +44,9 @@ on:
       # Traefik's static config: every env-mode job routes through it and
       # reads its access log in the diagnostics.
       - "traefik/**"
+      # Every env-mode job starts Traefik through these.
+      - "docker-compose.traefik*.yml"
+      - "scripts/start-traefik.sh"
   # Runnable by hand on any branch; `paths:` filters do not apply, so a
   # dispatch always runs.
   #
