@@ -676,7 +676,7 @@ const LABELS: Record<Category, string> = {
   'class-factory': 'Built by a function other than `enumField`',
   'catalog-factory': 'Built by a catalog factory such as `statusField`',
   'unexported-enum-field':
-    'An `enumField(…)` bound to a module-private name, used as a field type or parent',
+    'An `enumField(…)` bound to a module-private name (read: not rejecting)',
   mixin: 'Extends a mixin call, `extends Mixin(Base)`',
   'non-literal-extends': '`extends` is neither an identifier nor `ns.Name`',
   'field-initializer':

@@ -107,7 +107,7 @@ test('each definition carries the forms it uses, and only definitions count', ()
     'factories#LaterKind': {},
     'factories#Renamed': {},
     'factories#InlineEnum': {
-      'unexported-enum-field': ['enumField in extends'],
+      'non-literal-extends': ['enumField call'],
     },
     'cards/status-sub#LocalStatus': { 'catalog-factory': ['statusField'] },
     'cards/status-sub#SubStatus': {},
@@ -139,7 +139,7 @@ test('each definition carries the forms it uses, and only definitions count', ()
 
 test('rows count once per category they reach, through parents, contained fields and searchable links', () => {
   let rows: RowGroup[] = [
-    // reaches LocalKind through a contained field
+    // reaches LocalKind through a contained field: read, so not rejected
     {
       realmUrl: USER,
       types: [`${USER}factories/UsesKinds`, '@cardstack/base/card-api/CardDef'],
@@ -175,9 +175,10 @@ test('rows count once per category they reach, through parents, contained fields
   let { report } = run(rows);
   assert.equal(report.rowsTotal, 197);
   assert.equal(report.rowsMatched, 180);
-  assert.equal(report.rowsRejected, 5 + 7 + 2 + 3 + 13 + 31 + 29 + 19 + 37);
+  assert.equal(report.rowsRejected, 7 + 2 + 3 + 13 + 31 + 29 + 19 + 37);
   let by = Object.fromEntries(report.categories.map((c) => [c.category, c]));
   assert.equal(by['unexported-enum-field'].rows, 5);
+  assert.equal(by['unexported-enum-field'].rejecting, false);
   assert.equal(by['catalog-factory'].rows, 7 + 2 + 29);
   assert.equal(by['catalog-factory'].realmsWithRows, 2);
   assert.equal(by['catalog-factory'].catalogRows, 7);

@@ -115,18 +115,18 @@ ask for it only while the compiler needs it to tag an export built by a call.
 
 ### 1.5. Module-level forms
 
-| Form                                                                                                        | Kind                             |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Static `import` with named, default or namespace bindings                                                   | Read, as an address only         |
-| `ns.Name` as a reference outside a formula (`extends ns.Base`, `contains(ns.MoneyField)`, `{ as: ns.Tag }`) | Read, as an address only         |
-| `export class Name extends Parent { … }`, `export default class …`                                          | Read                             |
-| A non-exported class that an exported definition uses as a field type or a parent                           | Read, private to the module      |
-| `export { A, B as C }`, `export { A } from './x'`, `export * from './x'`, `export * as ns from './x'`       | Read, as aliases                 |
-| `enumField(Base, { … })` exported or as the default export, with or without `markDefinition(…)` around it   | Read; its `options` are ignored  |
-| `extends` naming anything but an identifier bound to an import or a class in the module, or `ns.Name`       | Rejecting: `non-literal-extends` |
-| A class built by any other function, a mixin or a class expression, `markDefinition` around any other call  | Rejecting: `class-factory`       |
-| An exported BXL helper (§1.8)                                                                               | Read                             |
-| Anything else: functions, constants, components, templates                                                  | Ignored                          |
+| Form                                                                                                                                     | Kind                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Static `import` with named, default or namespace bindings                                                                                | Read, as an address only                                                                      |
+| `ns.Name` as a reference outside a formula (`extends ns.Base`, `contains(ns.MoneyField)`, `{ as: ns.Tag }`)                              | Read, as an address only                                                                      |
+| `export class Name extends Parent { … }`, `export default class …`                                                                       | Read                                                                                          |
+| A non-exported class that an exported definition uses as a field type or a parent                                                        | Read, private to the module                                                                   |
+| `export { A, B as C }`, `export { A } from './x'`, `export * from './x'`, `export * as ns from './x'`                                    | Read, as aliases                                                                              |
+| `enumField(Base, { … })` bound at module level, exported or not, or as the default export, with or without `markDefinition(…)` around it | Read; its `options` are ignored; a binding the module doesn't export is private to the module |
+| `extends` naming anything but an identifier bound to an import or a class in the module, or `ns.Name`                                    | Rejecting: `non-literal-extends`                                                              |
+| A class built by any other function, a mixin or a class expression, `markDefinition` around any other call                               | Rejecting: `class-factory`                                                                    |
+| An exported BXL helper (§1.8)                                                                                                            | Read                                                                                          |
+| Anything else: functions, constants, components, templates                                                                               | Ignored                                                                                       |
 
 ### 1.6. Class members
 
