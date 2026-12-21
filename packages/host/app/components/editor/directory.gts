@@ -123,6 +123,7 @@ export default class Directory extends Component<Args> {
       .level {
         --_directory-icon-length: 0.875rem;
         --_directory-icon-margin: var(--boxel-sp-3xs);
+        --_directory-row-padding: var(--boxel-sp-3xs);
 
         padding-left: 0em;
       }
@@ -152,10 +153,10 @@ export default class Directory extends Component<Args> {
         min-width: 0;
         background: transparent;
         border: 0;
-        padding: var(--boxel-sp-3xs);
+        padding: var(--_directory-row-padding);
         /* a file name starts where a directory name starts after its chevron */
         padding-inline-start: calc(
-          var(--boxel-sp-3xs) + var(--_directory-icon-length) +
+          var(--_directory-row-padding) + var(--_directory-icon-length) +
             var(--_directory-icon-margin)
         );
         text-align: start;
@@ -169,7 +170,7 @@ export default class Directory extends Component<Args> {
       .file-menu-trigger {
         flex-shrink: 0;
         visibility: hidden;
-        margin-right: var(--boxel-sp-3xs);
+        margin-inline-end: var(--boxel-sp-3xs);
       }
 
       .file-row:hover .file-menu-trigger,
@@ -185,7 +186,7 @@ export default class Directory extends Component<Args> {
         border-radius: var(--boxel-border-radius-xs);
         background: transparent;
         border: 0;
-        padding: var(--boxel-sp-3xs);
+        padding: var(--_directory-row-padding);
         width: 100%;
         text-align: start;
         white-space: nowrap;
@@ -206,7 +207,7 @@ export default class Directory extends Component<Args> {
         padding: 0 0.125rem;
       }
 
-      /* same reason as the rule above */
+      /* the icon component renders the svg, outside this template's scope */
       .directory :deep(.icon.closed) {
         transform: rotate(-90deg);
       }
