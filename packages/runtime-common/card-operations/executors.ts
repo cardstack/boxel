@@ -67,6 +67,7 @@ import type { LooseSingleCardDocument } from '../index.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { OperationTemplate } from './types.ts';
 import type { CreateLanding } from './gate.ts';
+import { requestBxl } from './request-bxl.ts';
 
 // ============================================================================
 // The `create`, `update` and `delete` executors.
@@ -1644,32 +1645,33 @@ async function transform(
     : undefined;
   let mutated: CardResource;
   try {
-    let result = bxl.mutateBxlCardSource({ data: resource }, program.source, {
-      schema,
-      syntax: program.syntax,
-      programId: `${name}:${uuidV4()}`,
-      targetId: url.href,
-      context: contextFor(params, resource, url, ctx, realmConfig),
-      overlays,
-      // A relationship is stored relative to the file that holds it, and a
-      // program compares and rewrites card identities, so the stored spelling
-      // is resolved on the way in. The way out is the realm's own
-      // serialization, which spells every link it writes the same way however
-      // the write arrived.
-      resolveReference: (reference) => ctx.resolvedLink(reference, fileURL),
-      resolveCard: (id) => {
-        linked.add(id);
-        return { id };
+    let result = await requestBxl().mutateCardSource(
+      { data: resource },
+      program.source,
+      {
+        schema,
+        syntax: program.syntax,
+        programId: `${name}:${uuidV4()}`,
+        targetId: url.href,
+        context: contextFor(params, resource, url, ctx, realmConfig),
+        overlays,
+        // A relationship is stored relative to the file that holds it, and a
+        // program compares and rewrites card identities, so the stored spelling
+        // is resolved on the way in. The way out is the realm's own
+        // serialization, which spells every link it writes the same way however
+        // the write arrived.
+        resolveReference: (reference) => ctx.resolvedLink(reference, fileURL),
+        onLink: (id) => linked.add(id),
+        onRead: (event) =>
+          tally.record(
+            event.path,
+            event.tier === 'source' ? 'stored' : event.tier,
+            event.outcome === 'unavailable'
+              ? reasonFor(event.path, declaredMissing)
+              : undefined,
+          ),
       },
-      onRead: (event) =>
-        tally.record(
-          event.path,
-          event.tier === 'source' ? 'stored' : event.tier,
-          event.outcome === 'unavailable'
-            ? reasonFor(event.path, declaredMissing)
-            : undefined,
-        ),
-    });
+    );
     mutated = result.document.data;
   } catch (err: unknown) {
     throw programFailure(err, url, entry, bxl);

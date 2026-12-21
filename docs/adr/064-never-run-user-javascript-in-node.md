@@ -69,14 +69,17 @@ only in a browser.
 A Node process MAY evaluate the BXL that realms declare: computed fields,
 helpers, operations, and a policy's predicates and grant expressions. A BXL
 helper MUST reach the evaluator as BXL source that a parser read, never as a
-JavaScript function. A Node process MUST evaluate that BXL in a thread pool,
-off the thread that runs the index pass or serves requests, with a time
-budget and a memory budget. The budgets MUST be enforced from outside the
-thread that evaluates the BXL. The index pass MUST budget each card, and a
-card that exceeds a budget MUST cost only that card's result. The realm
-server MUST budget each request's evaluations, and a request that exceeds a
-budget MUST cost only that request. An evaluation that exceeds a budget MUST
-be treated as one that threw.
+JavaScript function. A Node process the platform runs as a service MUST
+evaluate that BXL in a thread pool, off the thread that runs the index pass or
+serves requests. Each evaluation MUST run under a time budget and a memory
+budget. The budgets MUST be enforced from outside the thread that evaluates
+the BXL. The index pass MUST budget each card, and a card that exceeds a
+budget MUST cost only that card's result. An evaluation that exceeds a
+budget MUST be treated as the program failing on its input, as one that
+exceeds BXL's own runtime limit is, so a predicate or grant expression
+refuses (ADR 024 §1.6). The realm server SHOULD keep one realm from holding
+every thread of its pool, so a realm whose evaluations keep running out of
+budget leaves a thread for other realms' requests.
 
 ### 1.5. Work that needs user JavaScript runs in a prerender tab
 
@@ -155,14 +158,16 @@ on `/^(a+)+$/` in about 2 ms [11].
 The realm server evaluates the same kind of BXL while it serves a request: a
 policy's `where` predicates and grant expressions, and an operation's
 `transform` stages and programs. Anyone who may write the realm can write
-them, and grant expressions run for callers who aren't signed in. The
-`policy` profile accepts a `where` that matches `^(a+)+$`, which held the
-thread for 29 seconds on a 30-character value, past BXL's own two-second
-limit, and one that builds thirty 40-million-character strings, which ended
-the process [13]. One realm server process serves every realm on it [3], so
-a stall there stops every realm, and a crash ends every request in flight.
-So the realm server budgets these evaluations the way the index pass does
-[14]. Each evaluation then costs a message to another thread and back.
+them, and grant expressions run for callers who aren't signed in. A `where`
+can't call `test` or `match` (ADR 024 §1.4), but it can rewrite a value with
+`gsub`, and `.name | gsub("^(a+)+$"; "x") == "x"` held the thread for 9.7
+seconds on a 31-character value, past BXL's own two-second limit, without
+throwing. A `where` that builds thirty 40-million-character strings ended the
+process [13]. Grant expressions may call `test` and `match` directly. One
+realm server process serves every realm on it [3], so a stall there stops
+every realm, and a crash ends every request in flight. So the realm server
+budgets these evaluations the way the index pass does [14]. Each evaluation
+then costs a message to another thread and back, about 30 microseconds [16].
 
 In the browser `bxl.with` receives helpers
 as values, but in Node the parser reads only each helper's import address, and
@@ -202,16 +207,20 @@ the resolver reads the helper's `def` from its module's parsed form [4].
   allocation that ends the process [13], and a stall there stops every realm
   on the process, not one index pass.
 - **Deny regular expression calls in the profiles a request evaluates.** It
-  ends the regular expression stall but not the allocation [13], and it takes
-  `test`, `match` and the other regular expression calls away from authors.
+  would take `sub`, `gsub` and `split` with a pattern out of `where`, and
+  `test`, `match` and the rest out of grant expressions and operation
+  programs. It still leaves allocation unbounded [13]. ADR 015 §1.3 denies
+  regular expressions in routing rules, but a routing rule can't allocate
+  without limit the way a BXL program can.
 - **Match authored patterns with a linear-time engine, such as RE2.** RE2
   doesn't backtrack, so a match takes time linear in its input [15]. It drops
-  backreferences and lookaround, which authored patterns may use. The browser
-  would still match with JavaScript's `RegExp`, so a pattern could match
-  differently on the server, and allocation stays unbounded.
+  backreferences and lookaround, which authored patterns may use, and it
+  leaves allocation unbounded [13].
 - **Turn on V8's fallback to a linear-time engine for patterns that
-  backtrack too much.** With the flag on, the same `where` still held the
-  thread for 27 seconds [13].
+  backtrack too much.** BXL compiles every pattern with the `d` flag, for
+  match indices, and V8's linear-time engine doesn't take that flag, so the
+  same `where` still held the thread for 27 seconds [13]. The fallback also
+  can't take backreferences or lookaround, and leaves allocation unbounded.
 
 ## 4. Sources
 
@@ -243,17 +252,28 @@ the resolver reads the helper's `def` from its module's parsed form [4].
     `TODAY`).
 13. A test run on 2026-12-21 on Node 24.22.1, parsing each source with the
     `policy` profile and running it with `prepareBxlTransform`, as
-    `packages/runtime-common/card-operations/gate.ts` runs a `where`. Neither
-    source had a profile error. `.name | test("^(a+)+$")` on 29 `a`s and a
-    `b` ran for 29.3 seconds without throwing, past the default `maxMillis`
-    of 2,000 in `packages/bxl/src/jqtools/evaluate/runtimeState.ts`, and for
-    27 seconds with `--enable-experimental-regexp-engine-on-excessive-backtracks`.
+    `packages/runtime-common/card-operations/gate.ts` runs a `where`. No
+    source had a profile error, and neither `gsub` nor the allocating calls
+    is among the builtins `PARTIAL_MATCH_BUILTINS` in
+    `packages/runtime-common/card-operations/policy.ts` refuses in a `where`.
+    `.name | gsub("^(a+)+$"; "x") == "x"` on 30 `a`s and a `b` ran for 9.7
+    seconds without throwing, past the default `maxMillis` of 2,000 in
+    `packages/bxl/src/jqtools/evaluate/runtimeState.ts`.
+    `.name | test("^(a+)+$")`, as a grant expression may run it, ran for 29.3
+    seconds on 29 `a`s and a `b`, and for 27 seconds with
+    `--enable-experimental-regexp-engine-on-excessive-backtracks`. The `d`
+    flag is added in `_match_impl` in
+    `packages/bxl/src/jqtools/evaluate/filters/builtinNativeFilters.ts`.
     `[range(0;30)] | map("x" * 40000000) | length > 0`, with a 1 GB heap,
     ended the process with a JavaScript heap out-of-memory error.
 14. Hassan Abdel-Rahman, 2026-12-21: the BXL the realm server evaluates
     during a request gets the same out-of-thread budget as the index pass.
 15. RE2's documentation: [Why RE2](https://github.com/google/re2/wiki/WhyRE2)
     and [Syntax](https://github.com/google/re2/wiki/Syntax).
+16. A test run on 2026-12-21 on Node 24.22.1 of
+    `packages/realm-server/lib/request-bxl-pool.ts`: a prepared `where` ran
+    on a pool thread and back in about 27 microseconds, plus about 8
+    microseconds for each link the program resolved through the main thread.
 
 ## 5. Remediation
 

@@ -105,6 +105,8 @@ import {
 import { buildLinkShapePolicy } from './search-inflight.ts';
 import { startEventLoopHeartbeat } from './liveness/event-loop-heartbeat.ts';
 import { startLivenessResponder } from './liveness/index.ts';
+import { RequestBxlPool } from './lib/request-bxl-pool.ts';
+import { setRequestBxlRunner } from '@cardstack/runtime-common/card-operations/request-bxl';
 import { resolveFullIndexOnStartup } from './lib/full-index-on-startup.ts';
 import {
   matrixFederationAllowlistFromEnv,
@@ -592,6 +594,11 @@ try {
 // `--livenessPort` is omitted there is no responder and the heartbeat is a
 // no-cost timer.
 const heartbeat = startEventLoopHeartbeat();
+// The BXL a request runs is evaluated on this pool's threads, never on the
+// thread that serves requests (ADR 064 §1.4). Installed before any realm
+// mounts, so no request evaluates inline.
+const requestBxlPool = new RequestBxlPool();
+setRequestBxlRunner(requestBxlPool);
 // Guarded on a real port rather than merely present: yargs turns
 // `--livenessPort=` and `--no-livenessPort` into 0, and a bare `--livenessPort`
 // into NaN. Zero would bind an arbitrary ephemeral port and log it as a success
@@ -1221,6 +1228,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           moduleCacheCoordinator?.shutDown(),
           livenessResponder?.stop(),
           sessionSampling.stop(),
+          requestBxlPool.close(),
         ]);
         // Stopped only once the responder is gone, never before: the loop is
         // still turning while the shutdown above runs, and a check arriving in

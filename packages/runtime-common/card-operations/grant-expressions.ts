@@ -6,11 +6,7 @@ import {
 } from '../anonymous-access.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
 import { profileRefusals, type RequestContextCall } from './policy-profile.ts';
-import {
-  loadBxlTransform,
-  type BxlTransformModule,
-  type PreparedTransformProgram,
-} from './transforms.ts';
+import { requestBxl, type RequestTransformProgram } from './request-bxl.ts';
 
 // ============================================================================
 // The expressions a grant carries besides its `where`, which settle how it
@@ -76,8 +72,8 @@ async function evaluateGrantExpression(
   context: GrantExpressionContext,
 ): Promise<GrantExpressionValue> {
   try {
-    let program = preparedExpression(await loadBxlTransform(), expression);
-    let value = program.run(null, {
+    let program = await preparedExpression(expression);
+    let value = await program.run(null, {
       ...(context.realmConfig ? { realmConfig: context.realmConfig } : {}),
       ...(context.policy ? { policy: context.policy } : {}),
       ...(context.instance ? { instance: context.instance } : {}),
@@ -91,11 +87,12 @@ async function evaluateGrantExpression(
 // Each expression's program, parsed and checked once and run for every
 // request it settles. Keyed on the compiled expression, so a program lives
 // exactly as long as the compiled policy that holds it, and a recompiled
-// policy prepares its own. An expression that fails to prepare is not held,
-// and fails again on its next evaluation.
+// policy prepares its own. The preparation is held while it is under way, so
+// requests that settle the same expression at once share it. An expression
+// that fails to prepare is not held, and fails again on its next evaluation.
 const preparedExpressions = new WeakMap<
   CompiledGrantExpression,
-  PreparedTransformProgram
+  Promise<RequestTransformProgram>
 >();
 
 // How many grant expression programs this process has prepared. A steady
@@ -107,16 +104,19 @@ export function grantExpressionPreparations(): number {
 }
 
 function preparedExpression(
-  bxl: BxlTransformModule,
   expression: CompiledGrantExpression,
-): PreparedTransformProgram {
+): Promise<RequestTransformProgram> {
   let program = preparedExpressions.get(expression);
   if (!program) {
-    program = bxl.prepareBxlTransform(expression.canonical, {
-      syntax: 'solidified',
-    });
-    preparedExpressions.set(expression, program);
+    let preparing = requestBxl().prepareTransform(expression.canonical);
+    program = preparing;
+    preparedExpressions.set(expression, preparing);
     preparations++;
+    preparing.catch(() => {
+      if (preparedExpressions.get(expression) === preparing) {
+        preparedExpressions.delete(expression);
+      }
+    });
   }
   return program;
 }

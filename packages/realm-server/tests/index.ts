@@ -97,6 +97,15 @@ process.on('unhandledRejection', (reason: unknown) => {
   throw reason;
 });
 
+// The realm server evaluates the BXL a request runs on its pool's threads
+// (ADR 064 §1.4), so every realm this suite serves does too. Imported here,
+// not at the top, so runtime-common loads after the environment is set.
+const { setRequestBxlRunner } =
+  await import('@cardstack/runtime-common/card-operations/request-bxl');
+const { RequestBxlPool } = await import('../lib/request-bxl-pool.ts');
+const requestBxlPool = new RequestBxlPool();
+setRequestBxlRunner(requestBxlPool);
+
 QUnit.config.testTimeout = 60000;
 const testModules = process.env.TEST_MODULES?.trim();
 
@@ -165,6 +174,7 @@ QUnit.done(() => {
       await helpers.destroyTrackedQueueRunners?.();
       await helpers.destroyTrackedQueuePublishers?.();
       await helpers.closeTrackedDbAdapters?.();
+      await requestBxlPool.close();
       try {
         const undici = require('undici') as {
           getGlobalDispatcher?: () => { close?: () => Promise<void> };

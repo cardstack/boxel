@@ -49,10 +49,10 @@ import {
   type CompiledRealmPolicy,
 } from './policy.ts';
 import {
-  loadBxlTransform,
-  type BxlTransformModule,
-  type PreparedTransformProgram,
-} from './transforms.ts';
+  RequestBxlFault,
+  requestBxl,
+  type RequestTransformProgram,
+} from './request-bxl.ts';
 import {
   OperationFailure,
   isDefinitionFreeBaseOperation,
@@ -2945,7 +2945,6 @@ async function evaluate(
   // What a throw is logged as having been judging, where it isn't a card.
   judging?: string,
 ): Promise<'holds' | 'fails' | 'threw'> {
-  let bxl = await loadBxlTransform();
   let realmConfig = where.canonical.includes('realmConfig')
     ? await core.realmConfig()
     : undefined;
@@ -2953,8 +2952,8 @@ async function evaluate(
     ? matched.policy.fields
     : undefined;
   try {
-    let program = preparedPredicate(core, bxl, where);
-    let answer = program.run(subject.input, {
+    let program = await preparedPredicate(core, where);
+    let answer = await program.run(subject.input, {
       ...(actor === undefined ? {} : { actor }),
       ...(subject.instance ? { instance: subject.instance } : {}),
       ...(realmConfig === undefined ? {} : { realmConfig }),
@@ -2962,6 +2961,11 @@ async function evaluate(
     });
     return answer === true ? 'holds' : 'fails';
   } catch (e: unknown) {
+    // The runner couldn't run the predicate at all, which is the gate's
+    // failure, not a fault in the policy.
+    if (e instanceof RequestBxlFault) {
+      throw e;
+    }
     if (subject.input === undefined) {
       return 'fails';
     }
@@ -3001,11 +3005,13 @@ export async function settleForSearch(
 // Each predicate's program, parsed and checked once and run for every subject
 // it judges. Keyed on the compiled predicate, so a program lives exactly as
 // long as the compiled policy that holds it, and a recompiled policy prepares
-// its own. A predicate that fails to prepare is not held, and throws again on
-// its next evaluation, as one that throws on every subject does.
+// its own. The preparation is held while it is under way, so decisions that
+// ask for the same predicate at once share it. A predicate that fails to
+// prepare is not held, and throws again on its next evaluation, as one that
+// throws on every subject does.
 const preparedPredicates = new WeakMap<
   CompiledPolicyPredicate,
-  PreparedTransformProgram
+  Promise<RequestTransformProgram>
 >();
 
 // How many predicate programs the gate has prepared for a core. Separate from
@@ -3019,16 +3025,19 @@ export function policyPredicatePreparations(core: OperationCore): number {
 
 function preparedPredicate(
   core: OperationCore,
-  bxl: BxlTransformModule,
   where: CompiledPolicyPredicate,
-): PreparedTransformProgram {
+): Promise<RequestTransformProgram> {
   let program = preparedPredicates.get(where);
   if (!program) {
-    program = bxl.prepareBxlTransform(where.canonical, {
-      syntax: 'solidified',
-    });
-    preparedPredicates.set(where, program);
+    let preparing = requestBxl().prepareTransform(where.canonical);
+    program = preparing;
+    preparedPredicates.set(where, preparing);
     preparationsByCore.set(core, policyPredicatePreparations(core) + 1);
+    preparing.catch(() => {
+      if (preparedPredicates.get(where) === preparing) {
+        preparedPredicates.delete(where);
+      }
+    });
   }
   return program;
 }

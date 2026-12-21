@@ -1,5 +1,6 @@
 import { OperationFailure, type OperationDefinition } from './types.ts';
 import type { JsonValue } from '../json-validation.ts';
+import { requestBxl } from './request-bxl.ts';
 
 // ============================================================================
 // The two transform stages around an operation.
@@ -96,12 +97,11 @@ export interface BxlTransformModule {
 }
 
 // Resolved once per process. The module is pure and stateless, so holding it
-// costs one resolution rather than one per program. The policy gate runs its
-// predicates through the same runner, since it is the one entry that carries
-// the request context a predicate reads.
+// costs one resolution rather than one per program. Programs run through
+// `requestBxl()`; this module is what tells their failures apart.
 let bxlTransform: Promise<BxlTransformModule> | undefined;
 
-export function loadBxlTransform(): Promise<BxlTransformModule> {
+function loadBxlTransform(): Promise<BxlTransformModule> {
   // The cast is what keeps the specifier opaque to TypeScript; see above.
   bxlTransform ??= import('@cardstack/bxl/transform' as string).then(
     (module) => module as BxlTransformModule,
@@ -196,25 +196,21 @@ async function runStage(
   ctx: TransformContext,
 ): Promise<unknown> {
   let bxl = await loadBxlTransform();
-  // Read before the evaluation rather than from inside it: the program runs
-  // synchronously, so a value it may ask for has to be in hand first.
+  // Read before the evaluation rather than from inside it: the program can't
+  // wait on anything while it runs, so a value it may ask for has to be in
+  // hand first.
   let realmConfig = namesRealmConfig(source)
     ? await ctx.realmConfig()
     : undefined;
+  // A stored program is already canonical: lowering canonicalizes whichever
+  // spelling the author wrote, so the runner parses one program shape.
   try {
-    return bxl.runBxlTransform(
-      source,
-      input,
-      {
-        ...(ctx.actor === undefined ? {} : { actor: ctx.actor }),
-        ...(ctx.params === undefined ? {} : { params: ctx.params }),
-        ...(ctx.instance === undefined ? {} : { instance: ctx.instance }),
-        ...(realmConfig === undefined ? {} : { realmConfig }),
-      },
-      // A stored program is already canonical: lowering canonicalizes whichever
-      // spelling the author wrote, so one program shape reaches the realm.
-      { syntax: 'solidified' },
-    );
+    return await requestBxl().runTransform(source, input, {
+      ...(ctx.actor === undefined ? {} : { actor: ctx.actor }),
+      ...(ctx.params === undefined ? {} : { params: ctx.params }),
+      ...(ctx.instance === undefined ? {} : { instance: ctx.instance }),
+      ...(realmConfig === undefined ? {} : { realmConfig }),
+    });
   } catch (err: unknown) {
     if (!bxl.isBxlTransformError(err)) {
       // Not the program's failure — the evaluator itself, or the module load.
