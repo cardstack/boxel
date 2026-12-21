@@ -11,6 +11,8 @@ import {
   query,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
+import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
+import { ri, rri } from '@cardstack/runtime-common/realm-identifiers';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   REFUSAL_REASON_CODES,
@@ -514,6 +516,38 @@ module(basename(import.meta.filename), function (hooks) {
       outcome.message,
       'requires read, scopes allow nothing',
       "the procedure's wording",
+    );
+  });
+
+  test("an automation run's card is read by its URL in either scheme, as the realm lookup matches a realm whatever the scheme", async function (assert) {
+    await getOrCreateUser(db, READ_REALM_WRITER);
+    let run = await createAutomationRun(db, {
+      automationId: rri(`${READ_REALM}automations/nightly`),
+      realm: ri(READ_REALM),
+      trigger: 'nightly',
+      slot: '2030-01-01T08:30:00.000Z',
+      actsAs: READ_REALM_WRITER,
+    });
+    let access = inProcessRealmAccess(
+      inProcessHostFor(db, SERVER, async (url) => {
+        let named = new URL(String(url));
+        named.protocol = new URL(readRealm.url).protocol;
+        return named.href.startsWith(readRealm.url) ? readRealm : undefined;
+      }),
+    );
+    let caller = callerOf(READ_REALM_WRITER, ['boxel:read']);
+    let cardURL = `${READ_REALM}_automation-runs/${run.id}`;
+    let ids = [];
+    for (let url of [cardURL, cardURL.replace(/^http:/, 'https:')]) {
+      let outcome = (await access.readCard({ url }, caller)) as {
+        data?: { id?: string };
+      };
+      ids.push(outcome.data?.id);
+    }
+    assert.deepEqual(
+      ids,
+      [cardURL, cardURL],
+      'both spellings read the run as its card, named as the realm names it',
     );
   });
 

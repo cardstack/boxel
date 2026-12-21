@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -276,6 +276,42 @@ where a volatile call means a computed field that changes on every index.
 Classification is by base name, case-folded and without arity, so jq's `now`
 and Excel's `NOW` are one entry.
 
+### Bound names reach every nested compile, or they read as fields
+
+The readable compiler resolves a bare name against the schema's field labels,
+or, with no schema, camelCases a PascalCase name into a field path. A name
+bound in the expression is exempt: a `LET` name compiles to `$name`, and a
+`def` parameter stays the bare filter `name` inside its body, so a helper reads
+the same on every card whatever that card's labels. Both live in the
+`Compiler`'s `bindings` map, which `tryCompilePath` consults before it resolves
+a label. Only a longer multi-word label that starts with the bound name
+(`Discount Percent` beside a parameter `discount`) still wins.
+
+A sub-expression — a call argument, a parenthesized group, a predicate, a `LET`
+value or body, a `def` body — is compiled by a new `Compiler`, and the map
+reaches it only if that construction passes `bindings`. A site that drops it
+breaks nothing for a name no field shares, so most tests stay green; on a card
+that has the label, the parameter quietly becomes a read of the card's field.
+Thread `bindings` through every new nested compile, and test a bound name that
+collides with a label in that position.
+
+`def` parameters are found by `tryCompileDef` and go out of scope at the `;`
+that closes the definition, matched by `findDefEnd` past any nested `def`. A
+`$x` parameter adds no binding: BXL's evaluator binds only the variable `$x`,
+not jq's companion filter `x`, so a bare `x` there is still a field. A
+zero-arity helper's name is bound too, in its own body and for the rest of the
+enclosing `Compiler`, since it's called as a bare name.
+
+The head of a helper with parameters is spelled through
+`analyzeReadableFunctionCall`, the dispatch its calls go through, never as
+written: calls uppercase an Excel name (`abs(x)` becomes `ABS(x)`), so a head
+spelled `abs` would leave every call running Excel's `ABS` instead of the
+helper, with no error. A variadic builtin also repacks its arguments
+(`formatFunctionCallSource` turns `sum(a; b)` into `SUM([a, b])`), so a call
+can't reach a multi-parameter helper of that name at all; `tryCompileDef`
+builds the head the way such a call is built and refuses the definition when
+the two differ.
+
 ### Vendored divergence is recorded, and the record is prose
 
 `src/jqtools/UPSTREAM-DIFFS.md` and `src/formulajs/UPSTREAM-DIFFS.md` audit,
@@ -320,6 +356,70 @@ instead of tearing down an indexing render. The materialization depth-cap error
 is deliberately excluded from that catch, so a fail-fast error is not demoted to
 a blank field by a card property named after a sentinel.
 
+## Link evaluation over stored cards
+
+`createLinkedEvaluationPass(reader)` (`src/bxl/bridge/linked-cards.ts`) is the
+entry point for a host that holds cards as stored data rather than card-api
+instances, such as the Node indexer. The host supplies a `LinkedCardReader`
+whose `read(id)` resolves to `found` (the target's stored fields from its file,
+plus its resolved type's flattened fields), `not-found` or `error`. The pass
+does what `beginComputePass` does in the browser, with BXL in place of
+JavaScript.
+
+**How a synchronous evaluator reads asynchronously.** Each card becomes a
+stand-in carrying the `getFields` stamp under the cross-realm symbol, so the
+formula meets it through `materializeCardInput` like a live card. An attempt
+runs the formula against what the pass already holds. A link whose target
+hasn't been read, or a formula not yet prepared, reads as `null` for that
+attempt and is queued. If the attempt queued anything, its result is
+discarded, the queue drains in parallel, and the formula runs again. Only an
+attempt that queued nothing is kept, so a map over many links reads all of them
+in one round. Three rules keep this correct:
+
+- **A nested computed whose run queued anything must not be memoized.** It saw
+  a placeholder `null`. The pass counts every queuing (`#queuings`), not just
+  new keys, because a key queued earlier in the same attempt still means this
+  run saw a placeholder.
+- **A `computed-cycle` verdict is kept only if the frame it re-entered is
+  kept.** The outer run may have reached the cycle by branching on a
+  placeholder `null`, so an inner frame that queued nothing itself still can't
+  trust its cycle. Its verdict is deferred to the outermost frame the cycle
+  re-entered (`cycleAnchor`) and memoized only when that frame's run is kept.
+- **Preparation is queued work too**, because loading a lazy formula family is
+  async. Formulas are checked against the `derive` profile on the parsed tree
+  before preparing, as `bxl()` does.
+
+**Null rules.** A missing or broken target reads as `null`. An evaluation error
+makes only the field it happened in `null`, with `reason: 'evaluation-error'`,
+so a bad formula on a linked card blanks that field rather than failing the
+card reading it; a formula that violates `derive` is an evaluation error too. A
+computed field whose evaluation re-enters the same card and field is a computed
+cycle: every frame on the loop is marked, and each of those fields is `null`
+with `reason: 'computed-cycle'`. Evaluation through `bxl()` has no such guard
+in a live card graph: a cycle there recurses until the render fails, so row
+parity counts this `null` as an allowed difference.
+
+**One memo per pass.** Every kept evaluation is stored per card and field and
+shared by every card evaluated through the pass. A memo hit re-records the
+cards that value read, so each result's `cardsRead` (the card's index deps from
+links) is complete however the value was reached. A reader that rejects is a
+host failure and rejects the evaluation; it is never turned into `null`. So
+does a runtime limit that says nothing about the formula, an aborted `signal`
+or `maxMillis`: the evaluator wraps what it catches in `NativeJqDialectError`,
+so the pass finds the `RuntimeLimitError` down the `cause` chain and rethrows
+it instead of keeping a `null` in the memo. A formula reading the aborted field can
+catch that rethrow with `?`, so the pass also records the abort (`#abort`):
+while it is set nothing is memoized, and the attempt rejects with it.
+
+The memo keeps values as the formula produced them, stand-ins included, so a
+formula can read through a computed field that returns a card. Values become
+JSON only when `evaluateField` returns: a linked card as `{ id }`, a compound
+value as its stored data. Each stand-in has a non-enumerable `toJSON` with the
+same answer, because output accounting stringifies a run's result, and
+stringifying through the getters would read every card the result can
+reach. Browser evaluation through `bxl()` does not use this
+path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
+
 ## Package conventions
 
 - **Strict layering**: `jqtools/` and `formulajs/` import neither each other nor
@@ -359,6 +459,7 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/bridge/formula-contrib-jq.ts` / `-native.ts` — the Excel library
 - `src/bxl/profiles/function-safety.ts` — per-profile call classification
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
+- `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),

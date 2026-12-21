@@ -83,7 +83,12 @@ import {
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import type { OperationSourceBody } from '@cardstack/runtime-common/card-operations/types';
 import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
-import type { LocalPath } from '@cardstack/runtime-common/paths';
+import {
+  AUTOMATION_RUN_CARD_PREFIX,
+  isAutomationRunCardPath,
+  type LocalPath,
+} from '@cardstack/runtime-common/paths';
+import { readAutomationRunCard } from '@cardstack/runtime-common/realm-procedures/procedures/read-automation-run-card';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -188,8 +193,40 @@ export function inProcessRealmAccess(
     // the route's redirect reads. No run, no validator and no response cache
     // reach an `/mcp` read, and no prerender, so its links take their plain
     // shape.
-    readCard: (input, caller) =>
-      runInRealm(host, input.url, readCard, caller, {
+    // A run's card, which the realm builds from the run's row, is read
+    // through the run card route's own procedure, as that route serves it.
+    readCard: async (input, caller) => {
+      let named = URL.canParse(input.url) ? new URL(input.url) : undefined;
+      let realm = named ? await host.realmFor(named) : undefined;
+      // The lookup matches a realm whatever the URL's scheme, so the path is
+      // read from the URL as the realm names itself, as `runInRealm` does.
+      if (named && realm) {
+        named.protocol = new URL(realm.url).protocol;
+      }
+      if (
+        named &&
+        realm &&
+        realm.paths.inRealm(named) &&
+        isAutomationRunCardPath(realm.paths.local(named))
+      ) {
+        let paths = realm.paths;
+        return runInRealm(host, input.url, readAutomationRunCard, caller, {
+          input: ({ url }) => ({
+            url,
+            runId: decodeURIComponent(
+              paths
+                .local(new URL(url))
+                .slice(AUTOMATION_RUN_CARD_PREFIX.length),
+            ),
+          }),
+          answer: (document) => document as unknown as JsonApiDocument,
+          failure: {
+            answer: 'The card could not be read. Try again.',
+            log: 'read a card',
+          },
+        });
+      }
+      return runInRealm(host, input.url, readCard, caller, {
         input: ({ url }) => ({
           url,
           linkShape: () => ({
@@ -205,7 +242,8 @@ export function inProcessRealmAccess(
           answer: 'The card could not be read. Try again.',
           log: 'read a card',
         },
-      }),
+      });
+    },
     // Through the realm server's `execute`, as `/_prerender-module` is
     // served, for the realm that holds the module: its Clear refuses every
     // OAuth caller (`rendersCallersCode`), so a connector's module check is

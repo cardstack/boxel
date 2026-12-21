@@ -55,7 +55,7 @@ export type GetFieldsFn = (
 >;
 
 export const GET_FIELDS_KEY = '__cardstackGetFields' as const;
-const GET_FIELDS_BRIDGE = Symbol.for('cardstack.getFields');
+export const GET_FIELDS_BRIDGE = Symbol.for('cardstack.getFields');
 const IS_BASE_INSTANCE = Symbol.for('isBaseInstance');
 
 function getCardstackGetFields(): GetFieldsFn | undefined {

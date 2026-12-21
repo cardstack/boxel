@@ -21,6 +21,7 @@ import type {
   SpentConnectCode,
 } from '../db-queries/connect-session-queries.ts';
 import type { RunOverlayEntry } from '../run-overlay.ts';
+import type { LooseSingleCardDocument } from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type {
@@ -214,6 +215,17 @@ export interface RealmProcedureHost {
   ): Promise<OperationSourceResult | undefined>;
   // The stylesheet with a content hash among this realm's own, or undefined.
   scopedCSS(hash: string): Promise<string | undefined>;
+  // One run of the realm's automations as the AutomationRun card a direct
+  // writer of the realm is shown, or undefined where `viewer` isn't one, the
+  // run is another realm's, or there is no such run (see
+  // `answerAutomationRunCard`).
+  automationRunCard(
+    runId: string,
+    viewer: string,
+  ): Promise<LooseSingleCardDocument | undefined>;
+  // Whether the user's sessions were revoked after a session issued at
+  // `issuedAt` (epoch seconds) was minted.
+  sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;

@@ -12,6 +12,18 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **Evaluating formulas that read through links, without card-api.**
+  `createLinkedEvaluationPass(reader, options)` evaluates a computed field
+  over cards held as stored data, reading each linked card through a
+  host-supplied async `LinkedCardReader`. It reads only the cards on the
+  paths the formula follows, evaluates a linked card's own computed fields
+  when the path reaches them, and keeps one memo for the whole pass. A
+  missing or broken target reads as `null`, an evaluation error makes the
+  field it happened in `null` with the reason `evaluation-error`, and a
+  computed field that reaches the same card and field again is `null` with
+  the reason `computed-cycle`. Each result lists every linked card it read.
+  Browser evaluation through `bxl()` is unchanged.
+
 - **Request-context builtins for card operations.** A new eager
   `request-context` library gives a program what one request carries:
   `params("key")` reads the payload the caller sent, `actor()` returns the
@@ -100,6 +112,23 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- Inside a `def`, a parameter takes precedence over a field label of the
+  same name. The readable compiler used to compile such a parameter as the
+  field's path, in the parameter list and in the body, so
+  `def netOf(subtotal; discount): …` failed to parse with "Expecting
+  argument name" on any card with a Subtotal field, and a PascalCase
+  parameter such as `Severity` did the same without a schema. A label that
+  isn't a parameter, including a multi-word label that starts with one
+  (`Discount Percent` beside `discount`), still reads the field. One program
+  that compiled before changes value: a parameter named like a field of a
+  nested item (`def f(price): [Items[] | price]` with an Items field that has
+  a Price) used to read that item field and now reads the argument. A
+  zero-arity helper's name takes precedence the same way, from its own body
+  to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
+  helper on a card with a Qty field instead of failing to compile. A helper
+  with several parameters named like a variadic builtin (`def sum(a; b)`) is
+  refused with an error naming the builtin, since its calls pack their
+  arguments into one array and would run the builtin.
 - A slice keeps the type of what it slices, as in jq. The readable compiler
   used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
   `Name[#1..#4]` failed on text with "string … is not iterable". A

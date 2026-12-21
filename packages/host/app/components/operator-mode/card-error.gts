@@ -10,16 +10,21 @@ import { FileAlert, ExclamationCircle } from '@cardstack/boxel-ui/icons';
 
 import {
   importScopedCSS,
+  ri,
   scopedCSSLoadWarnings,
   stringifyErrorForLog,
 } from '@cardstack/runtime-common';
 
+import ENV from '@cardstack/host/config/environment';
+import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
+import type RealmService from '@cardstack/host/services/realm';
 import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
 
 import { htmlComponent } from '../../lib/html-component';
 
 import CardErrorDetail from './card-error-detail';
+import RefusedCard, { isRefusal } from './refused-card';
 
 import type { FileDef } from '@cardstack/base/file-api';
 
@@ -53,11 +58,7 @@ export default class CardErrorComponent extends Component<Signature> {
             both states; `pending` only restyles it. }}
         class='error-header {{if this.isAwaitingIndex "pending"}}'
         @cardTypeDisplayName={{this.headerDisplayName}}
-        @cardTypeIcon={{if
-          this.isAwaitingIndex
-          LoadingIndicator
-          ExclamationCircle
-        }}
+        @cardTypeIcon={{this.headerIcon}}
         @isTopCard={{@headerOptions.isTopCard}}
         @moreOptionsMenuItems={{@headerOptions.moreOptionsMenuItems}}
         @onClose={{@headerOptions.onClose}}
@@ -65,7 +66,9 @@ export default class CardErrorComponent extends Component<Signature> {
       />
     {{/unless}}
 
-    {{#if this.isAwaitingIndex}}
+    {{#if this.isRefused}}
+      <RefusedCard />
+    {{else if this.isAwaitingIndex}}
       {{! A live region: the placeholder promises the card will appear on its
           own, so its arrival has to be announced rather than only drawn. }}
       <div
@@ -212,6 +215,8 @@ export default class CardErrorComponent extends Component<Signature> {
   </template>
 
   @service declare private loaderService: LoaderService;
+  @service declare private hostModeService: HostModeService;
+  @service declare private realm: RealmService;
 
   private get id() {
     return this.args.error.id;
@@ -227,7 +232,39 @@ export default class CardErrorComponent extends Component<Signature> {
     return this.args.error.awaitingIndex === true;
   }
 
+  // The realm refuses this account the card, as after switching to an account
+  // without access to it: the card says who can't open it, and offers a
+  // switch, in place of the error.
+  // Only in operator mode: a published site's page (host mode) shows no
+  // account menu to switch from.
+  private get isRefused() {
+    return (
+      Boolean(ENV.featureFlags?.ACCOUNT_SWITCHER) &&
+      !this.hostModeService.isActive &&
+      !this.isAwaitingIndex &&
+      isRefusal(this.args.error, this.judgedByPolicy)
+    );
+  }
+
+  // Whether the card's realm admits this account only through its policy,
+  // the one case where the realm answers 404 to hide a card.
+  private get judgedByPolicy() {
+    let { realm, id } = this.args.error;
+    let realmURL = realm ?? (id ? this.realm.url(id) : undefined);
+    return realmURL ? this.realm.admitsOnlyThroughPolicy(ri(realmURL)) : false;
+  }
+
+  private get headerIcon() {
+    if (this.isRefused) {
+      return undefined;
+    }
+    return this.isAwaitingIndex ? LoadingIndicator : ExclamationCircle;
+  }
+
   private get headerDisplayName() {
+    if (this.isRefused) {
+      return '';
+    }
     return this.isAwaitingIndex
       ? 'Preparing Card'
       : `Card Error: ${this.errorTitle}`;

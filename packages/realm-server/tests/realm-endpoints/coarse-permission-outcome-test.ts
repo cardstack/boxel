@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { Test, SuperTest, Response } from 'supertest';
@@ -45,6 +46,9 @@ const AUTOMATION_ROUTES = [
   '/_automation-runs',
   '/_automation-webhooks',
 ];
+// The route that serves one of an automation's runs as a read-only card,
+// which tells a caller who isn't a direct writer that no such card exists.
+const AUTOMATION_RUN_CARD_ROUTE = '/_automation-runs/[^/]+';
 
 // Each route by the family and method that selects it, with a body that would
 // be answered as a 4xx of the route's own if the route were reached — so a
@@ -925,6 +929,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.CardJson} /_automation-runs/[^/]+`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
           `POST ${SupportedMimeType.OctetStream} /.*`,
@@ -1049,6 +1054,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.CardJson} /_automation-runs/[^/]+`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
           `POST ${SupportedMimeType.OctetStream} /.*`,
@@ -1621,6 +1627,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_capabilities' &&
             route.path !== '/_info' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
+            route.path !== AUTOMATION_RUN_CARD_ROUTE &&
             route.path !== '/_scoped-css/*',
         )
         .map((route) => `${route.method} ${route.mimeType}`)
@@ -1710,6 +1717,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             `${path}: and nothing asked the gate`,
           );
         }
+        let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
+        let runCard = await request
+          .get(`/_automation-runs/${randomUUID()}`)
+          .set('Accept', SupportedMimeType.CardJson);
+        assert.strictEqual(
+          runCard.status,
+          404,
+          "a run's card: no such card, as for a caller who isn't a direct writer",
+        );
+        assert.strictEqual(
+          testRealm.__testOnlyPolicyGateStats().policyLoads,
+          before,
+          "a run's card: and nothing asked the gate",
+        );
       } finally {
         testRealm.__testOnlySetCoarseAdmission(undefined);
       }

@@ -347,6 +347,18 @@ export function isCaptureServingPath(localPath: LocalPath): boolean {
   return captureServingPrefixOf(localPath) !== undefined;
 }
 
+// The subtree where a realm serves each of its automations' runs as a
+// read-only AutomationRun card, `_automation-runs/<run id>`, built from the
+// run's server row rather than from a file. A run records what happened, so
+// nothing may edit it: every write surface refuses the subtree, as it does
+// capture serving's, and the host offers no edit or delete for a card under
+// it.
+export const AUTOMATION_RUN_CARD_PREFIX = '_automation-runs/';
+
+export function isAutomationRunCardPath(localPath: LocalPath): boolean {
+  return localPath.startsWith(AUTOMATION_RUN_CARD_PREFIX);
+}
+
 // Which prefix a capture-serving path came in under, or undefined when it is
 // not one. Callers that need the addressed instance path use
 // `withoutCaptureServingPrefix` rather than slicing a fixed width.
@@ -383,6 +395,25 @@ export function partialWritePath(localPath: LocalPath): LocalPath {
 
 export function isPartialWritePath(localPath: LocalPath): boolean {
   return localPath.endsWith(PARTIAL_WRITE_SUFFIX);
+}
+
+// Why the shape of a path puts it out of every caller's reach for writing, or
+// undefined when it doesn't. Each surface that writes to a realm (a direct
+// write, an `/_atomic` operation, a card-operations batch and a history
+// revert) refuses what this names, so a reservation added here holds on all
+// of them. Removals stay admitted everywhere: they are the recovery path for
+// anything already stored under a reserved name.
+export function reservedPathReason(localPath: LocalPath): string | undefined {
+  if (isCaptureServingPath(localPath)) {
+    return `'${CAPTURE_SERVING_PREFIX}' is reserved for serving captures`;
+  }
+  if (isAutomationRunCardPath(localPath)) {
+    return `'${AUTOMATION_RUN_CARD_PREFIX}' is reserved for serving automation runs`;
+  }
+  if (isPartialWritePath(localPath)) {
+    return `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through writing`;
+  }
+  return undefined;
 }
 
 // The realm's own config document, as a change set spells it: the `.json` file
