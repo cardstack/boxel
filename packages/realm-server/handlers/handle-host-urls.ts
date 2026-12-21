@@ -38,7 +38,11 @@ import {
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
 import type { AdmittedRequester } from '../realm-procedures/procedure.ts';
-import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import {
+  callerTarget,
+  realmTarget,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
 import {
   CONNECT_STATUS_FAILURE,
   type ConnectStatus,
@@ -52,6 +56,10 @@ import {
   checkAnonymousHomePage,
   type AnonymousHomePageReport,
 } from '../lib/anonymous-home-page.ts';
+import {
+  VISITOR_ACCESS_FAILURE,
+  type VisitorAccessOutcome,
+} from '../realm-procedures/procedures/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
 // URLs, and mark one canonical (ADR 033). Each change is stored, then
@@ -63,6 +71,9 @@ import {
 //                                         at as `meta.boxelSpaceURL`
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
+//   GET    /_host-urls/visitor-access?realm=<realm URL>
+//                                         what the realm can open to
+//                                         visitors who aren't signed in
 //   POST   /_host-urls                    mount: add a host URL
 //   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
 //                                         its Connect switch on or off
@@ -189,6 +200,39 @@ export function handleHostURLHomePageCheck(
     }
   };
 }
+
+// `GET /_host-urls/visitor-access?realm=…`: the adapter over the
+// `visitorAccess` procedure. The answer is a `visitor-access` resource: what
+// the Host URLs dialog can open to visitors who aren't signed in
+// (`lib/visitor-access.ts`), and the cards it would show and keep private. It
+// writes nothing.
+export const visitorAccessCodec: ServeCodec<
+  Record<string, never>,
+  VisitorAccessOutcome,
+  AdmittedRequester<'user'>
+> = {
+  target: realmTarget((ctxt) => ctxt.query.realm),
+  async input() {
+    return {};
+  },
+  async encode(ctxt, outcome, clearance) {
+    if ('notMounted' in outcome) {
+      await sendResponseForNotFound(
+        ctxt,
+        `Realm not found: ${outcome.notMounted}`,
+      );
+      return;
+    }
+    await sendDocument(ctxt, 200, {
+      data: {
+        type: 'visitor-access',
+        id: clearance.subject.kind === 'realm' ? clearance.subject.realm : '',
+        attributes: outcome,
+      },
+    });
+  },
+  failure: VISITOR_ACCESS_FAILURE,
+};
 
 export function handleMountHostURL(
   args: CreateRoutesArgs,

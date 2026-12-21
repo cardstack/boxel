@@ -303,6 +303,43 @@ where a volatile call means a computed field that changes on every index.
 Classification is by base name, case-folded and without arity, so jq's `now`
 and Excel's `NOW` are one entry.
 
+### `derive` checks helpers before anything prepares them
+
+`derive` accepts a user `def`. Two things keep that safe, and neither shows up
+as a failing test if it breaks.
+
+- **A helper's body is checked only because the profile visitor walks into
+  it.** There is no separate rule for "a banned call inside a helper": `NOW()`
+  in a helper, or in a helper that a helper calls, is refused by the same
+  `derive-call-banned` check as `NOW()` at the top level. A validator that
+  skipped `def` bodies would let every banned call through a one-line wrapper.
+- **Recursion is refused on the tree, before preparation.** Preparation's
+  dependency walk (`collectExpressionDeps` in `src/bxl/bridge/native.ts`)
+  follows each helper call into the helper's body, so a recursive helper
+  overflows the stack there; the evaluator is not where it fails.
+  `validateDeriveHelperRecursion` (`src/bxl/ast/index.ts`) builds the helper
+  call graph and reports each cycle as `derive-def-recursive`, and `bxl()`
+  parses, checks the profile, then prepares the same tree with
+  `prepareParsedNativeJq`. Move the profile check after preparation and a
+  recursive `computeVia` throws `RangeError` instead of a diagnostic.
+
+The graph keys helpers by `name/arity` and merges same-named definitions, so a
+call links to every helper of that key whatever its scope. That
+over-approximates jq's lexical scoping on purpose: the dependency walk resolves
+a call by name in the caller's scope, and the graph has to cover every program
+the walk would recurse on. A helper nested in another is its own vertex, so a
+nested helper that names its parent is recursion only if the parent calls it.
+Both checks see only what `childNodes` returns, so a node kind whose
+expressions it leaves out is a hole in both. A computed destructuring key
+(`. as {(f): $x}`) runs, and preparation walks it, so the binding node carries it
+as `keys`. A new AST node kind that holds an expression has
+to return it from `childNodes` for the same reason.
+
+Preparation's walk follows a helper call into its body once per calling scope
+and origin (`markDefWalked`), not once per call. Walked per call, a chain of
+helpers that each call the previous one twice is exponential to prepare, and
+preparation has no runtime budget.
+
 ### Bound names reach every nested compile, or they read as fields
 
 The readable compiler resolves a bare name against the schema's field labels,
@@ -363,6 +400,22 @@ materializes fields as the program touches them and, on re-entering a value
 already on the current traversal path, yields a bounded `{ id }` reference
 instead of recursing — the same clip the platform's `queryableValue` applies.
 Card graphs are legitimately cyclic; jq's data model is not.
+
+`bxl` takes three entry forms: a plain string, an `fx`/`jq` tagged source
+(`BxlTaggedSource`, branded with its mode) plus optional `BxlOptions`, and the
+tag itself, `` bxl`…` ``. The tag is detected by its `TemplateStringsArray`
+(an array with `raw`), rebuilt from `strings.raw` as an `fx` source, and run
+through the call form with no options, so it compiles exactly as
+``bxl(fx`…`)``. Its interpolations are typed `never[]`, and a value that
+reaches it at runtime throws rather than being stringified into the formula,
+so the literal text alone determines the tag's formula. The refusal is the
+tag's own: the tag only builds a `computeVia`, which sits in a card's schema,
+where a formula must be fixed text. `fx` and `jq` also build formulas outside
+the schema, where a `${…}` is legitimate, so they keep stringifying it, and a
+`${…}` inside ``bxl(fx`…`)`` in a `computeVia` is not refused at runtime.
+`expression` and `expr`
+are the same function but are typed as the call form only. Anything that
+inspects a `computeVia` sees the same `.bxl` metadata whichever form built it.
 
 Two rules at that boundary:
 

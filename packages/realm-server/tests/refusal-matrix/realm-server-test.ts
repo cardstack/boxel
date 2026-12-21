@@ -418,6 +418,15 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
+    // A declared procedure: the server clears the caller to administer the
+    // realm before the procedure runs.
+    label: 'GET /_host-urls/visitor-access (realm-owner)',
+    lands: 'GET /_host-urls/visitor-access',
+    method: 'GET',
+    path: '/_host-urls/visitor-access?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     // Names the realm's published copy; the realm's administrators read it.
     lands: 'GET /_publish-progress',
     label: 'GET /_publish-progress (realm-owner of the source realm)',
