@@ -99,8 +99,8 @@ export interface AutomationLimit {
   // The cap now; null is no limit. `text` is how a person reads it.
   value: number | null;
   text: string;
-  // Absent on a first approval, and for a cap the approval being replaced
-  // didn't record.
+  // Absent on a first approval, and for a cap the `caps` column of the
+  // approval being replaced doesn't name.
   approved?: { value: number | null; text: string };
   raised: boolean;
 }

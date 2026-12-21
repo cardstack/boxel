@@ -375,8 +375,8 @@ export async function versionKeyOf(
   };
 }
 
-// Whether a cap is above the ceiling an approval recorded for it. A ceiling
-// the approval didn't record, or recorded as no limit, bounds nothing; a cap
+// Whether a cap is above the ceiling an approval's `caps` column records for
+// it. A ceiling the column doesn't name, or names as no limit, bounds nothing; a cap
 // that is no limit, or missing, is above any ceiling.
 export function capAboveCeiling(
   cap: number | null | undefined,

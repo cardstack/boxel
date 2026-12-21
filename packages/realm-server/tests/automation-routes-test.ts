@@ -2647,6 +2647,53 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a re-approval of an approval whose version predates caps reads the ceilings it was matched on', async function (assert) {
+      await switchOnApproved();
+      // An approval recorded before caps entered its version keeps them only
+      // in the caps column, as the backfill left it.
+      await dbAdapter.execute(
+        `UPDATE automation_key_approvals SET version = version - 'caps' WHERE automation_id = $1`,
+        { bind: [automationId(KEYED)] },
+      );
+      let approvedCaps: Record<string, number | null> = {};
+      await editCard(KEYED, (attributes) => {
+        approvedCaps = attributes.caps as Record<string, number | null>;
+        attributes.caps = {
+          ...approvedCaps,
+          callApiCalls: Number(approvedCaps.callApiCalls) + 5,
+        };
+      });
+      await syncAfterEdit();
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let [automation] = asked.body.data.attributes.automations;
+      let limits = automation.limits as {
+        cap: string;
+        approved?: { value: number | null };
+        raised: boolean;
+      }[];
+      let calls = limits.find((l) => l.cap === 'callApiCalls');
+      assert.deepEqual(
+        [calls?.approved?.value, calls?.raised],
+        [approvedCaps.callApiCalls, true],
+        'the raised cap, beside the ceiling from the caps column',
+      );
+      assert.deepEqual(
+        automation.changes.raisedCaps.map((c: { cap: string }) => c.cap),
+        ['callApiCalls'],
+        'the summary names the rise too',
+      );
+    });
+
     test('a change to the schedule keeps the approval', async function (assert) {
       await switchOnApproved();
       await editCard(KEYED, (attributes) => {
