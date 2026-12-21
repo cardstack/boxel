@@ -435,6 +435,7 @@ async function startRealmHistorian({
   let port = await findAvailablePort(DEFAULT_REALM_HISTORIAN_PORT);
   let url = `http://localhost:${port}`;
   let output: string[] = [];
+  let started = false;
   let stopping = false;
   let failure: string | undefined;
   // The node running this process, not `node` from PATH: a version manager's
@@ -480,7 +481,7 @@ async function startRealmHistorian({
         failure ??= `realm-historian exited ${
           stopping ? 'uncleanly when stopped' : 'during the run'
         } (code: ${code}, signal: ${signal})`;
-        if (!stopping) {
+        if (started && !stopping) {
           console.error(
             `\n*** ${failure}. Nothing restarts it, so no realm is recorded ` +
               `from here on. Its last output:\n${output.join('\n')}\n`,
@@ -528,6 +529,7 @@ async function startRealmHistorian({
       realmHistorianOutputTail: output,
     });
   }
+  started = true;
   console.log(`realm-historian: recording into ${historyRoot}, health ${url}`);
 
   return {
@@ -993,11 +995,6 @@ export async function startServer({
       CREATE TRIGGER record_new_realm AFTER INSERT ON realm_registry
       FOR EACH ROW WHEN (NEW.kind = 'source')
       EXECUTE FUNCTION record_new_realm()`);
-    realmHistorian = await startRealmHistorian({
-      db: testDBName,
-      historyRoot,
-      realmsRoot: dir.name,
-    });
   } catch (error) {
     await Promise.all([
       stopChildProcess(realmServer),
@@ -1006,6 +1003,20 @@ export async function startServer({
     throw buildStartupFailure(error, startupDiagnostics());
   } finally {
     await sql.pool.end();
+  }
+  try {
+    realmHistorian = await startRealmHistorian({
+      db: testDBName,
+      historyRoot,
+      realmsRoot: dir.name,
+    });
+  } catch (error) {
+    // The error already carries realm-historian's own diagnostics.
+    await Promise.all([
+      stopChildProcess(realmServer),
+      stopChildProcess(workerManager),
+    ]);
+    throw error;
   }
 
   let server = new IsolatedRealmServer(
@@ -1153,11 +1164,6 @@ export class IsolatedRealmServer implements SQLExecutor {
     this.sqlResults = undefined;
     this.sqlError = undefined;
     return JSON.parse(resultsStr);
-  }
-
-  // Where realm-historian's health check answers: `${url}/health`.
-  get realmHistorianURL(): string {
-    return this.realmHistorian.url;
   }
 
   // Stops realm-historian first, while the database it reads is still served,

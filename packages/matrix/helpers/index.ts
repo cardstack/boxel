@@ -54,7 +54,6 @@ interface MatrixTestContext {
   realmServerDb: string;
   matrixUrl?: string;
   prerenderUrl?: string;
-  realmHistorianUrl?: string;
 }
 
 let cachedMatrixTestContext: MatrixTestContext | undefined;
@@ -87,10 +86,6 @@ export function getMatrixTestContext(): MatrixTestContext {
       prerenderUrl:
         typeof parsed.prerenderUrl === 'string'
           ? parsed.prerenderUrl
-          : undefined,
-      realmHistorianUrl:
-        typeof parsed.realmHistorianUrl === 'string'
-          ? parsed.realmHistorianUrl
           : undefined,
     };
   }

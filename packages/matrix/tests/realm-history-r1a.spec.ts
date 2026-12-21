@@ -19,7 +19,7 @@ import {
 import { appURL, BasicSQLExecutor } from '../support/isolated-realm-server.ts';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 
-// Recording end to end (spec §4.7, R1a): writes the host makes, through the
+// Recording end to end: writes the host makes, through the
 // isolated stack's realm server, recorded by the stack's own realm-historian
 // and read back through the realm's `readHistory` operation. The stack turns
 // recording on for every realm a spec creates.
@@ -111,16 +111,36 @@ async function readHistory(
   );
 }
 
-// Holds realm-historian's visibility horizon (spec §3.2 step 1) below every
+// Holds realm-historian's visibility horizon below every
 // write that follows: an open transaction with a transaction id keeps
 // `pg_snapshot_xmin` from passing it, so realm-historian reads none of the
 // later events until it ends. That makes a write's pending state observable
 // for as long as a spec needs, whatever the save's own latency.
+//
+// The horizon covers the whole Postgres server, so a hold stops recording for
+// every realm, not only the spec's own. The specs in this file run one at a
+// time so that one spec's hold never eats into another's wait for a revision.
 async function holdRecording(): Promise<{ release(): Promise<void> }> {
   let sql = new BasicSQLExecutor(getMatrixTestContext().realmServerDb);
   let client: PoolClient = await sql.pool.connect();
-  await client.query('BEGIN');
-  await client.query('SELECT pg_current_xact_id()');
+  // A pool's idle listener doesn't cover a checked-out client, so without
+  // this a connection that dies during the hold is an uncaught exception,
+  // pinned on whichever test is running.
+  let onError = (error: Error) =>
+    console.warn(`error on the connection holding recording: ${error}`);
+  client.on('error', onError);
+  let close = async () => {
+    client.removeListener('error', onError);
+    client.release();
+    await sql.pool.end();
+  };
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_current_xact_id()');
+  } catch (error) {
+    await close();
+    throw error;
+  }
   let released = false;
   return {
     async release() {
@@ -131,14 +151,16 @@ async function holdRecording(): Promise<{ release(): Promise<void> }> {
       try {
         await client.query('ROLLBACK');
       } finally {
-        client.release();
-        await sql.pool.end();
+        await close();
       }
     },
   };
 }
 
 test.describe('Realm revision history: recording (R1a)', () => {
+  // See holdRecording.
+  test.describe.configure({ mode: 'serial' });
+
   test('a host save is pending, then a revision authored by the user', async ({
     page,
   }) => {
