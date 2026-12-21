@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
-import { computeContentHash } from '@cardstack/runtime-common';
+import { computeContentHash, VirtualNetwork } from '@cardstack/runtime-common';
 import {
   withLinkedCardSnapshot,
   type LinkedCardSnapshot,
@@ -15,6 +15,13 @@ const SHARED_REALM = 'http://127.0.0.1:4444/shared/';
 const PRIVATE_REALM = 'http://127.0.0.1:4444/private/';
 const ARCHIVED_REALM = 'http://127.0.0.1:4444/archived/';
 const NESTED_REALM = `${REALM}nested/`;
+const USERS_REALM = 'http://127.0.0.1:4444/users-only/';
+const POLICY_REALM = 'http://127.0.0.1:4444/policy/';
+const PRIVATE_ARCHIVED_REALM = 'http://127.0.0.1:4444/private-archived/';
+// The base realm: registered under an alias, served at another URL, and
+// reached by a prefix too.
+const ALIASED_REALM = 'https://cardstack.com/base/';
+const ALIASED_SERVED = 'http://127.0.0.1:4444/base/';
 const OTHER_SERVER = 'http://elsewhere.example/realm/';
 const REALM_USER = '@realm/indexing_1:localhost';
 const PERSON_TYPE = `${REALM}person/Person`;
@@ -110,9 +117,16 @@ module(basename(import.meta.filename), function () {
       fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
       opts: { fetchTimeoutMs?: number } = {},
     ) {
+      let virtualNetwork = new VirtualNetwork();
+      virtualNetwork.addURLMapping(
+        new URL(ALIASED_REALM),
+        new URL(ALIASED_SERVED),
+      );
+      virtualNetwork.addRealmMapping('@cardstack/base/', ALIASED_SERVED);
       return withLinkedCardSnapshot(
         {
           dbAdapter,
+          virtualNetwork,
           realmURL: new URL(REALM),
           realmUserId: REALM_USER,
           fetch,
@@ -133,10 +147,16 @@ module(basename(import.meta.filename), function () {
         await grant(PRIVATE_REALM, '@someone:localhost', true);
         await grant(ARCHIVED_REALM, '*', true);
         await grant(NESTED_REALM, '@someone:localhost', true);
-        await dbAdapter.execute(
-          `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, NOW())`,
-          { bind: [ARCHIVED_REALM] },
-        );
+        await grant(USERS_REALM, 'users', true);
+        await grant(POLICY_REALM, '@someone:localhost', true);
+        await grant(PRIVATE_ARCHIVED_REALM, '@someone:localhost', true);
+        // The migrations grant `*` read on the base realm, keyed by its alias.
+        for (let url of [ARCHIVED_REALM, PRIVATE_ARCHIVED_REALM]) {
+          await dbAdapter.execute(
+            `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, NOW())`,
+            { bind: [url] },
+          );
+        }
       },
     });
 
@@ -246,10 +266,97 @@ module(basename(import.meta.filename), function () {
           'superseded',
           'a file deleted after its row was committed moved ahead of it',
         );
+      });
+    });
+
+    test('a readable archived realm answers as a broken link of kind error, as its 403 does', async function (assert) {
+      await indexCard(ARCHIVED_REALM, `${ARCHIVED_REALM}Person/kept`, 'x');
+      await indexCard(
+        PRIVATE_ARCHIVED_REALM,
+        `${PRIVATE_ARCHIVED_REALM}Person/kept`,
+        'x',
+      );
+
+      await snapshot(async ({ links }) => {
+        assert.deepEqual(await links.read(`${ARCHIVED_REALM}Person/kept`), {
+          status: 'error',
+          reason: 'archived',
+        });
         assert.deepEqual(
-          await links.read(`${ARCHIVED_REALM}Person/kept`),
-          { status: 'not-found' },
-          'an archived realm is unmounted, so its cards are not found',
+          await links.read(`${PRIVATE_ARCHIVED_REALM}Person/kept`),
+          { status: 'error', reason: 'unreadable' },
+          'an unreadable archived realm reads as unreadable, not as archived',
+        );
+      });
+      assert.deepEqual(fetched, []);
+    });
+
+    test("resolves a prefixed or served id to its realm's registered spelling, and fetches the file where it is served", async function (assert) {
+      let content = cardFile('Theme');
+      await indexCard(ALIASED_REALM, `${ALIASED_REALM}Theme/x`, content);
+      files.delete(`${ALIASED_REALM}Theme/x.json`);
+      files.set(`${ALIASED_SERVED}Theme/x.json`, {
+        status: 200,
+        body: content,
+      });
+      let expected = {
+        status: 'found' as const,
+        fileURL: `${ALIASED_REALM}Theme/x.json`,
+        content,
+        sourceContentHash: computeContentHash(content),
+        types: [PERSON_TYPE],
+        offSnapshot: false,
+      };
+
+      await snapshot(async ({ links }) => {
+        assert.deepEqual(await links.read('@cardstack/base/Theme/x'), expected);
+        assert.deepEqual(
+          await links.read(`${ALIASED_SERVED}Theme/x.json`),
+          expected,
+          'the served URL',
+        );
+        assert.deepEqual(
+          await links.read(`${ALIASED_REALM}Theme/x`),
+          expected,
+          'the registered URL',
+        );
+        assert.deepEqual(links.offSnapshotReads, []);
+        assert.deepEqual(
+          await links.read('@cardstack/unregistered/Theme/x'),
+          { status: 'error', reason: 'read-failed' },
+          'an id that resolves to no URL',
+        );
+      });
+      assert.deepEqual(fetched, [`${ALIASED_SERVED}Theme/x.json`]);
+    });
+
+    test("reports each target read from the indexing realm with its row's generation", async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      await indexCard(REALM, `${REALM}Person/van-gogh`, cardFile('Van Gogh'), {
+        generation: 3,
+      });
+      await indexCard(REALM, `${REALM}Person/gone`, cardFile('Gone'), {
+        generation: 4,
+        deleted: true,
+      });
+      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/1`, cardFile('P'));
+
+      await snapshot(async ({ links }) => {
+        await links.read(`${REALM}Person/van-gogh`);
+        await links.read(`${REALM}Person/mango`);
+        await links.read(`${REALM}Person/gone`);
+        await links.read(`${REALM}Person/never`);
+        await links.read(`${PUBLIC_REALM}Person/1`);
+        assert.deepEqual(links.sameRealmReads, [
+          { id: `${REALM}Person/van-gogh`, generation: 3 },
+          { id: `${REALM}Person/mango`, generation: 1 },
+          { id: `${REALM}Person/gone`, generation: 4 },
+          { id: `${REALM}Person/never`, generation: null },
+        ]);
+        assert.deepEqual(
+          links.crossRealmReads.map(({ id }) => id),
+          [`${PUBLIC_REALM}Person/1`],
+          'a target in another realm is listed there instead',
         );
       });
     });
@@ -340,6 +447,18 @@ module(basename(import.meta.filename), function () {
 
     test("a target the indexing realm's identity can't read is a broken link", async function (assert) {
       await indexCard(PRIVATE_REALM, `${PRIVATE_REALM}Person/1`, cardFile('X'));
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
+         VALUES ($1, $2, 'instance', 1, $3, $4::jsonb)`,
+        {
+          bind: [
+            `${POLICY_REALM}realm.json`,
+            `${POLICY_REALM}realm`,
+            POLICY_REALM,
+            JSON.stringify({ attributes: { policy: 'Policy/main' } }),
+          ],
+        },
+      );
 
       await snapshot(async ({ links }) => {
         assert.deepEqual(await links.read(`${PRIVATE_REALM}Person/1`), {
@@ -355,6 +474,16 @@ module(basename(import.meta.filename), function () {
           await links.read(`${NESTED_REALM}Person/1`),
           { status: 'error', reason: 'unreadable' },
           'a realm nested inside a readable realm decides for itself',
+        );
+        assert.deepEqual(
+          await links.read(`${USERS_REALM}Person/1`),
+          { status: 'error', reason: 'unreadable' },
+          "a users row, which gives the browser's session nothing",
+        );
+        assert.deepEqual(
+          await links.read(`${POLICY_REALM}Person/1`),
+          { status: 'error', reason: 'unreadable-under-policy' },
+          'a realm that names a policy, which may open the card to the anonymous browser read',
         );
       });
       assert.deepEqual(fetched, [], 'its file is never fetched');

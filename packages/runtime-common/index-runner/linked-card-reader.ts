@@ -3,14 +3,19 @@ import type { DBAdapter } from '../db.ts';
 import { param, type Expression, type Querier } from '../expression.ts';
 import { computeContentHash } from '../content-hash.ts';
 import type { SerializedError } from '../error.ts';
+import type { VirtualNetwork } from '../virtual-network.ts';
 
 // Linked-card reads for a Node index visit, served from one committed
 // snapshot of the index, so a visit compared with the browser's row reads
 // exactly the inputs that row was built from. A pass commits every row it
-// writes at once, and re-indexes a card in the same commit as anything in its
-// realm it read, so a committed snapshot is consistent within each realm. A
-// pass never re-indexes another realm, so the reader lists the targets it
-// read from other realms (`crossRealmReads`).
+// writes at once, and usually re-indexes a card in the same commit as
+// anything in its realm it read. It doesn't always: a pass whose commit keeps
+// meeting peer commits gives up after a few rounds, commits with some rows
+// still stale and leaves them to a follow-up job. And a pass never re-indexes
+// another realm. So the reader says when each target it read from the index
+// was written: its generation for a target in the indexing realm
+// (`sameRealmReads`), and its commit time for one in another realm
+// (`crossRealmReads`).
 //
 // `withLinkedCardSnapshot` opens one read-only, repeatable-read transaction
 // and hands its callback a reader whose every database read runs inside it,
@@ -37,16 +42,27 @@ export type LinkedCardSnapshotRead =
       types: string[] | null;
       offSnapshot: boolean;
     }
-  // No live instance row, no file on another server, or a realm that is
-  // archived (unmounted, so the browser reads a 404).
+  // No live instance row, or no file on another server.
   | { status: 'not-found' }
   // A broken link of kind `error`: the committed row is an error row
-  // (`error-row`, with its error), the indexing realm's identity can't read
-  // the target (`unreadable`), or the read failed for another reason
-  // (`read-failed`).
+  // (`error-row`, with its error), the target's realm is archived, which
+  // answers 403 (`archived`), the indexing realm's identity can't read the
+  // target (`unreadable`), or the read failed for another reason, an id that
+  // resolves to no URL included (`read-failed`).
+  //
+  // `unreadable-under-policy` is `unreadable` in a realm whose config names
+  // an operation-permission policy. The browser's tab asks such a realm
+  // anonymously, and a policy can open a card to anonymous callers, so the
+  // browser may have read a target the reader refuses; a comparison sets
+  // these aside rather than counting them as mismatches.
   | {
       status: 'error';
-      reason: 'error-row' | 'unreadable' | 'read-failed';
+      reason:
+        | 'error-row'
+        | 'archived'
+        | 'unreadable'
+        | 'unreadable-under-policy'
+        | 'read-failed';
       error?: SerializedError;
     }
   // The target's file no longer holds the bytes its committed row was built
@@ -60,7 +76,9 @@ export type LinkedCardSnapshotRead =
     };
 
 export interface LinkedCardReader {
-  // `id` is an absolute card id, with or without its `.json` extension.
+  // `id` is a card id in either spelling a card stores, a URL or a
+  // registered prefix such as `@cardstack/base/`, with or without its
+  // `.json` extension.
   read(id: string): Promise<LinkedCardSnapshotRead>;
   // The ids read over HTTP from another server, outside the snapshot, in
   // the order first read. A difference that traces to one is `superseded`.
@@ -78,6 +96,18 @@ export interface LinkedCardReader {
   // move) may differ from what that visit read. Null when the target has no
   // row at all, so no older row of it could have been read either.
   readonly crossRealmReads: readonly CrossRealmRead[];
+  // The ids read from the committed rows of the indexing realm, whatever they
+  // held, in the order first read, each with its row's generation, live or
+  // deleted. A target whose generation is above the linking card's row was
+  // committed by a pass that didn't re-index that card, so the card's row may
+  // have been built from an older row of it. Null when the target has no row
+  // at all.
+  readonly sameRealmReads: readonly SameRealmRead[];
+}
+
+export interface SameRealmRead {
+  id: string;
+  generation: number | null;
 }
 
 export interface CrossRealmRead {
@@ -93,6 +123,10 @@ export interface LinkedCardSnapshot {
 
 export interface LinkedCardSnapshotOptions {
   dbAdapter: DBAdapter;
+  // Resolves a card id to the URL it is served at, and maps a served URL to
+  // the spelling its realm is registered under, which keys its permission
+  // and index rows (the base realm's are keyed by its alias, for one).
+  virtualNetwork: VirtualNetwork;
   // The realm being indexed, whose own files are always readable.
   realmURL: URL;
   // The indexing realm's matrix user id, whose permission rows decide which
@@ -114,6 +148,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 export async function withLinkedCardSnapshot<T>(
   {
     dbAdapter,
+    virtualNetwork,
     realmURL,
     realmUserId,
     fetch,
@@ -134,6 +169,7 @@ export async function withLinkedCardSnapshot<T>(
       }
       let links = new SnapshotLinkedCardReader(
         txQuerier,
+        virtualNetwork,
         realmURL,
         realmUserId,
         fetch,
@@ -155,17 +191,19 @@ const coerceTypes = Object.freeze({
 type TargetRealm =
   | { kind: 'same-server'; url: string }
   | { kind: 'archived' }
-  | { kind: 'unreadable' }
+  | { kind: 'unreadable'; underPolicy: boolean }
   | { kind: 'other-server' };
 
 class SnapshotLinkedCardReader implements LinkedCardReader {
   #query: Querier;
+  #virtualNetwork: VirtualNetwork;
   #realmURL: URL;
   #realmUserId: string;
   #fetch: typeof globalThis.fetch;
   #fetchTimeoutMs: number;
   #offSnapshotReads = new Set<string>();
   #crossRealmReads = new Map<string, number | null>();
+  #sameRealmReads = new Map<string, number | null>();
   // One answer per target for the life of the snapshot, so a target read
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
@@ -173,12 +211,14 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
 
   constructor(
     query: Querier,
+    virtualNetwork: VirtualNetwork,
     realmURL: URL,
     realmUserId: string,
     fetch: typeof globalThis.fetch,
     fetchTimeoutMs: number,
   ) {
     this.#query = (expression: Expression) => query(expression, coerceTypes);
+    this.#virtualNetwork = virtualNetwork;
     this.#realmURL = realmURL;
     this.#realmUserId = realmUserId;
     this.#fetch = fetch;
@@ -196,10 +236,23 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     }));
   }
 
+  get sameRealmReads(): readonly SameRealmRead[] {
+    return [...this.#sameRealmReads].map(([id, generation]) => ({
+      id,
+      generation,
+    }));
+  }
+
   read(id: string): Promise<LinkedCardSnapshotRead> {
-    // Spelled the way the index stores a row's URL, which a link's query
-    // or fragment doesn't change.
-    let url = new URL(id);
+    // Spelled the way the index stores a row's URL: the realm's registered
+    // spelling, which a link's query or fragment doesn't change.
+    let url: URL;
+    try {
+      let served = this.#virtualNetwork.toURL(id);
+      url = this.#virtualNetwork.mapURL(served, 'real-to-virtual') ?? served;
+    } catch {
+      return Promise.resolve({ status: 'error', reason: 'read-failed' });
+    }
     url.search = '';
     url.hash = '';
     let cardURL = url.href.replace(/\.json$/, '');
@@ -215,17 +268,20 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     let realm = await this.#targetRealm(cardURL);
     switch (realm.kind) {
       case 'archived':
-        return { status: 'not-found' };
+        return { status: 'error', reason: 'archived' };
       case 'unreadable':
-        return { status: 'error', reason: 'unreadable' };
+        return {
+          status: 'error',
+          reason: realm.underPolicy ? 'unreadable-under-policy' : 'unreadable',
+        };
       case 'other-server':
         return await this.#readOffSnapshot(cardURL);
     }
-    // A deleted row is read too, so a cross-realm target removed since the
-    // linking card's visit still says when it was removed.
+    // A deleted row is read too, so a target removed since the linking
+    // card's visit still says when it was removed.
     let [row] = (await this.#query([
       'SELECT i.url, i.source_content_hash, i.types, i.has_error, i.error_doc,',
-      'i.is_deleted, i.indexed_at, c.committed_at',
+      'i.is_deleted, i.generation, i.indexed_at, c.committed_at',
       'FROM boxel_index i LEFT JOIN realm_index_commits c',
       'ON c.realm_url = i.realm_url AND c.generation = i.generation',
       'WHERE (i.url =',
@@ -242,10 +298,16 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
       has_error: boolean | null;
       error_doc: SerializedError | null;
       is_deleted: boolean | null;
+      generation: string | number | null;
       indexed_at: string | number | null;
       committed_at: string | number | null;
     }[];
-    if (realm.url !== this.#realmURL.href) {
+    if (realm.url === this.#realmURL.href) {
+      this.#sameRealmReads.set(
+        cardURL,
+        row?.generation == null ? null : Number(row.generation),
+      );
+    } else {
       // When the row became visible to other realms: its commit, or, once
       // the ledger has pruned that commit, the row's own write, which is at
       // most one pass earlier.
@@ -360,13 +422,12 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
       .map((row) => row.realm_url)
       .sort((a, b) => b.length - a.length)[0];
     let realmRows = rows.filter((row) => row.realm_url === realmURL);
-    if (realmRows.some((row) => Boolean(row.archived))) {
-      return { kind: 'archived' };
-    }
-    // The browser index visit reads with a session minted from the realm user's
-    // own permission rows plus every world-readable realm
+    // The browser index visit reads with a session minted from the realm
+    // user's own permission rows plus every world-readable realm
     // (`fetchUserPermissions` with `includePublicRealms`), and the realm
-    // always reads itself.
+    // always reads itself. A `users` row grants the session nothing, since
+    // `fetchUserPermissions` leaves it out, so unlike the realm's own
+    // permission checks (`effectiveRealmPermissions`) it isn't counted here.
     let readable =
       realmURL === this.#realmURL.href ||
       realmRows.some(
@@ -374,9 +435,35 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
           row.read &&
           (row.username === this.#realmUserId || row.username === '*'),
       );
-    return readable
-      ? { kind: 'same-server', url: realmURL }
-      : { kind: 'unreadable' };
+    if (!readable) {
+      return {
+        kind: 'unreadable',
+        underPolicy: await this.#namesPolicy(realmURL),
+      };
+    }
+    // An archived realm stays routed and answers 403 to a caller it would
+    // otherwise serve, which the browser records as a broken link of kind
+    // `error`. Checked after readability, so an unreadable realm doesn't
+    // reveal that it is archived.
+    if (realmRows.some((row) => Boolean(row.archived))) {
+      return { kind: 'archived' };
+    }
+    return { kind: 'same-server', url: realmURL };
+  }
+
+  // Whether the realm's config names an operation-permission policy, read
+  // as `fetchRealmsNamingPolicy` reads it.
+  async #namesPolicy(realmURL: string): Promise<boolean> {
+    let rows = await this.#query([
+      'SELECT 1 FROM boxel_index WHERE url =',
+      param(`${realmURL}realm.json`),
+      'AND realm_url =',
+      param(realmURL),
+      "AND type = 'instance' AND (is_deleted = FALSE OR is_deleted IS NULL)",
+      "AND COALESCE(search_doc->>'policy', pristine_doc->'attributes'->>'policy', '') ~ '[^[:space:]]'",
+      'LIMIT 1',
+    ]);
+    return rows.length > 0;
   }
 
   async #fetchSource(
@@ -387,6 +474,10 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     | { status: 'unreadable' }
     | { status: 'read-failed' }
   > {
+    // Rows name a file by its realm's registered spelling; fetch it where
+    // it is served.
+    fileURL =
+      this.#virtualNetwork.mapURL(fileURL, 'virtual-to-real')?.href ?? fileURL;
     // The deadline covers the body as well as the headers.
     let signal = AbortSignal.timeout(this.#fetchTimeoutMs);
     let response: Response;
