@@ -96,11 +96,48 @@ const roundValues: unknown[] = [
   10n,
 ];
 
+// The operands for `-`, `*`, `/`, `%`, `<` and `<=`: zero divisors and
+// remainders of fractions, `null` and booleans as numbers, numeric and
+// non-numeric strings, strings compared with strings (by UTF-16 code unit, so
+// an astral character sorts below U+FFFF), and bigints alone and mixed.
+const arithmeticOperands: unknown[] = [
+  5.5,
+  -5,
+  2,
+  0,
+  -0,
+  NaN,
+  Infinity,
+  null,
+  true,
+  '3',
+  '10',
+  '9',
+  'a',
+  '',
+  '\u{1F600}',
+  '\uffff',
+  [],
+  [4],
+  {},
+  10n,
+  3n,
+  0n,
+];
+
 // `any`, because these run JavaScript's own operators on arbitrary values.
 const jsTruthy = (value: any) => !!value;
 const jsString = (value: any) => `${value}`;
 const jsAdd = (a: any, b: any) => a + b;
 const jsRound = (value: any) => Math.round(value);
+const binaryOperators: [string, (a: any, b: any) => unknown][] = [
+  ['js_sub', (a, b) => a - b],
+  ['js_mul', (a, b) => a * b],
+  ['js_div', (a, b) => a / b],
+  ['js_mod', (a, b) => a % b],
+  ['js_lt', (a, b) => a < b],
+  ['js_le', (a, b) => a <= b],
+];
 
 /** What running `operation` in JavaScript gives: its value, or its error. */
 function javaScriptGives(operation: () => unknown): Expectation {
@@ -203,5 +240,47 @@ export const jsSemanticsCases: CoverageCase[] = [
     source: 'js_add(.value; 1)',
     input: { value: date },
     throws: /host time zone/,
+  },
+  ...coercionValues.map(
+    (value): CoverageCase => ({
+      covers: 'js_number/1',
+      source: 'js_number(.value)',
+      input: { value },
+      ...javaScriptGives(() => Number(value)),
+    }),
+  ),
+  ...coercionValues.map(
+    (value): CoverageCase => ({
+      covers: 'js_neg/1',
+      source: 'js_neg(.value)',
+      input: { value },
+      ...javaScriptGives(() => -(value as any)),
+    }),
+  ),
+  ...binaryOperators.flatMap(([name, operator]) =>
+    arithmeticOperands.flatMap((left) =>
+      arithmeticOperands.map(
+        (right): CoverageCase => ({
+          covers: `${name}/2`,
+          source: `${name}(.left; .right)`,
+          input: { left, right },
+          ...javaScriptGives(() => operator(left, right)),
+        }),
+      ),
+    ),
+  ),
+  {
+    covers: 'js_sub/2',
+    // Two dates subtract as their epoch milliseconds, as JavaScript does.
+    source: 'js_sub(.later; .earlier)',
+    input: { later: date, earlier: new Date('2026-12-20T15:30:00Z') },
+    expected: (date as any) - (new Date('2026-12-20T15:30:00Z') as any),
+  },
+  {
+    covers: 'js_lt/2',
+    // `>` is `js_lt` with its sides swapped, nested as a translation does.
+    source: 'js_lt(js_mul(.price; .quantity); 100)',
+    input: { price: '12.5', quantity: null },
+    expected: ('12.5' as any) * (null as any) < 100,
   },
 ];

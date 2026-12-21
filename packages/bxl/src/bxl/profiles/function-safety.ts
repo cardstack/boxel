@@ -216,8 +216,16 @@ export const BXL_BOUNDED_SCALAR_CALLS = names([
   // The JavaScript-semantics helpers translated computeVia bodies call;
   // each is bounded by the size of its arguments.
   'js_add',
+  'js_div',
+  'js_le',
+  'js_lt',
+  'js_mod',
+  'js_mul',
+  'js_neg',
+  'js_number',
   'js_round',
   'js_string',
+  'js_sub',
   'js_truthy',
   'LOGNORM_DIST',
   'LOGNORM_INV',

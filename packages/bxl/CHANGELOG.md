@@ -89,6 +89,18 @@ versions may change syntax behavior until `1.0.0`.
   path, and take `,` or `;` between arguments. Hand-written formulas aren't
   expected to use them.
 
+- **JavaScript arithmetic and comparisons for translated computed fields.**
+  The `js-semantics` library adds `js_number(v)`, `js_neg(v)`,
+  `js_sub(a, b)`, `js_mul(a, b)`, `js_div(a, b)`, `js_mod(a, b)`,
+  `js_lt(a, b)` and `js_le(a, b)`, which give `Number(v)`, `-v`, `a - b`,
+  `a * b`, `a / b`, `a % b`, `a < b` and `a <= b` as JavaScript does. jq's
+  operators differ there: `null * 2` and `null - 1` fail where JavaScript
+  reads `null` as `0`, `"3" * 2` repeats the string, `%` truncates to
+  integers, a zero divisor fails where JavaScript gives `Infinity` or `NaN`,
+  and `<` orders `null` below every number. Each converts its operands as
+  JavaScript does and then applies JavaScript's own operator, so bigints,
+  dates and string comparison by UTF-16 code unit follow JavaScript too.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked
