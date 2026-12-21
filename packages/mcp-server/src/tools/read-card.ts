@@ -39,21 +39,16 @@ export const readCardTool: McpTool = {
   definition: {
     name: READ_CARD_TOOL_NAME,
     title: 'Read a card',
-    description:
-      'One card, by its URL, as the realm serves it: its `id` (its URL), its ' +
-      '`path` in its workspace, its `type` (the definition it adopts from), ' +
-      'and its `attributes` and `relationships`, computed fields included. ' +
-      '`etag` and `contentVersion` are the two versions of what you read: a ' +
-      'write that changes the card sends one of them back, so it is refused ' +
-      'if the card changed since. `etag` is left out where the realm gives ' +
-      'none, as for a card that reads another workspace. `can` lists what ' +
-      'you may do to the card now (`update`, `delete`); it is advisory, ' +
-      'since each call is judged again when it is made. A card that failed to index is answered with ' +
-      'its `error` instead of its fields: read its stored file with `fetch` ' +
-      'to fix it. After writing the card, pass the writeId the write ' +
-      'answered as `afterWrite`: the read waits up to 5 seconds for the ' +
-      'write to index, and `check` says how it went, as `boxel_check` ' +
-      "answers it. Use `fetch` for a file, or for a card's `.json` file as it is saved.",
+    description: [
+      'One card, by its URL, as the workspace indexed it: its `id` (its URL), its `path` in its workspace, its `type` (the definition it adopts from), and its `attributes` and `relationships`, computed fields included.',
+      'Rules:',
+      '- `etag` and `contentVersion` are the versions of what you read. A write to the card sends one back, and is refused if the card changed since.',
+      '- `etag` is left out where the realm gives none, as for a card that reads another workspace.',
+      '- `can` lists what you may do to the card now (`update`, `delete`). It is advisory: each call is judged again when it is made.',
+      '- A card that failed to index answers its `error` instead of its fields. Read its file with `fetch`, fix it, and read the card again.',
+      '- After writing the card, pass the writeId the write answered as `afterWrite`. The read waits up to 5 seconds for the write to index, and `check` says how it went, as `boxel_check` answers it.',
+      "- For a file, or a card's `.json` file as it is saved, use `fetch`.",
+    ].join('\n'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -125,7 +120,8 @@ async function readCard<C extends McpCaller>(
   if (isCardError(read)) {
     return boundedCardAnswer(
       {
-        id: url,
+        // The card's URL, as a read that indexed answers it: no `.json`.
+        id: url.replace(/\.json$/, ''),
         error: read.cardError,
         next:
           'This card failed to index. Read its stored file with `fetch`, ' +

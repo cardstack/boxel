@@ -244,6 +244,17 @@ test('a card in an error state is answered with its error, not refused', async (
   assert.equal(report.refused, undefined);
 });
 
+test('a card that failed to index is named by its URL, even when it was asked for by its .json file', async () => {
+  let result = await call(
+    { url: `${CARD}.json` },
+    answering({ cardError: { status: 500, message: 'broken' } }),
+    {},
+  );
+  let value = result.structuredContent as Record<string, unknown>;
+  assert.equal(value.id, CARD);
+  assert.equal('path' in value, false);
+});
+
 test('a URL that holds a file is not a card, and the model is pointed at fetch', async () => {
   let report: McpCallReport = {};
   let result = await call(

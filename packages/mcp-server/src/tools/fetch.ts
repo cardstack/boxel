@@ -30,15 +30,16 @@ export const fetchTool: McpTool = {
   definition: {
     name: FETCH_TOOL_NAME,
     title: 'Fetch a file',
-    description:
-      "Any file in a workspace, by its URL, as it is saved: a card's URL " +
-      '(`id`, as `search` gives it) is its `.json` file. `text` is the ' +
-      "file's text; a binary file, such as an image, has no text, only " +
-      '`metadata`. `url` opens the file in the Boxel app. `metadata.etag` is ' +
-      'the version of what you read, which a write to the file sends back. ' +
-      "`metadata.truncated` is true when the text was cut to fit the result's " +
-      'size limit. Use `boxel_read_card` for a card as the workspace indexed ' +
-      'it: its computed fields, its error, and what you may do to it.',
+    description: [
+      "Any file in a workspace, by its URL, as it is saved: a module, a Markdown document, an image, or a card's `.json` file.",
+      'Rules:',
+      "- A card's URL (`id`, as `search` gives it) reads its `.json` file.",
+      "- `text` is the file's text. A binary file, such as an image, has no text, only `metadata`.",
+      '- `metadata.etag` is the version of what you read, which a write to the file sends back.',
+      "- `metadata.truncated` is true when the text was cut to fit the result's size limit.",
+      '- `url` opens the file in the Boxel app.',
+      '- For a card as the workspace indexed it, with its computed fields, its error and what you may do to it, use `boxel_read_card`.',
+    ].join('\n'),
     inputSchema: {
       type: 'object',
       properties: {
