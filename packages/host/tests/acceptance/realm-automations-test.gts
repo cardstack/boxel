@@ -433,19 +433,20 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert.deepEqual(listedIds(), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a));
 
       let running = (ids: Record<string, string>) =>
-        many.map((automation) =>
-          ids[automation.id]
-            ? summary(automation.id, {
+        many.map((automation) => {
+          let id = automation.id as string;
+          return ids[id]
+            ? summary(id, {
                 ...(automation.attributes as Record<string, unknown>),
                 currentRun: {
-                  runId: `run-${automation.id}`,
-                  startedAt: ids[automation.id],
+                  runId: `run-${id}`,
+                  startedAt: ids[id],
                   milestone: null,
                   task: null,
                 },
               })
-            : automation,
-        );
+            : automation;
+        });
       let runningCount = (n: number) =>
         waitUntil(() =>
           document
