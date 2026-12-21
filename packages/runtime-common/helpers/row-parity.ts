@@ -1,75 +1,110 @@
 import type { SerializedError } from '../error.ts';
 import {
+  compareFileResults,
   compareIndexResults,
+  type AllowedDifferenceCode,
   type BrowserIndexResult,
   type ComparedCardError,
+  type ComparedFileResult,
   type CompareIndexResultsOptions,
   type IndexResultComparison,
+  type IndexResultDifference,
   type NodeIndexResultFacts,
 } from '../index-runner/compare-index-results.ts';
 import type { IndexVisitOutput } from '../index-runner/index-visit-producer.ts';
 
-// Asserts that two producers' results for the same card agree as row parity
-// requires: a `match`, allowed differences included. Indexing tests call it
-// on their fixtures, so a parity gap fails in CI before the shadow sees it.
-// The Node producer's output carries, beside the visit's output, what only
-// it reports. Both producers visit the same realm state, so no cross-realm
-// read can be stale and the helper takes none. The failure message lists each difference's column, path and
-// code, never a value. Returns the comparison, so a test can assert the
-// allowed differences it expects.
+export interface RowParityOptions extends CompareIndexResultsOptions {
+  // The allowed-difference codes this fixture is expected to produce. Any
+  // other code fails the assertion, so an allowed difference never passes
+  // unnoticed. Defaults to none.
+  expectedCodes?: AllowedDifferenceCode[];
+}
+
+// Asserts that two producers' results for the same file agree as row parity
+// requires: the card's instance row a `match`, with only the allowed
+// differences the fixture expects, and the file row exactly equal. Indexing
+// tests call it on their fixtures, so a parity gap fails in CI before the
+// shadow sees it. The Node producer's output carries, beside the visit's
+// output, what only it reports. Both producers visit the same realm state, so
+// no cross-realm read can be stale and the helper takes none. The failure
+// message lists each difference's row, column, path and code, never a value.
+// Returns the comparison, file-row differences included.
 export function assertRowParity(
   assert: Assert,
   browser: IndexVisitOutput,
   node: IndexVisitOutput & Omit<NodeIndexResultFacts, 'crossRealmReads'>,
-  options: CompareIndexResultsOptions,
+  { expectedCodes = [], ...options }: RowParityOptions,
 ): IndexResultComparison {
   let { renderEdgeModules, nulledFields, offSnapshotReads } = node;
-  let comparison = compareIndexResults(
-    comparedResult(browser, 'browser'),
-    {
-      ...comparedResult(node, 'node'),
-      renderEdgeModules,
-      nulledFields,
-      offSnapshotReads,
-    },
-    options,
+  let browserCard = comparedResult(browser);
+  let nodeCard = comparedResult(node);
+  let comparison: IndexResultComparison =
+    browserCard && nodeCard
+      ? compareIndexResults(
+          browserCard,
+          { ...nodeCard, renderEdgeModules, nulledFields, offSnapshotReads },
+          options,
+        )
+      : browserCard || nodeCard
+        ? // One producer returned a card result and the other none.
+          {
+            verdict: 'mismatch',
+            differences: [{ column: 'pristine_doc', path: '' }],
+          }
+        : { verdict: 'match', differences: [] };
+  let fileDifferences = compareFileResults(
+    comparedFile(browser),
+    comparedFile(node),
   );
-  let lines = comparison.differences.map(
-    (d) =>
-      `  ${d.column} ${d.path || '(whole column)'}` +
-      (d.url ? ` ${d.url}` : '') +
-      (d.code ? ` [${d.code}]` : '') +
-      (d.nullVersusAbsent ? ' (null versus absent)' : ''),
+  let differences = [...comparison.differences, ...fileDifferences];
+  let verdict =
+    comparison.verdict === 'match' && fileDifferences.length > 0
+      ? 'mismatch'
+      : comparison.verdict;
+  let unexpected = differences.filter(
+    (d) => d.code && !expectedCodes.includes(d.code),
   );
   assert.pushResult({
-    result: comparison.verdict === 'match',
-    actual: comparison.verdict,
+    result: verdict === 'match' && unexpected.length === 0,
+    actual: verdict,
     expected: 'match',
-    message: [`row parity: ${comparison.verdict}`, ...lines].join('\n'),
+    message: [
+      `row parity: ${verdict}` +
+        (unexpected.length ? ', with allowed differences not expected' : ''),
+      ...differences.map(describe),
+    ].join('\n'),
   });
-  return comparison;
+  return { verdict, differences };
+}
+
+function describe(d: IndexResultDifference): string {
+  return (
+    `  ${d.row === 'file' ? 'file row ' : ''}${d.column} ${d.path || '(whole column)'}` +
+    (d.url ? ` ${d.url}` : '') +
+    (d.code ? ` [${d.code}]` : '') +
+    (d.nullVersusAbsent ? ' (null versus absent)' : '')
+  );
 }
 
 // The card result a producer's output becomes, in the shape the comparison
-// reads.
+// reads, or `undefined` when it produced none. A page that died after the
+// card pass leaves the card result standing, as the pass keeps it.
 function comparedResult(
   output: IndexVisitOutput,
-  producer: 'browser' | 'node',
-): BrowserIndexResult {
+): BrowserIndexResult | undefined {
   let card = output.card;
-  let errorEntry = card?.error ?? output.pageUnusableError;
+  let errorEntry = card ? card.error : output.pageUnusableError;
   if (errorEntry) {
     return {
       kind: 'error',
       sourceContentHash: card?.sourceContentHash ?? null,
       error: errorKind(errorEntry.type, errorEntry.error),
       deps: errorEntry.error.deps ?? [],
+      types: errorEntry.types ?? null,
     };
   }
   if (!card) {
-    throw new Error(
-      `row parity compares card results, and the ${producer} producer returned none`,
-    );
+    return undefined;
   }
   return {
     kind: 'card',
@@ -80,6 +115,24 @@ function comparedResult(
     displayNames: card.displayNames,
     deps: card.deps ?? [],
     brokenLinks: output.diagnostics?.brokenLinks ?? [],
+  };
+}
+
+function comparedFile(
+  output: IndexVisitOutput,
+): ComparedFileResult | undefined {
+  let extract = output.fileExtract;
+  if (!extract) {
+    return undefined;
+  }
+  return {
+    status: extract.status,
+    errorStatus: extract.error?.error.status,
+    searchDoc: extract.searchDoc,
+    resource: extract.resource ?? null,
+    types: extract.types ?? null,
+    displayNames: extract.displayNames ?? null,
+    deps: extract.deps,
   };
 }
 
