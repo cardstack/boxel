@@ -24,7 +24,7 @@
         }
       ]
     },
-    "description": "The Indexing Speed Up project's dashboard: what indexing costs per card and end to end. Read with the indexing-diagnostics skill (Mode S).",
+    "description": "What indexing costs per card and end to end. Read with the indexing-diagnostics skill (Mode S).",
     "editable": true,
     "fiscalYearStartMonth": 0,
     "graphTooltip": 1,
@@ -71,7 +71,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against. Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -82,11 +82,56 @@
             "noValue": "No data",
             "unit": "ms"
           },
-          "overrides": []
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "p50"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "p95"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "cards"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "Cards measured"
+                },
+                {
+                  "id": "unit",
+                  "value": "none"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            }
+          ]
         },
         "gridPos": {
           "h": 4,
-          "w": 8,
+          "w": 24,
           "x": 0,
           "y": 1
         },
@@ -95,12 +140,12 @@
           "colorMode": "value",
           "graphMode": "none",
           "justifyMode": "center",
-          "orientation": "auto",
+          "orientation": "vertical",
           "reduceOptions": {
             "calcs": [
               "lastNotNull"
             ],
-            "fields": "",
+            "fields": "/.*/",
             "values": false
           },
           "textMode": "auto"
@@ -115,11 +160,11 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
+            "rawSql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       count(*) AS cards\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at >= $__unixEpochFrom()::bigint * 1000\n   AND (bi.diagnostics->>'indexedAt')::bigint BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
             "refId": "A"
           }
         ],
-        "title": "Per-card cost p50",
+        "title": "Per-card cost",
         "type": "stat"
       },
       {
@@ -127,120 +172,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
-        "fieldConfig": {
-          "defaults": {
-            "color": {
-              "mode": "fixed",
-              "fixedColor": "blue"
-            },
-            "mappings": [],
-            "noValue": "No data",
-            "unit": "ms"
-          },
-          "overrides": []
-        },
-        "gridPos": {
-          "h": 4,
-          "w": 8,
-          "x": 8,
-          "y": 1
-        },
-        "id": 3,
-        "options": {
-          "colorMode": "value",
-          "graphMode": "none",
-          "justifyMode": "center",
-          "orientation": "auto",
-          "reduceOptions": {
-            "calcs": [
-              "lastNotNull"
-            ],
-            "fields": "",
-            "values": false
-          },
-          "textMode": "auto"
-        },
-        "pluginVersion": "12.4.3",
-        "targets": [
-          {
-            "datasource": {
-              "type": "grafana-postgresql-datasource",
-              "uid": "cef5v5sl9k7i8f"
-            },
-            "editorMode": "code",
-            "format": "table",
-            "rawQuery": true,
-            "rawSql": "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
-            "refId": "A"
-          }
-        ],
-        "title": "Per-card cost p95",
-        "type": "stat"
-      },
-      {
-        "datasource": {
-          "type": "grafana-postgresql-datasource",
-          "uid": "cef5v5sl9k7i8f"
-        },
-        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted.\n\nRead with `indexing-diagnostics` Mode S.",
-        "fieldConfig": {
-          "defaults": {
-            "color": {
-              "mode": "fixed",
-              "fixedColor": "blue"
-            },
-            "mappings": [],
-            "noValue": "No data",
-            "unit": "short",
-            "decimals": 0
-          },
-          "overrides": []
-        },
-        "gridPos": {
-          "h": 4,
-          "w": 8,
-          "x": 16,
-          "y": 1
-        },
-        "id": 4,
-        "options": {
-          "colorMode": "value",
-          "graphMode": "none",
-          "justifyMode": "center",
-          "orientation": "auto",
-          "reduceOptions": {
-            "calcs": [
-              "lastNotNull"
-            ],
-            "fields": "",
-            "values": false
-          },
-          "textMode": "auto"
-        },
-        "pluginVersion": "12.4.3",
-        "targets": [
-          {
-            "datasource": {
-              "type": "grafana-postgresql-datasource",
-              "uid": "cef5v5sl9k7i8f"
-            },
-            "editorMode": "code",
-            "format": "table",
-            "rawQuery": true,
-            "rawSql": "SELECT count(*) AS cards\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm));",
-            "refId": "A"
-          }
-        ],
-        "title": "Cards measured",
-        "type": "stat"
-      },
-      {
-        "datasource": {
-          "type": "grafana-postgresql-datasource",
-          "uid": "cef5v5sl9k7i8f"
-        },
-        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. Bucketed by when each row was indexed.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against. Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. Bucketed by when each visit ran (`diagnostics.indexedAt`).\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -272,7 +204,7 @@
           "x": 0,
           "y": 5
         },
-        "id": 5,
+        "id": 3,
         "options": {
           "legend": {
             "calcs": [
@@ -298,7 +230,7 @@
             "editorMode": "code",
             "format": "time_series",
             "rawQuery": true,
-            "rawSql": "SELECT $__unixEpochGroupAlias(bi.indexed_at / 1000, $__interval),\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
+            "rawSql": "SELECT to_timestamp(floor((bi.diagnostics->>'indexedAt')::bigint / $__interval_ms) * $__interval_ms / 1000.0) AS time,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at >= $__unixEpochFrom()::bigint * 1000\n   AND (bi.diagnostics->>'indexedAt')::bigint BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
             "refId": "A"
           }
         ],
@@ -310,7 +242,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. `total` is the sum of every card's cost, which ranks where the indexer's browser time goes.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against. Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. `total` is the sum of every card's cost, which ranks where the indexer's browser time goes.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -381,7 +313,7 @@
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 440
+                  "value": 560
                 }
               ]
             }
@@ -393,7 +325,7 @@
           "x": 0,
           "y": 13
         },
-        "id": 6,
+        "id": 4,
         "options": {
           "cellHeight": "sm",
           "footer": {
@@ -422,7 +354,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT REGEXP_REPLACE(bi.realm_url, '^https?://', '') AS realm,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       max((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS max,\n       sum((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS total\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY total DESC\n LIMIT 200;",
+            "rawSql": "SELECT REGEXP_REPLACE(bi.realm_url, '^https?://', '') AS realm,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       max((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS max,\n       sum((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS total\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at >= $__unixEpochFrom()::bigint * 1000\n   AND (bi.diagnostics->>'indexedAt')::bigint BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY total DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -434,7 +366,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against (spec 1.1). Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. The definition is the card's own type, the first entry of `boxel_index.types`. `total` is the sum of every card's cost, which ranks where the indexer's browser time goes.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "The browser indexer's cost for one card: `boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the index visit's round trip as the pass waited on it, from the request to the prerender server to its response, the wait for a tab included. This is the browser side of the per-card cost ratio the Node indexer is measured against. Each card counts once, at its latest index visit: `boxel_index` keeps only the newest row, so a card re-indexed after the range ends drops out of it. A visit that threw writes no diagnostics and isn't counted. The definition is the card's own type, the first entry of `boxel_index.types`. `total` is the sum of every card's cost, which ranks where the indexer's browser time goes.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -493,7 +425,7 @@
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 440
+                  "value": 560
                 }
               ]
             }
@@ -505,7 +437,7 @@
           "x": 0,
           "y": 22
         },
-        "id": 7,
+        "id": 5,
         "options": {
           "cellHeight": "sm",
           "footer": {
@@ -534,7 +466,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       count(DISTINCT bi.realm_url) AS realms,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       sum((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS total\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY total DESC\n LIMIT 200;",
+            "rawSql": "SELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       count(DISTINCT bi.realm_url) AS realms,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95,\n       sum((bi.diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS total\n  FROM boxel_index bi\n WHERE bi.type = 'instance'\n   AND bi.diagnostics->'indexVisitClientMs' ? 'indexVisit'\n   AND bi.indexed_at >= $__unixEpochFrom()::bigint * 1000\n   AND (bi.diagnostics->>'indexedAt')::bigint BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR bi.realm_url IN ($realm))\n GROUP BY 1\n ORDER BY total DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -549,7 +481,7 @@
           "x": 0,
           "y": 31
         },
-        "id": 8,
+        "id": 6,
         "panels": [],
         "title": "Write to queryable",
         "type": "row"
@@ -559,7 +491,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How long a write takes to become searchable: `jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` jobs that a write published (their result names the publishes in `coalescedCallers`), from the job's enqueue to the commit that made its rows queryable, queue wait included. A pass that handed its work on records none, and a coalesced pass reports its earliest write. Bucketed by when the job finished.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "How long a write takes to become searchable: `jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` jobs that a write published (their result names the publishes in `coalescedCallers`), from the job's enqueue to the commit that made its rows queryable, queue wait included. A pass that handed its work on records none, a coalesced pass reports its earliest write, and a pass that received a handoff reports less than its writes waited. Bucketed by when the job finished.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -591,7 +523,7 @@
           "x": 0,
           "y": 32
         },
-        "id": 9,
+        "id": 7,
         "options": {
           "legend": {
             "calcs": [
@@ -629,7 +561,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How long a write takes to become searchable: `jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` jobs that a write published (their result names the publishes in `coalescedCallers`), from the job's enqueue to the commit that made its rows queryable, queue wait included. A pass that handed its work on records none, and a coalesced pass reports its earliest write. Bucketed by when the job finished. `queue_p50` is the part spent waiting for a worker (`queueClaim.queueWaitMs`): when it is most of the latency, Mode P says who held the pass.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "How long a write takes to become searchable: `jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` jobs that a write published (their result names the publishes in `coalescedCallers`), from the job's enqueue to the commit that made its rows queryable, queue wait included. A pass that handed its work on records none, a coalesced pass reports its earliest write, and a pass that received a handoff reports less than its writes waited. Bucketed by when the job finished. `queue_p50` is the part spent waiting for a worker (`queueClaim.queueWaitMs`): when it is most of the latency, Mode P says who held the pass.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -688,7 +620,7 @@
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 440
+                  "value": 560
                 }
               ]
             }
@@ -700,7 +632,7 @@
           "x": 0,
           "y": 40
         },
-        "id": 10,
+        "id": 8,
         "options": {
           "cellHeight": "sm",
           "footer": {
@@ -744,7 +676,7 @@
           "x": 0,
           "y": 47
         },
-        "id": 11,
+        "id": 9,
         "panels": [],
         "title": "Full reindex",
         "type": "row"
@@ -773,7 +705,7 @@
           "x": 0,
           "y": 48
         },
-        "id": 12,
+        "id": 10,
         "options": {
           "colorMode": "value",
           "graphMode": "none",
@@ -829,7 +761,7 @@
           "x": 6,
           "y": 48
         },
-        "id": 13,
+        "id": 11,
         "options": {
           "colorMode": "value",
           "graphMode": "none",
@@ -886,7 +818,7 @@
           "x": 12,
           "y": 48
         },
-        "id": 14,
+        "id": 12,
         "options": {
           "colorMode": "value",
           "graphMode": "none",
@@ -942,7 +874,7 @@
           "x": 18,
           "y": 48
         },
-        "id": 15,
+        "id": 13,
         "options": {
           "colorMode": "value",
           "graphMode": "none",
@@ -1038,7 +970,7 @@
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 440
+                  "value": 560
                 }
               ]
             }
@@ -1050,7 +982,7 @@
           "x": 0,
           "y": 52
         },
-        "id": 16,
+        "id": 14,
         "options": {
           "cellHeight": "sm",
           "footer": {
@@ -1094,7 +1026,7 @@
           "x": 0,
           "y": 61
         },
-        "id": 17,
+        "id": 15,
         "panels": [],
         "title": "Commit to prerender HTML",
         "type": "row"
@@ -1104,7 +1036,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How far HTML trails the index: `jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs, from the latest commit among the job's spawning index passes to the job's own commit of its HTML rows. HTML rendering stays in the browser, and its goal is not to get slower. The two ends come from two workers' clocks; a job that merged several passes reports the latest, and a reconcile repair has no spawning pass and no number. Bucketed by when the job finished.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "How far HTML trails the index: `jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs, from the latest commit among the job's spawning index passes to the job's own commit of its HTML rows. The two ends come from two workers' clocks; a job that merged several passes reports the latest, and a reconcile repair has no spawning pass and no number. Bucketed by when the job finished.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1136,7 +1068,7 @@
           "x": 0,
           "y": 62
         },
-        "id": 18,
+        "id": 16,
         "options": {
           "legend": {
             "calcs": [
@@ -1174,7 +1106,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How far HTML trails the index: `jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs, from the latest commit among the job's spawning index passes to the job's own commit of its HTML rows. HTML rendering stays in the browser, and its goal is not to get slower. The two ends come from two workers' clocks; a job that merged several passes reports the latest, and a reconcile repair has no spawning pass and no number. Bucketed by when the job finished. A rising lag with flat render times means HTML jobs queue longer: read `queue_p50` and the prerender-html lane in Mode P.\n\nRead with `indexing-diagnostics` Mode S.",
+        "description": "How far HTML trails the index: `jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs, from the latest commit among the job's spawning index passes to the job's own commit of its HTML rows. The two ends come from two workers' clocks; a job that merged several passes reports the latest, and a reconcile repair has no spawning pass and no number. Bucketed by when the job finished. A rising lag with flat render times means HTML jobs queue longer: read `queue_p50` and the prerender-html lane in Mode P.\n\nRead with `indexing-diagnostics` Mode S.",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -1233,7 +1165,7 @@
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 440
+                  "value": 560
                 }
               ]
             }
@@ -1245,7 +1177,7 @@
           "x": 0,
           "y": 70
         },
-        "id": 19,
+        "id": 17,
         "options": {
           "cellHeight": "sm",
           "footer": {

@@ -2253,8 +2253,8 @@ The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the B
 
 | Row                      | Panel                                                | What it answers                                                                                                |
 | ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Per-card browser cost    | Per-card cost p50, p95, Cards measured               | What one card costs the browser indexer, over the cards whose current row was indexed in the range (Step 1).   |
-|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving, bucketed by `indexed_at`.                                                         |
+| Per-card browser cost    | Per-card cost (p50, p95, Cards measured)             | What one card costs the browser indexer, over the cards whose latest visit ran in the range (Step 1).          |
+|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving, bucketed by `diagnostics.indexedAt`.                                              |
 |                          | Per-card cost by realm                               | Which realms the browser indexer spends its time on: `total` is the sum of their cards' costs.                 |
 |                          | Per-card cost by definition                          | Which definitions cost the most, by `types->>0`, with the realms each appears in.                              |
 | Write to queryable       | Write-to-queryable latency (p50 / p95)               | How long a write takes to become searchable, bucketed by when its pass finished (Step 2).                      |
@@ -2264,7 +2264,7 @@ The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the B
 |                          | Full reindexes                                       | Each from-scratch job, slowest first, with its queue wait and visit loop; `job_id` feeds Mode K.               |
 | Commit to prerender HTML | Commit-to-HTML latency (p50 / p95), by realm         | How far HTML trails the index, and which realms' HTML queues longest (Step 4).                                 |
 
-The per-card panels read `boxel_index`, which keeps only each card's newest row: a card counts once, at its latest visit, and a card re-indexed after the range ends drops out of it. The Node indexer's panels (cost ratio, verdicts, backlog) join this dashboard once the shadow records them.
+The per-card panels read `boxel_index`, which keeps only each card's newest row: a card counts once, at its latest visit, and a card re-indexed after the range ends drops out of it. They filter and bucket on `diagnostics.indexedAt`, when that visit ran, because `indexed_at` also moves when a render-only dependent's row is re-stamped without a visit.
 
 ### Step 1: per-card cost by realm and by definition
 
