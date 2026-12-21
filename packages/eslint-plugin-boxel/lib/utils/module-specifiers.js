@@ -129,4 +129,54 @@ function mayBeRestricted(start, patterns) {
   });
 }
 
-module.exports = { isRestricted, knownStarts, mayBeRestricted };
+// A module name, optionally ending in `/*`. Core `no-restricted-imports` reads
+// its patterns as gitignore patterns, so any other wildcard, a `!`, a `\`, a
+// leading `/` or `#`, or a trailing `/` would mean something different to it
+// than to these rules.
+const PATTERN = {
+  type: 'string',
+  pattern: '^(?![/#])[^!*?\\[\\]\\\\]*[^!*?\\[\\]\\\\/](/\\*)?$',
+};
+
+// The `patterns` option, in the shapes core `no-restricted-imports` accepts
+// for its own: every item a pattern, or every item a `group` of patterns with
+// the `message` their reports carry.
+const PATTERNS_SCHEMA = {
+  anyOf: [
+    { type: 'array', items: PATTERN, uniqueItems: true },
+    {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          group: {
+            type: 'array',
+            items: PATTERN,
+            minItems: 1,
+            uniqueItems: true,
+          },
+          message: { type: 'string', minLength: 1 },
+        },
+        required: ['group'],
+        additionalProperties: false,
+      },
+      uniqueItems: true,
+    },
+  ],
+};
+
+// The `patterns` option as groups: plain patterns are one group without a
+// message.
+function patternGroups(patterns) {
+  return patterns.every((pattern) => typeof pattern === 'string')
+    ? [{ group: patterns }]
+    : patterns;
+}
+
+module.exports = {
+  PATTERNS_SCHEMA,
+  isRestricted,
+  knownStarts,
+  mayBeRestricted,
+  patternGroups,
+};
