@@ -8,9 +8,10 @@ import type { JsonLike, Ref } from './types.ts';
 // references: `params('x')`, `actor()`, `instance()`, `realmConfig()`,
 // `card(…)`, `linkTo(…)` and the `bxl` tag of `@cardstack/base/operations`
 // each return a plain object. They are matched by their import binding and
-// built here the way they build themselves. A class reference becomes
-// `{ $def: Ref }`, a thunk the same, for the resolver to turn into a code ref.
-// A module-level `const` is read through when its value can be.
+// built here the way they build themselves. A reference that may name a class
+// becomes `{ $def: Ref }`, a thunk the same, for the resolver to turn into a
+// code ref. A module-level `const` declared before the member is read through
+// when its value can be.
 //
 // Returns the declaration, or the node that can't be read statically.
 export function readOperationDeclaration(
@@ -21,7 +22,7 @@ export function readOperationDeclaration(
   if (value.type !== 'ObjectExpression') {
     return { unreadable: node };
   }
-  return new OperationEvaluator(ctx).evaluate(value);
+  return new OperationEvaluator(ctx, node.start!).evaluate(value);
 }
 
 class OperationEvaluator {
@@ -29,8 +30,12 @@ class OperationEvaluator {
   // Consts being read, so a cycle of them stops.
   #reading = new Set<string>();
 
-  constructor(ctx: ReaderContext) {
+  // Where the member being read starts.
+  #before: number;
+
+  constructor(ctx: ReaderContext, before: number) {
     this.#ctx = ctx;
+    this.#before = before;
   }
 
   evaluate(input: t.Node): { value: JsonLike } | { unreadable: t.Node } {
@@ -119,10 +124,17 @@ class OperationEvaluator {
         }
         return { unreadable: node };
       case 'Identifier': {
-        let init = this.#ctx.consts.get(node.name);
-        if (init && !this.#reading.has(node.name)) {
+        // A const is read through only when it is declared before the
+        // member: a static initializer runs as its class is defined, and a
+        // const declared after that is not yet initialized.
+        let binding = this.#ctx.consts.get(node.name);
+        if (
+          binding &&
+          binding.end <= this.#before &&
+          !this.#reading.has(node.name)
+        ) {
           this.#reading.add(node.name);
-          let value = this.evaluate(init);
+          let value = this.evaluate(binding.init);
           this.#reading.delete(node.name);
           if ('value' in value) {
             return value;
@@ -185,12 +197,13 @@ class OperationEvaluator {
               : { $ref: name.name, key: first },
         };
       case 'card':
+        // Any reference marker but the actor, as at run time; lowering
+        // judges the rest.
         if (
           (typeof first === 'string' && first.length > 0) ||
           (isObject(first) &&
             typeof first.$ref === 'string' &&
-            first.$ref !== 'actor' &&
-            first.$ref !== 'card')
+            first.$ref !== 'actor')
         ) {
           return { value: { $ref: 'card', value: first } };
         }

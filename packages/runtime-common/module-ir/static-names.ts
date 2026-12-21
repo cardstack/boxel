@@ -32,15 +32,25 @@ export function findNonStaticPlatformNames(
       if (
         !path.isReferencedIdentifier() ||
         inTypePosition(path) ||
-        path.parentPath.isExportSpecifier()
+        isReexport(path) ||
+        inIgnoredMember(path, platform) ||
+        path.scope.getBinding(path.node.name)?.kind !== 'module'
       ) {
         return;
       }
       let name = platform.functionOf(path.node);
+      if (name && !isStaticUse(path, name)) {
+        report(path.node);
+        return;
+      }
+      // A namespace of a platform module used as a value, other than to
+      // reach a member of it, such as one destructured or passed along.
       if (
-        name &&
-        path.scope.getBinding(path.node.name)?.kind === 'module' &&
-        !isStaticUse(path.node, path.parent, name)
+        platform.isPlatformNamespace(path.node.name) &&
+        !(
+          path.parentPath.isMemberExpression() &&
+          (path.parent as t.MemberExpression).object === path.node
+        )
       ) {
         report(path.node);
       }
@@ -50,6 +60,8 @@ export function findNonStaticPlatformNames(
       if (
         object.type !== 'Identifier' ||
         inTypePosition(path) ||
+        isReexport(path) ||
+        inIgnoredMember(path, platform) ||
         path.scope.getBinding(object.name)?.kind !== 'module'
       ) {
         return;
@@ -74,18 +86,48 @@ export function findNonStaticPlatformNames(
         return;
       }
       let name = platform.functionOf(path.node);
-      if (name && !isStaticUse(path.node, path.parent, name)) {
+      if (name && !isStaticUse(path, name)) {
         report(path.node);
       }
     },
   });
 }
 
+// `export { contains as c }` and `export default contains` re-export a
+// platform name, which importers treat as ordinary code (ADR 066 §1.2).
+function isReexport(path: NodePath): boolean {
+  return (
+    path.parentPath?.isExportSpecifier() === true ||
+    path.parentPath?.isExportDefaultDeclaration() === true
+  );
+}
+
+// Inside a class member that no index row depends on: a method, getter,
+// static block, template or undecorated property (ADR 066 §1.6). Only
+// `@field` and `@operation` members count.
+function inIgnoredMember(path: NodePath, platform: PlatformNames): boolean {
+  let member = path.findParent((p) => p.parentPath?.isClassBody() === true);
+  if (!member) {
+    return false;
+  }
+  let decorators =
+    'decorators' in member.node
+      ? ((member.node.decorators as t.Decorator[] | null | undefined) ?? [])
+      : [];
+  return !decorators.some(
+    (d) =>
+      platform.is(d.expression, 'card-api', 'field') ||
+      platform.is(d.expression, 'operations', 'operation'),
+  );
+}
+
 // `@field` and `@operation` applied directly; a field function, `enumField`,
 // `markDefinition` or `bxl` (and its string-form aliases, reported as such
 // where they are read) called directly; `bxl`, `fx` and `jq` as tags; and
 // `bxl.with`.
-function isStaticUse(node: t.Node, parent: t.Node, name: PlatformName) {
+function isStaticUse(path: NodePath, name: PlatformName) {
+  let node = path.node;
+  let parent = path.parent!;
   let fn = name.name;
   switch (parent.type) {
     case 'Decorator':
@@ -111,7 +153,10 @@ function isStaticUse(node: t.Node, parent: t.Node, name: PlatformName) {
         !parent.computed &&
         fn === 'bxl' &&
         parent.property.type === 'Identifier' &&
-        parent.property.name === 'with'
+        parent.property.name === 'with' &&
+        // and `bxl.with` itself called
+        path.parentPath!.parentPath?.isCallExpression() === true &&
+        (path.parentPath!.parent as t.CallExpression).callee === parent
       );
     default:
       return false;
@@ -130,6 +175,8 @@ const TS_VALUE_NODES = new Set([
   'TSExportAssignment',
   'TSEnumDeclaration',
   'TSEnumMember',
+  'TSModuleDeclaration',
+  'TSModuleBlock',
 ]);
 
 function inTypePosition(path: NodePath): boolean {

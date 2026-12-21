@@ -78,9 +78,19 @@ export class PlatformNames {
   #named = new Map<string, PlatformName>();
   #namespaces = new Map<string, PlatformModule>();
 
-  constructor(imports: ImportBinding[]) {
+  // `baseModuleURL` is the module's URL when the base realm serves it, as
+  // its `https://cardstack.com/base/` spelling. Base realm modules import one
+  // another by relative specifiers, which name a platform module there.
+  constructor(imports: ImportBinding[], baseModuleURL?: string) {
     for (let binding of imports) {
-      let module = platformModuleOf(binding.specifier);
+      let specifier = binding.specifier;
+      if (
+        baseModuleURL &&
+        (specifier.startsWith('./') || specifier.startsWith('../'))
+      ) {
+        specifier = new URL(specifier, baseModuleURL).href;
+      }
+      let module = platformModuleOf(specifier);
       if (!module) {
         continue;
       }
@@ -126,14 +136,18 @@ export class PlatformNames {
       : undefined;
   }
 
-  // The serialization symbol a computed class key spells, if any. Realm and
-  // base realm code imports these from the card API and from
-  // `@cardstack/runtime-common`, so either module counts.
+  // The serialization symbol a computed class key spells, if any, from a
+  // module that exports it.
   symbolOf(node: t.Node): SerializationSymbol | undefined {
     let found = this.of(node);
     if (
-      (found?.module === 'card-api' || found?.module === 'runtime-common') &&
-      (SERIALIZATION_SYMBOLS as readonly string[]).includes(found.name)
+      found &&
+      Object.hasOwn(SERIALIZATION_SYMBOLS, found.name) &&
+      (
+        SERIALIZATION_SYMBOLS[
+          found.name as SerializationSymbol
+        ] as PlatformModule[]
+      ).includes(found.module)
     ) {
       return found.name as SerializationSymbol;
     }
@@ -156,13 +170,16 @@ const PLATFORM_FUNCTIONS: Partial<Record<PlatformModule, string[]>> = {
   bxl: ['bxl', 'expression', 'expr', 'fx', 'jq'],
 };
 
-export const SERIALIZATION_SYMBOLS = [
-  'primitive',
-  'fieldSerializer',
-  'serialize',
-  'deserialize',
-  'queryableValue',
-  'formatQuery',
-] as const;
+// Each serialization symbol, with the modules that export it. `primitive` is
+// defined in `@cardstack/runtime-common` and re-exported by the card API, and
+// base realm modules import it from both.
+const SERIALIZATION_SYMBOLS = {
+  primitive: ['card-api', 'runtime-common'],
+  fieldSerializer: ['runtime-common'],
+  serialize: ['card-api'],
+  deserialize: ['card-api'],
+  queryableValue: ['card-api'],
+  formatQuery: ['card-api'],
+} satisfies Record<string, PlatformModule[]>;
 
-export type SerializationSymbol = (typeof SERIALIZATION_SYMBOLS)[number];
+export type SerializationSymbol = keyof typeof SERIALIZATION_SYMBOLS;

@@ -77,7 +77,7 @@ export function readClassMembers(
     ) {
       let field = readField(member, ctx);
       if (field) {
-        fields.push(field);
+        putLast(fields, field);
       }
       continue;
     }
@@ -88,7 +88,7 @@ export function readClassMembers(
     ) {
       let operation = readOperation(member, ctx);
       if (operation) {
-        operations.push(operation);
+        putLast(operations, operation);
       }
       continue;
     }
@@ -118,14 +118,14 @@ export function readClassMembers(
       continue;
     }
     if (memberName(member) === 'icon') {
-      // A reference is lifted with the module's icons, or resolved later;
-      // anything else can't be.
+      // A name, such as a template const or an import, is lifted with the
+      // module's icons or resolved later; anything else can't be.
       let value =
         member.type === 'ClassProperty' && member.value
           ? unwrap(member.value)
           : undefined;
       icon =
-        value && ctx.refOf(value)
+        value && (value.type === 'Identifier' || ctx.refOf(value))
           ? undefined
           : ctx.marker('non-literal-icon', member);
     }
@@ -139,6 +139,17 @@ export function readClassMembers(
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
+}
+
+// A later member of the same name replaces an earlier one where it stood, as
+// a class property's key keeps its first position and takes its last value.
+function putLast<T extends { name: string }>(list: T[], item: T) {
+  let i = list.findIndex((existing) => existing.name === item.name);
+  if (i === -1) {
+    list.push(item);
+  } else {
+    list[i] = item;
+  }
 }
 
 // `@field name = contains(Type, options?)`, and the same for `containsMany`,

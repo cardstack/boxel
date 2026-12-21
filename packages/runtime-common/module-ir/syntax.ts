@@ -6,14 +6,15 @@ import type { Ref, Span, Unread, UnreadReason } from './types.ts';
 // What the member-level readers need from the module reader.
 export interface ReaderContext {
   platform: PlatformNames;
-  // An identifier bound to an import or to anything in this module, or
+  // An identifier bound to an import or to a class in this module, or
   // `ns.Name` on a namespace import; undefined for any other expression.
   refOf(node: t.Node): Ref | undefined;
   // Records an `unread` marker for `node` and returns it, to be placed in the
   // IR as well when the form has a slot for it.
   marker(reason: UnreadReason, node: t.Node): Unread;
-  // The initializer of each module-level `const`, by name.
-  consts: Map<string, t.Expression>;
+  // Each module-level `const`'s initializer and where its declaration ends,
+  // by name.
+  consts: Map<string, { init: t.Expression; end: number }>;
   // Whether the module is served by the base realm, where the serialization
   // hooks may be overridden (ADR 065).
   inBaseRealm: boolean;

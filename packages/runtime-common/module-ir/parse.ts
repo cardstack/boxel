@@ -81,7 +81,7 @@ export async function parseModuleIR(
   let reader = new ModuleReader(
     file,
     templateStarts,
-    isBaseRealmModule(moduleURL),
+    baseRealmModuleURL(moduleURL),
   );
   return {
     moduleURL,
@@ -188,11 +188,16 @@ function nameOf(node: t.Identifier | t.StringLiteral): string {
 // The base realm may override the serialization hooks (ADR 065), so its
 // modules get no `serializer-override` marker. It is known by either of its
 // spellings.
-function isBaseRealmModule(moduleURL: string): boolean {
-  return (
-    moduleURL.startsWith(baseRealmAliasURL) ||
-    moduleURL.startsWith('@cardstack/base/')
-  );
+// The module's URL in the base realm's `https://cardstack.com/base/`
+// spelling, or undefined when the base realm doesn't serve it.
+function baseRealmModuleURL(moduleURL: string): string | undefined {
+  if (moduleURL.startsWith(baseRealmAliasURL)) {
+    return moduleURL;
+  }
+  if (moduleURL.startsWith('@cardstack/base/')) {
+    return baseRealmAliasURL + moduleURL.slice('@cardstack/base/'.length);
+  }
+  return undefined;
 }
 
 class ModuleReader {
@@ -211,11 +216,12 @@ class ModuleReader {
   // Module-level `fx` and `jq` literals, by binding; each is a helper under
   // every name the module exports it as.
   #helperLiterals = new Map<string, HelperLiteral>();
-  // Spans already reported as `platform-name-not-static`, so a use read in
-  // place isn't reported again by the module-wide search.
-  #nonStatic = new Set<string>();
 
-  constructor(file: t.File, templateStarts: Set<number>, inBaseRealm: boolean) {
+  constructor(
+    file: t.File,
+    templateStarts: Set<number>,
+    baseModuleURL: string | undefined,
+  ) {
     let program = file.program;
     this.#templateStarts = templateStarts;
     // Imports are hoisted, so a class can extend a binding imported below
@@ -225,26 +231,37 @@ class ModuleReader {
         this.#readImport(statement);
       }
     }
-    this.#platform = new PlatformNames(this.imports);
+    this.#platform = new PlatformNames(this.imports, baseModuleURL);
     // Class declarations are hoisted and a class may extend a binding
     // declared below it, so every class-bound name is known before any
     // `extends` is read.
     for (let statement of program.body) {
       this.#collectClassBound(statement);
     }
+    let consts = moduleConsts(program);
     this.#ctx = {
       platform: this.#platform,
       refOf: (node) => this.#refOf(node),
       marker: (reason, node) => this.#marker(reason, node),
-      consts: moduleConsts(program),
-      inBaseRealm,
+      consts,
+      inBaseRealm: baseModuleURL !== undefined,
     };
     for (let statement of program.body) {
       this.#readStatement(statement);
     }
     this.#readHelpers();
+    // A use inside a form that already has a marker isn't reported again:
+    // each form gets one reason code (ADR 066 §1.9).
+    let marked = [...this.unread];
     findNonStaticPlatformNames(file, this.#platform, (node) => {
-      this.#marker('platform-name-not-static', node);
+      let span = spanOf(node);
+      if (
+        !marked.some(
+          (m) => m.span.start <= span.start && span.end <= m.span.end,
+        )
+      ) {
+        this.#marker('platform-name-not-static', node);
+      }
     });
   }
 
@@ -697,25 +714,19 @@ class ModuleReader {
 
   #marker(reason: UnreadReason, node: t.Node): Unread {
     let marker: Unread = { kind: 'unread', reason, span: spanOf(node) };
-    if (reason === 'platform-name-not-static') {
-      let key = `${marker.span.start}:${marker.span.end}`;
-      if (this.#nonStatic.has(key)) {
-        return marker;
-      }
-      this.#nonStatic.add(key);
-    }
     this.unread.push(marker);
     return marker;
   }
 }
 
-// The initializer of each module-level `const` with a single name, exported
-// or not.
-function moduleConsts(program: t.Program): Map<string, t.Expression> {
-  let consts = new Map<string, t.Expression>();
+// The module-level `const`s with a single name, exported or not, with where
+// each declaration ends.
+function moduleConsts(program: t.Program): ReaderContext['consts'] {
+  let consts: ReaderContext['consts'] = new Map();
   for (let statement of program.body) {
     let declaration =
-      statement.type === 'ExportNamedDeclaration'
+      statement.type === 'ExportNamedDeclaration' ||
+      statement.type === 'ExportDefaultDeclaration'
         ? statement.declaration
         : statement;
     if (
@@ -726,7 +737,10 @@ function moduleConsts(program: t.Program): Map<string, t.Expression> {
     }
     for (let declarator of declaration.declarations) {
       if (declarator.id.type === 'Identifier' && declarator.init) {
-        consts.set(declarator.id.name, declarator.init);
+        consts.set(declarator.id.name, {
+          init: declarator.init,
+          end: declarator.end!,
+        });
       }
     }
   }

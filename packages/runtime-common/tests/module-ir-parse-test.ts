@@ -1051,10 +1051,12 @@ export class Post extends CardDef {
   static isolated = class {};
   helper() { return 1; }
   untouched = contains(StringField);
+  @field title = has(StringField, { description: 'Later wins' });
 }
 `;
     let ir = await parseModuleIR('https://realm/post.gts', source);
     assert.deepEqual(ir.classes[1].fields, [
+      // A redeclared field keeps its first position and takes its last value.
       fieldIR(
         'title',
         'contains',
@@ -1063,7 +1065,11 @@ export class Post extends CardDef {
           specifier: '@cardstack/base/string',
           imported: 'default',
         },
-        at(source, '@field title = has(StringField);'),
+        at(
+          source,
+          "@field title = has(StringField, { description: 'Later wins' });",
+        ),
+        { options: { description: 'Later wins' } },
       ),
       fieldIR(
         'tags',
@@ -1243,6 +1249,8 @@ const clampMin = fx\`
 const pick = query\`def pick: .name;\`;
 const unexported = fx\`def unexported(x): x;\`;
 export const notHelper = fx\`1 + 1\`;
+export const commented = query\`# the name
+def commented: .name;\`;
 export { clampMin, pick as picker };
 export default fx\`def total(x): x;\`;
 `;
@@ -1276,6 +1284,13 @@ export default fx\`def total(x): x;\`;
         mode: 'jq',
         source: 'def pick: .name;',
         span: at(source, 'query`def pick: .name;`'),
+      },
+      {
+        exported: 'commented',
+        defName: 'commented',
+        mode: 'jq',
+        source: '# the name\ndef commented: .name;',
+        span: at(source, 'query`# the name\ndef commented: .name;`'),
       },
       {
         exported: 'default',
@@ -1403,21 +1418,38 @@ export class Clinician extends CardDef {
 import { operation, params } from '@cardstack/base/operations';
 import { buildDeclaration, extra } from './build';
 
+const schema = buildDeclaration();
+let changing = { a: 1 };
+const first = second;
+const second = first;
+
 export class Ops extends CardDef {
   @operation static built = buildDeclaration();
   @operation static spread = { base: 'transform', ...extra };
   @operation static call = { base: 'transform', set: { when: Date.now() } };
   @operation static badParams = { base: 'transform', set: { a: params('') } };
   @operation instanceLevel = { base: 'read' };
+  @operation static notAClass = { base: 'transform', params: { a: schema } };
+  @operation static mutable = { base: 'transform', params: { a: changing } };
+  @operation static cycle = { base: 'transform', params: { a: first } };
+  @operation static early = { base: 'transform', set: { a: LATER } };
 }
+const LATER = 'later';
 `;
     let ir = await parseModuleIR('https://realm/ops.gts', source);
     let marks = [
-      at(source, 'buildDeclaration()'),
+      at(source, 'buildDeclaration()', '@operation static built'),
       at(source, '...extra'),
       at(source, 'Date.now()'),
       at(source, "params('')"),
       at(source, "@operation instanceLevel = { base: 'read' };"),
+      // A module binding that holds no class the IR records is not read as
+      // one.
+      at(source, 'schema', 'notAClass'),
+      at(source, 'changing', 'static mutable'),
+      at(source, 'first', 'static cycle'),
+      // Declared after the class: not yet initialized when the static runs.
+      at(source, 'LATER', 'static early'),
     ].map((span) => unread('operation-form', span));
     assert.deepEqual(
       ir.classes[0].operations.map((o) => [o.name, o.declaration]),
@@ -1427,6 +1459,10 @@ export class Ops extends CardDef {
         ['call', marks[2]],
         ['badParams', marks[3]],
         ['instanceLevel', marks[4]],
+        ['notAClass', marks[5]],
+        ['mutable', marks[6]],
+        ['cycle', marks[7]],
+        ['early', marks[8]],
       ],
     );
     assert.deepEqual(ir.unread, marks);
@@ -1494,16 +1530,55 @@ export class Custom extends FieldDef {
       ...overrideSpans.map((span) => unread('serializer-override', span)),
     ]);
 
-    // The base realm may override the hooks, under either of its spellings.
+    // The base realm may override the hooks, under either of its spellings,
+    // and its modules import the card API relatively.
+    let baseSource = source.replace(
+      "from '@cardstack/base/card-api'",
+      "from './card-api'",
+    );
     for (let url of [`${BASE_URL}custom.gts`, '@cardstack/base/custom.gts']) {
-      let base = await parseModuleIR(url, source);
+      let base = await parseModuleIR(url, baseSource);
       assert.deepEqual(
-        base.classes[3].overrides,
-        ['formatQuery', 'serialize'],
+        base.classes.map((c) => [c.local, c.primitive, c.overrides]),
+        [
+          ['PolicyPredicateField', true, []],
+          ['Passthrough', true, []],
+          ['Computed', true, []],
+          ['Custom', true, ['formatQuery', 'serialize']],
+        ],
         url,
       );
-      assert.deepEqual(base.unread, [nonLiteral], url);
+      assert.deepEqual(
+        base.unread,
+        [
+          unread(
+            'non-literal-serializer',
+            at(baseSource, 'static [fieldSerializer] = pickName();'),
+          ),
+        ],
+        url,
+      );
     }
+    // Outside the base realm a relative './card-api' is a realm module.
+    let realm = await parseModuleIR('https://realm/primitives.gts', baseSource);
+    assert.deepEqual(realm.classes[3].overrides, []);
+
+    // Each symbol counts only from a module that exports it: the card API
+    // doesn't export `fieldSerializer`.
+    let wrongModule = await parseModuleIR(
+      'https://realm/wrong.gts',
+      `import { FieldDef, fieldSerializer } from '@cardstack/base/card-api';
+import { primitive } from '@cardstack/runtime-common';
+export class F extends FieldDef {
+  static [primitive]: string;
+  static [fieldSerializer] = 'number';
+}
+`,
+    );
+    assert.deepEqual(
+      [wrongModule.classes[0].primitive, wrongModule.classes[0].serializerName],
+      [true, undefined],
+    );
   },
 
   'marks platform functions used outside static forms': async (assert) => {
@@ -1515,7 +1590,11 @@ import { wrap } from './wrap';
 
 const has = contains;
 const wrapped = wrap(linksTo);
+const withBound = bxl.with;
+const { containsMany: many } = api;
 export { contains as reexported };
+export default contains;
+namespace Inner { export const c = contains; }
 
 export class Doc extends CardDef {
   @field title = has(StringField);
@@ -1527,18 +1606,29 @@ export class Doc extends CardDef {
     return fields.map((field) => field.length);
   }
   label() { return api['CardDef'].name; }
+  // An ignored member: no index row depends on it.
+  get kinds() { return [contains, api].length; }
 }
 `;
     let ir = await parseModuleIR('https://realm/doc.gts', source);
     assert.deepEqual(ir.unread, [
       unread('platform-name-not-static', at(source, 'contains', 'const has')),
       unread('platform-name-not-static', at(source, 'linksTo', 'wrap(')),
+      unread('platform-name-not-static', at(source, 'bxl', 'withBound')),
+      unread(
+        'platform-name-not-static',
+        at(source, 'api', '{ containsMany: many }'),
+      ),
+      unread(
+        'platform-name-not-static',
+        at(source, 'contains', 'namespace Inner'),
+      ),
       unread(
         'field-initializer',
         at(source, 'has(StringField)', '@field title'),
       ),
-      // Two markers from one start sort by their ends.
-      unread('platform-name-not-static', at(source, "api['contains']")),
+      // One code per form: the computed member inside the initializer isn't
+      // reported again.
       unread('field-initializer', at(source, "api['contains'](StringField)")),
       unread('platform-name-not-static', at(source, 'bxl', 'computeVia: ')),
     ]);
