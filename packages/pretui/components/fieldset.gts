@@ -66,27 +66,27 @@ export class Fieldset extends Component<FieldsetSignature> {
     <style scoped>
       @layer PretComponent {
         .pretui-fieldset {
-          --_fs-gap: var(--pretui-fieldset-gap, var(--space-3, 0.5rem));
+          --_fieldset-gap: var(--pretui-fieldset-gap, var(--boxel-sp-xs));
           margin: 0;
           padding: 0;
           border: 0;
           min-inline-size: 0;
           display: flex;
           flex-direction: column;
-          gap: var(--_fs-gap);
+          gap: var(--_fieldset-gap);
         }
         .pretui-fieldset-legend {
           margin: 0;
           padding: 0;
-          font-size: var(--text-ui-md, 0.78rem);
-          font-weight: var(--weight-strong, 600);
+          font-size: var(--boxel-font-size-xs);
+          font-weight: 600;
           color: var(--foreground);
         }
         /* a <legend> is laid out outside the flex flow, so its spacing is its own;
            a hidden legend takes none */
         .pretui-fieldset-legend:not([data-hidden='true']) + .pretui-fieldset-desc,
         .pretui-fieldset-legend:not([data-hidden='true']) + .pretui-fieldset-body {
-          margin-block-start: calc(var(--_fs-gap) * 0.75);
+          margin-block-start: calc(var(--_fieldset-gap) * 0.75);
         }
         .pretui-fieldset-legend[data-hidden='true'] {
           position: absolute;
@@ -98,20 +98,20 @@ export class Fieldset extends Component<FieldsetSignature> {
         }
         .pretui-fieldset-desc {
           margin: 0;
-          font-size: var(--text-ui-sm, 0.72rem);
+          font-size: var(--boxel-font-size-xs);
           color: var(--muted-foreground);
         }
         .pretui-fieldset-body {
           display: flex;
           flex-direction: column;
-          gap: var(--_fs-gap);
+          gap: var(--_fieldset-gap);
           min-inline-size: 0;
         }
         .pretui-fieldset[data-orientation='horizontal'] .pretui-fieldset-body {
           flex-direction: row;
           flex-wrap: wrap;
           align-items: center;
-          column-gap: calc(var(--_fs-gap) * 2);
+          column-gap: calc(var(--_fieldset-gap) * 2);
         }
         .pretui-fieldset:disabled .pretui-fieldset-legend {
           color: var(--muted-foreground);
