@@ -412,6 +412,36 @@ module('Acceptance | code submode | file-tree tests', function (hooks) {
       .doesNotExist('Person/1.json file entry is not rendered');
   });
 
+  test('file and directory names at the same level start at the same x', async function (assert) {
+    await visitOperatorMode({
+      submode: 'code',
+      fileView: 'browser',
+      codePath: `${testRealmURL}person.gts`,
+    });
+    await waitFor('[data-test-file="person.gts"]');
+
+    let nameLeft = (selector: string) => {
+      let textNode = [...find(selector)!.childNodes].find(
+        (n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim(),
+      )!;
+      let range = document.createRange();
+      range.selectNodeContents(textNode);
+      return range.getBoundingClientRect().left;
+    };
+
+    assert.strictEqual(
+      Math.round(nameLeft('[data-test-directory="Person/"]')),
+      Math.round(nameLeft('[data-test-file="person.gts"]')),
+      'the directory name lines up with the file name',
+    );
+    let directoryRow = find('[data-test-directory="Person/"]')!;
+    assert.ok(
+      directoryRow.firstElementChild!.getBoundingClientRect().left >
+        directoryRow.getBoundingClientRect().left,
+      'the chevron is inset from the row edge',
+    );
+  });
+
   test('can open files', async function (assert) {
     await visitOperatorMode({
       stacks: [

@@ -121,8 +121,8 @@ export default class Directory extends Component<Args> {
     {{/if}}
     <style scoped>
       .level {
-        --icon-length: 14px;
-        --icon-margin: 4px;
+        --icon-length: 0.875rem;
+        --icon-margin: var(--boxel-sp-xxxs);
 
         padding-left: 0em;
       }
@@ -153,7 +153,10 @@ export default class Directory extends Component<Args> {
         background: transparent;
         border: 0;
         padding: var(--boxel-sp-xxxs);
-        padding-left: calc(var(--icon-length) + var(--icon-margin));
+        /* a file name starts where a directory name starts after its chevron */
+        padding-inline-start: calc(
+          var(--boxel-sp-xxxs) + var(--icon-length) + var(--icon-margin)
+        );
         text-align: start;
         white-space: nowrap;
         overflow: hidden;
@@ -187,18 +190,19 @@ export default class Directory extends Component<Args> {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        padding-left: 0;
       }
 
       .directory:hover {
         background-color: var(--boxel-200);
       }
 
+      /* the icon component renders the svg, outside this template's scope */
       .directory :deep(.icon) {
         width: var(--icon-length);
         height: var(--icon-length);
-        margin-bottom: -2px;
-        padding: 0 2px;
+        margin-inline-end: var(--icon-margin);
+        margin-bottom: -0.125rem;
+        padding: 0 0.125rem;
       }
 
       .directory :deep(.icon.closed) {
