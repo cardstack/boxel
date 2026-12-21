@@ -12,6 +12,14 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
+  `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
+  interpolations are typed `never[]`, so a JavaScript `${…}` fails type
+  checking and throws if it reaches the tag; BXL's own `\(…)`
+  interpolation is kept. The call form, its `{ as }` option, and the
+  `expression` / `expr` aliases are unchanged; the aliases keep the
+  call form's type.
+
 - **Card-input builtins.** A computed field can now read what a JavaScript
   `computeVia` reached for outside the card's fields: `cardDisplayName()`
   (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
@@ -66,6 +74,20 @@ versions may change syntax behavior until `1.0.0`.
   and returns a `run(input, context)` to call many times; `runBxlTransform`
   is now a prepare followed by one run, so a one-shot call parses once
   instead of twice.
+
+- **JavaScript-semantics helpers for translated computed fields.** A new
+  eager `js-semantics` library, in the set cards resolve against, adds
+  `js_truthy(v)`, `js_string(v)`, `js_add(a, b)` and `js_round(v)`. They
+  reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b` and
+  `Math.round(v)`, coercions included, so a `computeVia` body translated
+  from JavaScript gives the value the JavaScript did where BXL's own rules
+  differ (jq truthiness, `tostring` on arrays, `+` on a number and a string,
+  Excel's half-away-from-zero `ROUND`). A `bigint` throws where JavaScript
+  throws, and a `Date` converts to its epoch milliseconds for `js_round`;
+  `js_string` and `js_add` refuse a `Date`, whose JavaScript string depends on
+  the host time zone. They are allowed in `derive`, run on the scalar fast
+  path, and take `,` or `;` between arguments. Hand-written formulas aren't
+  expected to use them.
 
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,

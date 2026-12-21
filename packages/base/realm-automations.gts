@@ -29,8 +29,14 @@ import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
 import { Pagination } from '@cardstack/pretui/components/pagination';
 import { FilterChips } from '@cardstack/pretui/components/filter-chips';
+import {
+  LayoutControl,
+  type LayoutControlChoice,
+  type LayoutControlForm,
+} from '@cardstack/pretui/components/layout-control';
 import { Select } from '@cardstack/pretui/components/select';
 import { Spinner } from '@cardstack/pretui/components/spinner';
+import ArrowUpDownIcon from '@cardstack/boxel-icons/arrow-up-down';
 import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import AuthedFetchTool from '@cardstack/boxel-host/tools/authed-fetch';
@@ -662,6 +668,21 @@ function sortAutomations(
   return [...automations].sort((a, b) => by(a, b) || tie(a, b));
 }
 
+// The forms Show and Sort take as the section narrows, richest first, with
+// each form's starting width in rem; the row measures the real widths.
+const SHOW_FORMS: LayoutControlForm[] = [
+  { name: 'chips', minWidth: 32 },
+  { name: 'few', minWidth: 24 },
+  { name: 'fewest', minWidth: 9 },
+  { name: 'menu', minWidth: 0 },
+];
+const SORT_FORMS: LayoutControlForm[] = [
+  { name: 'labeled', minWidth: 16.5 },
+  { name: 'plain', minWidth: 13 },
+  { name: 'icon', minWidth: 2.5 },
+  { name: 'menu', minWidth: 0 },
+];
+
 // How many automations the console lists on a page.
 const AUTOMATION_PAGE_SIZE = 10;
 
@@ -801,6 +822,14 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   @tracked private show: AutomationShow = 'all';
   @tracked private sort: AutomationSort = 'ran';
   @tracked private page = 1;
+  // The ids of the automations Show lists, in the order the reader last saw
+  // them sorted. The list is read again on every run event, and Most
+  // recently run moves an automation to the top when its run starts, so
+  // once the reader pages past the first page the section keeps this order
+  // until the reader changes Sort or Show or goes back to the first page.
+  // Otherwise a row could move onto a page the reader already read, and
+  // paging forward would skip it or show another row twice.
+  @tracked private heldOrder: string[] = [];
 
   // The last reveal request the section took, so a re-render never takes
   // the same request again.
@@ -866,6 +895,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
           // and says so, so that viewer sees no section.
           this.visible = document?.meta?.directWriter === true;
           this.automations = this.visible ? [...(document?.data ?? [])] : [];
+          this.holdOrder();
           this.readers =
             this.visible && readers.ok
               ? [
@@ -1003,12 +1033,63 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     return AUTOMATION_SORTS.map(({ value, label }) => ({ value, label }));
   }
 
-  // The automations the filter shows, in the chosen order.
+  // Show and Sort as the row's ⋯ menu lists them once they fold into it.
+  private get showChoices(): LayoutControlChoice[] {
+    return this.showOptions.map(({ value, label, count }) => ({
+      label: `${label} (${count})`,
+      value,
+      group: 'show',
+      checked: this.show === value,
+      onSelect: () => this.setShow(value),
+    }));
+  }
+
+  private get sortChoices(): LayoutControlChoice[] {
+    return AUTOMATION_SORTS.map(({ value, label }) => ({
+      label,
+      value,
+      group: 'sort',
+      checked: this.sort === value,
+      onSelect: () => this.setSort(value),
+    }));
+  }
+
+  // The automations Show lists, in the order the reader last saw them.
   private get matches(): Automation[] {
+    let byId = new Map(this.automations.map((a) => [a.id, a]));
+    return this.heldOrder.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  // The ids of the automations Show lists, in the chosen order.
+  private get sortedIds(): string[] {
     return sortAutomations(
       this.automations.filter((a) => automationShows(this.show, a)),
       this.sort,
-    );
+    ).map((a) => a.id);
+  }
+
+  // Sorts the automations again, for a reader who changed Sort or Show or
+  // went back to the first page.
+  private resort() {
+    this.heldOrder = this.sortedIds;
+  }
+
+  // After a read, keeps the order the reader saw on a later page: an
+  // automation Show no longer lists drops out, and one it lists now for the
+  // first time goes after the others. On the first page, or when the list
+  // fits on one page, no row can move onto a page the reader already read,
+  // so the list is sorted again instead, and the order the reader pages
+  // forward from is the one the first page showed last.
+  private holdOrder() {
+    let sorted = this.sortedIds;
+    if (sorted.length <= AUTOMATION_PAGE_SIZE || this.currentPage === 1) {
+      this.heldOrder = sorted;
+      return;
+    }
+    let listed = new Set(sorted);
+    let kept = this.heldOrder.filter((id) => listed.has(id));
+    let seen = new Set(kept);
+    this.heldOrder = [...kept, ...sorted.filter((id) => !seen.has(id))];
   }
 
   private get pages(): number {
@@ -1059,20 +1140,26 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   private setShow = (value: string) => {
     this.show = (value || 'all') as AutomationShow;
     this.page = 1;
+    this.resort();
   };
 
   private setSort = (value: string) => {
     this.sort = (value || 'ran') as AutomationSort;
     this.page = 1;
+    this.resort();
   };
 
   private setPage = (page: number) => {
     this.page = page;
+    if (page === 1) {
+      this.resort();
+    }
   };
 
   private clearFilter = () => {
     this.show = 'all';
     this.page = 1;
+    this.resort();
   };
 
   // Shows every automation before revealing one, so no filter hides the
@@ -1083,6 +1170,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       this.automations.some((a) => a.id === automation)
     ) {
       this.show = 'all';
+      this.resort();
     }
     this.toReveal = automation;
   }
@@ -1281,30 +1369,78 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 the rows agree with the notices a view lists from the
                 same reads. }}
             {{#if this.automations.length}}
-              <div
-                class='controls'
+              {{! As the section narrows, Show keeps its first chips and the
+                  chosen one behind +N, and Sort drops its visible label, then
+                  shows only its icon, before either folds into the row's ⋯
+                  menu. Sort folds first: the range line names the order, but
+                  nothing else says what Show lists. }}
+              <LayoutControl
+                @label='Find automations'
+                @overflowLabel='Show and sort'
                 role='search'
-                aria-label='Find automations'
                 data-test-realm-automations-controls
+                as |lc|
               >
-                <FilterChips
-                  @options={{this.showOptions}}
-                  @value={{this.show}}
-                  @onValueChange={{this.setShow}}
+                <lc.Slot
+                  @id='show'
                   @label='Show'
-                  data-test-realm-automations-show
-                />
-                <label class='sort'>
-                  <span class='sort-label'>Sort</span>
-                  <Select
-                    class='sort-select'
-                    @options={{this.sortOptions}}
-                    @value={{this.sort}}
-                    @onValueChange={{this.setSort}}
-                    data-test-realm-automations-sort
+                  @priority={{1}}
+                  @forms={{SHOW_FORMS}}
+                  @menuItems={{this.showChoices}}
+                  as |form|
+                >
+                  <FilterChips
+                    @options={{this.showOptions}}
+                    @value={{this.show}}
+                    @onValueChange={{this.setShow}}
+                    @label='Show'
+                    @display={{if (eq form 'chips') 'all' 'few'}}
+                    @visibleCount={{if (eq form 'fewest') 1 3}}
+                    data-test-realm-automations-show
                   />
-                </label>
-              </div>
+                </lc.Slot>
+                <lc.Slot
+                  @id='sort'
+                  @label='Sort'
+                  @priority={{2}}
+                  @align='end'
+                  @forms={{SORT_FORMS}}
+                  @menuItems={{this.sortChoices}}
+                  as |form|
+                >
+                  {{#if (eq form 'labeled')}}
+                    <label class='sort'>
+                      <span class='sort-label'>Sort</span>
+                      <Select
+                        class='sort-select'
+                        @options={{this.sortOptions}}
+                        @value={{this.sort}}
+                        @onValueChange={{this.setSort}}
+                        data-test-realm-automations-sort
+                      />
+                    </label>
+                  {{else if (eq form 'icon')}}
+                    <Select
+                      @display='icon'
+                      @icon={{ArrowUpDownIcon}}
+                      @label='Sort'
+                      @options={{this.sortOptions}}
+                      @value={{this.sort}}
+                      @onValueChange={{this.setSort}}
+                      data-test-realm-automations-sort
+                    />
+                  {{else}}
+                    <Select
+                      class='sort-select'
+                      @label='Sort'
+                      @options={{this.sortOptions}}
+                      @value={{this.sort}}
+                      @onValueChange={{this.setSort}}
+                      data-test-realm-automations-sort
+                    />
+                  {{/if}}
+                </lc.Slot>
+              </LayoutControl>
               <div class='results-head'>
                 <span class='range-line'>
                   <span
@@ -1460,14 +1596,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       .realm-automations:not(:has(*)) {
         display: none;
       }
-      .controls {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--boxel-sp-xs) var(--boxel-sp-sm);
-      }
       .sort {
-        margin-inline-start: auto;
         display: inline-flex;
         align-items: center;
         gap: var(--boxel-sp-xs);

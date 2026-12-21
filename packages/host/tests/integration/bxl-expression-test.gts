@@ -8,7 +8,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -110,6 +110,24 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       'Acme Freight',
       'jq is handed straight to the jq engine',
     );
+  });
+
+  test('the bxl tag computes the same value as the bxl(fx) call', async function (assert) {
+    class Quote extends CardDef {
+      static displayName = 'Quote';
+      @field subtotal = contains(NumberField);
+      @field note = contains(StringField);
+      @field viaTag = contains(StringField, {
+        computeVia: bxl`ROUND(Subtotal * 1.075, 2) & " " & Note`,
+      });
+      @field viaCall = contains(StringField, {
+        computeVia: bxl(fx`ROUND(Subtotal * 1.075, 2) & " " & Note`),
+      });
+    }
+
+    let quote = new Quote({ subtotal: 99.99, note: 'net' });
+    assert.strictEqual(quote.viaTag, '107.49 net');
+    assert.strictEqual(quote.viaTag, quote.viaCall);
   });
 
   // ===========================================================================

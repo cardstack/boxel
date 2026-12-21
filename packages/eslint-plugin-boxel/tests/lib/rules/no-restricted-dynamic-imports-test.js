@@ -1,7 +1,7 @@
 'use strict';
 
 const rule = require('../../../lib/rules/no-restricted-dynamic-imports');
-const RuleTester = require('eslint').RuleTester;
+const { Linter, RuleTester } = require('eslint');
 
 const ruleTester = new RuleTester({
   languageOptions: {
@@ -14,6 +14,22 @@ const ruleTester = new RuleTester({
 const patterns = ['@example/ui', '@example/ui/*'];
 const options = [{ patterns }];
 const error = (source) => ({ messageId: 'restricted', data: { source } });
+
+const UI_MESSAGE = 'Use the kit module.';
+const KIT_MESSAGE = 'Import the kit by relative path.';
+const groupOptions = [
+  {
+    patterns: [
+      { group: patterns, message: UI_MESSAGE },
+      { group: ['@example/kit', '@example/kit/*'], message: KIT_MESSAGE },
+      { group: ['@example/legacy/*'] },
+    ],
+  },
+];
+const groupError = (source, message) => ({
+  messageId: 'restrictedWithMessage',
+  data: { source, message },
+});
 
 ruleTester.run('no-restricted-dynamic-imports', rule, {
   valid: [
@@ -38,6 +54,8 @@ ruleTester.run('no-restricted-dynamic-imports', rule, {
       options,
     },
     { code: `import.meta.resolve('@example/kit');`, options },
+    { code: `import('@example/kits/button');`, options: groupOptions },
+    { code: 'import(`@example/${name}/button`);', options: groupOptions },
   ],
 
   invalid: [
@@ -158,16 +176,83 @@ ruleTester.run('no-restricted-dynamic-imports', rule, {
     },
     {
       code: `import('@example/ui/components');`,
-      options: [{ patterns, message: 'Use the kit module.' }],
-      errors: [
-        {
-          messageId: 'restrictedWithMessage',
-          data: {
-            source: '@example/ui/components',
-            message: 'Use the kit module.',
-          },
-        },
-      ],
+      options: groupOptions,
+      errors: [groupError('@example/ui/components', UI_MESSAGE)],
+    },
+    {
+      code: `import('@example/kit/button');`,
+      options: groupOptions,
+      errors: [groupError('@example/kit/button', KIT_MESSAGE)],
+    },
+    {
+      code: 'import(`@example/kit/${name}`);',
+      options: groupOptions,
+      errors: [groupError('@example/kit/…', KIT_MESSAGE)],
+    },
+    {
+      code: `type Kit = typeof import('@example/kit/button');`,
+      options: groupOptions,
+      errors: [groupError('@example/kit/button', KIT_MESSAGE)],
+    },
+    {
+      code: `import('@example/legacy/button');`,
+      options: groupOptions,
+      errors: [error('@example/legacy/button')],
+    },
+    {
+      code: `import(isDark ? '@example/kit/dark' : '@example/ui/light');`,
+      options: groupOptions,
+      errors: [groupError('@example/ui/light', UI_MESSAGE)],
     },
   ],
+});
+
+// A package passes one list to this rule and to core `no-restricted-imports`,
+// so both must accept and refuse the same shapes.
+describe('no-restricted-dynamic-imports options', () => {
+  const linter = new Linter();
+  const verify = (ruleId, patterns) =>
+    linter.verify(`import('./a');`, {
+      plugins: { boxel: { rules: { 'no-restricted-dynamic-imports': rule } } },
+      rules: { [ruleId]: ['error', { patterns }] },
+    });
+  for (let ruleId of [
+    'no-restricted-imports',
+    'boxel/no-restricted-dynamic-imports',
+  ]) {
+    it(`${ruleId} accepts patterns or groups`, () => {
+      expect(verify(ruleId, patterns)).toEqual([]);
+      expect(verify(ruleId, groupOptions[0].patterns)).toEqual([]);
+    });
+    it(`${ruleId} refuses a mix of patterns and groups`, () => {
+      expect(() =>
+        verify(ruleId, ['@example/legacy/*', { group: ['@example/ui/*'] }]),
+      ).toThrow(/Key "rules"/);
+    });
+    it(`${ruleId} refuses an empty message`, () => {
+      expect(() =>
+        verify(ruleId, [{ group: ['@example/ui/*'], message: '' }]),
+      ).toThrow(/Key "rules"/);
+    });
+  }
+  // Core reads these as gitignore patterns, and this rule can't, so it
+  // refuses them rather than read them differently.
+  for (let pattern of [
+    '@example/**/internal',
+    '!@example/allowed',
+    '@ex?mple/ui',
+    '@example/ui/',
+    '/@example/ui',
+    '\\@example/ui',
+    '#example',
+  ]) {
+    it(`boxel/no-restricted-dynamic-imports refuses ${pattern}`, () => {
+      expect(() =>
+        verify('boxel/no-restricted-dynamic-imports', [pattern]),
+      ).toThrow(/Key "rules"/);
+      expect(() =>
+        verify('boxel/no-restricted-dynamic-imports', [{ group: [pattern] }]),
+      ).toThrow(/Key "rules"/);
+    });
+  }
 });

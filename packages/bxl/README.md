@@ -353,7 +353,12 @@ that carries its own uploaded bundle imports that bundle by relative path
 instead — then assign the returned function to `computeVia`:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
+
+// The tag reads as bxl(fx`…`) with no options.
+@field total = contains(NumberField, {
+  computeVia: bxl`Subtotal * 2`,
+});
 
 // An aggregate's iterating argument has to be collected: function arguments
 // are jq streams, so the uncollected `SUM(LineItems[].Amount)` would run once
@@ -371,7 +376,9 @@ import { expression, fx, jq } from '@cardstack/bxl';
 });
 ```
 
-No tag and `fx` both mean readable BXL. `jq` means plain jq. `{ as:
+No tag, `fx`, and the `` bxl`…` `` tag all mean readable BXL; the tag
+refuses a JavaScript `${…}` (a type error, and a throw at runtime).
+`jq` means plain jq. `{ as:
 SomeFieldDef }` is optional, but useful when a structured result should be
 materialized as a more specific FieldDef subclass for Boxel rendering, e.g.
 `contains(RegularStatusField, { computeVia: expression(..., { as:
