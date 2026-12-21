@@ -14,7 +14,6 @@ const THEME = {
   '--boxel-button-disabled-foreground': 'rgb(129, 124, 147)',
   '--boxel-button-disabled-border': '1px solid rgb(68, 64, 81)',
   '--boxel-button-disabled-opacity': '1',
-  '--boxel-font-size-sm': '14px',
   '--boxel-button-tall': '40px',
 };
 
@@ -78,16 +77,16 @@ module('Integration | AuthButton', function (hooks) {
     );
   });
 
-  test('it is the tall size, with its label at the small font', async function (assert) {
+  test('it reads the tall height token, with its label at the l size', async function (assert) {
     await render(
       <template>
         <AuthButton @variant='primary' data-test-btn>Sign In</AuthButton>
       </template>,
     );
     let button = style('[data-test-btn]');
-    assert.strictEqual(button.fontSize, '14px', 'the small button size');
+    assert.strictEqual(button.fontSize, '14px', 'Pret UI’s l size');
     assert.strictEqual(button.fontWeight, '600');
-    assert.strictEqual(button.height, '40px', 'the tall button height');
+    assert.strictEqual(button.height, '40px', 'from --boxel-button-tall');
   });
 
   test('given an address, it is a link', async function (assert) {
