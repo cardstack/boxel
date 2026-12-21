@@ -5,7 +5,7 @@
 // server. The realm server runs the same suite against its in-process
 // implementation.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -363,7 +363,8 @@ function memorySearch(
 // one no workspace holds is not found, a connection that may only read is
 // refused at its ceiling before the user's permission is asked, and a user
 // who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, and its version is the reference's read version.
+// or the file created, its version is the reference's read version, and
+// each write has an id of its own.
 function memoryWrite(
   store: Map<string, Stored[]>,
   files: Files,
@@ -397,6 +398,7 @@ function memoryWrite(
   return {
     url,
     version: createHash('md5').update(Buffer.from(content)).digest('hex'),
+    writeId: randomUUID(),
   };
 }
 

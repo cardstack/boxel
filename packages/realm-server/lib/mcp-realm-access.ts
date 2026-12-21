@@ -22,6 +22,7 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
+import { randomUUID } from 'node:crypto';
 import {
   logger,
   param,
@@ -433,29 +434,37 @@ export function inProcessRealmAccess(
     // that would change what a realm's policy admits is refused `forbidden`
     // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
     // does. The answer is where the file now is (where the card's type
-    // declares its own `create`, where that minted the card) and the version
-    // the realm recorded for the bytes it holds, the one `readFile` reports.
-    writeSource: (input, caller) =>
-      runInRealm(host, input.url, writeSource, caller, {
+    // declares its own `create`, where that minted the card), the version
+    // the realm recorded for the bytes it holds, the one `readFile` reports,
+    // and the writeId the write carried as its client request id, the one
+    // `indexingErrors` takes as `touchedBy` to report on this write's
+    // indexing.
+    writeSource: (input, caller) => {
+      let writeId = randomUUID();
+      return runInRealm(host, input.url, writeSource, caller, {
         input: ({ url }) =>
-          fileWriteOf(url, SupportedMimeType.CardSource, input, (text) =>
-            new TextEncoder().encode(text),
-          ),
-        answer: writeResultOf,
+          fileWriteOf(url, SupportedMimeType.CardSource, {
+            bytes: new TextEncoder().encode(input.content),
+            ifMatch: input.ifMatch,
+            writeId,
+          }),
+        answer: (written, url) => writeResultOf(written, url, writeId),
         failure: FILE_WRITE_FAILURE,
-      }),
-    writeBinary: (input, caller) =>
-      runInRealm(host, input.url, writeBinary, caller, {
+      });
+    },
+    writeBinary: (input, caller) => {
+      let writeId = randomUUID();
+      return runInRealm(host, input.url, writeBinary, caller, {
         input: ({ url }) =>
-          fileWriteOf(
-            url,
-            SupportedMimeType.OctetStream,
-            { ...input, content: input.bytes },
-            (bytes) => bytes,
-          ),
-        answer: writeResultOf,
+          fileWriteOf(url, SupportedMimeType.OctetStream, {
+            bytes: input.bytes,
+            ifMatch: input.ifMatch,
+            writeId,
+          }),
+        answer: (written, url) => writeResultOf(written, url, writeId),
         failure: FILE_WRITE_FAILURE,
-      }),
+      });
+    },
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
@@ -648,16 +657,18 @@ const FILE_WRITE_FAILURE = {
 // A file write's input, as the route's adapter decodes the route's request:
 // the bytes as its body, and as its call the headers an `/mcp` write has an
 // answer for. The write is made through `/mcp`, which the realm's history
-// records, and sends the version the caller read as `If-Match`. It doesn't
-// wait for the index: a verbatim write never does, whatever
-// `skipsIndexWait` says.
-function fileWriteOf<C>(
+// records, sends the version the caller read as `If-Match` and the write's
+// id as its client request id. It doesn't wait for the index: a verbatim
+// write never does, whatever `skipsIndexWait` says.
+function fileWriteOf(
   url: string,
   accept: SupportedMimeType,
-  input: { content: C; ifMatch?: string },
-  bytesOf: (content: C) => Uint8Array,
+  {
+    bytes,
+    ifMatch,
+    writeId,
+  }: { bytes: Uint8Array; ifMatch?: string; writeId: string },
 ): FileWriteInput {
-  let bytes = bytesOf(input.content);
   return {
     url,
     body: {
@@ -673,8 +684,8 @@ function fileWriteOf<C>(
       method: 'POST',
       url,
       accept,
-      ifMatch: input.ifMatch ?? null,
-      clientRequestId: null,
+      ifMatch: ifMatch ?? null,
+      clientRequestId: writeId,
       skipsIndexWait: false,
       writeContext: { channel: 'mcp' },
       policyAuditConfirmation: null,
@@ -691,12 +702,18 @@ function fileWriteOf<C>(
   };
 }
 
-// The contract's answer for a file write: where the file now is, and the
-// version of the bytes it holds where the write committed them.
-function writeResultOf(written: FileWritten, url: string): WriteResult {
+// The contract's answer for a file write: where the file now is, the
+// version of the bytes it holds where the write committed them, and the
+// write's id.
+function writeResultOf(
+  written: FileWritten,
+  url: string,
+  writeId: string,
+): WriteResult {
   return {
     url: written.minted ?? url,
     ...(written.contentHash ? { version: written.contentHash } : {}),
+    writeId,
   };
 }
 

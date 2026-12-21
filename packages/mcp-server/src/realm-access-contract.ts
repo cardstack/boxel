@@ -22,6 +22,7 @@ import {
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
+  type WriteResult,
 } from './realm-access.ts';
 
 // What the suite asserts with: the subset node:assert/strict and QUnit's
@@ -1101,8 +1102,9 @@ export function realmAccessContract<C extends McpCaller>(
   // refusals (a size over the limit, a policy's) are the route's to test;
   // these hold for whatever a workspace stores: a write creates or replaces
   // the file, a read of it returns what was written at the version the write
-  // answered, and each way a write is refused. Every write goes to a path of
-  // its own, under a directory no read case lists.
+  // answered, each write answers an id of its own, and each way a write is
+  // refused. Every write goes to a path of its own, under a directory no read
+  // case lists.
   let writes = {
     writeSource: (caller: C, url: string) =>
       harness
@@ -1133,6 +1135,20 @@ export function realmAccessContract<C extends McpCaller>(
     }
     let write = writes[call];
     let name = call === 'writeSource' ? 'note.md' : 'blob.bin';
+    tests[`${call}: each write answers an id of its own`] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, name);
+      let first = await write(caller, target);
+      let second = await write(caller, target);
+      assert.ok(!isRealmRefusal(first), JSON.stringify(first));
+      assert.ok(!isRealmRefusal(second), JSON.stringify(second));
+      let ids = [first, second].map(
+        (answer) => (answer as WriteResult).writeId,
+      );
+      assert.strictEqual(typeof ids[0], 'string');
+      assert.ok(ids[0]!.length > 0, 'the id is not empty');
+      assert.ok(ids[0] !== ids[1], 'the two writes have different ids');
+    };
     tests[`${call}: a URL that is not one is invalid input`] = async (
       assert,
     ) => {

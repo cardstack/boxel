@@ -234,11 +234,14 @@ export interface WriteBinaryInput {
 }
 
 // What a write answers: the written file's URL (where the card's type
-// declares its own `create`, where that put the card) and its new version,
-// the one a read of the file reports.
+// declares its own `create`, where that put the card), its new version, the
+// one a read of the file reports, and the write's id, the one
+// `indexingErrors` takes as `touchedBy` to report on what this write's
+// indexing found.
 export interface WriteResult {
   url: string;
   version?: string;
+  writeId?: string;
 }
 
 // Card `DELETE` and source `DELETE`, by URL.

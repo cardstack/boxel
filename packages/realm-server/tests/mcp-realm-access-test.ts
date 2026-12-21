@@ -450,6 +450,35 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("a file write's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let written = await access.writeSource(
+      { url: `${READ_REALM}write-id/note.md`, content: '# Written\n' },
+      writer,
+    );
+    if (isRealmRefusal(written)) {
+      throw new Error(`the write was refused: ${written.message}`);
+    }
+    assert.strictEqual(typeof written.writeId, 'string');
+    let report = await access.indexingErrors(
+      { realm: READ_REALM, touchedBy: written.writeId!, waitMs: 20000 },
+      writer,
+    );
+    if (isRealmRefusal(report)) {
+      throw new Error(`the report was refused: ${report.message}`);
+    }
+    let write = (
+      report.meta as { write?: { touchedBy?: string; outcome?: string } }
+    ).write;
+    assert.strictEqual(write?.touchedBy, written.writeId);
+    assert.notStrictEqual(
+      write?.outcome,
+      'no-index-pass',
+      "an indexing carries the write's id",
+    );
+  });
+
   // A read takes no more of a file than a result can hold
   // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
   test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
