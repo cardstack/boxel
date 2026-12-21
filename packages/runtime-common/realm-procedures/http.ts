@@ -19,6 +19,7 @@ import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
 import type {
   CardWriteError,
+  FileWriteError,
   Refusal,
   RefusalReason,
   ShownAs,
@@ -213,6 +214,8 @@ export function httpResponseFor(
         cardWriteCardError(reason.error),
         requestContext,
       );
+    case 'file-write-refused':
+      return fileWriteRefusalResponse(reason.error, requestContext);
     case 'run-staged':
       return responseWithError(
         new CardError(message, { status: 406, id: reason.id }),
@@ -313,6 +316,60 @@ export function cardWriteCardError({
   });
   if (included) {
     error.meta = { included };
+  }
+  return error;
+}
+
+// A file write's refusal, in the form the verbatim write routes have always
+// answered it in (see `FileWriteError`).
+function fileWriteRefusalResponse(
+  error: FileWriteError,
+  requestContext: RequestContext,
+): Response {
+  switch (error.as) {
+    case 'error':
+      return responseWithError(fileWriteCardError(error), requestContext);
+    case 'run-error':
+      return createResponse({
+        body: JSON.stringify({
+          errors: [
+            {
+              status: String(error.status),
+              ...(error.code ? { code: error.code } : {}),
+              title: error.title,
+              detail: error.detail,
+            },
+          ],
+        }),
+        init: {
+          status: error.status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    case 'text':
+      return createResponse({
+        body: error.detail,
+        init: { status: error.status },
+        requestContext,
+      });
+  }
+}
+
+// The realm's own error a file write refused with (`as: 'error'`), as the
+// `CardError` the write routes have always thrown for it.
+export function fileWriteCardError({
+  status,
+  title,
+  detail,
+  meta,
+}: Extract<FileWriteError, { as: 'error' }>): CardError {
+  let error = new CardError(detail, {
+    status,
+    ...(title !== undefined ? { title } : {}),
+  });
+  if (meta) {
+    error.meta = meta;
   }
   return error;
 }

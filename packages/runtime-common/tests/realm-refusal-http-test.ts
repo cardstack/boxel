@@ -107,6 +107,16 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       id: `${REALM}person-1`,
     },
   },
+  'file-write-refused': {
+    code: 'file-write-refused',
+    error: {
+      as: 'error',
+      status: 413,
+      title: 'Payload Too Large',
+      detail:
+        'File size (6000000 bytes) exceeds maximum allowed size (5242880 bytes)',
+    },
+  },
   'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
@@ -157,8 +167,9 @@ void noRefusalCarriesAResponse;
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
 // the call, worded as the route words its own 409, 422 and 425, a card
-// write's own refusal, worded as the card routes word theirs, an empty
-// lint source, worded as the lint route's own 400, a run
+// write's own refusal, worded as the card routes word theirs, a file write's
+// own refusal, worded as the file write routes word theirs, an empty lint
+// source, worded as the lint route's own 400, a run
 // refused a report for what it staged, worded as the route's own 406, and the
 // index being unavailable, worded as any failure's 500, which the inverse
 // cannot tell from a route's answer.
@@ -170,6 +181,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'unprocessable',
   'too-early',
   'card-write-refused',
+  'file-write-refused',
   'run-staged',
   'index-unavailable',
   'overloaded',
@@ -383,6 +395,7 @@ const tests = Object.freeze({
         | 'unprocessable'
         | 'too-early'
         | 'card-write-refused'
+        | 'file-write-refused'
         | 'run-staged'
         | 'index-unavailable'
         | 'rate-limited'
@@ -631,6 +644,90 @@ const tests = Object.freeze({
       await bytesWithoutStacksOf(responseWithError(sideLoaded, requestContext)),
     );
   },
+
+  'a file write’s own refusal is answered in the form the file write routes answer it in':
+    async (assert) => {
+      let requestContext = context();
+      // The realm's own error: the `CardError` the routes threw, with what it
+      // says beside its message.
+      let detail = 'An app connected with OAuth may not change the policy';
+      let thrown = new CardError(detail, { status: 403, title: 'Forbidden' });
+      thrown.meta = { path: 'realm-policy.json' };
+      assert.deepEqual(
+        await bytesWithoutStacksOf(
+          httpResponseFor(
+            refusal(
+              {
+                code: 'file-write-refused',
+                error: {
+                  as: 'error',
+                  status: 403,
+                  title: 'Forbidden',
+                  detail,
+                  meta: { path: 'realm-policy.json' },
+                },
+              },
+              detail,
+            ),
+            { requestContext },
+          ),
+        ),
+        await bytesWithoutStacksOf(responseWithError(thrown, requestContext)),
+      );
+      // An automation run's write the run's commit would refuse: a JSON:API
+      // error naming the commit's code.
+      let staged = httpResponseFor(
+        refusal(
+          {
+            code: 'file-write-refused',
+            error: {
+              as: 'run-error',
+              status: 413,
+              title: 'Payload Too Large',
+              detail: 'File size exceeds maximum allowed size (5 bytes)',
+              code: 'payload-too-large',
+            },
+          },
+          'File size exceeds maximum allowed size (5 bytes)',
+        ),
+        { requestContext },
+      );
+      assert.strictEqual(staged.status, 413);
+      assert.strictEqual(
+        staged.headers.get('content-type'),
+        SupportedMimeType.JSONAPI,
+      );
+      assert.deepEqual(await staged.json(), {
+        errors: [
+          {
+            status: '413',
+            code: 'payload-too-large',
+            title: 'Payload Too Large',
+            detail: 'File size exceeds maximum allowed size (5 bytes)',
+          },
+        ],
+      });
+      // A run that is no longer running: its detail alone.
+      let notRunning = httpResponseFor(
+        refusal(
+          {
+            code: 'file-write-refused',
+            error: {
+              as: 'text',
+              status: 401,
+              detail: 'The automation run is not running',
+            },
+          },
+          'The automation run is not running',
+        ),
+        { requestContext },
+      );
+      assert.strictEqual(notRunning.status, 401);
+      assert.strictEqual(
+        await notRunning.text(),
+        'The automation run is not running',
+      );
+    },
 
   'a malformed request names the card it is about': async (assert) => {
     let requestContext = context();

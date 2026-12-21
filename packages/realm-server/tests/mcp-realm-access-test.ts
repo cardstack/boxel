@@ -6,6 +6,7 @@ const { writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import {
   DBRateLimitStore,
+  DEFAULT_FILE_SIZE_LIMIT_BYTES,
   getOrCreateUser,
   param,
   query,
@@ -98,16 +99,14 @@ import {
 import { registerServedRealm } from './helpers/capture-route.ts';
 import { warmLintThread } from './helpers/lint-thread.ts';
 
-// ============================================================================
-// The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
+// =====================================================================// The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
 // held to the contract every implementation keeps
 // (`@cardstack/mcp-server/src/realm-access-contract`), with one realm
 // mounted, the contract's read workspace: the access is called as the
 // connector's tools call it, with the requester the `/mcp` controller would
 // build. Then what the contract can't reach: the procedure's refusals, which
 // no token that reaches the tool can cause.
-// ============================================================================
-
+// =====================================================================
 const SERVER = 'http://127.0.0.1:4444/';
 const ISSUED_AT = 1_700_000_000;
 
@@ -311,14 +310,17 @@ module(basename(import.meta.filename), function (hooks) {
       'capture',
       'readDefinition',
       'createWorkspace',
+      'writeSource',
+      'writeBinary',
     ],
     async readWorkspace() {
       await registerReadRealm(db);
       return {
         url: READ_REALM,
-        reader: callerOf(READ_REALM_READER, ['boxel:read']),
-        stranger: callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        reader: callerOf(READ_REALM_READER, ['boxel:read', 'boxel:write']),
+        stranger: callerOf(READ_REALM_STRANGER, ['boxel:read', 'boxel:write']),
         readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
+        writer: callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
@@ -378,6 +380,78 @@ module(basename(import.meta.filename), function (hooks) {
 
   // A read takes no more of a file than a result can hold
   // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
+  test("an OAuth caller's write that would change the realm's policy is refused, and nothing is written", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let url = `${READ_REALM}realm.json`;
+    let policy = JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { policy: './realm-policy' },
+        meta: {
+          adoptsFrom: {
+            module: '@cardstack/base/realm-config',
+            name: 'RealmConfig',
+          },
+        },
+      },
+    });
+    for (let write of [
+      () => access.writeSource({ url, content: policy }, writer),
+      () =>
+        access.writeBinary(
+          {
+            url,
+            contentType: 'application/octet-stream',
+            bytes: new TextEncoder().encode(policy),
+          },
+          writer,
+        ),
+    ]) {
+      let refused = refusalIn(await write());
+      assert.strictEqual(refused.refused, 'forbidden');
+      assert.ok(
+        refused.message.includes('connected with OAuth'),
+        refused.message,
+      );
+    }
+    let read = await access.readFile({ url }, writer);
+    let holdsWrite =
+      !isRealmRefusal(read) && read.content.includes('./realm-policy');
+    assert.false(holdsWrite, 'realm.json does not hold the write');
+  });
+
+  test("a write over the realm's size limit for the file is refused as invalid input", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let tooLarge = new Uint8Array(DEFAULT_FILE_SIZE_LIMIT_BYTES + 1).fill(0x61);
+    let source = refusalIn(
+      await access.writeSource(
+        {
+          url: `${READ_REALM}too-large/source.txt`,
+          content: new TextDecoder().decode(tooLarge),
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(source.refused, 'invalid-input', source.message);
+    let binary = refusalIn(
+      await access.writeBinary(
+        {
+          url: `${READ_REALM}too-large/binary.bin`,
+          contentType: 'application/octet-stream',
+          bytes: tooLarge,
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(binary.refused, 'invalid-input', binary.message);
+    assert.ok(
+      binary.message.includes('exceeds maximum allowed size'),
+      binary.message,
+    );
+  });
+
   test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
     let resultBytes = 2048;
     let ceiling = readBytesWithin(resultBytes);
@@ -739,6 +813,7 @@ module(basename(import.meta.filename), function (hooks) {
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
       'card-write-refused': 'version-conflict',
+      'file-write-refused': 'forbidden',
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
@@ -769,11 +844,25 @@ module(basename(import.meta.filename), function (hooks) {
                       detail: 'the card moved',
                     },
                   }
-                : code === 'run-staged'
-                  ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                  : code === 'already-exists'
-                    ? { code, id: 'http://127.0.0.1:4444/mango/notes/' }
-                    : { code }
+                : code === 'file-write-refused'
+                  ? {
+                      code,
+                      error: {
+                        as: 'error',
+                        status: 403,
+                        title: 'Forbidden',
+                        detail:
+                          'An app connected with OAuth may not change the policy',
+                      },
+                    }
+                  : code === 'run-staged'
+                    ? {
+                        code,
+                        id: 'http://127.0.0.1:4444/realm/_indexing-errors',
+                      }
+                    : code === 'already-exists'
+                      ? { code, id: 'http://127.0.0.1:4444/mango/notes/' }
+                      : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,

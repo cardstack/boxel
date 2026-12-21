@@ -665,7 +665,11 @@ import {
   type Refusal,
   type RefusalReason,
 } from './realm-procedures/refusal.ts';
-import { invalidInput, workRefusal } from './realm-procedures/work-refusal.ts';
+import {
+  fileWriteRefused,
+  invalidInput,
+  workRefusal,
+} from './realm-procedures/work-refusal.ts';
 import {
   authenticationRequiredResponse,
   cardWriteCardError,
@@ -780,6 +784,13 @@ import {
   type CardWritten,
   type WriteCall,
 } from './realm-procedures/procedures/card-write.ts';
+import {
+  writeBinary,
+  writeSource,
+  type FileWriteInput,
+  type FileWritten,
+  type WriteBody,
+} from './realm-procedures/procedures/source-write.ts';
 import {
   entryHtml,
   entryHtmlPermissionsPath,
@@ -1684,6 +1695,7 @@ function writeCallOf(request: Request): WriteCall {
     writeContext: writeContextFromHeaders(request.headers),
     policyAuditConfirmation: policyAuditConfirmation(request.headers),
     anonymousSource: anonymousSourceOf(request),
+    realmEventsSuppressed: realmEventsSuppressed(request),
   };
 }
 // Whether `work` settles within `ms`. A rejection counts as settling: the
@@ -3726,21 +3738,21 @@ class RunCommitRefusal extends Error {
   }
 }
 
-// A request's body, read no further than `limit` bytes: undefined when it
+// A write's body, read no further than `limit` bytes: undefined when it
 // declares or turns out to hold more, so an oversized body is refused without
 // being buffered.
 async function readBodyWithin(
-  request: Request,
+  body: WriteBody,
   limit: number,
 ): Promise<Uint8Array<ArrayBuffer> | undefined> {
-  let declared = request.headers.get('content-length');
+  let declared = body.declaredLength;
   if (declared !== null && Number(declared) > limit) {
     return undefined;
   }
-  if (!request.body) {
+  if (!body.stream) {
     return new Uint8Array(0);
   }
-  let reader = request.body.getReader();
+  let reader = body.stream.getReader();
   let chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -6146,32 +6158,14 @@ export class Realm {
       .post(
         '/.*',
         SupportedMimeType.CardSource,
-        this.upsertCardSource.bind(this),
-        {
-          name: 'source.write',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            takesRunWrites: true,
-            stagesRunWrites: 'write',
-          },
-        },
+        this.serve(writeSource, this.#fileWriteCodec()),
       )
       // The octet-stream spelling of the card+source write: the same one-file
       // `update` operation, sent as bytes rather than text.
       .post(
         '/.*',
         SupportedMimeType.OctetStream,
-        this.upsertBinaryFile.bind(this),
-        {
-          name: 'binary.write',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            takesRunWrites: true,
-            stagesRunWrites: 'write',
-          },
-        },
+        this.serve(writeBinary, this.#fileWriteCodec()),
       )
       .get(
         '/.*',
@@ -9864,7 +9858,7 @@ export class Realm {
     let admission = UNADMITTED_VERBATIM_WRITE;
     try {
       admission = await this.#admitVerbatimWrites(
-        request,
+        writeCallOf(request),
         requestContext,
         () => this.#atomicVerbatimWrites(atomicOperations),
         byteRoute('_atomic'),
@@ -12024,11 +12018,12 @@ export class Realm {
   }
 
   // The call a clearance was granted to, for a host member that acts as that
-  // call: the card writes, which write as its caller, under its run's overlay.
+  // call: the card and file writes, which write as its caller, under its
+  // run's overlay.
   #clearedContextOf(clearance: Clearance): RequestContext {
     let requestContext = this.#clearedContexts.get(clearance);
     if (!requestContext) {
-      throw new Error(`a card write runs only for a call this realm cleared`);
+      throw new Error(`a write runs only for a call this realm cleared`);
     }
     return requestContext;
   }
@@ -17365,33 +17360,24 @@ export class Realm {
   // path may not be both a file and a directory among the run's staged
   // files. The run's `writes` cap bounds how many files it stages.
   async #stageRunWrite(
-    request: Request,
+    { url, body, call }: FileWriteInput,
     requestContext: RequestContext,
+    clearance: Clearance,
     run: RunOverlayKey,
-  ): Promise<Response> {
-    let path = this.paths.local(new URL(request.url));
+  ): Promise<FileWritten | Refusal> {
+    let path = this.paths.local(new URL(url));
     let refuse = (
       status: number,
       title: string,
       detail: string,
       code?: string,
-    ) =>
-      createResponse({
-        body: JSON.stringify({
-          errors: [
-            {
-              status: String(status),
-              ...(code ? { code } : {}),
-              title,
-              detail,
-            },
-          ],
-        }),
-        init: {
-          status,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
+    ): Refusal =>
+      fileWriteRefused(clearance, {
+        as: 'run-error',
+        status,
+        title,
+        detail,
+        ...(code ? { code } : {}),
       });
     let fileLimit = fileSizeLimitFor(path, {
       default: this.#fileSizeLimitBytes,
@@ -17410,7 +17396,7 @@ export class Realm {
     let readLimit = path.endsWith('.json')
       ? Math.max(fileLimit, this.#cardSizeLimitBytes)
       : fileLimit;
-    let content = await readBodyWithin(request, readLimit);
+    let content = await readBodyWithin(body, readLimit);
     if (!content) {
       // The commit refuses a file for its path before its size, so a body
       // too large to read is first asked what its path alone decides.
@@ -17433,7 +17419,7 @@ export class Realm {
     if (text !== undefined) {
       try {
         let admission = await this.#admitVerbatimWrites(
-          request,
+          call,
           requestContext,
           () => [{ path, text }],
           byteRoute('source'),
@@ -17444,27 +17430,20 @@ export class Realm {
             this.#runBatchCore(requestContext, run),
             [override],
             {
-              clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+              clientRequestId: call.clientRequestId,
               actor: requestContext.authenticatedUser ?? undefined,
-              history: writeContextFromHeaders(request.headers),
+              history: call.writeContext,
               waitForIndex: false,
-              broadcastRealmEvents: !realmEventsSuppressed(request),
+              broadcastRealmEvents: !call.realmEventsSuppressed,
             },
           );
           // A type's own `create` mints its card wherever it mints it, so
           // the answer says where.
-          let minted =
-            override.op === 'create' && result
-              ? this.#virtualNetwork.unresolveURL(`${result.id}.json`)
-              : undefined;
-          return createResponse({
-            body: null,
-            init: {
-              status: 204,
-              ...(minted ? { headers: { location: minted } } : {}),
-            },
-            requestContext,
-          });
+          return override.op === 'create' && result
+            ? {
+                minted: this.#virtualNetwork.unresolveURL(`${result.id}.json`),
+              }
+            : {};
         }
       } catch (err: unknown) {
         if (!isOperationFailure(err)) {
@@ -17486,17 +17465,13 @@ export class Realm {
       () => this.#stageRunFiles(requestContext, run, [{ path, content }]),
     );
     if (!refusal) {
-      return createResponse({
-        body: null,
-        init: { status: 204 },
-        requestContext,
-      });
+      return {};
     }
     if (refusal.notRunning) {
-      return createResponse({
-        body: 'The automation run is not running',
-        init: { status: 401 },
-        requestContext,
+      return fileWriteRefused(clearance, {
+        as: 'text',
+        status: 401,
+        detail: 'The automation run is not running',
       });
     }
     return refuse(refusal.status, refusal.title, refusal.detail, refusal.code);
@@ -19993,45 +19968,44 @@ export class Realm {
     return response;
   }
 
-  private async upsertCardSource(
-    request: Request,
+  // The card+source write, for `writeSource` (see `RealmProcedureHost`): the
+  // bytes read as text, written verbatim to the path the call names.
+  async #writeSource(
     requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
-      return await this.#stageRunWrite(request, requestContext, run);
+      return await this.#stageRunWrite(write, requestContext, clearance, run);
     }
-    let text = await request.text();
+    let text = await new Response(write.body.stream).text();
     // The gate's refusal and the batch's are answered from this one place,
     // so a path no grant admits and a path holding nothing get the same
-    // bytes (see `#sourceWriteRefusal`).
+    // answer (see `#fileWriteRefusal`).
     try {
-      let admission = await this.#admitSourceWrite(
-        request,
-        requestContext,
-        text,
-      );
-      return await this.replaceFileContent(
-        request,
+      let admission = await this.#admitSourceWrite(write, requestContext, text);
+      return await this.#replaceFileContent(
+        write,
         requestContext,
         text,
         admission,
       );
     } catch (err: unknown) {
-      return this.#sourceWriteRefusal(err, request, requestContext);
+      return this.#fileWriteRefusal(err, write.url, requestContext, clearance);
     }
   }
 
-  // The policy gate's part in a card+source write of `request`'s path, whose
-  // text is `text` where the path is a `.json` (see `#admitVerbatimWrites`).
+  // The policy gate's part in a verbatim write of the call's path, whose text
+  // is `text` where the path is a `.json` (see `#admitVerbatimWrites`).
   async #admitSourceWrite(
-    request: Request,
+    { url, call }: Pick<FileWriteInput, 'url' | 'call'>,
     requestContext: RequestContext,
     text: string | undefined,
   ): Promise<VerbatimAdmission> {
-    let path = this.paths.local(new URL(request.url));
+    let path = this.paths.local(new URL(url));
     return await this.#admitVerbatimWrites(
-      request,
+      call,
       requestContext,
       () => [
         {
@@ -20043,8 +20017,51 @@ export class Realm {
     );
   }
 
-  // A refusal of a card+source write or removal by a caller the realm ACL
-  // declined, as such a caller may be told it (see `#refusalSeenBy`): a path
+  // A file write's refusal as a value, from what the write threw: the seal,
+  // the policy gate's or the batch's refusal, and the realm's own error at a
+  // status it chose for the caller. A caller the realm ACL declined may be
+  // told only what such a caller may be told (see `#refusalSeenBy`): a path
+  // no grant admits them to is the not-found a path holding nothing gets.
+  // Anything else, a failure included, is thrown on.
+  #fileWriteRefusal(
+    err: unknown,
+    url: string,
+    requestContext: RequestContext,
+    clearance: Clearance,
+  ): Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
+    if (isOperationFailure(err)) {
+      let error = this.#refusalSeenBy(err.error, requestContext);
+      if (error.status === 404) {
+        return workRefusal(
+          clearance,
+          { code: 'not-found', id: url },
+          `Could not find ${url}`,
+        );
+      }
+      return fileWriteRefused(clearance, {
+        as: 'error',
+        status: error.status,
+        title: error.title,
+        detail: error.detail ?? err.message,
+        ...(error.meta ? { meta: error.meta } : {}),
+      });
+    }
+    if (err instanceof CardError && err.status < 500) {
+      return fileWriteRefused(clearance, {
+        as: 'error',
+        status: err.status,
+        ...(err.title !== undefined ? { title: err.title } : {}),
+        detail: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
+    }
+    throw err;
+  }
+
+  // A refusal of a card+source removal by a caller the realm ACL declined, as such a caller may be told it (see `#refusalSeenBy`): a path
   // no grant admits them to is the not-found a path holding nothing gets,
   // byte for byte. Anything that is not an operation's refusal is the
   // router's to answer.
@@ -20073,53 +20090,51 @@ export class Realm {
     throw cardError;
   }
 
-  private async upsertBinaryFile(
-    request: Request,
+  // The octet-stream write, for `writeBinary` (see `RealmProcedureHost`).
+  async #writeBinary(
     requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
-      return await this.#stageRunWrite(request, requestContext, run);
+      return await this.#stageRunWrite(write, requestContext, clearance, run);
     }
-    let path = this.paths.local(new URL(request.url));
     // A `.json` document is read as text by the write path (the policy-share
     // audit, the card checks), and its limit is the card limit, so it stays
     // in memory. Every other upload streams to disk, once the policy gate has
     // admitted the write, so a caller no grant admits sends nothing to disk.
     // The gate's refusal and the batch's are answered from one place, as the
-    // card+source write answers them (see `upsertCardSource`).
+    // card+source write answers them (see `#writeSource`).
     try {
-      return await this.#upsertBinaryFileAdmitted(
-        request,
-        requestContext,
-        path,
-      );
+      return await this.#writeBinaryAdmitted(write, requestContext);
     } catch (err: unknown) {
-      return this.#sourceWriteRefusal(err, request, requestContext);
+      return this.#fileWriteRefusal(err, write.url, requestContext, clearance);
     }
   }
 
-  async #upsertBinaryFileAdmitted(
-    request: Request,
+  async #writeBinaryAdmitted(
+    write: FileWriteInput,
     requestContext: RequestContext,
-    path: LocalPath,
-  ): Promise<Response> {
+  ): Promise<FileWritten> {
+    let { url, body } = write;
+    let path = this.paths.local(new URL(url));
     if (path.endsWith('.json')) {
-      let bytes = new Uint8Array(await request.arrayBuffer());
+      let bytes = new Uint8Array(await new Response(body.stream).arrayBuffer());
       let admission = await this.#admitSourceWrite(
-        request,
+        write,
         requestContext,
         new TextDecoder().decode(bytes),
       );
-      return await this.replaceFileContent(
-        request,
+      return await this.#replaceFileContent(
+        write,
         requestContext,
         bytes,
         admission,
       );
     }
     let admission = await this.#admitSourceWrite(
-      request,
+      write,
       requestContext,
       undefined,
     );
@@ -20128,7 +20143,7 @@ export class Realm {
       audio: this.#audioSizeLimitBytes,
       video: this.#videoSizeLimitBytes,
     });
-    let declared = request.headers.get('content-length');
+    let declared = body.declaredLength;
     let contentLength = declared === null ? undefined : Number(declared);
     if (
       contentLength !== undefined &&
@@ -20149,7 +20164,7 @@ export class Realm {
     try {
       staged = await this.#adapter.stage(
         path,
-        request.body ??
+        body.stream ??
           new ReadableStream({
             start(controller) {
               controller.close();
@@ -20159,18 +20174,18 @@ export class Realm {
         contentLength,
       );
     } catch (err) {
+      // The realm has no room to stage the upload just now: a failure of its
+      // own, which asking again shortly may not meet.
       if (err instanceof CardError && err.status === 503) {
-        return createResponse({
-          body: err.message,
-          init: { status: 503, headers: { 'Retry-After': '1' } },
-          requestContext,
+        throw new ProcedureFailure(503, err.message, {
+          meta: { retryAfterSeconds: 1 },
         });
       }
       throw err;
     }
     try {
-      return await this.replaceFileContent(
-        request,
+      return await this.#replaceFileContent(
+        write,
         requestContext,
         staged,
         admission,
@@ -20208,13 +20223,13 @@ export class Realm {
   // carries that out instead of writing the bytes, and a create answers with
   // where the card it minted is stored. For a caller the realm ACL declined,
   // the batch judges the write again under its lock, just before it commits.
-  private async replaceFileContent(
-    request: Request,
+  async #replaceFileContent(
+    { url: href, call }: Pick<FileWriteInput, 'url' | 'call'>,
     requestContext: RequestContext,
     content: string | Uint8Array | StagedFile,
     admission: VerbatimAdmission,
-  ): Promise<Response> {
-    let url = new URL(request.url);
+  ): Promise<FileWritten> {
+    let url = new URL(href);
     let override = admission.overrides.get(this.paths.local(url));
     let result: Awaited<ReturnType<typeof commitBatch>>[number];
     try {
@@ -20232,13 +20247,15 @@ export class Realm {
           },
         ],
         {
-          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+          clientRequestId: call.clientRequestId,
           actor: requestContext.authenticatedUser ?? undefined,
-          history: writeContextFromHeaders(request.headers),
+          history: call.writeContext,
           waitForIndex: false,
-          broadcastRealmEvents: !realmEventsSuppressed(request),
-          policyAudit: policyAuditOptionsFor(
-            request,
+          broadcastRealmEvents: !call.realmEventsSuppressed,
+          // An OAuth caller's write that would change what a realm's policy
+          // admits is refused whole (ADR 021 §1.6).
+          policyAudit: policyAuditOptions(
+            call.policyAuditConfirmation,
             requestContext.authenticatedUser,
             { oauthCaller: Boolean(requestContext.oauthCaller) },
           ),
@@ -20247,8 +20264,8 @@ export class Realm {
       );
     } catch (thrown: unknown) {
       let err = await admission.seenBy(thrown);
-      // A caller the realm ACL declined is answered by the route's own catch
-      // (see `#sourceWriteRefusal`).
+      // A caller the realm ACL declined is answered by the write's own catch
+      // (see `#fileWriteRefusal`).
       if (this.#coarseDeclined(requestContext) !== 'none') {
         throw err;
       }
@@ -20298,18 +20315,12 @@ export class Realm {
       override?.op === 'create'
         ? this.#virtualNetwork.unresolveURL(`${result.id}.json`)
         : undefined;
-    return createResponse({
-      body: null,
-      init: {
-        status: 204,
-        headers: {
-          'last-modified': formatRFC7231(lastModified * 1000),
-          ...(created ? { 'x-created': formatRFC7231(created * 1000) } : {}),
-          ...(minted ? { location: minted } : {}),
-        },
-      },
-      requestContext,
-    });
+    return {
+      lastModified,
+      ...(created ? { created } : {}),
+      contentHash: result.meta.version,
+      ...(minted ? { minted } : {}),
+    };
   }
 
   private assertWriteSize(
@@ -20805,7 +20816,7 @@ export class Realm {
       }
       let path = handle.path;
       admission = await this.#admitVerbatimWrites(
-        request,
+        writeCallOf(request),
         requestContext,
         () => [{ path, removal: true }],
         byteRoute('source'),
@@ -20860,7 +20871,7 @@ export class Realm {
   ): Promise<Response | Refusal> {
     try {
       let admission = await this.#admitVerbatimWrites(
-        request,
+        writeCallOf(request),
         requestContext,
         () => [{ path, removal: true }],
         byteRoute('source'),
@@ -22875,7 +22886,7 @@ export class Realm {
   // there, or, for a write the declaration carries out, the coordinator
   // judges it where the write stages.
   async #admitVerbatimWrites(
-    request: Request,
+    call: WriteCall,
     requestContext: RequestContext,
     writesOf: () => VerbatimWrite[],
     route: PolicyRoute,
@@ -22890,7 +22901,7 @@ export class Realm {
       : this.operationCore;
     let storedAt = (path: LocalPath) =>
       this.#storedForVerbatimWrite(path, core);
-    let caller = this.#callerOf(writeCallOf(request), requestContext);
+    let caller = this.#callerOf(call, requestContext);
     let scope = newOperationScope(core, {
       caller: scopeCallerFor(caller.actor),
       coarseDeclined,
@@ -24474,6 +24485,58 @@ export class Realm {
   // stages into the timings the input hands it, and `finish` writes the line
   // with how the write ended (`writeTimingStatus`). A call Clear refused has
   // no clock, and gets no line.
+  // The verbatim file writes' codec (`writeSource`, `writeBinary`): the
+  // file's URL, its bytes unread and the headers the write reads in; a 204
+  // carrying the file's modification and creation times, and where a type's
+  // own `create` minted the card, out. A refusal of the realm's own error is
+  // logged as the router logs a handler's thrown error, as these routes'
+  // refusals always were.
+  #fileWriteCodec(): RealmCodec<FileWriteInput, FileWritten> {
+    return {
+      target: (request) => ({ url: request.url }),
+      input: async (request) => ({
+        url: request.url,
+        body: {
+          stream: request.body,
+          declaredLength: request.headers.get('content-length'),
+        },
+        call: writeCallOf(request),
+      }),
+      encode: (written, { requestContext }) =>
+        createResponse({
+          body: null,
+          init: {
+            status: 204,
+            headers: {
+              ...(written.lastModified != null
+                ? {
+                    'last-modified': formatRFC7231(written.lastModified * 1000),
+                  }
+                : {}),
+              ...(written.created
+                ? { 'x-created': formatRFC7231(written.created * 1000) }
+                : {}),
+              ...(written.minted ? { location: written.minted } : {}),
+            },
+          },
+          requestContext,
+        }),
+      finish: (request, ended) => {
+        let refusal = 'refusal' in ended ? ended.refusal : undefined;
+        if (
+          refusal?.reason.code === 'file-write-refused' &&
+          refusal.reason.error.as === 'error'
+        ) {
+          let { status, detail } = refusal.reason.error;
+          this.#router.log.warn(
+            `handler for ${request.method} ${request.url} threw CardError ` +
+              `(status ${status}): ${detail}`,
+          );
+        }
+      },
+    };
+  }
+
   #cardWriteCodec(
     method: 'POST' | 'PATCH',
   ): RealmCodec<CardWriteInput, CardWritten> {
@@ -25657,6 +25720,18 @@ export class Realm {
         ),
       updateCard: async (clearance, write) =>
         await this.#patchCardInstance(
+          this.#clearedContextOf(clearance),
+          clearance,
+          write,
+        ),
+      writeSource: async (clearance, write) =>
+        await this.#writeSource(
+          this.#clearedContextOf(clearance),
+          clearance,
+          write,
+        ),
+      writeBinary: async (clearance, write) =>
+        await this.#writeBinary(
           this.#clearedContextOf(clearance),
           clearance,
           write,
