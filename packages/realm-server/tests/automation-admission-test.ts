@@ -4158,7 +4158,13 @@ module(basename(import.meta.filename), function (hooks) {
       // No batch of the automation billed yet: a batch holds its worst case,
       // which the balance doesn't cover past the run's estimate of 500.
       assert.strictEqual(
-        await aiBatchHoldEstimate(querier, run.automationId, 19, worstCase),
+        await aiBatchHoldEstimate(
+          querier,
+          run.automationId,
+          'openai/gpt-4o-mini',
+          19,
+          worstCase,
+        ),
         worstCase,
       );
       let refused = await reserveRunAICreditsWithinBalance(dbAdapter, {
@@ -4184,10 +4190,22 @@ module(basename(import.meta.filename), function (hooks) {
       let held = await aiBatchHoldEstimate(
         querier,
         run.automationId,
+        'openai/gpt-4o-mini',
         19,
         worstCase,
       );
       assert.strictEqual(held, 380, 'twice $0.01, for 19 requests');
+      assert.strictEqual(
+        await aiBatchHoldEstimate(
+          querier,
+          run.automationId,
+          'anthropic/claude-sonnet-4.6',
+          19,
+          worstCase,
+        ),
+        worstCase,
+        'a model the automation’s batches haven’t been billed for has no history',
+      );
 
       // The batch reserves its worst case on the cap, and fits the run's
       // estimate at what it holds, so it asks the balance nothing.

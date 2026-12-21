@@ -509,7 +509,7 @@ their other runs' checks, and in order:
    it is billed to (the balance) and, unless a Run now submitted it, against
    its automation (the caps). That is a pessimistic estimate of its bill
    (`aiBatchHoldEstimate`): twice the most any of the automation's last 20
-   billed batches cost per request (`billed_usd / request_count`, leaving out
+   billed batches to the same model cost per request (`billed_usd / request_count`, leaving out
    one billed at its estimate), times its request count, and no more than
    `reserved_credits`, the worst case it reserved on its run's `aiCredits`
    cap, which it holds when no batch of the automation has been billed yet.

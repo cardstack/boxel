@@ -409,6 +409,7 @@ async function submitAIBatchRun(
     batchCredits: estimated.estimate.usd * CREDITS_PER_USD,
     listedCredits: estimated.listedCredits,
     requestCount: requests.length,
+    model,
   });
   if (isRefusal(reserved)) {
     return reserved;
@@ -1001,12 +1002,14 @@ async function reserveBatch(
     batchCredits,
     listedCredits,
     requestCount,
+    model,
   }: {
     run: AutomationRun;
     aiCreditsCap: number;
     batchCredits: number;
     listedCredits: number;
     requestCount: number;
+    model: string;
   },
 ): Promise<
   | { reservationId: string; reservedCredits: number; heldCredits: number }
@@ -1017,6 +1020,7 @@ async function reserveBatch(
   let held = await aiBatchHoldEstimate(
     dbAdapterQuerier(dbAdapter),
     run.automationId,
+    model,
     requestCount,
     credits,
   );

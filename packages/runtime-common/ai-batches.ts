@@ -298,23 +298,27 @@ export const AI_BATCH_HOLD_FACTOR = 2;
 // A pessimistic estimate of what a batch of `requestCount` requests will be
 // billed, held against its payer's balance in place of `reserved`, its worst
 // case (ADR 067 §1.2): `AI_BATCH_HOLD_FACTOR` times the most any of the
-// automation's last `AI_BATCH_HOLD_HISTORY` billed batches cost per request,
-// whoever's run sent them, times `requestCount`, and no more than
+// automation's last `AI_BATCH_HOLD_HISTORY` billed batches to `model` cost
+// per request, whoever's run sent them, times `requestCount`, and no more than
 // `reserved`. A batch billed at its estimate because it expired without a
-// reported cost isn't read. `reserved` when no batch of the automation has
-// been billed yet.
+// reported cost isn't read. `reserved` when no batch of the automation to
+// that model has been billed yet, so a switch to a dearer model doesn't
+// estimate from the cheaper one's bills.
 //
 // A request's worst case counts its whole output limit, which for a request
 // that may write 128,000 tokens is about a hundred times what it is billed.
 export async function aiBatchHoldEstimate(
   querier: Querier,
   automationId: RealmResourceIdentifier,
+  model: string,
   requestCount: number,
   reserved: number,
 ): Promise<number> {
   let [row] = await querier([
     'SELECT MAX(per_request) AS largest, COUNT(*) AS billed FROM (SELECT billed_usd / request_count AS per_request FROM ai_batches WHERE automation_id =',
     param(automationId),
+    'AND model =',
+    param(model),
     'AND settled_at IS NOT NULL AND billed_usd IS NOT NULL AND billed_at_estimate IS NOT TRUE',
     'ORDER BY settled_at DESC LIMIT',
     param(AI_BATCH_HOLD_HISTORY),

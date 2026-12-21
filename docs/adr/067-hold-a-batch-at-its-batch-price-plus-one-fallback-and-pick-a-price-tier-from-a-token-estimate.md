@@ -41,8 +41,8 @@ reservation bounds spending and MUST NOT be charged.
 
 A batch MUST hold against its payer's balance a pessimistic estimate of its
 bill, not its reservation: `AI_BATCH_HOLD_FACTOR` (2) times the most any of
-its automation's last `AI_BATCH_HOLD_HISTORY` (20) billed batches cost per
-request, times its request count, and no more than its reservation. A batch
+its automation's last `AI_BATCH_HOLD_HISTORY` (20) billed batches to the same
+model cost per request, times its request count, and no more than its reservation. A batch
 billed at its estimate because it expired without a reported cost MUST NOT
 count. With no billed batch to learn from, the batch MUST hold its
 reservation. The batch MUST record what it holds. Wherever this ADR counts
@@ -157,10 +157,12 @@ hundreds of times what it costs.
 
 - **The chosen rules.** The cap still covers both prices of every batch and
   bounds each run. The balance holds what runs are expected to cost, and
-  checks each reservation that goes past it. Only the tier test isn't
-  strict: a request whose body runs below 1.5 bytes per token, such as
-  random base64, can reach a tier its bound doesn't price, and that
-  difference can go unpaid.
+  checks each reservation that goes past it. Two gaps are accepted. A
+  request whose body runs below 1.5 bytes per token, such as random base64,
+  can reach a tier its bound doesn't price. And a batch is checked at its
+  estimate, so one billed past its estimate can leave up to its reservation
+  less its estimate unpaid. The estimate comes from the same model's bills,
+  so a switch to a dearer model starts from the worst case.
 - **Hold the estimate and check nothing past it.** Smallest holds, but a run
   could spend to its cap, which has no maximum, with all of it past the
   balance unpaid.
