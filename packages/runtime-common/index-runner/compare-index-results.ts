@@ -82,11 +82,11 @@ export interface ComparedCardResult {
   sourceContentHash: string | null;
   serialized: unknown;
   searchDoc: unknown;
-  types: string[];
-  displayNames: string[];
+  types: string[] | null;
+  displayNames: string[] | null;
   deps: string[];
   // The links part of `relationship_deps`, as the worker extracts them from
-  // the serialized document. Compared only when both sides supply them.
+  // the serialized document. Compared when either side supplies them.
   relationshipLinks?: string[];
   brokenLinks: BrokenLinkSummary[];
 }
@@ -94,11 +94,11 @@ export interface ComparedCardResult {
 export interface ComparedCardError {
   kind: 'error';
   sourceContentHash: string | null;
-  // The error's kind. Its message may differ between producers.
-  error: { status: number; code?: string };
+  // The error's kind. Its message may differ between producers. `code` is a
+  // typed marker that says how it failed, such as `stack-overflow`.
+  error: { type: string; status: number; code?: string };
+  deps: string[];
 }
-
-export type BrowserIndexResult = ComparedCardResult | ComparedCardError;
 
 // What only the Node producer reports.
 export interface NodeIndexResultFacts {
@@ -115,6 +115,8 @@ export interface NodeIndexResultFacts {
   offSnapshotReads?: string[];
 }
 
+export type BrowserIndexResult = ComparedCardResult | ComparedCardError;
+
 export type NodeIndexResult =
   | ((ComparedCardResult | ComparedCardError) & NodeIndexResultFacts)
   | { kind: 'timeout' }
@@ -123,21 +125,37 @@ export type NodeIndexResult =
 export interface CompareIndexResultsOptions {
   // Every module reachable through the static import graph of any definition
   // the card reaches, its linked cards' included. A module the browser loaded
-  // that isn't in it is `browser-overcapture`.
+  // that isn't in it is `browser-overcapture`. It must hold every module in
+  // the Node result's render edge, which is a part of it.
   staticImportGraph: ReadonlySet<string>;
+  // Whether a dependency names a module rather than a card or a file. A dep's
+  // spelling can't settle it: a card in another realm is spelled without an
+  // extension, as a module is.
+  isModule(dep: string): boolean;
 }
 
 export function compareIndexResults(
   browser: BrowserIndexResult,
   node: NodeIndexResult,
-  { staticImportGraph }: CompareIndexResultsOptions,
+  options: CompareIndexResultsOptions,
 ): IndexResultComparison {
   if (node.kind === 'timeout' || node.kind === 'rejected') {
     return { verdict: node.kind, differences: [] };
   }
+  let outsideGraph = (node.renderEdgeModules ?? []).filter(
+    (module) => !options.staticImportGraph.has(module),
+  );
+  if (outsideGraph.length > 0) {
+    throw new Error(
+      `compareIndexResults: staticImportGraph is missing modules the Node render edge holds: ${outsideGraph.join(', ')}`,
+    );
+  }
+  // An error result has no source behind it, so only two card results must
+  // both carry the hash.
+  let bothCards = browser.kind === 'card' && node.kind === 'card';
   if (
-    browser.sourceContentHash != null &&
-    node.sourceContentHash != null &&
+    (bothCards ||
+      (browser.sourceContentHash != null && node.sourceContentHash != null)) &&
     browser.sourceContentHash !== node.sourceContentHash
   ) {
     return {
@@ -147,25 +165,33 @@ export function compareIndexResults(
   }
 
   let differences: IndexResultDifference[] = [];
-  if (browser.kind === 'error' || node.kind === 'error') {
-    differences.push(...compareErrors(browser, node));
-  } else {
-    let nulled = new Map<string, AllowedDifferenceCode>();
+  if (browser.kind === 'card' && node.kind === 'card') {
+    let fallbacks = new Set<string>();
     for (let { field, reason } of node.nulledFields ?? []) {
-      nulled.set(`search_doc:${field}`, reason);
-      nulled.set(`pristine_doc:data.attributes.${field}`, reason);
+      if (reason === 'fallback-null') {
+        let segments = field.split('.');
+        fallbacks.add(`search_doc:${segments.reduce(joinKey, '')}`);
+        fallbacks.add(
+          `pristine_doc:${segments.reduce(joinKey, 'data.attributes')}`,
+        );
+      }
     }
     let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
-      diffJSON(column, '', a, b, nulled, differences);
+      diffJSON(column, '', a, b, fallbacks, differences);
     diff('pristine_doc', browser.serialized, node.serialized);
     diff('search_doc', browser.searchDoc, node.searchDoc);
     diff('types', browser.types, node.types);
     diff('display_names', browser.displayNames, node.displayNames);
     differences.push(
-      ...compareDeps(browser, node, staticImportGraph),
+      ...compareDeps(browser.deps, node, options),
       ...compareRelationshipLinks(browser, node),
       ...compareBrokenLinks(browser.brokenLinks, node.brokenLinks),
     );
+  } else {
+    differences.push(...compareErrors(browser, node));
+    if (browser.kind === 'error' && node.kind === 'error') {
+      differences.push(...compareDeps(browser.deps, node, options));
+    }
   }
 
   // The Node producer reports which reads left the snapshot, not which
@@ -191,19 +217,39 @@ function compareErrors(
   node: (ComparedCardResult | ComparedCardError) & NodeIndexResultFacts,
 ): IndexResultDifference[] {
   if (browser.kind === 'error' && node.kind === 'error') {
-    return browser.error.status === node.error.status &&
-      browser.error.code === node.error.code
+    let { type, status, code } = browser.error;
+    return type === node.error.type &&
+      status === node.error.status &&
+      code === node.error.code
       ? []
       : [{ column: 'error_doc', path: '' }];
   }
+  // Today's render recurses through a computed cycle until the stack
+  // overflows, where the Node producer nulls the field in the cycle.
   if (
     browser.kind === 'error' &&
+    browser.error.code === 'stack-overflow' &&
     node.kind === 'card' &&
-    node.nulledFields?.some((f) => f.reason === 'computed-cycle')
+    node.nulledFields?.some(
+      ({ field, reason }) =>
+        reason === 'computed-cycle' &&
+        valueAt(node.searchDoc, field.split('.')) === null,
+    )
   ) {
     return [{ column: 'error_doc', path: '', code: 'computed-cycle' }];
   }
   return [{ column: 'error_doc', path: '' }];
+}
+
+function valueAt(doc: unknown, path: string[]): unknown {
+  let value = doc;
+  for (let key of path) {
+    if (!isPlainObject(value) || !Object.hasOwn(value, key)) {
+      return undefined;
+    }
+    value = value[key];
+  }
+  return value;
 }
 
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
@@ -214,7 +260,7 @@ function diffJSON(
   path: string,
   a: unknown,
   b: unknown,
-  nulled: Map<string, AllowedDifferenceCode>,
+  fallbacks: Set<string>,
   out: IndexResultDifference[],
 ): void {
   if (Object.is(a, b)) {
@@ -224,22 +270,16 @@ function diffJSON(
     let keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (let key of [...keys].sort()) {
       let keyPath = joinKey(path, key);
-      let inA = a[key] !== undefined;
-      let inB = b[key] !== undefined;
+      let inA = hasValue(a, key);
+      let inB = hasValue(b, key);
       if (inA && inB) {
-        diffJSON(column, keyPath, a[key], b[key], nulled, out);
+        diffJSON(column, keyPath, a[key], b[key], fallbacks, out);
       } else if (inA || inB) {
         let present = inA ? a[key] : b[key];
         out.push(
-          withCode(
-            {
-              column,
-              path: keyPath,
-              ...(present === null ? { nullVersusAbsent: true as const } : {}),
-            },
-            b[key],
-            nulled,
-          ),
+          present === null
+            ? { column, path: keyPath, nullVersusAbsent: true }
+            : { column, path: keyPath },
         );
       }
     }
@@ -249,40 +289,39 @@ function diffJSON(
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
       let itemPath = `${path}[${i}]`;
       if (i < a.length && i < b.length) {
-        diffJSON(column, itemPath, a[i], b[i], nulled, out);
+        diffJSON(column, itemPath, a[i], b[i], fallbacks, out);
       } else {
         out.push({ column, path: itemPath });
       }
     }
     return;
   }
-  out.push(withCode({ column, path }, b, nulled));
+  // `fallback-null`: the Node producer nulled a field where the browser's
+  // JavaScript caught an error and returned fallback text.
+  let isFallback =
+    typeof a === 'string' && b === null && fallbacks.has(`${column}:${path}`);
+  out.push(
+    isFallback ? { column, path, code: 'fallback-null' } : { column, path },
+  );
 }
 
-// Codes a difference where the Node side is `null` at a field the Node
-// producer reported nulling for an allowed reason.
-function withCode(
-  difference: IndexResultDifference,
-  nodeValue: unknown,
-  nulled: Map<string, AllowedDifferenceCode>,
-): IndexResultDifference {
-  let code =
-    nodeValue === null
-      ? nulled.get(`${difference.column}:${difference.path}`)
-      : undefined;
-  return code ? { ...difference, code } : difference;
+function hasValue(object: Record<string, unknown>, key: string): boolean {
+  return Object.hasOwn(object, key) && object[key] !== undefined;
 }
 
+// A module in the browser's deps that the Node deps leave out is allowed
+// when the Node render edge holds it, or when no definition the card reaches
+// imports it. A card or file dep on one side only is a mismatch.
 function compareDeps(
-  browser: ComparedCardResult,
-  node: ComparedCardResult & NodeIndexResultFacts,
-  staticImportGraph: ReadonlySet<string>,
+  browserDeps: string[],
+  node: { deps: string[] } & NodeIndexResultFacts,
+  { staticImportGraph, isModule }: CompareIndexResultsOptions,
 ): IndexResultDifference[] {
   let differences: IndexResultDifference[] = [];
   let nodeDeps = new Set(node.deps);
-  let browserDeps = new Set(browser.deps);
+  let browserSet = new Set(browserDeps);
   let renderEdge = new Set(node.renderEdgeModules ?? []);
-  for (let dep of [...browserDeps].sort()) {
+  for (let dep of [...browserSet].sort()) {
     if (nodeDeps.has(dep)) {
       continue;
     }
@@ -309,26 +348,22 @@ function compareDeps(
     }
   }
   for (let dep of [...nodeDeps].sort()) {
-    if (!browserDeps.has(dep)) {
+    if (!browserSet.has(dep)) {
       differences.push({ column: 'deps', path: '', url: dep });
     }
   }
   return differences;
 }
 
-// Module deps carry no file extension; card instance and file deps do, such
-// as `.json` or `.png`.
-function isModule(dep: string): boolean {
-  let lastSegment = dep.split(/[?#]/)[0].split('/').pop() ?? '';
-  return !lastSegment.includes('.');
-}
-
 function compareRelationshipLinks(
   browser: ComparedCardResult,
   node: ComparedCardResult,
 ): IndexResultDifference[] {
-  if (!browser.relationshipLinks || !node.relationshipLinks) {
+  if (!browser.relationshipLinks && !node.relationshipLinks) {
     return [];
+  }
+  if (!browser.relationshipLinks || !node.relationshipLinks) {
+    return [{ column: 'relationship_deps', path: '' }];
   }
   let browserLinks = new Set(browser.relationshipLinks);
   let nodeLinks = new Set(node.relationshipLinks);

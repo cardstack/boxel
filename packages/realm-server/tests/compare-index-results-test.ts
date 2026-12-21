@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   compareIndexResults,
+  type ComparedCardError,
   type ComparedCardResult,
   type NodeIndexResult,
 } from '@cardstack/runtime-common/index-runner/compare-index-results';
@@ -15,11 +16,17 @@ const personModule = `${realm}person`;
 const nameFieldModule = `${realm}name-field`;
 const templateOnlyModule = `${realm}fancy-avatar`;
 const commandModule = `${realm}approve-chain-step-command`;
+const otherRealmCard = 'http://other-realm/Person/2';
 const staticImportGraph = new Set([
   personModule,
   nameFieldModule,
   templateOnlyModule,
 ]);
+const modules = new Set([...staticImportGraph, commandModule]);
+const options = {
+  staticImportGraph,
+  isModule: (dep: string) => modules.has(dep),
+};
 
 function cardResult(
   overrides: Partial<ComparedCardResult> = {},
@@ -59,7 +66,7 @@ function compare(
   browser: Parameters<typeof compareIndexResults>[0],
   node: NodeIndexResult,
 ) {
-  return compareIndexResults(browser, node, { staticImportGraph });
+  return compareIndexResults(browser, node, options);
 }
 
 module(basename(import.meta.filename), function () {
@@ -180,7 +187,7 @@ module(basename(import.meta.filename), function () {
     test('types and display names must be equal in order', function (assert) {
       let browser = cardResult();
       let node = cardResult({
-        types: [...cardResult().types].reverse(),
+        types: [...cardResult().types!].reverse(),
         displayNames: ['Person'],
       });
       assert.deepEqual(compare(browser, node), {
@@ -249,13 +256,14 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(compare(browser, node).verdict, 'match');
     });
 
-    test('a card dep on one side only is a mismatch, even when the render edge links to it', function (assert) {
+    test('a card dep on one side only is a mismatch, even when both link to it', function (assert) {
       let extraCard = `${realm}Person/3.json`;
-      let browser = cardResult({ deps: [...cardResult().deps, extraCard] });
-      let node: NodeIndexResult = {
-        ...cardResult(),
-        renderEdgeModules: [extraCard],
-      };
+      let links = [`${realm}Person/2.json`, extraCard];
+      let browser = cardResult({
+        deps: [...cardResult().deps, extraCard],
+        relationshipLinks: links,
+      });
+      let node = cardResult({ relationshipLinks: links });
       assert.deepEqual(compare(browser, node), {
         verdict: 'mismatch',
         differences: [{ column: 'deps', path: '', url: extraCard }],
@@ -287,6 +295,37 @@ module(basename(import.meta.filename), function () {
           },
         ],
       });
+    });
+    test('a card in another realm, spelled without an extension, is a card dep', function (assert) {
+      let browser = cardResult({
+        deps: [...cardResult().deps, otherRealmCard],
+      });
+      assert.deepEqual(compare(browser, cardResult()), {
+        verdict: 'mismatch',
+        differences: [{ column: 'deps', path: '', url: otherRealmCard }],
+      });
+    });
+
+    test('a static import graph that misses the Node render edge is refused', function (assert) {
+      assert.throws(
+        () =>
+          compareIndexResults(
+            cardResult(),
+            { ...cardResult(), renderEdgeModules: [personModule] },
+            { ...options, staticImportGraph: new Set() },
+          ),
+        /staticImportGraph is missing modules the Node render edge holds/,
+      );
+    });
+
+    test('relationship links supplied by one side only are a mismatch', function (assert) {
+      assert.deepEqual(
+        compare(cardResult(), cardResult({ relationshipLinks: undefined })),
+        {
+          verdict: 'mismatch',
+          differences: [{ column: 'relationship_deps', path: '' }],
+        },
+      );
     });
   });
 
@@ -334,36 +373,49 @@ module(basename(import.meta.filename), function () {
   });
 
   module('errors and nulled fields', function () {
-    test('errors match on their kind', function (assert) {
+    function errorResult(
+      error: Partial<ComparedCardError['error']> = {},
+      deps: string[] = [personModule],
+    ): ComparedCardError {
+      return {
+        kind: 'error',
+        sourceContentHash: null,
+        error: { type: 'instance-error', status: 500, ...error },
+        deps,
+      };
+    }
+
+    test('errors match on their type, status and code', function (assert) {
       assert.strictEqual(
-        compare(
-          { kind: 'error', sourceContentHash: null, error: { status: 500 } },
-          { kind: 'error', sourceContentHash: null, error: { status: 500 } },
-        ).verdict,
+        compare(errorResult(), errorResult()).verdict,
         'match',
       );
-      assert.deepEqual(
-        compare(
-          { kind: 'error', sourceContentHash: null, error: { status: 500 } },
-          {
-            kind: 'error',
-            sourceContentHash: null,
-            error: { status: 500, code: 'renderTimeout' },
-          },
-        ),
-        {
+      for (let other of [
+        errorResult({ code: 'renderTimeout' }),
+        errorResult({ status: 404 }),
+        errorResult({ type: 'module-error' }),
+      ]) {
+        assert.deepEqual(compare(errorResult(), other), {
           verdict: 'mismatch',
           differences: [{ column: 'error_doc', path: '' }],
-        },
-      );
+        });
+      }
+    });
+
+    test('error deps follow the deps rule', function (assert) {
+      assert.deepEqual(compare(errorResult(), errorResult({}, [])), {
+        verdict: 'mismatch',
+        differences: [
+          { column: 'relationship_deps', path: '', url: personModule },
+        ],
+      });
     });
 
     test('an error on one side only is a mismatch', function (assert) {
       assert.deepEqual(
         compare(cardResult(), {
-          kind: 'error',
+          ...errorResult({ status: 404 }),
           sourceContentHash: 'hash-1',
-          error: { status: 404 },
         }),
         {
           verdict: 'mismatch',
@@ -372,22 +424,30 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a Node result with a computed-cycle null where the browser render failed is computed-cycle', function (assert) {
-      let node: NodeIndexResult = {
-        ...cardResult(),
+    test('a Node computed-cycle null where the browser render overflowed its stack is computed-cycle', function (assert) {
+      let cycle: NodeIndexResult = {
+        ...cardResult({ searchDoc: { name: 'Mango', summary: null } }),
         nulledFields: [{ field: 'summary', reason: 'computed-cycle' }],
       };
-      assert.deepEqual(
-        compare(
-          { kind: 'error', sourceContentHash: null, error: { status: 500 } },
-          node,
-        ),
-        {
-          verdict: 'match',
-          differences: [
-            { column: 'error_doc', path: '', code: 'computed-cycle' },
-          ],
-        },
+      let overflow = errorResult({ code: 'stack-overflow' });
+      assert.deepEqual(compare(overflow, cycle), {
+        verdict: 'match',
+        differences: [
+          { column: 'error_doc', path: '', code: 'computed-cycle' },
+        ],
+      });
+      assert.strictEqual(
+        compare(errorResult({ status: 404 }), cycle).verdict,
+        'mismatch',
+        'a browser error that is not a stack overflow is a mismatch',
+      );
+      assert.strictEqual(
+        compare(overflow, {
+          ...cycle,
+          nulledFields: [{ field: 'missing', reason: 'computed-cycle' }],
+        }).verdict,
+        'mismatch',
+        'a reported field that is not null in the Node result is a mismatch',
       );
     });
 
@@ -400,11 +460,9 @@ module(basename(import.meta.filename), function () {
         serialized: { data: { attributes: { title: null } } },
         searchDoc: { title: null },
       });
+      let reported = [{ field: 'title', reason: 'fallback-null' as const }];
       assert.deepEqual(
-        compare(browser, {
-          ...nulled,
-          nulledFields: [{ field: 'title', reason: 'fallback-null' }],
-        }),
+        compare(browser, { ...nulled, nulledFields: reported }),
         {
           verdict: 'match',
           differences: [
@@ -428,10 +486,39 @@ module(basename(import.meta.filename), function () {
             serialized: { data: { attributes: { title: 'Other' } } },
             searchDoc: { title: 'Other' },
           }),
-          nulledFields: [{ field: 'title', reason: 'fallback-null' }],
+          nulledFields: reported,
         }).verdict,
         'mismatch',
         'a reported field that holds a value other than null is a mismatch',
+      );
+      assert.strictEqual(
+        compare(cardResult({ serialized: {}, searchDoc: {} }), {
+          ...cardResult({ serialized: {}, searchDoc: { title: null } }),
+          nulledFields: reported,
+        }).verdict,
+        'mismatch',
+        'a reported field absent from the browser result is null versus absent',
+      );
+      assert.strictEqual(
+        compare(cardResult({ serialized: {}, searchDoc: { title: 7 } }), {
+          ...cardResult({ serialized: {}, searchDoc: { title: null } }),
+          nulledFields: reported,
+        }).verdict,
+        'mismatch',
+        'a reported field the browser filled with something other than text is a mismatch',
+      );
+    });
+
+    test('a nulled field whose name is not an identifier is matched by its quoted path', function (assert) {
+      assert.strictEqual(
+        compare(
+          cardResult({ serialized: {}, searchDoc: { 'job-title': 'x' } }),
+          {
+            ...cardResult({ serialized: {}, searchDoc: { 'job-title': null } }),
+            nulledFields: [{ field: 'job-title', reason: 'fallback-null' }],
+          },
+        ).verdict,
+        'match',
       );
     });
   });
@@ -467,6 +554,16 @@ module(basename(import.meta.filename), function () {
           },
         ],
       });
+    });
+
+    test('a card result without a source content hash is superseded', function (assert) {
+      assert.deepEqual(
+        compare(cardResult(), cardResult({ sourceContentHash: null })),
+        {
+          verdict: 'superseded',
+          differences: [{ column: 'source_content_hash', path: '' }],
+        },
+      );
     });
 
     test('a timeout and a rejection are their own verdicts', function (assert) {
@@ -558,7 +655,7 @@ module(basename(import.meta.filename), function () {
         recording,
         visitOutput({}),
         visitOutput({}),
-        { staticImportGraph },
+        options,
       );
       assert.strictEqual(comparison.verdict, 'match');
       assert.deepEqual(
@@ -573,7 +670,7 @@ module(basename(import.meta.filename), function () {
         recording,
         visitOutput({ searchDoc: { name: 'SECRET-A', notes: null } }),
         visitOutput({ searchDoc: { name: 'SECRET-B' } }),
-        { staticImportGraph },
+        options,
       );
       assert.strictEqual(results.length, 1);
       assert.false(results[0].result);
@@ -597,7 +694,55 @@ module(basename(import.meta.filename), function () {
         recording,
         visitOutput({ error: renderError('browser said this') }),
         visitOutput({ error: renderError('node said that') }),
-        { staticImportGraph },
+        options,
+      );
+      assert.deepEqual(
+        results.map((r) => r.result),
+        [true],
+      );
+    });
+
+    test('carries what only the Node producer reports', function (assert) {
+      let { assert: recording, results } = recordingAssert();
+      let comparison = assertRowParity(
+        recording,
+        visitOutput({ deps: [...cardResult().deps, templateOnlyModule] }),
+        { ...visitOutput({}), renderEdgeModules: [templateOnlyModule] },
+        options,
+      );
+      assert.deepEqual(comparison.differences, [
+        {
+          column: 'deps',
+          path: '',
+          url: templateOnlyModule,
+          code: 'narrower-index-edge',
+        },
+      ]);
+      assert.deepEqual(
+        results.map((r) => r.result),
+        [true],
+      );
+    });
+
+    test('reads a stack overflow as the browser side of a computed cycle', function (assert) {
+      let { assert: recording, results } = recordingAssert();
+      assertRowParity(
+        recording,
+        visitOutput({
+          error: {
+            type: 'instance-error',
+            error: {
+              message: 'RangeError: Maximum call stack size exceeded',
+              status: 500,
+              additionalErrors: null,
+            },
+          },
+        }),
+        {
+          ...visitOutput({ searchDoc: { summary: null } }),
+          nulledFields: [{ field: 'summary', reason: 'computed-cycle' }],
+        },
+        options,
       );
       assert.deepEqual(
         results.map((r) => r.result),
@@ -616,7 +761,7 @@ module(basename(import.meta.filename), function () {
         recording,
         visitOutput({}),
         visitOutput({}, [link]),
-        { staticImportGraph },
+        options,
       );
       assert.deepEqual(comparison.differences, [
         {
