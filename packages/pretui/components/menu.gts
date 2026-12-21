@@ -14,6 +14,7 @@ import {
   tracksPointer,
   typeaheadIndex,
 } from '../focus';
+import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import type { SafeEdge } from '../focus';
 import { detectShortcutPlatform, buildMenuLevel } from '../internal/menu';
@@ -78,8 +79,8 @@ export class Menu extends Component<MenuSignature> {
   @tracked private internalOpen = false;
   @tracked private openPath: string[] = [];
   @tracked private focusKey: string | undefined;
-  /** true only while the keyboard is driving — focusWhen never fires on a
-   * pointer path or a plain re-render */
+  /** true while the keyboard or a hover is driving — `focusWhen` runs again
+   * on each redraw while it's set */
   @tracked private navigating = false;
   @tracked private altHeld = false;
   // Deliberately NOT @tracked. Both are written from inside a modifier body
@@ -249,6 +250,20 @@ export class Menu extends Component<MenuSignature> {
   private dismiss = () => {
     this.close();
     this.triggerControl?.focus();
+  };
+
+  /** Closes when the trigger leaves view, or when a list moves the menu and
+   * the browser hides its panel. Focus goes back to the trigger without
+   * scrolling the page back to it. */
+  closeAway = () => {
+    if (!this.isOpen) {
+      return;
+    }
+    let refocus = holdsFocus(this.hostEl);
+    this.close();
+    if (refocus) {
+      this.triggerControl?.focus({ preventScroll: true });
+    }
   };
 
   toggle = () => {
@@ -615,6 +630,7 @@ export class Menu extends Component<MenuSignature> {
           {{listenDocument 'pointerdown' this.onDocumentPointerDown true}}
           {{listenDocument 'keydown' this.onAltDown false}}
           {{listenDocument 'keyup' this.onAltUp false}}
+          {{whenOutOfView (this.anchorFor 0) this.closeAway}}
         ></span>
 
         {{#each this.levels key='depth' as |level|}}
@@ -629,6 +645,7 @@ export class Menu extends Component<MenuSignature> {
             @onItemElement={{this.onItemElement}}
             @parentItem={{this.itemFor level.parentKey}}
             @onEdge={{this.onEdge}}
+            @onHidden={{this.closeAway}}
           />
         {{/each}}
       {{/if}}

@@ -1,14 +1,17 @@
 import type { Command } from 'commander';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
-  fetchPublishabilityReport,
+  fetchSettledPublishabilityReport,
   publishRealm as publishRealmOperation,
   type PublishProgress,
   type PublishRealmOutput,
   RealmOperationError,
   waitForReady,
 } from '@cardstack/runtime-common/realm-operations';
-import type { PublishabilityViolation } from '@cardstack/runtime-common/publishability';
+import type {
+  PublishabilityViolation,
+  PublishabilityWarningType,
+} from '@cardstack/runtime-common/publishability';
 import { buildCliRealmClient } from '../../lib/realm-client.ts';
 import {
   getProfileManager,
@@ -20,7 +23,7 @@ import {
   deriveRealmServerUrl,
 } from '../../lib/seed-auth.ts';
 import { resolveRealmSecretSeed } from '../../lib/prompt.ts';
-import { unpublishRealm } from './unpublish.ts';
+import { HOST_URLS_REPLACE_PUBLISH, unpublishRealm } from './unpublish.ts';
 import { cliLog } from '../../lib/cli-log.ts';
 import { createPublishProgressReporter } from '../../lib/publish-progress-reporter.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../../lib/colors.ts';
@@ -121,13 +124,20 @@ export async function publishRealm(
 
   // Pre-publish gate: refuse to publish a realm with private-dependency or
   // error-document violations (which would break the published site) unless
-  // the caller forces it.
+  // the caller forces it. A realm still indexing, such as one just pushed to,
+  // is waited for within the same time budget as the readiness wait.
   if (!options.force) {
-    let report = await fetchPublishabilityReport(client, {
+    let report = await fetchSettledPublishabilityReport(client, {
       realmURL: normalizedSource,
+      timeoutMs: Math.min(
+        DEFAULT_TIMEOUT_MS,
+        options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ),
     });
     if (!report.publishable) {
-      throw new Error(describeViolations(report.violations));
+      throw new Error(
+        describeViolations(report.violations, report.warningTypes),
+      );
     }
   }
 
@@ -257,13 +267,14 @@ export function registerPublishCommand(realm: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint a JWT for --as-user locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
+      'Administrative auth: prompt for a realm secret seed and mint a JWT for --as-user locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--as-user <matrix-id>',
       'Matrix id of a source-realm administrator to authorize as in seed mode (defaults to the user derived from the source realm URL)',
     )
     .option('--json', 'Output the result as JSON')
+    .addHelpText('after', `\n${HOST_URLS_REPLACE_PUBLISH}`)
     .action(
       async (
         sourceRealmURL: string,
@@ -311,7 +322,11 @@ export function registerPublishCommand(realm: Command): void {
 // Mirrors the host PublishRealmCommand's gate messaging.
 export function describeViolations(
   violations: PublishabilityViolation[],
+  warningTypes: PublishabilityWarningType[] = [],
 ): string {
+  if (violations.length === 0 && warningTypes.includes('index-pending')) {
+    return `The realm was still indexing when the wait timed out, so whether it can be published isn't known yet. Try again once indexing finishes.`;
+  }
   let privateCount = violations.filter(
     (v) => v.kind === 'private-dependency',
   ).length;

@@ -21,12 +21,14 @@ import {
   GetCardsContextName,
   GetCardCollectionContextName,
   isCardErrorJSONAPI,
+  isCardInstance,
   CardContextName,
   CommandContextName,
   type getCard as GetCardType,
   type Query,
 } from '@cardstack/runtime-common';
 
+import BoxelConnectBar from '@cardstack/host/components/boxel-connect-bar';
 import HostModeContent from '@cardstack/host/components/host-mode/content';
 import OperatorModeContainer from '@cardstack/host/components/operator-mode/container';
 import CardContextSearchResults from '@cardstack/host/components/search/card-context-search-results';
@@ -40,6 +42,7 @@ import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
+import type HostLinkNavigationService from '@cardstack/host/services/host-link-navigation';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type StoreService from '@cardstack/host/services/store';
@@ -65,6 +68,8 @@ export interface IndexComponentComponentSignature {
 export class IndexComponent extends Component<IndexComponentComponentSignature> {
   @service declare private capabilities: CapabilitiesService;
   @service declare private toolService: ToolService;
+  @service('host-link-navigation')
+  declare private hostLinkNavigation: HostLinkNavigationService;
   @service declare private hostModeService: HostModeService;
   @service declare private hostModeStateService: HostModeStateService;
   @service declare private matrixService: MatrixService;
@@ -146,7 +151,32 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     return this.args.model as CardDef;
   }
 
+  // The realm's 404 or 500 page, where it shows in place of the page's
+  // card: the realm names one for how the card's read ended, and that card
+  // loaded. A status page that can't be loaded does not show, and the page
+  // keeps the title it has without one.
+  private get shownStatusCardId() {
+    let model = this.args.model;
+    if (!model || !this.hostModeService.isActive) {
+      return undefined;
+    }
+    let statusCardId = this.hostModeService.statusCardIdFor(
+      model.id,
+      isCardErrorJSONAPI(model) ? model : undefined,
+    );
+    return statusCardId && isCardInstance(this.store.peek(statusCardId))
+      ? statusCardId
+      : undefined;
+  }
+
   get title() {
+    // The status page's own head gives the title; these stand in while that
+    // head has none.
+    if (this.shownStatusCardId) {
+      return this.shownStatusCardId === this.hostModeService.notFoundCardId
+        ? 'Page not found'
+        : 'Something went wrong';
+    }
     if (this.isError) {
       let error = this.args.model as CardErrorJSONAPI;
       if (error.status === 404) {
@@ -244,6 +274,10 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     };
   });
 
+  // While a page served on a host URL shows, clicks on its links to other
+  // pages of the site navigate inside the app.
+  followSiteLinks = modifier(() => this.hostLinkNavigation.install());
+
   // TODO: remove in CS-9977, with rehydration
   removeIsolatedMarkup = modifier(() => {
     if (typeof document === 'undefined') {
@@ -302,8 +336,11 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         @stackItemCardIds={{this.hostModeStateService.stackItems}}
         @removeCardFromStack={{this.removeCardFromStack}}
         @viewCard={{this.viewCard}}
+        @forceWidePrimaryCard={{true}}
         {{this.removeIsolatedMarkup}}
+        {{this.followSiteLinks}}
       />
+      <BoxelConnectBar />
     {{else}}
       {{pageTitle this.operatorModeStateService.title}}
       <OperatorModeContainer

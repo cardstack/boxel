@@ -95,18 +95,15 @@ describe('realm create --profile (integration)', () => {
     let testHome = createTestHome();
     profileHome = testHome.home;
     cleanupProfileHome = testHome.cleanup;
-    // Added first, so it is the active profile. Its Matrix token is never
-    // valid, so a request made as it would fail.
-    await testHome.profileManager.addProfileWithAuth(
+    // Added first, so it is the active profile. No Matrix account exists for
+    // it, so a request made as it would fail to sign in.
+    testHome.profileManager.addPasswordProfile(
       DECOY,
       {
-        accessToken: 'decoy-access-token',
-        userId: DECOY,
-        deviceId: 'DECOY_DEVICE',
         matrixUrl: 'http://localhost:8008',
+        realmServerUrl: `${TEST_REALM_SERVER_URL}/`,
       },
       'Decoy',
-      `${TEST_REALM_SERVER_URL}/`,
     );
     ownerId = await setupTestProfile(testHome.profileManager);
   });

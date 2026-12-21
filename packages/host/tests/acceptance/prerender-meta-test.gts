@@ -731,6 +731,81 @@ module('Acceptance | prerender | meta', function (hooks) {
     }
   });
 
+  test("the meta payload splits the route's own wall-clock into measured phases", async function (assert) {
+    // The prerender server stamps the page's clock as it requests the meta
+    // step's transition; stand in for it so the router's share is measured.
+    (globalThis as any).__boxelRenderStepStartedAt = performance.now();
+    try {
+      let url = `${testRealmURL}Person/hassan.json`;
+      await visit(customRenderPath(url, {}, 1) + '/meta');
+      let { value } = await capturePrerenderResult('textContent');
+      let meta: PrerenderMeta = JSON.parse(value);
+      let diagnostics = meta.diagnostics ?? {};
+
+      for (let field of [
+        'metaModelMs',
+        'routerToModelMs',
+        'depsUnionMs',
+        'depsUnresolveMs',
+        'typesMs',
+        'brokenLinksMs',
+      ] as const) {
+        let ms = diagnostics[field];
+        assert.strictEqual(
+          typeof ms,
+          'number',
+          `${field} is measured, got: ${JSON.stringify(ms)}`,
+        );
+        assert.ok((ms as number) >= 0, `${field} is a non-negative span`);
+      }
+      assert.strictEqual(
+        diagnostics.depsCount,
+        meta.deps?.length,
+        'depsCount counts the dependency list the payload carries',
+      );
+
+      // Every phase is measured around its own span inside the hook, so
+      // together they fit inside the hook's wall-clock; each is rounded on
+      // its own, which allows half a millisecond of drift per phase.
+      let phases = [
+        diagnostics.cardApiLoadMs,
+        diagnostics.readySettleMs,
+        diagnostics.searchableLoadMs,
+        diagnostics.searchDocMs,
+        diagnostics.searchDocSettleMs,
+        diagnostics.depsUnionMs,
+        diagnostics.serializeMs,
+        diagnostics.typesMs,
+        diagnostics.brokenLinksMs,
+        diagnostics.depsUnresolveMs,
+      ];
+      let phaseTotal = phases.reduce<number>(
+        (total, ms) => total + (ms ?? 0),
+        0,
+      );
+      assert.ok(
+        phaseTotal <= diagnostics.metaModelMs! + Math.ceil(phases.length / 2),
+        `the hook's phases (${phaseTotal}) fit inside metaModelMs (${diagnostics.metaModelMs})`,
+      );
+    } finally {
+      delete (globalThis as any).__boxelRenderStepStartedAt;
+    }
+  });
+
+  test('a meta render with no step-start stamp reports no router share', async function (assert) {
+    delete (globalThis as any).__boxelRenderStepStartedAt;
+    let url = `${testRealmURL}Person/hassan.json`;
+    await visit(customRenderPath(url, {}, 1) + '/meta');
+    let { value } = await capturePrerenderResult('textContent');
+    let meta: PrerenderMeta = JSON.parse(value);
+    assert.strictEqual(meta.diagnostics?.routerToModelMs, undefined);
+    assert.strictEqual(
+      typeof meta.diagnostics?.metaModelMs,
+      'number',
+      'the hook still times itself',
+    );
+  });
+
   test('a render carrying both cardRender and fileExtract returns the file extract alongside the meta payload', async function (assert) {
     let url = `${testRealmURL}Pet/paper.json`;
 

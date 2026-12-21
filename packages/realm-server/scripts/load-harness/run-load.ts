@@ -311,7 +311,9 @@ let stats = {
 // bytes crossing the network, and that distinction decides whether a slow
 // number is the platform's problem or the observer's. Run from a laptop against
 // a remote region, the body leg dominates and a single end-to-end figure says
-// almost nothing about the server.
+// almost nothing about the server. `bytes` is the decoded document's size:
+// `fetch` asks for a compressed response and decodes it, so the network carries
+// a fraction of it.
 function record(
   label: string,
   headersMs: number,
@@ -538,9 +540,10 @@ async function writeCard(
 // cost tokens and minutes per run.
 //
 // HOW FAR THIS ACTUALLY GETS, which bounds what it can show. A 400 is the
-// expected shape: `handleRequestForward` verifies the JWT, parses the body, and
-// looks the destination up in `AllowedProxyDestinations` — a `proxy_endpoints`
-// read, cached for five seconds per replica — and rejects there. That lookup
+// expected shape: the route verifies the JWT, `requestForward` parses the
+// body and looks the destination up in `AllowedProxyDestinations` — a
+// `proxy_endpoints` read, cached for five seconds per replica — and rejects
+// there. That lookup
 // precedes admission, so a refused destination never takes the per-user cost
 // lock or an in-flight slot, and this flag does NOT reproduce a user's calls
 // contending for either. Reaching them takes an allowlisted destination, which

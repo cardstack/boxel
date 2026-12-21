@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/runtime-common/**/*automation*
@@ -9,6 +9,9 @@ scope:
   - packages/realm-server/lib/cron-scheduler.ts
   - packages/postgres/migrations/*automation*
   - packages/catalog/test-subset.json
+  - packages/runtime-common/realm.ts
+  - packages/runtime-common/card-operations/gate.ts
+  - packages/runtime-common/card-operations/dry-run-revert.ts
 ---
 
 # 028. Define an automation in a card, and keep its payer and status in a server row
@@ -24,8 +27,8 @@ tick enqueues the runs that are due.
 ### 1.1. The definition is a card
 
 An automation's definition MUST be an instance of the catalog's `Automation`
-card type: its script, triggers, declared operations, caps, params and
-`batchedAI`. The definition MUST NOT live in a non-card file or only in a
+card type: its script, triggers, declared operations, caps, params,
+`batchedAI`, and the other realms its runs reach (ADR 026 §1.6). The definition MUST NOT live in a non-card file or only in a
 server table.
 
 The `Automation` type MUST be a system card in the catalog realm, in the
@@ -47,16 +50,18 @@ that a switched-on automation names.
 
 ### 1.3. The payer and the status live in a server row
 
-The payer, the status (active, paused with a reason, waiting for credits, or
-done), the next run, each trigger's run count and the caps snapshot MUST be
+The payer, the status (active, paused with a reason, waiting for credits,
+waiting for key approval (ADR 039), or done), the next run, each trigger's run count and the caps snapshot MUST be
 kept in a server row, one per switched-on automation, and MUST NOT be card
 fields. The payer MUST be set only by a direct writer's call to the route
 that switches an automation on or resumes it, and that caller MUST become the
 payer. A write to the card MUST NOT change the payer.
 
-A card edit that raises a cap above the snapshot, turns on `batchedAI`, or
+A card edit that raises a cap above the snapshot, turns on `batchedAI`,
 names an incoming webhook the snapshot doesn't (a webhook trigger pointed at
-another webhook, or a new webhook trigger), MUST pause the automation. That pause MUST end only through a resume, which
+another webhook, or a new webhook trigger), or names another realm, or more
+access to one, than the snapshot holds (ADR 026 §1.6), MUST pause the
+automation. That pause MUST end only through a resume, which
 makes its caller the payer and takes a new snapshot.
 
 ### 1.4. Triggers
@@ -66,7 +71,9 @@ cron expression and a time zone, with an optional `until` and `count`),
 `once` (a date, time and time zone), or `webhook` (one of the realm's
 incoming webhooks). A realm's incoming webhooks MUST be the ones a direct
 writer of the realm made: switching an automation on and resuming it MUST
-refuse a webhook trigger that names any other. Each trigger MUST have a label, unique within its
+refuse a webhook trigger that names any other. Each delivery MUST check the
+webhook's owner again, start nothing when the owner is no longer a direct
+writer, and pause the automation. Each trigger MUST have a label, unique within its
 automation. Times MUST be stored as UTC. A trigger's time zone MUST be used
 only to compute its next run. A trigger's run count MUST be kept by its
 label, so that other edits to the card don't reset it. A renamed label starts
@@ -77,9 +84,14 @@ a new count.
 Each run MUST be a `run-command` job with the `dedupeKey`
 `automation:<id>:<trigger>:<slot>` and the `concurrencyGroup`
 `automation:<id>`. The slot MUST be the scheduled instant for a cron or
-one-time trigger, the delivery's id for a webhook, the batch's id for a
-batched-AI follow-up run, and a new id per click for Preview and Run now. A
-run's job args MUST depend only on the automation, the trigger and the slot.
+one-time trigger, `delivery:` followed by the delivery's id for a webhook, and a
+new id per click for Preview and Run now. A run that waited on a batch keeps
+its slot for its later passes (ADR 030 §1.5). A run's job args MUST depend only on the automation, the trigger
+and the slot, except that a webhook run's job MUST also carry the delivery's
+body, which nothing else keeps. A webhook run's job MUST NOT start the script
+without that body. A body too large to send to the tab MUST NOT be carried:
+its run MUST end without starting the script, with a reason saying the body
+was too large.
 
 A system cron MUST enqueue a tick job every minute. The tick MUST claim due
 rows with `FOR UPDATE SKIP LOCKED`, and MUST hold a row's claim while it
@@ -91,8 +103,14 @@ the next tick finds the same run and the same job.
 
 A reconcile pass MUST run at startup and periodically. It MUST enqueue a
 make-up run for a trigger whose due time passed with nothing enqueued, or
-whose run never finished with no live job left, and at most one make-up run
-per trigger.
+whose run never started and has no live job left, and at most one make-up run
+per trigger. It MUST NOT enqueue a make-up run of a cron or one-time trigger,
+or the next pass of a run that waited on a batch, for an automation that is
+paused or waiting for key approval. A lost Preview or Run now that hasn't
+waited on a batch is not a trigger's make-up run, and reconcile MAY enqueue
+it again whatever the automation's state. It MUST end, never enqueue again,
+a webhook run whose job is lost before it waited on a batch, and it MUST tell a webhook run by its slot, not by what
+the card says when reconcile runs.
 
 ## 2. Rationale
 
@@ -149,6 +167,17 @@ same moment still start two runs, one after the other in the automation's
 concurrency group. A script compares upstream data with its realm, so one
 make-up run catches up on everything it missed.
 
+A webhook run is the exception to job args that the key alone decides: the
+delivery's body is the run's input, and the sender holds it only until it
+gets an answer. Keeping every body in a table of its own would let reconcile
+enqueue a lost webhook run again, but a delivery can be lost before Boxel
+answers too, so a card that must not miss an event needs a schedule that
+catches up anyway. A lost webhook run therefore ends, and a cron trigger on
+the same card is the backstop. The slot's `delivery:` prefix marks the run as
+a delivery's for good, so a card that can't be read, or whose trigger was
+renamed or changed kind, never makes reconcile enqueue the run again without
+its body.
+
 ## 3. Considered options
 
 - **A card for the definition, a server row for the payer and status, runs
@@ -162,7 +191,3 @@ make-up run catches up on everything it missed.
 - **The type in the base realm.** Base holds the card and field primitives
   that every realm is built from. `Automation` is a system card that platform
   code reads, like the policy cards, which live in the catalog.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/028.md](remediation/028.md).

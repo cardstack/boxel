@@ -13,8 +13,8 @@ import type RealmService from '@cardstack/host/services/realm';
 
 import { setupAuthEndpoints } from '../';
 
-import type { MockSDK } from './_sdk';
 import type { Config } from '../mock-matrix';
+import type { MockSDK } from './_sdk';
 import type { RealmEvent } from '@cardstack/base/matrix-event';
 
 import type * as MatrixSDK from 'matrix-js-sdk';
@@ -116,6 +116,12 @@ export class MockUtils {
     return this.testState.opts?.dashboardState;
   };
 
+  // Replaces the dashboard key on the server without syncing it, as login
+  // then reads it.
+  setStoredDashboardState = (content: Record<string, unknown>) => {
+    this.testState.opts!.dashboardState = content;
+  };
+
   // Makes the server's next reads of the dashboard key fail.
   setDashboardStateReadError = (error: Error) => {
     this.testState.opts!.dashboardStateReadError = error;
@@ -188,6 +194,14 @@ export class MockUtils {
       ...(opts.realmPermissions ?? {}),
       [realmURL]: permissions,
     };
+  };
+
+  // Whether the sessions this homeserver mints for `realmURL` carry the
+  // `policy` claim, as the realm's own session route does when it names one.
+  setRealmNamesPolicy = (realmURL: string, namesPolicy: boolean) => {
+    let opts = this.testState.opts!;
+    let others = (opts.realmsNamingPolicy ?? []).filter((r) => r !== realmURL);
+    opts.realmsNamingPolicy = namesPolicy ? [...others, realmURL] : others;
   };
 
   setRealmPermissions = (permissions: Record<string, RealmAction[]>) => {

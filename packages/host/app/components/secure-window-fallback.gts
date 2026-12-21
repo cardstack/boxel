@@ -30,7 +30,7 @@ export default class SecureWindowFallback extends Component {
     {{#if this.blocked}}
       <ModalContainer
         class='secure-window-fallback'
-        @title='Open the secure window'
+        @title='The browser blocked the popup'
         @size='small'
         @centered={{true}}
         @onClose={{this.secureWindow.dismissBlocked}}
@@ -38,11 +38,12 @@ export default class SecureWindowFallback extends Component {
       >
         <:content>
           <p>
-            Your browser blocked Boxel's secure window, where you enter and
-            share your keys.
+            You manage your keys, approvals and connected accounts in a Boxel
+            popup. Click “Open the popup” to continue.
           </p>
           <p>
-            Before you type a key into it, check that its address bar reads
+            Before you type a key into the popup, check that the popup's address
+            bar reads
             <strong data-test-secure-window-fallback-host>
               {{this.secureHost}}</strong>.
           </p>
@@ -63,7 +64,7 @@ export default class SecureWindowFallback extends Component {
               {{on 'click' this.secureWindow.openBlocked}}
               data-test-secure-window-fallback-open
             >
-              Open the secure window
+              Open the popup
             </Button>
           </div>
         </:footer>

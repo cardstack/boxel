@@ -44,8 +44,8 @@ export function createResponse({
     ...init,
     headers: {
       ...init?.headers,
-      'X-Boxel-Realm-Url': requestContext.realm.url,
-      ...(requestContext.permissions['*']?.includes('read') && {
+      'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
+      ...(requestContext.disclosure.publicReadable && {
         'X-Boxel-Realm-Public-Readable': 'true',
       }),
       // A cache keys on exactly this list, so everything the body turns on
@@ -72,31 +72,19 @@ export function createResponse({
       // CORS-safelisted and survives regardless; it is named alongside the
       // pair so the range trio reads as one unit. Content-Disposition carries
       // a served capture's save-as filename, which a host download control
-      // reads off a cross-origin capture response.
+      // reads off a cross-origin capture response. WWW-Authenticate carries an
+      // OAuth refusal's challenge (RFC 6750 §3), which names the resource's
+      // metadata and the scopes a client should ask for.
       'Access-Control-Expose-Headers':
-        'X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition',
+        'X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate',
     },
   });
 }
 
-// A server stack names the realm-server's internal file layout, functions and
-// dependency versions. A published realm is a public site, so it shows stacks
-// only to a caller it can identify — any session the realm-server signed, such
-// as a signed-in Boxel user or the prerender indexing the realm — and to its
-// own in-process dispatches. On a public realm a token is checked only for its
-// signature, so a session minted for another realm, or one revoked but not yet
-// expired, still counts: the line is between Boxel accounts and everyone else.
-// Everyone else (crawlers, link-preview bots, scanners) gets errors without
-// them, and that holds wherever a stack would reach the body: an error
-// response, or a stored error a 200 reports (`_indexing-errors`). The withheld
-// stack is not lost: an errored card's is kept in its index entry, and a
-// handler's unexpected exception is logged by the router.
+// Whether error stacks are kept out of the body of a response to this call
+// (see `Disclosure.withholdStacks`).
 export function withholdsStacksFrom(requestContext: RequestContext): boolean {
-  return (
-    requestContext.realm.isPublished === true &&
-    !requestContext.realmInternal &&
-    requestContext.authenticatedUser === undefined
-  );
+  return requestContext.disclosure.withholdStacks;
 }
 
 export function withholdsErrorStacks(

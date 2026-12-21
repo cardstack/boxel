@@ -8,22 +8,27 @@ This is currently only for use within the Boxel monorepo. In the future, we expe
 
 ## Usage
 
-Add `@cardstack/boxel` to the plugins section of your `.eslintrc` configuration file:
+The plugin exports flat configs. Use its `recommended` config in your `eslint.config.mjs`:
 
-```json
-{
-  "plugins": ["@cardstack/boxel"]
-}
+```js
+import plugin from '@cardstack/eslint-plugin-boxel';
+
+export default [plugin.configs.recommended];
 ```
 
-Then configure the rules you want to use under the rules section:
+or register the plugin and configure the rules you want:
 
-```json
-{
-  "rules": {
-    "@cardstack/boxel/rule-name": "error"
-  }
-}
+```js
+import plugin from '@cardstack/eslint-plugin-boxel';
+
+export default [
+  {
+    plugins: { '@cardstack/boxel': plugin },
+    rules: {
+      '@cardstack/boxel/rule-name': 'error',
+    },
+  },
+];
 ```
 
 ## Rules
@@ -44,6 +49,8 @@ Then configure the rules you want to use under the rules section:
 | [no-literal-realm-urls](docs/rules/no-literal-realm-urls.md)                             | Disallow environment-specific realm URLs in code; use the registered prefixes like @cardstack/catalog/ instead                                                                   |     | 🔧  |
 | [no-raf-for-state](docs/rules/no-raf-for-state.md)                                       | disallow `requestAnimationFrame` in Ember component files — use `scheduleOnce("afterRender", ...)` from `@ember/runloop` instead so that `settled()` in tests can track the work |     |     |
 | [no-reserved-field-names](docs/rules/no-reserved-field-names.md)                         | disallow `@field` declarations under names the system reserves for its own getters (e.g. `captureURLs`)                                                                          | ✅  |     |
+| [no-restricted-dynamic-imports](docs/rules/no-restricted-dynamic-imports.md)             | Disallow loading a restricted module by dynamic `import()`, a loader's `import()` method, `require()`, `import.meta.resolve()`, or an `import()` type                            |     |     |
+| [no-stale-import-exemptions](docs/rules/no-stale-import-exemptions.md)                   | Disallow a line exemption from `no-restricted-imports` on a line that imports no restricted module                                                                               |     |     |
 | [no-unused-imports](docs/rules/no-unused-imports.md)                                     | Remove unused import bindings while preserving module evaluation                                                                                                                 |     | 🔧  |
 | [no-url-form-base-imports](docs/rules/no-url-form-base-imports.md)                       | disallow the https://cardstack.com/base/ alias outside the positions that define or recognize it; auto-fix import specifiers to @cardstack/base/                                 | ✅  | 🔧  |
 | [no-url-from-realm-identifier](docs/rules/no-url-from-realm-identifier.md)               | Disallow passing a realm identifier to a URL constructor or parse probe, which mishandles the canonical prefix form                                                              |     |     |

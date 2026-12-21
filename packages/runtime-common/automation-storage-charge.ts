@@ -1,7 +1,11 @@
 // The daily storage charge (ADR 029): each switched-on automation's payer
 // pays for the files its runs created, at the file storage rate, and for
 // their rows in the index, at the database storage rate, for every day the
-// automation is switched on.
+// automation is switched on, whatever its state. A paused automation, one
+// waiting for credits or key approval, and a done automation still keep the
+// files, so the payer still pays for them: pausing an automation until just
+// before its next run would otherwise keep the files for free. Only removing
+// the automation, or deleting the files, stops the charge.
 //
 // Each day is priced at what existed that day. Just after a UTC day ends, the
 // job measures each automation's files (see `getAutomationStorage`) and keeps
@@ -16,8 +20,10 @@
 // a retried job writes nothing twice. Its usage records the GB-months of all
 // the days it covers.
 //
-// Removing an automation deletes its `automations` row, so it is no longer
-// measured or charged. Switching it on again starts from that day.
+// Removing an automation deletes its `automations` row and its history, so
+// the automation is no longer measured or charged, and deletes the days
+// measured since its last charge, which no charge will cover. Switching the
+// automation on again starts from that day.
 
 import { getAutomationStorage } from './automation-files.ts';
 import type { DBAdapter } from './db.ts';

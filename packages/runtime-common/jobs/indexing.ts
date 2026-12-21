@@ -19,7 +19,12 @@ import { systemInitiatedPriority, userInitiatedPriority } from '../queue.ts';
 import { Deferred } from '../deferred.ts';
 import { parseSpawningIndexPasses } from './prerender-html.ts';
 import { parseRunIndexing, type RunIndexing } from '../run-indexing.ts';
-import { laneFamilyPredicate, writerLane, type Lane } from './lane-family.ts';
+import {
+  fanOutLane,
+  laneFamilyPredicate,
+  writerLane,
+  type Lane,
+} from './lane-family.ts';
 import { v4 as uuidv4 } from '@lukeed/uuid';
 import { isObjectLike } from 'lodash-es';
 
@@ -60,6 +65,26 @@ export function indexingWriterLane(
   initiatedBy: string | null | undefined,
 ): Lane {
   return writerLane(indexingConcurrencyGroup(realmURL), initiatedBy);
+}
+
+// The lane an incremental pass that changed an executable module runs in: the
+// writer's fan-out lane of the realm's index family. Such a pass re-indexes
+// every card that depends on the module, which in a large realm runs for many
+// minutes, while nothing the writer saves next needs it to finish — the
+// changed definitions are already in force once the pass's definition phase
+// has run (see `RealmIndexUpdater.enqueueChanges`). In the writer's own lane
+// the writer's next save would queue behind the whole fan-out; here it runs
+// beside it, and the two reconcile when they commit, as two writers' passes
+// do. It runs beside it only while the family has a writer slot free: a
+// fan-out holds one of the family's writer slots
+// (`MAX_CONCURRENT_WRITER_LANES_PER_FAMILY`) for its whole run, so with as
+// many fan-outs in flight as there are slots, every writer-lane pass in the
+// realm queues behind one.
+export function indexingFanOutLane(
+  realmURL: string,
+  initiatedBy: string | null | undefined,
+): Lane {
+  return fanOutLane(indexingConcurrencyGroup(realmURL), initiatedBy);
 }
 
 // The priority a system-initiated index of `realmURL` is enqueued at.
@@ -479,6 +504,12 @@ export async function awaitRealmIndexSettled(
     // `getRealmOwnerUserId()`, while `getRealmOwnerUsername()` strips the
     // sigil and the server and can never match an entry.
     initiatedBy?: { user: string; realmOwner: string };
+    // Narrows the lane to passes whose change set names one of these file
+    // URLs. A pass carries its change set in `args.changes`, and a pass that
+    // absorbs another merges the two sets, so the args name every file the
+    // pass indexes because its bytes moved — as opposed to the dependents it
+    // re-indexes, which it discovers only once it runs.
+    changedURLs?: string[];
   },
 ): Promise<boolean> {
   if (dbAdapter.kind !== 'pg') {
@@ -490,6 +521,7 @@ export async function awaitRealmIndexSettled(
 
   let jobTypes = opts?.jobTypes;
   let initiatedBy = opts?.initiatedBy;
+  let changedURLs = opts?.changedURLs;
 
   let hasSettled = async () => {
     // An absent `jobTypes` is no filter; an empty one is a filter that names
@@ -517,6 +549,21 @@ export async function awaitRealmIndexSettled(
         param(initiatedBy.realmOwner),
         `))`,
       );
+    }
+    if (changedURLs) {
+      if (changedURLs.length === 0) {
+        return true;
+      }
+      expression.push(`AND (`);
+      changedURLs.forEach((url, index) => {
+        expression.push(
+          ...(index > 0 ? ['OR'] : []),
+          `args->'changes' @> jsonb_build_array(jsonb_build_object('url',`,
+          param(url),
+          `::text))`,
+        );
+      });
+      expression.push(`)`);
     }
     expression.push(...jobTypeFilter(jobTypes));
     expression.push('LIMIT 1');
@@ -651,8 +698,14 @@ function parseCoalescedCallers(value: unknown[]): CoalescedCaller[] {
     if (!isObjectLike(caller)) {
       continue;
     }
-    let { waiterId, clientRequestId, urls, clientAuthored, announcesPass } =
-      caller as Record<string, unknown>;
+    let {
+      waiterId,
+      clientRequestId,
+      urls,
+      clientAuthored,
+      initiatedBy,
+      announcesPass,
+    } = caller as Record<string, unknown>;
     if (
       typeof waiterId !== 'string' ||
       (clientRequestId !== null && typeof clientRequestId !== 'string')
@@ -664,6 +717,7 @@ function parseCoalescedCallers(value: unknown[]): CoalescedCaller[] {
       clientRequestId,
       urls: isStringArray(urls) ? urls : null,
       clientAuthored: isStringArray(clientAuthored) ? clientAuthored : null,
+      initiatedBy: typeof initiatedBy === 'string' ? initiatedBy : null,
       announcesPass: announcesPass === true,
     });
   }
@@ -760,6 +814,8 @@ export interface IncrementalIndexEnqueueArgs {
   deferPrerenderHtml?: boolean;
   carriedPrerenderHtmlChanges?: IncrementalChange[];
   readsOwnWrite?: boolean;
+  // See IncrementalArgs.announcesOwnWrite.
+  announcesOwnWrite?: boolean;
   // See IncrementalArgs.runIndexing.
   runIndexing?: RunIndexing | null;
 }
@@ -773,6 +829,7 @@ export function makeIncrementalArgsWithCallerMetadata(
     announcesPass?: boolean;
     // See IncrementalArgs.realmEvents. Absent, the pass announces.
     realmEvents?: boolean;
+    initiatedBy?: string | null;
   },
 ): IncrementalArgs {
   let waiterId = uuidv4();
@@ -782,6 +839,7 @@ export function makeIncrementalArgsWithCallerMetadata(
       clientRequestId,
       urls: args.changes.map(({ url }) => url.replace(/\.json$/, '')),
       clientAuthored: caller?.clientAuthored ?? null,
+      initiatedBy: caller?.initiatedBy ?? null,
       announcesPass: caller?.announcesPass === true,
     },
   ];
@@ -789,11 +847,14 @@ export function makeIncrementalArgsWithCallerMetadata(
     realmURL: args.realmURL,
     realmUsername: args.realmUsername,
     changes: args.changes,
+    dependents: [],
     ignoreData: args.ignoreData,
     coalescedCallers,
     deferPrerenderHtml: args.deferPrerenderHtml === true,
     carriedPrerenderHtmlChanges: args.carriedPrerenderHtmlChanges ?? [],
     readsOwnWrite: args.readsOwnWrite === true,
+    announcesOwnWrite: args.announcesOwnWrite === true,
+    receivedHandOff: false,
     realmEvents: caller?.realmEvents !== false,
     runIndexing: args.runIndexing ?? null,
   };

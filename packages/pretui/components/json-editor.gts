@@ -731,7 +731,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
         <div class='pretui-json-seed'>
           <Textarea
             @value={{this.seedText}}
-            @placeholder='{ "name": "value" }'
+            placeholder='{ "name": "value" }'
             @invalid={{this.seedInvalid}}
             @helperText={{this.seedHint}}
             @onInput={{this.seedInput}}
@@ -962,7 +962,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           color: var(--foreground);
         }
         .pretui-json-act-danger:hover {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-json-act:focus-visible {
           outline: 2px solid var(--ring);

@@ -410,6 +410,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
             class='pretui-model-gate'
             {{on 'click' this.reveal}}
             {{on 'keydown' this.handlePosterKey}}
+            data-test-pretui-model-gate
           >
             <span class='pretui-model-gateInk'>
               <span class='pretui-model-gateGlyph' aria-hidden='true'>◈</span>
@@ -573,7 +574,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           background: color-mix(in oklch, var(--card) 84%, transparent);
         }
         .pretui-model-veil--bad {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-model-link {
           font-weight: 600;
@@ -625,7 +626,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           color: var(--muted-foreground);
         }
         .pretui-model-status[data-phase='error'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-model-status[data-phase='ready'] {
           color: var(--pretui-primary-ink, var(--boxel-highlight-hover));

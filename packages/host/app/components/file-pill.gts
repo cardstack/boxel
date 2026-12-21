@@ -7,9 +7,10 @@ import Component from '@glimmer/component';
 import FileCode from '@cardstack/boxel-icons/file-code';
 import RefreshCw from '@cardstack/boxel-icons/refresh-cw';
 import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
+import { eq } from '@cardstack/pretui/helpers';
 
 import { IconButton, Pill, Tooltip } from '@cardstack/boxel-ui/components';
-import { cn, cssVar, eq } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { IconX, Download } from '@cardstack/boxel-ui/icons';
 
 import type { FileUploadStatus } from '@cardstack/host/lib/file-upload-state';

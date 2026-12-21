@@ -7,6 +7,7 @@ import {
   type JsonValue,
 } from './json-validation.ts';
 import { InvalidQueryError } from './invalid-query-error.ts';
+import { parsePathSpecifier } from './path-specifier.ts';
 import {
   type CodeRef,
   isCodeRef,
@@ -78,6 +79,7 @@ export type Filter =
   | ContainsFilter
   | RangeFilter
   | MatchesFilter
+  | PathsFilter
   | CardTypeFilter;
 
 export interface TypedFilter {
@@ -181,6 +183,16 @@ export interface MatchesFilter extends TypedFilter {
   matches: string;
 }
 
+// The entries stored at realm paths a path specifier names (ADR 037): a list
+// of prefixes, relative to the root of each realm the search reads, and an
+// entry matches when its file falls under any of them. `blog/` matches every
+// entry stored in `blog/`, and `blog/post-1.json` that one card or file. An
+// empty list has no path limit. A policy that limits a search grant to some
+// paths composes one of these into the search it scopes.
+export interface PathsFilter extends TypedFilter {
+  paths: string[];
+}
+
 export function isCardTypeFilter(filter: Filter): filter is CardTypeFilter {
   return (filter as CardTypeFilter).type !== undefined;
 }
@@ -274,6 +286,11 @@ export function assertQuery(
   for (let [key, value] of Object.entries(query)) {
     switch (key) {
       case 'filter':
+        if (filterNestsDeeperThan(value, MAX_FILTER_DEPTH)) {
+          throw new InvalidQueryError(
+            `${pointer.concat('filter').join('/')}: a filter may nest at most ${MAX_FILTER_DEPTH} levels deep`,
+          );
+        }
         assertFilter(value, pointer.concat('filter'));
         break;
       case 'sort':
@@ -488,9 +505,47 @@ const FILTER_OPERATOR_ASSERTS: Record<
   contains: assertContainsFilter,
   range: assertRangeFilter,
   matches: assertMatchesFilter,
+  paths: assertPathsFilter,
 };
 
 const FILTER_OPERATORS = Object.keys(FILTER_OPERATOR_ASSERTS);
+
+// The deepest a filter may nest, counting the root filter as the first level
+// and each filter under a `not`, `any` or `every` as one more. Validating,
+// translating and compiling a filter each recurse once per level, so a filter
+// nested thousands deep exhausts the call stack. Ten is the depth `parseQuery`
+// allows a GET search's query string, which spends at least one of its levels
+// on each filter level, so every filter a GET search can express fits.
+export const MAX_FILTER_DEPTH = 10;
+
+// Whether `filter` nests more than `maxDepth` filter levels deep, measured
+// with an explicit stack because the filter it measures may be too deep to
+// recurse through. A member that isn't a filter is left for the validator.
+export function filterNestsDeeperThan(
+  filter: unknown,
+  maxDepth: number,
+): boolean {
+  let stack: [unknown, number][] = [[filter, 1]];
+  while (stack.length > 0) {
+    let [node, depth] = stack.pop()!;
+    if (node === null || typeof node !== 'object') {
+      continue;
+    }
+    if (depth > maxDepth) {
+      return true;
+    }
+    let { not, any, every } = node as Record<string, unknown>;
+    let children = [
+      not,
+      ...(Array.isArray(any) ? any : []),
+      ...(Array.isArray(every) ? every : []),
+    ];
+    for (let child of children) {
+      stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
 
 // The operator keys present on a filter node, in the canonical operator
 // order. Exactly one is legal; the client-side matcher consults this too
@@ -767,6 +822,28 @@ function assertRangeFilter(
       }
     });
   });
+}
+
+function assertPathsFilter(
+  filter: any,
+  pointer: string[],
+): asserts filter is PathsFilter {
+  let pathsPointer = pointer.concat('paths');
+  if (
+    !Array.isArray(filter.paths) ||
+    filter.paths.some((path: unknown) => typeof path !== 'string')
+  ) {
+    throw new InvalidQueryError(
+      `${pathsPointer.join('/')}: paths must be a list of path prefixes`,
+    );
+  }
+  let parsed = parsePathSpecifier(filter.paths);
+  if (!parsed.ok) {
+    let [first] = parsed.errors;
+    throw new InvalidQueryError(
+      `${pathsPointer.concat(String(first.prefixIndex)).join('/')}: ${first.message}`,
+    );
+  }
 }
 
 function assertMatchesFilter(

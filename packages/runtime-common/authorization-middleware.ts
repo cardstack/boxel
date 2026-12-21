@@ -1,8 +1,22 @@
 import type { FetcherMiddlewareHandler } from './fetcher.ts';
 
+// A request a realm refused with a 401: `token` is the session it carried,
+// undefined when it carried none.
+export interface RefusedRequest {
+  token: string | undefined;
+}
+
 export interface TokenSource {
   token(url: string): string | undefined;
-  reauthenticate(realmURL: string): Promise<string | undefined>;
+  // Resolves to the session a replay of the refused request should carry, or
+  // undefined when its 401 stands. `refused` is passed when the request comes
+  // through `authorizationMiddleware`, so an implementation can tell a request
+  // sent before its session was replaced from one refused with the current
+  // session.
+  reauthenticate(
+    realmURL: string,
+    refused?: RefusedRequest,
+  ): Promise<string | undefined>;
 }
 
 function shouldSkipReauthentication(): boolean {
@@ -25,6 +39,7 @@ export function authorizationMiddleware(
 ): FetcherMiddlewareHandler {
   return async function (req, next) {
     let token = tokenSource.token(req.url);
+    let sentToken = token;
     if (token) {
       req.headers.set('Authorization', token);
     }
@@ -40,8 +55,15 @@ export function authorizationMiddleware(
         !shouldSkipReauthentication() &&
         !req.url.startsWith(`${realmURL}_session`)
       ) {
-        token = await tokenSource.reauthenticate(realmURL);
+        token = await tokenSource.reauthenticate(realmURL, {
+          token: sentToken,
+        });
         if (token) {
+          // The refused response is about to be dropped. Release its body
+          // rather than leaving it unread: the host's request limiter holds a
+          // request's slot until its body ends, so an unread body would keep
+          // the replay, and every request behind it, waiting.
+          await response.body?.cancel().catch(() => {});
           req.headers.set('Authorization', token);
           response = await next(req);
         }
@@ -53,10 +75,11 @@ export function authorizationMiddleware(
 
 // The realm server's own federated endpoints — `_federated-search`,
 // `_federated-info`, `_federated-types`, `_federated-index-counts` — are
-// authorized by `multiRealmAuthorization`, which reads a realm-server session
-// token rather than a per-realm one, and answers 401 for both a missing
-// `Authorization` header and a token it rejects (expired, revoked,
-// unparseable). Neither 401 names a realm, so `authorizationMiddleware` —
+// identified by `identifyFederatedCaller`, which reads a realm-server session
+// token rather than a per-realm one. It answers 401 for a token it rejects
+// (expired, revoked, unparseable), and the realm server's Clear answers 401
+// for a request with no `Authorization` header that names a realm not
+// everyone may read. Neither 401 names a realm, so `authorizationMiddleware` —
 // which keys its reauth off the `x-boxel-realm-url` response header and
 // reauthenticates that one realm — cannot recover from it. This middleware is
 // the realm-server-scoped counterpart: it attaches the session token the

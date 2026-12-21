@@ -71,11 +71,13 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
     // the lookup holds in a shadow root or another document too.
     if (this.args.value !== undefined && this.args.value !== option.value) {
       let group = (event.target as HTMLElement).closest('[data-pretui-seg]');
-      for (let radio of group?.querySelectorAll<HTMLInputElement>(
-        '[data-pretui-seg-radio]',
-      ) ?? []) {
-        radio.checked = radio.value === this.args.value;
-      }
+      // forEach, not for…of: a consumer whose TypeScript lib lacks
+      // dom.iterable type-checks this file too, and can't iterate a NodeList.
+      group
+        ?.querySelectorAll<HTMLInputElement>('[data-pretui-seg-radio]')
+        .forEach((radio) => {
+          radio.checked = radio.value === this.args.value;
+        });
     }
   };
   isActive = (option: SegmentOption) => this.value === option.value;

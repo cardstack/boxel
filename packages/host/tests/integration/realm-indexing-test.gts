@@ -168,6 +168,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -448,6 +449,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -535,6 +537,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -584,6 +587,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -901,6 +905,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -997,6 +1002,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -1088,6 +1094,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -1218,6 +1225,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -1293,6 +1301,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -1350,23 +1359,38 @@ module(`Integration | realm indexing`, function (hooks) {
         };
       }
 
-      class Boom extends CardDef {
-        @field firstName = contains(StringField);
-        static isolated = class Isolated extends Component<typeof this> {
-          <template>
-            <h1><@fields.firstName />{{this.boom}}</h1>
-          </template>
-          get boom() {
-            throw new Error('intentional error');
-          }
-        };
-      }
-
       let { realm } = await setupIntegrationTestRealm({
         mockMatrixUtils,
         contents: {
           'person.gts': { Person },
-          'boom.gts': { Boom },
+          // Source rather than classes, so the render loads `nickname` from
+          // the realm and records it as a transitive dependency.
+          'nickname.gts': `
+            import { contains, field, FieldDef } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+
+            export class Nickname extends FieldDef {
+              @field value = contains(StringField);
+            }
+          `,
+          'boom.gts': `
+            import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+            import { Nickname } from "./nickname";
+
+            export class Boom extends CardDef {
+              @field firstName = contains(StringField);
+              @field nickname = contains(Nickname);
+              static isolated = class Isolated extends Component {
+                <template>
+                  <h1><@fields.firstName />{{this.boom}}</h1>
+                </template>
+                get boom() {
+                  throw new Error('intentional error');
+                }
+              };
+            }
+          `,
           'vangogh.json': {
             data: {
               attributes: {
@@ -1417,12 +1441,13 @@ module(`Integration | realm indexing`, function (hooks) {
             "error deps include the card's own module",
           );
           assert.ok(
-            errorDeps.some((dep) =>
-              /@cardstack\/base\/default-templates\/embedded\.gts.*\.glimmer-scoped\.css$/.test(
-                dep,
-              ),
-            ),
-            'error deps include transitive render dependencies (the full closure)',
+            errorDeps.includes(`${testRealmURL}nickname`),
+            'error deps include the modules the card is built from',
+          );
+          assert.deepEqual(
+            errorDeps.filter((dep) => dep.endsWith('.glimmer-scoped.css')),
+            [],
+            'error deps leave out the scoped CSS the render loaded',
           );
         } else {
           assert.ok('false', 'expected search entry to be an error document');
@@ -2509,6 +2534,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -2548,6 +2574,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -2586,6 +2613,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -3056,6 +3084,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -3092,6 +3121,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -3130,6 +3160,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -3246,6 +3277,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -3380,6 +3412,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -4040,6 +4073,7 @@ module(`Integration | realm indexing`, function (hooks) {
             backgroundURL: null,
             iconURL: null,
             includePrerenderedDefaultRealmIndex: null,
+            realmExtensionModules: null,
             lastPublishedAt: null,
             name: 'Unnamed Workspace',
             publishable: null,
@@ -4192,6 +4226,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -4242,6 +4277,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -4340,6 +4376,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -4390,6 +4427,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -4518,6 +4556,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -4667,6 +4706,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -4712,6 +4752,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -4751,6 +4792,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -4843,6 +4885,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -4891,6 +4934,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -4930,6 +4974,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -5028,6 +5073,7 @@ module(`Integration | realm indexing`, function (hooks) {
               backgroundURL: null,
               iconURL: null,
               includePrerenderedDefaultRealmIndex: null,
+              realmExtensionModules: null,
               lastPublishedAt: null,
               name: 'Unnamed Workspace',
               publishable: null,
@@ -5076,6 +5122,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -5115,6 +5162,7 @@ module(`Integration | realm indexing`, function (hooks) {
                 backgroundURL: null,
                 iconURL: null,
                 includePrerenderedDefaultRealmIndex: null,
+                realmExtensionModules: null,
                 lastPublishedAt: null,
                 name: 'Unnamed Workspace',
                 publishable: null,
@@ -5204,23 +5252,23 @@ module(`Integration | realm indexing`, function (hooks) {
     let refs = (await getInstance(realm, new URL(`${testRealmURL}person-1`)))
       ?.deps;
     assert.deepEqual(
-      refs!
-        .sort()
-        // Exclude synthetic imports that encapsulate scoped CSS
-        .filter((ref) => !ref.includes('glimmer-scoped.css')),
+      refs!.sort(),
       // This list is also the guard on how wide every card's dependency graph
       // is. The base modules the host bundle serves are not realm resources,
       // so they no longer appear here and neither does anything they reach:
-      // what a card records of base is the scoped CSS the indexer has to
-      // intern, which this assertion filters out, plus the base modules the
-      // card's own source names. Growth here is a real cost (module loads per
-      // cold prerender, bytes per index row), so treat an addition as a
-      // decision rather than a snapshot to re-record.
+      // what a card records of base is the base modules the card's own source
+      // names. Scoped CSS is not recorded at all; it lives on the HTML row.
+      // Growth here is a real cost (module loads per cold prerender, bytes per
+      // index row), so treat an addition as a decision rather than a snapshot
+      // to re-record.
       [
         '@cardstack/base/card-api',
         '@cardstack/base/number',
         '@cardstack/base/searchable',
         '@cardstack/base/string',
+        // The record of a routes read: the default head gives og:url through
+        // hrefTo. No module is behind it.
+        `${testRealmURL}_host-routes`,
         'https://localhost:4202/test/person',
         'https://packages/@cardstack/boxel-host/commands/create-ai-assistant-room',
         'https://packages/@cardstack/boxel-host/commands/send-ai-assistant-message',
@@ -5269,24 +5317,24 @@ module(`Integration | realm indexing`, function (hooks) {
     });
     let refs = (await getInstance(realm, new URL(`${realm.url}spec-1`)))?.deps;
     assert.deepEqual(
-      refs!
-        .sort()
-        // Exclude synthetic imports that encapsulate scoped CSS
-        .filter((ref) => !ref.includes('glimmer-scoped.css')),
+      refs!.sort(),
       // This list is also the guard on how wide every card's dependency graph
       // is. The base modules the host bundle serves are not realm resources,
       // so they no longer appear here and neither does anything they reach:
-      // what a card records of base is the scoped CSS the indexer has to
-      // intern, which this assertion filters out, plus the base modules the
-      // card's own source names. Growth here is a real cost (module loads per
-      // cold prerender, bytes per index row), so treat an addition as a
-      // decision rather than a snapshot to re-record.
+      // what a card records of base is the base modules the card's own source
+      // names. Scoped CSS is not recorded at all; it lives on the HTML row.
+      // Growth here is a real cost (module loads per cold prerender, bytes per
+      // index row), so treat an addition as a decision rather than a snapshot
+      // to re-record.
       [
         '@cardstack/base/card-api',
         '@cardstack/base/number',
         '@cardstack/base/searchable',
         '@cardstack/base/spec',
         '@cardstack/base/string',
+        // The record of a routes read: the default head gives og:url through
+        // hrefTo. No module is behind it.
+        `${testRealmURL}_host-routes`,
         'https://localhost:4202/test/person',
         'https://packages/@cardstack/boxel-host/commands/create-ai-assistant-room',
         'https://packages/@cardstack/boxel-host/commands/send-ai-assistant-message',

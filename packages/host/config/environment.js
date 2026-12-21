@@ -181,6 +181,10 @@ module.exports = function (environment) {
       process.env.PUBLISHED_REALM_BOXEL_SPACE_DOMAIN || defaults.realmHost,
     publishedRealmBoxelSiteDomain:
       process.env.PUBLISHED_REALM_BOXEL_SITE_DOMAIN || defaults.realmHost,
+    // A realm server serving the host puts its own value here; a host served
+    // on its own, as in development, reads the same variable.
+    publishedRealmDomainOverrides:
+      process.env.PUBLISHED_REALM_DOMAIN_OVERRIDES || '',
 
     // the fields below may be rewritten by the realm server
     hostsOwnAssets: true,
@@ -217,7 +221,21 @@ module.exports = function (environment) {
         ? `${normalized}/`
         : `${normalized}/test/`;
     })(),
-    featureFlags: {},
+    featureFlags: {
+      // On in the staging build only (`config/staging.env`). Set
+      // HOST_MODE_V2=true to turn it on in a local build.
+      hostModeV2: process.env.HOST_MODE_V2 === 'true',
+      // Holds a tab's requests to one origin to a fixed number in flight, and
+      // sends writes and auth ahead of reads (lib/request-limiter.ts).
+      LIMIT_REQUESTS_IN_FLIGHT: process.env.LIMIT_REQUESTS_IN_FLIGHT === 'true',
+      // Keeps other accounts in this browser and switches between them from
+      // the avatar menu. Needs the realm server's ACCOUNT_SWITCHER_ENABLED.
+      ACCOUNT_SWITCHER: process.env.ACCOUNT_SWITCHER === 'true',
+      // Boxel Connect: a site's visitor connects their Boxel account to the
+      // site's realm. On in the staging build only (`config/staging.env`).
+      // Set BOXEL_CONNECT=true to turn it on in a local build.
+      boxelConnect: process.env.BOXEL_CONNECT === 'true',
+    },
   };
 
   // Where each `@cardstack/…` prefix realm is served. This answers a different
@@ -263,6 +281,11 @@ module.exports = function (environment) {
     ENV.minSaveTaskDurationMs = 0;
     ENV.sqlSchema = sqlSchema;
     ENV.featureFlags = {};
+    // The index visit producer the test worker indexes with: `browser`, the
+    // default, or another producer in `indexVisitProducers`. Read when the
+    // test build is made, so the indexing tests run against another indexer
+    // in a build made with `INDEX_VISIT_PRODUCER` set.
+    ENV.indexVisitProducer = process.env.INDEX_VISIT_PRODUCER || 'browser';
 
     // Neither the catalog nor the OpenRouter realm belongs to a test's realm
     // list: a test's definitions and search results must come from its own
@@ -306,7 +329,7 @@ function getLatestSchemaFile() {
   // Latest timestamped migration across both phases (additive in migrations/,
   // destructive in migrations-removal/). Only timestamped migration files count
   // — ignores non-migration entries such as `package.json` (pins the dir to
-  // type:commonjs) and `.eslintrc.js`.
+  // type:commonjs).
   let migrations = [
     ...fs.readdirSync(migrationsDir),
     ...fs.readdirSync(removalMigrationsDir),

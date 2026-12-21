@@ -56,16 +56,13 @@ describe('resolveRealmAuthenticator', () => {
   it('returns the profile manager when no seed is supplied and a profile is active', async () => {
     // Bypass the Matrix login round-trip — this test only cares that a
     // profile is present, not that it was minted by a real login.
-    await pm.addProfileWithAuth(
+    pm.addPasswordProfile(
       '@ctse:stack.cards',
       {
-        accessToken: 'test-access-token',
-        userId: '@ctse:stack.cards',
-        deviceId: 'TEST_DEVICE',
         matrixUrl: 'https://matrix-staging.stack.cards',
+        realmServerUrl: 'https://realms-staging.stack.cards/',
       },
       'Test',
-      'https://realms-staging.stack.cards/',
     );
     const result = resolveRealmAuthenticator({
       realmUrl: 'https://realms-staging.stack.cards/demo/',

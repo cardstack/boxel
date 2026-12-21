@@ -4,7 +4,12 @@
 // through its visit (`pageAwaitsData`).
 // Until it starts every report is dropped, so a component test that renders a
 // page without the shell sends nothing.
-import { readConfig, storedSession } from '../security/session.js';
+import {
+  readConfig,
+  storedSession,
+  takeSignedOutCause,
+} from '../security/session.js';
+import type { SignedOutReason } from '../security/session.js';
 import { SecureTelemetry, type PageVisit } from '../telemetry/instrument.ts';
 
 let instrument: SecureTelemetry | undefined;
@@ -46,6 +51,22 @@ export function pageOpened(routeName: string | undefined): void {
 
 export function pageRendered(): void {
   instrument?.pageRendered();
+}
+
+// The window found itself with no session of its own (`opening`: it opened
+// without one; `open`: its session ended while it was open), with the cause
+// `security/session.js` noted for it, or `fallback` when it noted none.
+export function sessionSignedOut(
+  when: 'opening' | 'open',
+  fallback: SignedOutReason,
+): void {
+  let cause = takeSignedOutCause();
+  instrument?.sessionSignedOut({
+    when,
+    reason: cause?.reason ?? fallback,
+    status: cause?.status ?? null,
+    expires_in_hours: cause?.expiresInHours ?? null,
+  });
 }
 
 // For a page that loads data, called while it renders: the visit it reports

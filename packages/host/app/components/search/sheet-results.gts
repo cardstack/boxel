@@ -3,9 +3,8 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import pluralize from 'pluralize';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import type {
   Filter,
@@ -253,15 +252,17 @@ export default class SheetResults extends Component<Signature> {
 
   private get allCards(): string[] {
     const urls: string[] = [];
+    // result-section never renders error entries in a realm section, so
+    // Select All skips them here.
     for (const entry of this.args.mainResults.entries) {
-      if (entry.id) {
+      if (entry.id && !entry.isError) {
         urls.push(entry.id.replace(/\.json$/, ''));
       }
     }
     for (const section of this.sections) {
       if (section.type === 'realm') {
         for (const entry of this.pagerFor(section.sid).cards) {
-          if (entry.id) {
+          if (entry.id && !entry.isError) {
             urls.push(entry.id.replace(/\.json$/, ''));
           }
         }

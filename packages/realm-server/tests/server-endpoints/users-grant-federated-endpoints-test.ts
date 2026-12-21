@@ -28,6 +28,7 @@ import {
   realmSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
+  testCreatePrerenderAuth,
 } from '../helpers/index.ts';
 
 // ============================================================================
@@ -221,16 +222,16 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         await getOrCreateUser(db, LEE);
       }
 
-      // A session a realm renders its own cards under.
-      function renderSession(user: string) {
-        return createRealmServerJWT(
-          {
+      // The session a realm renders its own cards under, for `realmURL`.
+      function renderSession(user: string, realmURL: string) {
+        let sessions = JSON.parse(
+          testCreatePrerenderAuth(
             user,
-            sessionRoom: `session-room-${user}`,
-            realmAuthority: true as const,
-          },
-          realmSecretSeed,
-        );
+            { [realmURL]: ['read'] },
+            { realmAuthority: true },
+          ),
+        ) as Record<string, string>;
+        return sessions[realmURL];
       }
 
       async function hasNoAccount() {
@@ -322,7 +323,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       test("a realm's render finds no rows in a `users`-grant realm, since what it renders is served to callers who aren't signed in", async function (assert) {
         await hasAccount();
 
-        let response = await federatedSearch([MEMBERS], renderSession(LEE));
+        let response = await federatedSearch(
+          [MEMBERS],
+          renderSession(LEE, MEMBERS),
+        );
 
         assert.strictEqual(response.status, 200, 'HTTP 200 status');
         assert.deepEqual(ids(response), [], 'no rows');

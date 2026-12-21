@@ -3,11 +3,13 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { FreestyleUsage } from './freestyle-usage';
 import { Loader } from './loader';
 
+const SOURCE = '<Loader @size={{20}} />';
+
 const LoaderUsage: TemplateOnlyComponent = <template>
   <FreestyleUsage
     @name='Loader'
-    @description='Spinner under the shadcn and Mantine name: an indeterminate ring that takes its colour from the surrounding text. Import it when a port already says Loader; the component and its writeup are Spinner.'
-    @source='<Loader @size={{20}} />'
+    @description='Spinner under the shadcn and Mantine name: an indeterminate ring that takes its color from the surrounding text. Import it when a port already says Loader; the component and its writeup are Spinner.'
+    @source={{SOURCE}}
   >
     <:example>
       <Loader @size={{20}} />
@@ -24,7 +26,7 @@ const LoaderUsage: TemplateOnlyComponent = <template>
       display: inline-flex;
     }
     .tint-danger {
-      color: var(--pretui-destructive-ink, var(--boxel-danger));
+      color: var(--destructive-ink);
       display: inline-flex;
     }
   </style>

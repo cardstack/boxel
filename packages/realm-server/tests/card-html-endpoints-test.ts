@@ -273,10 +273,12 @@ module(basename(import.meta.filename), function () {
       // An item carries `meta.realmInfo` (which can change without a reindex)
       // and is assembled under the link budget (whose value decides what the
       // item's closure holds), so an item-bearing response folds both in on top
-      // of the `<index>:none` composite. A pure-html response carries neither.
+      // of the `<index>:none` composite, and the reader it was served to, since
+      // the item carries what another realm let that reader have. A pure-html
+      // response carries none of these.
       let etag = response.get('etag') ?? '';
       assert.true(
-        /^"\d+:none:[^:"]+:lb\d+"$/.test(etag),
+        /^"\d+:none:[^:"]+:lb\d+~r[0-9a-f]{16}"$/.test(etag),
         `an item response has no rendering channel + realm-info and budget segments, got ${etag}`,
       );
     });
@@ -294,8 +296,16 @@ module(basename(import.meta.filename), function () {
     test('an invalid ?format= is a 400 invalid-render, not a 500', async function (assert) {
       let response = await cardHtml('/john?format=nonsense');
       assert.strictEqual(response.status, 400);
+      assert.strictEqual(
+        response.get('content-type'),
+        'application/vnd.card+html',
+        "answered in the route's own media type",
+      );
+      let [error] = JSON.parse(response.text).errors;
+      assert.strictEqual(error.status, '400');
+      assert.strictEqual(error.title, 'Invalid Query');
       assert.ok(
-        String(response.body?.errors?.[0] ?? response.text).length > 0,
+        String(error.message ?? '').length > 0,
         'the response carries an error message',
       );
     });

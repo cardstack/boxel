@@ -4,8 +4,8 @@ import type { RealmRunnerCallMethod, RealmRunnerSurface } from './types';
 // is judged by this (ADR 025 §1.4): an automation run may only read its own
 // realm, stage writes that land in one batch after the script finishes, call
 // operations (a `callApi` reaches the network only through one), ask the
-// model through `resolve`, and report its progress and console lines to the
-// run record.
+// model through `resolve`, reshape JSON through `transform`, and report its
+// progress and console lines to the run record.
 export type RealmRunnerMethodReach =
   // reads the run's realm
   | 'realm-read'
@@ -29,6 +29,9 @@ export type RealmRunnerMethodReach =
   | 'capture'
   // creates or deletes a workspace
   | 'workspace'
+  // starts a run of an automation, switches one on, or reads one's estimate
+  // or a run's report, through the realm server's automation routes
+  | 'automation'
   // changes the chat room
   | 'room'
   // changes what the person sees
@@ -69,6 +72,12 @@ export const METHOD_REACH: Record<
   'images.generate': 'image',
   'workspaces.create': 'workspace',
   'workspaces.delete': 'workspace',
+  'automations.estimate': 'automation',
+  'automations.preview': 'automation',
+  'automations.runNow': 'automation',
+  'automations.switchOn': 'automation',
+  'automations.readRun': 'automation',
+  'automations.readPreviewFile': 'automation',
   'room.enableSkills': 'room',
   'room.disableSkills': 'room',
   'room.setModel': 'room',
@@ -90,6 +99,7 @@ export const METHOD_REACH: Record<
   ask: 'person',
   'progress.plan': 'progress',
   'progress.milestone': 'progress',
+  'progress.task': 'progress',
   'progress.count': 'progress',
   'console.log': 'log',
   'console.info': 'log',
@@ -121,6 +131,12 @@ export const INTERACTIVE_METHODS: ReadonlySet<RealmRunnerCallMethod> =
     'images.generate',
     'workspaces.create',
     'workspaces.delete',
+    'automations.estimate',
+    'automations.preview',
+    'automations.runNow',
+    'automations.switchOn',
+    'automations.readRun',
+    'automations.readPreviewFile',
     'room.enableSkills',
     'room.disableSkills',
     'room.setModel',
@@ -161,9 +177,11 @@ export const AUTOMATION_METHODS: ReadonlySet<RealmRunnerCallMethod> =
     'operations.invoke',
     'operations.invokeBatchOperation',
     'resolve',
+    'transform',
     'activity',
     'progress.plan',
     'progress.milestone',
+    'progress.task',
     'progress.count',
     'console.log',
     'console.info',
@@ -177,6 +195,7 @@ export const NOTIFY_METHODS: ReadonlySet<RealmRunnerCallMethod> =
   new Set<RealmRunnerCallMethod>([
     'progress.plan',
     'progress.milestone',
+    'progress.task',
     'progress.count',
     'console.log',
     'console.info',
@@ -196,12 +215,33 @@ export const MAX_RUN_NOTIFICATION_CHARS = 2_000_000;
 export const MAX_MILESTONES = 50;
 export const MAX_MILESTONE_CHARS = 80;
 
+// The longest line `realm.progress.task` takes: a notable task inside a
+// milestone, in a few plain words.
+export const MAX_TASK_CHARS = 200;
+
 // The shape of a card `realm.cards.get` answers and of each card
 // `realm.cards.search` finds, as the tool description and the sandbox's error
 // for reading `.data` from one name it. `type` is there only when the card's
 // `adoptsFrom` is a resolved code ref, `{ module, name }`.
 export const FOUND_CARD_SHAPE =
   '{ id, path, type?, attributes, relationships }';
+
+// The memory the script's QuickJS runtime may use, on each surface. Its
+// compiled code, every value it holds and each realm call's JSON-encoded
+// arguments and answer all count. An automation run writes and reads files
+// as large as the realm holds (5 MiB by default), and a script that builds
+// such a file from parsed data holds about four times its size at once; one
+// run has its tab to itself, so the surface gives it room for that with
+// headroom. An interactive call writes far smaller files and shares the tab
+// with the person's session.
+const SANDBOX_MEMORY_BYTES: Record<RealmRunnerSurface, number> = {
+  interactive: 8 * 1024 * 1024,
+  automation: 64 * 1024 * 1024,
+};
+
+export function sandboxMemoryBytes(surface: RealmRunnerSurface): number {
+  return SANDBOX_MEMORY_BYTES[surface];
+}
 
 export function surfaceMethods(
   surface: RealmRunnerSurface,

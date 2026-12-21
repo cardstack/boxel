@@ -1,4 +1,3 @@
-/* eslint-env browser */
 // The secure window's own realm-server session: signed in here, kept in this
 // origin's storage, and never posted to the app. Card code runs in the app
 // page and can read the app's session; it can't read this one, because the
@@ -166,12 +165,10 @@ async function request(url, { method = 'POST', body, token, signal } = {}) {
 /** @typedef {{ token: string, user: string, expiresAt: string }} Session */
 
 // Signs in with a password. `client` is 'window' for this window's own
-// session, 'cli' for a session handed to the CLI. `registrationToken` is the
-// invite code an account just created here registered with, which its first
-// sign-in to Boxel records.
+// session, 'cli' for a session handed to the CLI.
 export async function signInWithPassword(
   config,
-  { username, password, client, registrationToken },
+  { username, password, client },
 ) {
   let json = await request(new URL('_secure-session', config.realmServerURL), {
     body: {
@@ -181,7 +178,6 @@ export async function signInWithPassword(
           username,
           password,
           client,
-          ...(registrationToken ? { registrationToken } : {}),
         },
       },
     },
@@ -265,9 +261,17 @@ function base64url(bytes) {
 // Begins a sign-in with Google, and answers the address at Google to send
 // this window to. The state, nonce and PKCE verifier stay in this origin's
 // session storage; `resume` is whatever the callback needs to carry on with,
-// or to start again from (which client, the CLI's listener, and the username
-// the CLI named).
-export async function beginGoogleSignIn(google, resume) {
+// or to start again from (which client, the CLI's listener, the username the
+// CLI named, and the OAuth flow the authorize page signs in for).
+//
+// `chooseAccount` asks Google to show its account chooser even when the
+// browser is signed in to one Google account, as adding another Boxel account
+// needs.
+export async function beginGoogleSignIn(
+  google,
+  resume,
+  { chooseAccount } = {},
+) {
   let state = randomToken();
   let nonce = randomToken();
   let codeVerifier = randomToken();
@@ -292,6 +296,9 @@ export async function beginGoogleSignIn(google, resume) {
   url.searchParams.set('nonce', nonce);
   url.searchParams.set('code_challenge', challenge);
   url.searchParams.set('code_challenge_method', 'S256');
+  if (chooseAccount) {
+    url.searchParams.set('prompt', 'select_account');
+  }
   return url.href;
 }
 
@@ -356,6 +363,46 @@ export async function finishGoogleSignIn(config) {
   }
 }
 
+// Why the window last found it had no session of its own, for the shell's
+// telemetry (`session-signed-out`), which a key page reports when it says to
+// sign in to Boxel from the page that opened it. That page may well be signed
+// in, and these say which way the window's session was lost. Each is a fixed
+// word, with the realm server's status for the request that decided it and
+// the stored session's own end: never the session, its token or its user.
+/**
+ * @typedef {'no-session' | 'check-refused' | 'renewal-refused'
+ *   | 'renewal-ended' | 'renewal-unavailable' | 'changed-elsewhere'
+ *   | 'request-refused' | 'other-account'} SignedOutReason
+ * @typedef {{ reason: SignedOutReason, status: number | null,
+ *   expiresInHours: number | null }} SignedOutCause
+ */
+/** @type {SignedOutCause | undefined} */
+let signedOutCause;
+
+/**
+ * @param {SignedOutReason} reason
+ * @param {{ expiresAt?: string } | undefined} record
+ * @param {number | null} [status]
+ */
+export function noteSignedOut(reason, record, status = null) {
+  let end = record ? Date.parse(record.expiresAt ?? '') : NaN;
+  signedOutCause = {
+    reason,
+    status,
+    expiresInHours: Number.isFinite(end)
+      ? Math.round((end - Date.now()) / (60 * 60 * 1000))
+      : null,
+  };
+}
+
+// The cause noted last, taken so a later loss is never reported with it.
+/** @returns {SignedOutCause | undefined} */
+export function takeSignedOutCause() {
+  let cause = signedOutCause;
+  signedOutCause = undefined;
+  return cause;
+}
+
 // The session stored here, whether or not it has expired: one bound to the
 // app's session can still be renewed.
 function storedRecord() {
@@ -395,11 +442,16 @@ export function forgetSession() {
 // Signs the window's own session out: forgotten here even when the server
 // can't be reached, and ended on the server. One past its stored end is
 // ended too, since a session bound to the app's outlives its token.
-export async function signOut(config) {
-  let session = storedRecord();
-  forgetSession();
+//
+// Given a session, it ends that one, and forgets the stored session only
+// while it is still that one: another of the origin's windows may have signed
+// in, or renewed, since a page read it.
+export async function signOut(config, session = storedRecord()) {
   if (!session) {
     return;
+  }
+  if (storedRecord()?.token === session.token) {
+    forgetSession();
   }
   await endSession(config, session);
 }
@@ -432,6 +484,7 @@ export async function endSession(config, session) {
 export async function liveSession(config) {
   let record = storedRecord();
   if (!record) {
+    noteSignedOut('no-session', undefined);
     return undefined;
   }
   if (Date.parse(record.expiresAt) - RENEWAL_WINDOW_MS <= Date.now()) {
@@ -457,6 +510,7 @@ export async function liveSession(config) {
       if (storedRecord()?.token === session.token) {
         forgetSession();
       }
+      noteSignedOut('check-refused', session, e.status);
       return undefined;
     }
   }
@@ -481,22 +535,42 @@ async function renew(config, record) {
     let renewed = json.data.attributes;
     // Signed out, or signed in as someone else, in another tab meanwhile.
     if (storedRecord()?.token !== record.token) {
-      return storedSession();
+      return storedSessionOr('changed-elsewhere', record);
     }
     storeSession(renewed);
-    return storedSession();
+    return storedSessionOr('renewal-ended', renewed, 200);
   } catch (e) {
     if (e.status === 401) {
       // Another tab of this origin may have renewed the session first, which
       // leaves this token behind; its renewal stands.
       if (storedRecord()?.token !== record.token) {
-        return storedSession();
+        return storedSessionOr('changed-elsewhere', record);
       }
       forgetSession();
+      noteSignedOut('renewal-refused', record, e.status);
       return undefined;
     }
-    return hasExpired(record) ? undefined : record;
+    if (hasExpired(record)) {
+      noteSignedOut('renewal-unavailable', record, e.status);
+      return undefined;
+    }
+    return record;
   }
+}
+
+// The stored session, or, when there is none that lasts, undefined with
+// `reason` noted for it.
+/**
+ * @param {SignedOutReason} reason
+ * @param {{ expiresAt?: string }} record
+ * @param {number | null} [status]
+ */
+function storedSessionOr(reason, record, status = null) {
+  let session = storedSession();
+  if (!session) {
+    noteSignedOut(reason, record, status);
+  }
+  return session;
 }
 
 function signedOut() {
@@ -545,6 +619,7 @@ export async function authorizedRequest(config, path, options = {}) {
       if (storedRecord()?.token === last.token) {
         forgetSession();
       }
+      noteSignedOut('request-refused', last, e.status);
       throw signedOut();
     }
     if (e.status === 403 && !(await liveSession(config))) {
@@ -556,8 +631,8 @@ export async function authorizedRequest(config, path, options = {}) {
 
 // A key write ticket for one change, minted with the window's own session.
 // `action` is 'add'; 'replace' or 'delete' with the id of the key; 'share'
-// with the key and the realm it goes into; or 'swap' with the key and the
-// share it goes into.
+// with the key and the realm it goes into; 'swap' with the key and the
+// share it goes into; or 'resume' with the share.
 /**
  * @param {{ action: string, keyId?: string, realm?: string, shareId?: string }} change
  * @returns {Promise<{ ticket: string, expiresAt: string }>}
@@ -592,13 +667,24 @@ const LOGIN_TOKEN_RETRY_MS = 65 * 1000;
 // `signed-out`, and is forgotten if it is the window's own, as
 // `authorizedRequest` forgets one.
 export async function loginToken(config, session) {
+  return mintFor(config, session, '_secure-session/login-token');
+}
+
+// A single-use hand-off token for `session`'s account, which a switch of
+// accounts hands to the app in place of a login token (ADR 061 §1.1):
+// `{ handoffToken, deviceId, expiresInMs }`. Waits and refuses as
+// `loginToken` does. Minted only while the account switcher is on.
+export async function handoffToken(config, session) {
+  return mintFor(config, session, '_secure-session/handoff-token');
+}
+
+async function mintFor(config, session, path) {
   let deadline = Date.now() + LOGIN_TOKEN_RETRY_MS;
   for (;;) {
     try {
-      let json = await request(
-        new URL('_secure-session/login-token', config.realmServerURL),
-        { token: session.token },
-      );
+      let json = await request(new URL(path, config.realmServerURL), {
+        token: session.token,
+      });
       return json.data.attributes;
     } catch (e) {
       if (e.status === 401) {

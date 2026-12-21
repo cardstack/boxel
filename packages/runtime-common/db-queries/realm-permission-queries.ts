@@ -6,6 +6,7 @@ import {
   dbAdapterQuerier,
   param,
   query,
+  separatedByCommas,
   type Expression,
   type Querier,
   upsert,
@@ -142,7 +143,7 @@ export async function fetchRealmPermissions(
 }
 
 /**
- * One user's effective permissions in one realm — what `Realm#checkPermission`
+ * One user's effective permissions in one realm — what `Realm#decide`
  * will compute for them, so this is the set to mint a session token from.
  *
  * Needs only the database and the paired homeserver's server name, so it
@@ -578,6 +579,102 @@ export async function fetchUserPermissions(
     },
     {} as { [realm: string]: RealmAction[] },
   );
+}
+
+export interface ReachableRealm {
+  url: string;
+  archived: boolean;
+  // What the user may do there: the permissions the realm enforces for them
+  // (`effectiveRealmPermissions`), or, in an archived realm, their own row's,
+  // which apply once it is restored. The user's, not a credential's: a
+  // caller whose credential caps them holds them to its ceiling itself.
+  actions: RealmAction[];
+}
+
+// Which of `realmURLs` the user can still open on this realm server, in the
+// order given, each marked archived or not and with what the user may do
+// there. A realm counts while the permissions it enforces for the user
+// (`effectiveRealmPermissions`: their own row, `*` and `users`) include read
+// or write. An archived realm is sealed, so it counts only for a user whose
+// own row can write it, who may restore it, as
+// `fetchArchivedRealmsForAdministrator` decides. Published snapshots don't
+// count, and nor does a realm with no permission rows here: one that was
+// deleted, which loses them all, or one another realm server serves.
+export async function fetchReachableRealms(
+  dbAdapter: DBAdapter,
+  {
+    userId,
+    realmURLs,
+    matrixServerName,
+  }: { userId: string; realmURLs: string[]; matrixServerName: string },
+): Promise<ReachableRealm[]> {
+  if (realmURLs.length === 0) {
+    return [];
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT rup.realm_url, rup.username, rup.read, rup.write, rup.realm_owner, rm.archived_at
+     FROM realm_user_permissions rup
+     LEFT JOIN realm_metadata rm ON rm.url = rup.realm_url
+     WHERE rup.realm_url IN (`,
+    ...separatedByCommas(realmURLs.map((url) => [param(url)])),
+    `) AND rup.username IN (`,
+    param(userId),
+    `, '*', 'users')
+     AND rup.realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')`,
+  ] as Expression)) as {
+    realm_url: string;
+    username: string;
+    read: boolean;
+    write: boolean;
+    realm_owner: boolean;
+    archived_at: string | null;
+  }[];
+
+  let byRealm = new Map<
+    string,
+    { permissions: RealmPermissions; archived: boolean }
+  >();
+  for (let row of rows) {
+    let realm = byRealm.get(row.realm_url);
+    if (!realm) {
+      realm = { permissions: {}, archived: row.archived_at != null };
+      byRealm.set(row.realm_url, realm);
+    }
+    let actions: RealmAction[] = [];
+    if (row.read) actions.push('read');
+    if (row.write) actions.push('write');
+    if (row.realm_owner) actions.push('realm-owner');
+    realm.permissions[row.username] = actions;
+  }
+
+  // Asked at most once, however many realms on the list carry a `users` row.
+  let checkAccount = accountCheck(dbAdapter, userId);
+  let account: Promise<boolean> | undefined;
+  let hasAccount = () => (account ??= checkAccount());
+  let reachable: ReachableRealm[] = [];
+  for (let url of realmURLs) {
+    let realm = byRealm.get(url);
+    if (!realm) {
+      continue;
+    }
+    if (realm.archived) {
+      let own = realm.permissions[userId] ?? [];
+      if (own.includes('write')) {
+        reachable.push({ url, archived: true, actions: own });
+      }
+      continue;
+    }
+    let actions = await effectiveRealmPermissions(
+      realm.permissions,
+      userId,
+      matrixServerName,
+      hasAccount,
+    );
+    if (actions.includes('read') || actions.includes('write')) {
+      reachable.push({ url, archived: false, actions });
+    }
+  }
+  return reachable;
 }
 
 // The active realms whose indexed `realm.json` names a policy card. A realm a

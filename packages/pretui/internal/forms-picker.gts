@@ -1,6 +1,7 @@
 // Pretui — the picker record shape and the power-select engine record and value pickers ride; Combobox uses the value side.
 import Component from '@glimmer/component';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { BoxelMultiSelect } from '@cardstack/boxel-ui/components';
 import type { ComboboxOption } from '../components/combobox';
 import { RecordFace } from '../components/record-face';

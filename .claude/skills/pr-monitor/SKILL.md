@@ -12,7 +12,7 @@ After a PR is opened, arm a **persistent `Monitor`** that polls GitHub and emits
 
 ## Pick a form — and read this first
 
-Two kinds of behavior are bundled in the full form: (a) keeping the PR mergeable — reacting to CI failures and to merge conflicts — and (b) **drafting replies to human reviewers' comments**. Behavior (b) is the judgment call. The replies are posted through the PR author's GitHub account, but each one begins with the `[Claude Code 🤖]` prefix (see the `pr-comment-attribution` skill), so reviewers can see at a glance that the agent wrote it — not the author. The concern is therefore social, not mistaken identity: a teammate may simply not want an agent taking a first pass at reviewers' feedback before they've engaged with it themselves. Respect that.
+The full form keeps the PR mergeable and drafts replies to reviewers. Replies posted through the PR author's GitHub account begin with the responding agent's prefix from `pr-comment-attribution`. Use the reduced form when the PR author prefers to reply personally.
 
 - **Full form** — watches review comments + reviews + CI + merge conflicts, and the agent drafts a per-thread reply to each (prefixed per the `pr-comment-attribution` skill so reviewers know it's the agent). Use when the PR author is comfortable with the agent taking a first pass at review feedback.
 - **Reduced form** — watches **only** CI checks turning red and merge conflicts; review comments are left entirely to the human author. Use this when anyone is uncomfortable with the agent replying on their behalf. It still gives you the tight fix-CI-fast loop, and keeps the branch mergeable, without touching the social surface.
@@ -153,7 +153,7 @@ done
 
 Arm via the `Monitor` tool with `persistent: true`. Replies go in their own thread via
 `POST repos/<owner>/<repo>/pulls/<n>/comments/<id>/replies`, each beginning with the
-`[Claude Code 🤖]` prefix (see the `pr-comment-attribution` skill) and ending with the
+responding agent's prefix from `pr-comment-attribution` and ending with the
 `<!-- claude-<slug>-reply -->` marker so the loop's filter skips the agent's own echoes.
 
 ## Gotchas (each one cost real time)
@@ -162,7 +162,7 @@ Arm via the `Monitor` tool with `persistent: true`. Replies go in their own thre
 2. **Use `|` in the dedup key, not `:`.** `IFS=':'` mis-splits names like `Host Tests (9, 20)`.
 3. **The shell is zsh.** `for x in $var` does NOT split a string in zsh — it iterates once with the whole blob. For multiple PRs use a **literal list**: `for PR in 4891 4892; do …`, never `PRS="4891 4892"; for PR in $PRS`. (Want a variable? Use a zsh array: `prs=(4891 4892); for PR in "${prs[@]}"`.) The bug is silent: the monitor announces "Pre-seeded…" but queries `pulls/4891 4892/comments` and returns nothing.
 4. **`gh api` has no `-R` flag.** Use positional `repos/<owner>/<repo>/…` paths. (`-R` is for `gh pr`/`gh issue`/`gh pr checks`.)
-5. **Pre-seed before the loop**, or a restart emits every existing comment as new. For CI, pre-seed only the *current* head SHA's failures.
+5. **Pre-seed before the loop**, or a restart emits every existing comment as new. For CI, pre-seed only the _current_ head SHA's failures.
 6. **Filter the agent's own replies by an HTML-comment marker, not by author** — replies post under the authenticated user, often the same account doing the reviewing.
 7. **Three comment endpoints:** `issues/<n>/comments` (conversation), `pulls/<n>/comments` (inline, with file/line), `pulls/<n>/reviews` (summaries: APPROVED / CHANGES_REQUESTED / DISMISSED).
 8. **Reply with the threaded endpoint** `pulls/<n>/comments/<id>/replies` — `pulls/<n>/comments` creates a new top-level comment instead of nesting.
@@ -170,7 +170,7 @@ Arm via the `Monitor` tool with `persistent: true`. Replies go in their own thre
 10. **Empty-body `COMMENTED` reviews are the agent's own reply-wrappers.** Posting a threaded reply makes GitHub auto-create a parent `review` row with `state="COMMENTED"` and an empty body. The marker lives on the inline comment, not this wrapper, so filter empty-body COMMENTED reviews out at the `reviews` stage (the jq above already does).
 11. **`gh pr checks` needs `-R "$REPO"`.** Unlike `gh api`, `gh pr checks` (and `gh pr view`) accept `-R`. Without it, `gh` resolves the PR from the current directory's repo/branch — so a monitor launched from anywhere else silently pre-seeds and polls the wrong PR. Pass `-R "$REPO"` on every `gh pr checks` / `gh pr view` call.
 12. **Paginate the comment/review endpoints.** `gh api` returns only the first page (~30 items) by default. On a PR with many comments, feedback past page one never emits. Pass `--paginate` on every `issues/<n>/comments`, `pulls/<n>/comments`, and `pulls/<n>/reviews` call (pre-seed and poll).
-13. **`mergeable` reads `UNKNOWN` after any push to either branch.** GitHub recomputes mergeability after a push to the PR branch *or* to its base, and answers `UNKNOWN` until it settles. Treat it as no information: neither report it nor let it overwrite the last settled state. Otherwise every push to `main` flaps the PR through `UNKNOWN` and re-announces a conflict that never went away, or announces a resolution that never happened.
+13. **`mergeable` reads `UNKNOWN` after any push to either branch.** GitHub recomputes mergeability after a push to the PR branch _or_ to its base, and answers `UNKNOWN` until it settles. Treat it as no information: neither report it nor let it overwrite the last settled state. Otherwise every push to `main` flaps the PR through `UNKNOWN` and re-announces a conflict that never went away, or announces a resolution that never happened.
 14. **Report the conflict transition, not the steady state.** A conflict persists across polls until someone resolves it. Keep the last settled value in a file and emit only when it changes, or one conflict becomes a notification a minute.
 15. **Silent CI is often a conflict, not a slow runner.** A conflicted PR has no computable merge ref, so `pull_request` workflows don't start and `gh pr checks` exits non-zero with no output — which looks exactly like "CI hasn't started yet". The conflict arm is what distinguishes the two; if checks stay absent on a PR the monitor hasn't reported as conflicted, check `gh pr view --json mergeable,mergeStateStatus` before suspecting the workflow.
 

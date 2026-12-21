@@ -1,5 +1,7 @@
 import type { ResolvedCodeRef } from '../code-ref.ts';
 import { FILEDEF_CODE_REF_BY_EXTENSION } from '../file-def-code-ref.ts';
+import { hasExecutableExtension } from '../index.ts';
+import { pathSpecifierMatches } from '../path-specifier.ts';
 import type { BaseOperation } from './types.ts';
 import type { CompiledOperationGrant, CompiledPolicyRule } from './policy.ts';
 
@@ -32,12 +34,13 @@ import type { CompiledOperationGrant, CompiledPolicyRule } from './policy.ts';
 // the warning arrives with the realm's first such card.
 //
 // It is a diagnostic, and it doesn't evaluate a code grant's `where`: a live
-// `readSource` grant on a code type counts as covering the realm's modules for
-// every kind of caller it can admit. One whose `where` can never hold for a
-// signed-in caller, as `actor() == "anonymous"` can't, covers only callers who
-// aren't signed in, and one that doesn't name them covers only signed-in
-// callers. Nor can it tell a module's extension from its identifier, so a
-// `GtsFileDef` grant counts as covering a `.ts` module too. A caller a `where`
+// `readSource` grant on a code type counts as covering the realm's modules
+// under its paths and its rule's for every kind of caller it can admit. One
+// whose `where` can never hold for a signed-in caller, as
+// `actor() == "anonymous"` can't, covers only callers who aren't signed in,
+// and one that doesn't name them covers only signed-in callers. Nor can it
+// tell a module's extension from its identifier, so a `GtsFileDef` grant
+// counts as covering a `.ts` module too. A caller a `where`
 // leaves out, or a card defined in a `.ts` module, can still meet a module no
 // grant reaches.
 // ============================================================================
@@ -52,8 +55,8 @@ const CODE_TYPES: ResolvedCodeRef[] = [
 // A rule as compiled, with the adoption chain of its type and, for each of
 // its grants, the base it admits through and which kinds of caller it can
 // admit.
-export interface ModuleAccessRule {
-  rule: CompiledPolicyRule;
+export interface ModuleAccessPolicyRule {
+  policyRule: CompiledPolicyRule;
   // The keys of the rule's type and of every type it descends from, the
   // rule's own type first.
   types: string[];
@@ -88,76 +91,97 @@ export interface ModuleAccessIssue {
 const NAMED_MODULES = 3;
 
 export async function moduleAccessIssues(
-  rules: ModuleAccessRule[],
+  policyRules: ModuleAccessPolicyRule[],
   env: ModuleAccessEnvironment,
 ): Promise<ModuleAccessIssue[]> {
   let codeKeys = new Set(CODE_TYPES.map((ref) => env.typeKey(ref)));
-  let signedInCovered = false;
-  let anonymousCovered = false;
-  for (let { rule, types, grants } of rules) {
+  let codeGrants: (ModuleAccessPolicyRule['grants'][number] & {
+    policyRule: CompiledPolicyRule;
+  })[] = [];
+  for (let { policyRule, types, grants } of policyRules) {
     let onCode =
-      codeKeys.has(env.typeKey(rule.targetType)) ||
+      codeKeys.has(env.typeKey(policyRule.targetType)) ||
       (types[0] !== undefined && codeKeys.has(types[0]));
-    if (!onCode) {
-      continue;
-    }
-    for (let { base, opensToSignedIn, opensToAnonymous } of grants) {
-      if (base !== 'readSource') {
-        continue;
-      }
-      signedInCovered ||= opensToSignedIn;
-      anonymousCovered ||= opensToAnonymous;
+    if (onCode) {
+      codeGrants.push(
+        ...grants
+          .filter(({ base }) => base === 'readSource')
+          .map((entry) => ({ ...entry, policyRule })),
+      );
     }
   }
-  if (signedInCovered && anonymousCovered) {
+  // Whether some code grant covers a module for a kind of caller.
+  let covers = (module: string, kind: 'signedIn' | 'anonymous') =>
+    codeGrants.some(
+      (entry) =>
+        (kind === 'signedIn'
+          ? entry.opensToSignedIn
+          : entry.opensToAnonymous) &&
+        underPaths(entry.policyRule, entry.grant, module),
+    );
+  let everywhere = (kind: 'signedIn' | 'anonymous') =>
+    codeGrants.some(
+      (entry) =>
+        !entry.policyRule.paths &&
+        !entry.grant.paths &&
+        (kind === 'signedIn' ? entry.opensToSignedIn : entry.opensToAnonymous),
+    );
+  if (everywhere('signedIn') && everywhere('anonymous')) {
     return [];
   }
 
-  // The callers a grant admits that no code grant covers, as the message
-  // names them. It names one kind where a code grant covers the other, so the
-  // fix is to open code to that kind too, and otherwise all of them.
-  let uncovered = ({
-    opensToSignedIn,
-    opensToAnonymous,
-  }: ModuleAccessRule['grants'][number]): Callers | undefined => {
-    let signedIn = opensToSignedIn && !signedInCovered;
-    let anonymous = opensToAnonymous && !anonymousCovered;
-    if (signedIn && anonymous) {
-      return 'any';
-    }
-    if (anonymous) {
-      return signedInCovered ? 'anonymous' : 'any';
-    }
-    if (signedIn) {
-      return anonymousCovered ? 'signed-in' : 'any';
-    }
-    return undefined;
-  };
   let issues: ModuleAccessIssue[] = [];
-  for (let { rule, types, grants } of rules) {
-    let reading = grants.flatMap((entry) => {
-      let callers =
-        entry.base === 'read' || entry.base === 'query'
-          ? uncovered(entry)
-          : undefined;
-      return callers ? [{ ...entry, callers }] : [];
-    });
+  for (let { policyRule, types, grants } of policyRules) {
+    // A grant whose callers a code grant with no paths, in a rule with none,
+    // covers needs no module looked up.
+    let reading = grants.filter(
+      ({ base, opensToSignedIn, opensToAnonymous }) =>
+        (base === 'read' || base === 'query') &&
+        ((opensToSignedIn && !everywhere('signedIn')) ||
+          (opensToAnonymous && !everywhere('anonymous'))),
+    );
     if (reading.length === 0) {
       continue;
     }
-    let modules = await modulesOf(rule, types, env);
+    let modules = await modulesOf(policyRule, types, env);
     if (modules.length === 0) {
       continue;
     }
-    for (let { grant, base, callers } of reading) {
+    for (let { grant, base, opensToSignedIn, opensToAnonymous } of reading) {
+      let signedIn = opensToSignedIn
+        ? modules.filter((module) => !covers(module, 'signedIn'))
+        : [];
+      let anonymous = opensToAnonymous
+        ? modules.filter((module) => !covers(module, 'anonymous'))
+        : [];
+      if (signedIn.length === 0 && anonymous.length === 0) {
+        continue;
+      }
+      // The callers no code grant covers, as the message names them. It
+      // names one kind where a code grant covers those modules for the
+      // other, so the fix is to open code to that kind too, and otherwise
+      // all of them.
+      let callers: Callers =
+        signedIn.length > 0 && anonymous.length > 0
+          ? 'any'
+          : anonymous.length > 0
+            ? anonymous.every((module) => covers(module, 'signedIn'))
+              ? 'anonymous'
+              : 'any'
+            : signedIn.every((module) => covers(module, 'anonymous'))
+              ? 'signed-in'
+              : 'any';
+      let missing = modules.filter(
+        (module) => signedIn.includes(module) || anonymous.includes(module),
+      );
       issues.push({
         code: 'module-not-granted',
         path: grant.path,
         message: message(
-          rule,
+          policyRule,
           base === 'query' ? 'find' : 'read',
           callers,
-          modules,
+          missing,
         ),
       });
     }
@@ -165,11 +189,35 @@ export async function moduleAccessIssues(
   return issues;
 }
 
+// Whether a code grant's paths, and its rule's, cover a module. A module is
+// named as its identifier, which can leave out the extension of the file it
+// is stored in, so one named that way is covered where a file it may be
+// stored in is: its `.gts`, `.gjs`, `.ts` or `.js`.
+function underPaths(
+  policyRule: CompiledPolicyRule,
+  grant: CompiledOperationGrant,
+  module: string,
+): boolean {
+  if (!policyRule.paths && !grant.paths) {
+    return true;
+  }
+  let files = hasExecutableExtension(module)
+    ? [module]
+    : ['.gts', '.gjs', '.ts', '.js'].map(
+        (extension) => `${module}${extension}`,
+      );
+  return files.some((file) =>
+    [policyRule.paths, grant.paths].every(
+      (paths) => !paths || pathSpecifierMatches(paths, file, 'file'),
+    ),
+  );
+}
+
 // The governed realm's modules the cards a rule admits are defined in: its
 // type's and its ancestors', or, for a rule whose types the realm defines
 // none of, those of the types the realm holds cards of under it.
 async function modulesOf(
-  rule: CompiledPolicyRule,
+  policyRule: CompiledPolicyRule,
   types: string[],
   env: ModuleAccessEnvironment,
 ): Promise<string[]> {
@@ -177,7 +225,7 @@ async function modulesOf(
   if (own.length > 0) {
     return own;
   }
-  return localModules(await env.heldTypesUnder(rule.targetType), env);
+  return localModules(await env.heldTypesUnder(policyRule.targetType), env);
 }
 
 function localModules(keys: string[], env: ModuleAccessEnvironment): string[] {
@@ -196,7 +244,7 @@ function localModules(keys: string[], env: ModuleAccessEnvironment): string[] {
 type Callers = 'any' | 'signed-in' | 'anonymous';
 
 function message(
-  rule: CompiledPolicyRule,
+  policyRule: CompiledPolicyRule,
   lets: 'read' | 'find',
   callers: Callers,
   modules: string[],
@@ -222,7 +270,7 @@ function message(
         ? `The policy's \`readSource\` grants on code admit only callers who aren't signed in. Add one on \`TsFileDef\` (\`@cardstack/base/ts-file-def\`) that admits signed-in callers too.`
         : `Add a rule on \`TsFileDef\` (\`@cardstack/base/ts-file-def\`) that grants \`readSource\` to the same callers. A rule on \`FileDef\` doesn't reach code.`;
   return (
-    `this grant lets ${who} ${lets} \`${rule.targetType.name}\` cards, and no grant in this policy lets them load the code those cards are defined in: ${named}${rest}. ` +
+    `this grant lets ${who} ${lets} \`${policyRule.targetType.name}\` cards, and no grant in this policy lets them load the code those cards are defined in: ${named}${rest}. ` +
     `A caller who reaches the realm only through its policy can ${lets} such a card but can't render it.\n\n${fix}`
   );
 }

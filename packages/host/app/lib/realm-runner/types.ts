@@ -1,3 +1,5 @@
+import type { AutomationCaps } from '@cardstack/runtime-common/automation-declaration';
+
 // The guest's `realm.*`, `room.*` and `console.*` calls leave the sandbox as
 // `call` messages. The host does the work and answers with `callResult`; the
 // value is JSON-encoded so it crosses into QuickJS as one string. Which of
@@ -23,6 +25,12 @@ export type RealmRunnerCallMethod =
   | 'images.generate'
   | 'workspaces.create'
   | 'workspaces.delete'
+  | 'automations.estimate'
+  | 'automations.preview'
+  | 'automations.runNow'
+  | 'automations.switchOn'
+  | 'automations.readRun'
+  | 'automations.readPreviewFile'
   | 'room.enableSkills'
   | 'room.disableSkills'
   | 'room.setModel'
@@ -44,6 +52,7 @@ export type RealmRunnerCallMethod =
   | 'ask'
   | 'progress.plan'
   | 'progress.milestone'
+  | 'progress.task'
   | 'progress.count'
   | 'console.log'
   | 'console.info'
@@ -61,11 +70,10 @@ export interface AutomationRunContext {
   // The URL of the automation card.
   url: string;
   // The trigger that started the run. A run started by hand (Preview, Run
-  // now) has kind `manual`; a follow-up to a batch of AI requests has kind
-  // `batch`.
+  // now) has kind `manual`.
   trigger: {
     label?: string;
-    kind: 'cron' | 'once' | 'webhook' | 'manual' | 'batch';
+    kind: 'cron' | 'once' | 'webhook' | 'manual';
   };
   // When the trigger was due; for a run started by hand, when it was asked
   // for.
@@ -78,6 +86,10 @@ export interface AutomationRunContext {
   webhookPayload?: unknown;
   // True for a Preview: the run's writes are shown and then discarded.
   dryRun: boolean;
+  // The limits the run is held to, by the names the automation card gives
+  // its caps. `seconds` is the run's whole time limit; a run that has waited
+  // on a batch has spent part of it in its earlier passes.
+  caps: AutomationCaps;
 }
 
 export type RealmRunnerCallHandler = (
@@ -114,6 +126,10 @@ export type RealmRunnerRequest =
       surface?: RealmRunnerSurface;
       // Given only on the automation surface.
       automation?: AutomationRunContext;
+      // Milliseconds added to the script's clock: a later pass of a run
+      // reads the time its first pass started, plus the time it has spent
+      // itself (see `run-journal.ts`). None when absent.
+      clockOffsetMs?: number;
       // Absolute URL of QuickJS's WASM file. The host resolves it because the
       // worker cannot: started from a `blob:` URL, it has no base to resolve
       // a root-relative asset path against.
@@ -138,11 +154,25 @@ export type RealmRunnerResponse =
       id: number;
       method: RealmRunnerCallMethod;
       args: unknown[];
+      // How many `callResult` messages the worker had handed the script when
+      // it made this call: a later pass replaying its journal tells from it
+      // whether the script made the call before it had every journaled
+      // answer (ADR 030 §1.6).
+      settled: number;
     }
-  // A one-way call (progress, console) that waits for no answer.
-  | { type: 'notify'; method: RealmRunnerCallMethod; args: unknown[] }
+  // A one-way call (progress, console) that waits for no answer, with the
+  // worker's `settled` count as a `call` carries it.
+  | {
+      type: 'notify';
+      method: RealmRunnerCallMethod;
+      args: unknown[];
+      settled: number;
+    }
   // How many one-way calls the run has dropped past its limit so far.
   | { type: 'dropped'; count: number }
+  // The script ran until it could go no further without an answer: the ids
+  // of the calls it is waiting on, after QuickJS ran every job it could.
+  | { type: 'idle'; waiting: number[] }
   | { type: 'success'; result: RealmRunnerResult }
   | {
       type: 'error';

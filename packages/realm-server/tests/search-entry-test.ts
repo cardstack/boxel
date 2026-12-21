@@ -1125,6 +1125,78 @@ module(basename(import.meta.filename), function () {
       assert.true(isSparseItemResource(sparse));
       assert.false(isSparseItemResource(full));
     });
+
+    // Stored JSON can hold keys that name a prototype member; a sparse path
+    // through one reads and writes the card's own keys, never a prototype.
+    for (let { name, stored, field } of [
+      {
+        name: '__proto__',
+        stored: '{"data":{"__proto__":{"extra":"yes"}}}',
+        field: 'data.__proto__.extra',
+      },
+      {
+        name: 'constructor.prototype',
+        stored: '{"data":{"constructor":{"prototype":{"extra":"yes"}}}}',
+        field: 'data.constructor.prototype.extra',
+      },
+    ]) {
+      test(`buildSparseItemResource returns stored ${name} keys as the card's own`, function (assert) {
+        let full: CardResource = {
+          type: 'card',
+          id: cardUrl,
+          attributes: JSON.parse(stored),
+          meta: { adoptsFrom: authorRef, fields: {}, lastModified: 5 },
+          links: { self: cardUrl },
+        };
+        try {
+          let sparse = buildSparseItemResource(full, [field]);
+          assert.strictEqual(
+            ({} as Record<string, unknown>).extra,
+            undefined,
+            'plain objects gain no member',
+          );
+          assert.strictEqual(JSON.stringify(sparse.attributes), stored);
+          assert.strictEqual(
+            Object.getPrototypeOf(sparse.attributes!.data),
+            Object.prototype,
+          );
+        } finally {
+          delete (Object.prototype as Record<string, unknown>).extra;
+        }
+      });
+    }
+
+    test('buildSparseItemResource projects nothing for members the card does not own', function (assert) {
+      let full: CardResource = {
+        type: 'card',
+        id: cardUrl,
+        attributes: { bio: { city: 'X' } },
+        meta: { adoptsFrom: authorRef, fields: {}, lastModified: 5 },
+        links: { self: cardUrl },
+      };
+      let sparse = buildSparseItemResource(full, [
+        'toString',
+        'bio.constructor',
+        'bio.__proto__.hasOwnProperty',
+      ]);
+      assert.deepEqual(Object.getOwnPropertyNames(sparse.attributes), []);
+    });
+
+    test('buildSparseItemResource keeps a stored __proto__ relationship key', function (assert) {
+      let full: CardResource = {
+        type: 'card',
+        id: cardUrl,
+        attributes: {},
+        relationships: JSON.parse('{"__proto__":{"links":{"self":"./P/1"}}}'),
+        meta: { adoptsFrom: authorRef, fields: {}, lastModified: 5 },
+        links: { self: cardUrl },
+      };
+      let sparse = buildSparseItemResource(full, ['__proto__']);
+      assert.strictEqual(
+        JSON.stringify(sparse.relationships),
+        '{"__proto__":{"links":{"self":"./P/1"}}}',
+      );
+    });
   });
 
   // -------------------------------------------------------------------------

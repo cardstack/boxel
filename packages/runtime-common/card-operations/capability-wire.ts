@@ -12,7 +12,9 @@ import type { OperationErrorCode } from './types.ts';
 // on.
 // ============================================================================
 
-// The most pairs one request may carry. A fixed part of the contract rather
+// The most questions one request may carry: its `checks` pairs and its
+// `grantedPaths` questions together. A request over it is refused whole with a
+// 400. A fixed part of the contract rather
 // than a deployment knob, because an uncapped check is an enumeration
 // primitive and a caller has to be able to know where the boundary is.
 //
@@ -31,10 +33,19 @@ export const CAPABILITY_CHECK_CAP = 100;
 //
 // A pair that also asks for `readiness` is asked whether the call would get
 // the credentials it sends, and what would fix it if not (`KeyReadiness`).
+//
+// A pair about a type may say where the card it would create goes, as a create
+// does: `directory`, the realm-relative directory the create is aimed at, as a
+// `POST` to that directory is, or `creationPath`, the path the card would be
+// stored at. A grant's paths are matched against where the card lands. A pair
+// that names neither is judged where a create that names neither lands: in
+// the directory its declaration names, or at the realm's root.
 export interface CapabilityCheck {
   target: string | ResolvedCodeRef;
   operation: string;
   readiness?: true;
+  directory?: string;
+  creationPath?: string;
 }
 
 // Whether a `callApi` would have the credentials it sends when this caller
@@ -76,6 +87,8 @@ export interface CapabilityAnswer {
   // about and a client that reorders its own list cannot misread one.
   operation: string;
   target: string | ResolvedCodeRef;
+  directory?: string;
+  creationPath?: string;
   // Whether the gate would admit the invocation. For a caller who may not read
   // the realm this is the whole answer.
   allowed: boolean;
@@ -97,4 +110,43 @@ export interface CapabilityAnswer {
   // need after that is what the card shows. Absent where the realm can't
   // tell, such as one that sends no request to an outside service.
   readiness?: KeyReadiness;
+}
+
+// One question about paths: under which paths may this caller invoke this
+// operation on cards of this type? The host asks it about a path the caller
+// chooses, such as where a create lands or the path a history read reads.
+//
+// The paths are the ones the gate matches (ADR 038 §1.4): for a create, where
+// the card lands, not the directory the create is aimed at. A create aimed at
+// `D` lands at `D/<type directory>/<id>.json`, so a grant on `Post/` comes
+// back as `Post/`, which admits a create of a `Post` aimed at the root, and a
+// grant on one file comes back as that file. A client offering directories to
+// aim a create at derives them from these with the type's directory.
+//
+// Counted with the request's pairs against `CAPABILITY_CHECK_CAP`.
+export interface GrantedPathsCheck {
+  type: ResolvedCodeRef;
+  operation: string;
+}
+
+// One answer, in the position its question was asked in. `paths` is `'none'`
+// where the caller may invoke the operation nowhere, `'every'` where they may
+// anywhere their permissions or the policy reach, and otherwise the
+// realm-relative paths they may invoke it under, decoded as the realm resolves
+// a path: a directory ends in `/`, and a file doesn't. A grant whose `where`
+// reads the card it judges is in none of them, so a pair asked about one
+// target in `checks` stays the final answer for that target.
+//
+// A create from a caller whose writes the realm declines outright, such as
+// one who isn't signed in, answers `'none'`: the realm picks where their card
+// lands, so no path is theirs to choose, and their `checks` pair for the type
+// says whether they may create it at all.
+//
+// Answered only to a caller whose permissions let them read the realm, who
+// can already see every directory it holds. A response to anyone else carries
+// no `grantedPaths` at all, since a directory's name can be sensitive.
+export interface GrantedPathsAnswer {
+  type: ResolvedCodeRef;
+  operation: string;
+  paths: 'none' | 'every' | string[];
 }

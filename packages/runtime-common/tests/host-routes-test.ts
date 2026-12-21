@@ -1,4 +1,6 @@
 import {
+  hostRouteTypeInfo,
+  hostRouteTypeRefs,
   hostRoutingMapFromRoutes,
   validateHostRoutes,
   type HostRoute,
@@ -7,14 +9,25 @@ import {
   type HostRoutesValidation,
   type ValidateHostRoutesOptions,
 } from '../host-routes.ts';
+import type { Definition } from '../definitions.ts';
 import type { RawHostRoutingRule } from '../realm.ts';
 import type { ResolvedCodeRef } from '../code-ref.ts';
 import type { SharedTests } from '../helpers/index.ts';
+import { VirtualNetwork } from '../virtual-network.ts';
 
 const REALM = 'http://realm.test/site/';
 const MODULE = `${REALM}types`;
 
 type Fields = HostRouteTypeInfo['fields'];
+
+// An `eq` wrapped in `count` levels of `not`: a filter `count + 1` levels deep.
+function nestNot(count: number): Record<string, unknown> {
+  let filter: Record<string, unknown> = { eq: { tag: 'a' } };
+  for (let i = 0; i < count; i++) {
+    filter = { not: filter };
+  }
+  return filter;
+}
 
 function cardType(name: string, fields: Fields): HostRouteTypeInfo {
   return {
@@ -36,6 +49,10 @@ const linksToMany = (name: string) => ({
   type: 'linksToMany' as const,
   isPrimitive: false,
   target: `${MODULE}/${name}`,
+});
+const queryLinksToMany = (name: string) => ({
+  ...linksToMany(name),
+  isQueryBacked: true as const,
 });
 
 const TYPES: Record<string, HostRouteTypeInfo> = {
@@ -60,6 +77,35 @@ const TYPES: Record<string, HostRouteTypeInfo> = {
     slug: contains,
     category: linksTo('Category'),
   }),
+  // A stored link on the gadget, and the department's query-backed list of
+  // its gadgets: the same connection, seen from both sides.
+  Department: cardType('Department', {
+    slug: contains,
+    gadgets: queryLinksToMany('Gadget'),
+  }),
+  Gadget: cardType('Gadget', {
+    slug: contains,
+    department: linksTo('Department'),
+  }),
+  // A sub-topic redeclares the topic's query-backed list as a stored one.
+  Topic: cardType('Topic', {
+    slug: contains,
+    subtopics: queryLinksToMany('Topic'),
+  }),
+  SubTopic: {
+    ...cardType('SubTopic', {
+      slug: contains,
+      subtopics: linksToMany('Topic'),
+    }),
+    types: [
+      `${MODULE}/SubTopic`,
+      `${MODULE}/Topic`,
+      'https://base/card-api/CardDef',
+    ],
+  },
+  // Only a query-backed link connects them.
+  Aisle: cardType('Aisle', { slug: contains, wares: queryLinksToMany('Ware') }),
+  Ware: cardType('Ware', { slug: contains }),
   // Only the shelf holds the link.
   Shelf: cardType('Shelf', { slug: contains, items: linksToMany('Item') }),
   Item: cardType('Item', { slug: contains }),
@@ -101,6 +147,7 @@ function validate(
 ): HostRoutesValidation {
   return validateHostRoutes(rules, {
     realmURL: new URL(REALM),
+    virtualNetwork: new VirtualNetwork(),
     lookupType: (ref) =>
       ref.module !== MODULE
         ? undefined
@@ -145,6 +192,62 @@ function codes(warnings: readonly HostRouteWarning[]) {
 }
 
 const tests: SharedTests<unknown> = Object.freeze({
+  'validateHostRoutes: a type must be in the realm itself or in a realm the server maps by prefix':
+    async (assert) => {
+      let virtualNetwork = new VirtualNetwork();
+      virtualNetwork.addRealmMapping(
+        '@cardstack/base/',
+        'http://localhost:4201/base/',
+      );
+      let typeAt = (path: string, module: string): RawHostRoutingRule => ({
+        path,
+        type: { module, name: 'Post' },
+        match: { slug: ':slug' },
+      });
+      let rules = [
+        typeAt('/own/:slug', MODULE),
+        typeAt('/base/:slug', '@cardstack/base/post'),
+        typeAt('/base-url/:slug', 'http://localhost:4201/base/post'),
+        // What the search document holds for `../other-workspace/site`.
+        typeAt('/escape/:slug', 'http://realm.test/other-workspace/site'),
+        typeAt('/elsewhere/:slug', 'https://other.example/user/workspace/site'),
+      ];
+      let looked: string[] = [];
+      let { routes, warnings } = validateHostRoutes(rules, {
+        realmURL: new URL(REALM),
+        virtualNetwork,
+        lookupType: (ref) => {
+          looked.push(ref.module);
+          return TYPES.Post;
+        },
+      });
+      assert.deepEqual(paths(routes), [
+        '/own/:slug',
+        '/base/:slug',
+        '/base-url/:slug',
+      ]);
+      assert.deepEqual(codes(warnings), [
+        { code: 'type-outside-realm', path: '/escape/:slug', dropped: true },
+        {
+          code: 'type-outside-realm',
+          path: '/elsewhere/:slug',
+          dropped: true,
+        },
+      ]);
+      assert.deepEqual(
+        looked,
+        [MODULE, '@cardstack/base/post', 'http://localhost:4201/base/post'],
+        'a type in another workspace is not looked up',
+      );
+      assert.deepEqual(
+        hostRouteTypeRefs(rules, {
+          realmURL: new URL(REALM),
+          virtualNetwork,
+        }).map((ref) => ref.module),
+        [MODULE, '@cardstack/base/post', 'http://localhost:4201/base/post'],
+        'the index reads no type in another workspace',
+      );
+    },
   'validateHostRoutes: the fixed routing map is what it was': async (
     assert,
   ) => {
@@ -443,11 +546,16 @@ const tests: SharedTests<unknown> = Object.freeze({
           where: { bogus: true },
         },
       ),
+      // A lookup nests `where` one level deeper, so nine levels is the most
+      // it may hold.
+      fieldMatch('/d/:slug', 'Post', { slug: ':slug' }, { where: nestNot(8) }),
+      fieldMatch('/e/:slug', 'Post', { slug: ':slug' }, { where: nestNot(9) }),
     ]);
-    assert.deepEqual(paths(routes), ['/a/:slug']);
+    assert.deepEqual(paths(routes), ['/a/:slug', '/d/:slug']);
     assert.deepEqual(codes(warnings), [
       { code: 'invalid-where', path: '/b/:slug', dropped: true },
       { code: 'invalid-where', path: '/c/:slug', dropped: true },
+      { code: 'invalid-where', path: '/e/:slug', dropped: true },
     ]);
   },
 
@@ -570,6 +678,228 @@ const tests: SharedTests<unknown> = Object.freeze({
         warnings[0]!.message.includes('parent.products'),
       `the warning names the candidates: ${warnings[0]!.message}`,
     );
+  },
+
+  'validateHostRoutes: a query-backed link is not a parent link candidate':
+    async (assert) => {
+      let { routes, warnings } = validate([
+        fieldMatch(
+          '/d/:department',
+          'Department',
+          { slug: ':department' },
+          {
+            routes: [fieldMatch('/:gadget', 'Gadget', { slug: ':gadget' })],
+          },
+        ),
+      ]);
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(paths(routes), [
+        '/d/:department',
+        '/d/:department/:gadget',
+      ]);
+      let child = routes[0]!.routes[0]!;
+      assert.deepEqual(
+        child.kind === 'field-match' ? child.parentLink : undefined,
+        {
+          field: 'department',
+          side: 'child',
+          kind: 'linksTo',
+          inferred: true,
+        },
+        'the stored link is inferred',
+      );
+    },
+
+  'validateHostRoutes: parent cannot name a query-backed link': async (
+    assert,
+  ) => {
+    let { routes, warnings } = validate([
+      fieldMatch(
+        '/d/:department',
+        'Department',
+        { slug: ':department' },
+        {
+          routes: [
+            fieldMatch(
+              '/:gadget',
+              'Gadget',
+              { slug: ':gadget' },
+              { parent: 'gadgets' },
+            ),
+          ],
+        },
+      ),
+      fieldMatch(
+        '/a/:aisle',
+        'Aisle',
+        { slug: ':aisle' },
+        {
+          routes: [fieldMatch('/:ware', 'Ware', { slug: ':ware' })],
+        },
+      ),
+    ]);
+    assert.deepEqual(paths(routes), ['/d/:department', '/a/:aisle']);
+    assert.deepEqual(codes(warnings), [
+      {
+        code: 'invalid-parent-link',
+        path: '/d/:department/:gadget',
+        dropped: true,
+      },
+      {
+        code: 'invalid-parent-link',
+        path: '/a/:aisle/:ware',
+        dropped: true,
+      },
+    ]);
+    assert.true(
+      warnings[0]!.message.includes('gadgets is a query-backed link'),
+      `the warning says the named link is query-backed: ${warnings[0]!.message}`,
+    );
+    assert.true(
+      warnings[1]!.message.includes('parent.wares'),
+      `the warning names the query-backed link: ${warnings[1]!.message}`,
+    );
+  },
+
+  'validateHostRoutes: a named query-backed link when one type is known':
+    async (assert) => {
+      let { routes, warnings } = validate([
+        // Only the parent route's type is known, and its field of that name
+        // is query-backed. The child's card may store a link of that name,
+        // so the route is kept for the resolver, with a warning.
+        fieldMatch(
+          '/d/:department',
+          'Department',
+          { slug: ':department' },
+          {
+            routes: [
+              { path: '/:gadget', card: './Gadget/:gadget', parent: 'gadgets' },
+            ],
+          },
+        ),
+        // Only the child route's type is known, and its field of that name
+        // is query-backed. The parent's card may store a link of that name,
+        // so the route is kept the same way.
+        {
+          path: '/g/:gadget',
+          card: './Gadget/:gadget',
+          routes: [
+            fieldMatch(
+              '/:department',
+              'Department',
+              { slug: ':department' },
+              { parent: 'gadgets' },
+            ),
+          ],
+        },
+      ]);
+      assert.deepEqual(paths(routes), [
+        '/d/:department',
+        '/d/:department/:gadget',
+        '/g/:gadget',
+        '/g/:gadget/:department',
+      ]);
+      for (let kept of [routes[0]!.routes[0]!, routes[1]!.routes[0]!]) {
+        assert.deepEqual(
+          kept.kind === 'card-id' || kept.kind === 'field-match'
+            ? kept.parentLink
+            : undefined,
+          { field: 'gadgets', side: 'unverified', inferred: false },
+          `${kept.fullPath} is kept with an unverified parent link`,
+        );
+      }
+      assert.deepEqual(codes(warnings), [
+        {
+          code: 'query-backed-parent-link',
+          path: '/d/:department/:gadget',
+          dropped: false,
+        },
+        {
+          code: 'query-backed-parent-link',
+          path: '/g/:gadget/:department',
+          dropped: false,
+        },
+      ]);
+      for (let warning of warnings) {
+        assert.true(
+          warning.message.includes('gadgets is a query-backed link'),
+          `the warning says the named link is query-backed: ${warning.message}`,
+        );
+      }
+    },
+
+  'validateHostRoutes: a subtype that stores an inherited query-backed link':
+    async (assert) => {
+      // A sub-topic redeclares the topic's query-backed `subtopics` as a
+      // stored link: they are two fields, not one inherited field.
+      let { routes, warnings } = validate([
+        fieldMatch(
+          '/t/:topic',
+          'Topic',
+          { slug: ':topic' },
+          {
+            routes: [fieldMatch('/:sub', 'SubTopic', { slug: ':sub' })],
+          },
+        ),
+      ]);
+      assert.deepEqual(warnings, []);
+      let child = routes[0]!.routes[0]!;
+      assert.deepEqual(
+        child.kind === 'field-match' ? child.parentLink : undefined,
+        {
+          field: 'subtopics',
+          side: 'child',
+          kind: 'linksToMany',
+          inferred: true,
+        },
+        'the stored link is inferred',
+      );
+    },
+
+  'hostRouteTypeInfo: a link field with a query is query-backed': async (
+    assert,
+  ) => {
+    let ref = type;
+    let link = (type: 'linksTo' | 'linksToMany', query?: object) => ({
+      type,
+      isPrimitive: false,
+      isComputed: false,
+      fieldOrCard: ref('Product'),
+      ...(query ? { query } : {}),
+    });
+    let definition = {
+      type: 'card-def',
+      codeRef: ref('Category'),
+      displayName: 'Category',
+      fields: { featured: 'a', products: 'b', missing: 'c' },
+      fieldDefs: {
+        a: link('linksTo'),
+        b: link('linksToMany', {
+          filter: { eq: { 'category.id': '$this.id' } },
+        }),
+        c: {
+          ...link('linksToMany', { filter: { eq: { slug: 'x' } } }),
+          fieldOrCard: ref('Missing'),
+        },
+      },
+    } as Definition;
+    let info = hostRouteTypeInfo({ definition }, (r) => {
+      let { module, name } = r as ResolvedCodeRef;
+      if (name === 'Missing') {
+        throw new Error('no key for this ref');
+      }
+      return `${module}/${name}`;
+    });
+    assert.deepEqual(info.fields, {
+      featured: linksTo('Product'),
+      products: queryLinksToMany('Product'),
+      // Its target can't be keyed, and it is still query-backed.
+      missing: {
+        type: 'linksToMany',
+        isPrimitive: false,
+        isQueryBacked: true,
+      },
+    });
   },
 
   'validateHostRoutes: a link on its own type is read by its kind': async (
@@ -1068,30 +1398,26 @@ const tests: SharedTests<unknown> = Object.freeze({
     ]);
   },
 
-  'validateHostRoutes: an unavailable type makes the validation incomplete':
+  'validateHostRoutes: a type that could not be read drops its route and keeps the rest':
     async (assert) => {
-      let complete = validate([
-        fieldMatch('/posts/:slug', 'Post', { slug: ':slug' }),
-        fieldMatch('/missing/:slug', 'Missing', { slug: ':slug' }),
-      ]);
-      assert.true(
-        complete.complete,
-        'a type that does not exist is final: the route is dropped for good',
-      );
-
-      let {
-        routes,
-        warnings,
-        complete: isComplete,
-      } = validate([
+      let { routes, warnings } = validate([
         { path: '/', instance: instance('home') },
-        fieldMatch('/later/:slug', 'Pending', { slug: ':slug' }),
+        fieldMatch(
+          '/later/:slug',
+          'Pending',
+          { slug: ':slug' },
+          { routes: [fieldMatch('/:venue', 'Venue', { slug: ':venue' })] },
+        ),
         fieldMatch('/posts/:slug', 'Post', { slug: ':slug' }),
       ]);
-      assert.false(isComplete, 'the validation is not final');
       assert.deepEqual(paths(routes), ['/', '/posts/:slug']);
       assert.deepEqual(codes(warnings), [
         { code: 'type-unavailable', path: '/later/:slug', dropped: true },
+        {
+          code: 'parent-dropped',
+          path: '/later/:slug/:venue',
+          dropped: true,
+        },
       ]);
       assert.deepEqual(hostRoutingMapFromRoutes(routes), [
         { path: '/', id: `${REALM}home` },
@@ -1134,6 +1460,58 @@ const tests: SharedTests<unknown> = Object.freeze({
         ],
         'without the adoption chain, the link does not count',
       );
+    },
+
+  'validateHostRoutes: a rule with the path 404 or 500 names a status page, and is not a route':
+    async (assert) => {
+      let { routes, statusCards, warnings } = validate([
+        { path: '/people/:id', card: './Person/:id' },
+        { path: '404', card: './lost' },
+        { path: '500', card: `${REALM}Page/broken` },
+      ]);
+      assert.deepEqual(paths(routes), ['/people/:id']);
+      assert.deepEqual(statusCards, {
+        '404': `${REALM}lost`,
+        '500': `${REALM}Page/broken`,
+      });
+      assert.deepEqual(warnings, []);
+      assert.strictEqual(
+        validate([{ path: '/about', instance: instance('about') }]).statusCards,
+        undefined,
+        'rules that name no status page give none',
+      );
+    },
+
+  'validateHostRoutes: a status page that is not usable is dropped with a warning':
+    async (assert) => {
+      let { routes, statusCards, warnings } = validate([
+        { path: '404', card: 'http://elsewhere.test/lost' },
+        { path: '404', instance: instance('lost') },
+        { path: '404' },
+        { path: '404', card: './Person/:id' },
+        { path: '404', card: './lost?x=1' },
+        { path: '404', card: './lost#top' },
+        { path: '404', card: './lost.json', routes: [{ path: '/more' }] },
+        { path: '404', card: './lost-again' },
+        {
+          path: '/people/:id',
+          card: './Person/:id',
+          routes: [{ path: '404', card: './lost' }],
+        },
+      ]);
+      assert.deepEqual(statusCards, { '404': `${REALM}lost` });
+      assert.deepEqual(paths(routes), ['/people/:id']);
+      assert.deepEqual(codes(warnings), [
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404/more', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-path', path: '/people/:id404', dropped: true },
+      ]);
     },
 });
 

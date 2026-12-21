@@ -17,10 +17,7 @@ describe('boxel keys sign-out', () => {
   beforeEach(async () => {
     configDir = fs.mkdtempSync(join(os.tmpdir(), 'boxel-cli-keys-sign-out-'));
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth('@bob:stack.cards', {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: '@bob:stack.cards',
+    manager.addPasswordProfile('@bob:stack.cards', {
       matrixUrl: 'https://matrix-staging.stack.cards',
     });
     manager.setSecureSession(secureSession);

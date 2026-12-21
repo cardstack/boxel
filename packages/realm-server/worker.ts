@@ -38,6 +38,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
+import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
 import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
@@ -63,7 +64,9 @@ import {
   meteredChargesFor,
   recordCurrentPricing,
 } from './lib/metered-charge.ts';
+import { deleteExpiredOAuthProviderRows } from './lib/oauth-provider/cleanup.ts';
 import { buildMintRunToken } from './lib/run-token.ts';
+import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
 import { aiBatchSettlementFor } from './lib/ai-batch-settle.ts';
 import { buildAutomationAdmissionChecks } from './lib/automation-admission-checks.ts';
 
@@ -74,6 +77,10 @@ checkPricingAtStartup('worker');
 // worker can be killed without a chance to log anything, so the samples taken
 // while it ran are what show its growth.
 const JOB_HEAP_SAMPLE_INTERVAL_MS = 15_000;
+
+// See `enableIndexPassHandoff`: off until every realm server publishing index
+// jobs follows a handed-off job to the job it handed its work to.
+enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -189,6 +196,9 @@ let createPrerenderAuth = buildCreatePrerenderAuth(
   undefined,
   (realm) => virtualNetwork.toURL(realm),
 );
+let createOAuthTabAuth = buildCreateOAuthTabAuth(REALM_SECRET_SEED, {
+  resolveRealmURL: (realm) => virtualNetwork.toURL(realm),
+});
 let autoMigrate = migrateDB || undefined;
 
 (async () => {
@@ -284,6 +294,7 @@ let autoMigrate = migrateDB || undefined;
     queuePublisher: new PgQueuePublisher(dbAdapter),
     prerenderer,
     createPrerenderAuth,
+    createOAuthTabAuth,
     mintRunToken: buildMintRunToken(REALM_SECRET_SEED),
     // An automation run's admission asks the Matrix server whether the
     // account the run acts as can still sign in, with the admin credentials
@@ -299,6 +310,7 @@ let autoMigrate = migrateDB || undefined;
     skipPrerenderHtmlRealms: skipPrerenderHtmlRealms.map(String),
     mediaCacheAdapter: createMediaCacheAdapterFromEnv(),
     meteredCharges: meteredChargesFor(dbAdapter),
+    oauthProviderCleanup: () => deleteExpiredOAuthProviderRows(dbAdapter),
     aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
   });
 

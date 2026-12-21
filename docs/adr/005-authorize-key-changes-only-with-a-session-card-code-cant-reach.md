@@ -16,6 +16,7 @@ scope:
   - packages/secure-origin/**
   - packages/boxel-cli/src/commands/keys/**
   - packages/boxel-cli/src/lib/secure-session.ts
+  - packages/boxel-cli/src/commands/browse.ts
   - packages/host/app/services/realm-server.ts
   - packages/host/app/services/matrix-service.ts
   - packages/host/app/lib/secure-sign-in.ts
@@ -23,6 +24,7 @@ scope:
   - packages/postgres/migrations/1793069013762_add-secure-sessions-app-device.js
   - packages/host/app/components/matrix/secure-sign-in.gts
   - packages/host/app/routes/cli-auth.ts
+  - packages/host/app/routes/index.gts
   - packages/host/app/lib/reset-password-link.ts
   - packages/matrix/support/synapse/**
 ---
@@ -76,6 +78,14 @@ origin, the realm server and the Matrix server the realm server is configured
 with, and submit forms only to their own origin and the CLI's loopback
 listener.
 
+The secure window MAY keep, beside the session in use, a bounded number of
+kept sessions: other accounts' sessions it set aside when the app switched
+away from them, so the user can switch back without a credential. Kept
+sessions MUST be held only where the session in use is. A secure-origin page
+the app frames MAY list the kept accounts. It MUST NOT carry a token, a
+session or a credential to the app, MUST NOT take a password, and MAY tell
+the app only which account the user picked and facts that name no account.
+
 ### 1.5. The CLI
 
 A client outside the browser MUST get its secure session from the secure
@@ -85,8 +95,11 @@ call the sign-in routes itself.
 ### 1.6. Signing out, and changing a password
 
 Signing out of the app MUST ask the realm server to end the user's secure
-window sessions, so a user who signs out of Boxel is signed out of key
-management too. The app page can't reach the window or its storage (§1.4), so
+window sessions bound to the Matrix device the outgoing app session signed in
+as (§1.8), and those bound to no device, so a user who signs out of Boxel is
+signed out of key management too. The app MUST name that device, and the
+route MUST then leave the windows bound to any other device, which belong to
+app sessions still signed in in other browsers. The app page can't reach the window or its storage (§1.4), so
 only the realm server can end them; the app asks under the outgoing account's
 session, which the route MUST accept for a while after it expires. That
 request MUST NOT delay or block the app's sign-out. The route that serves it
@@ -94,11 +107,22 @@ MAY take the app's session, since all it can do is end sessions; it MUST NOT
 create, extend, read or list one, and MUST answer alike whether or not a
 session ended. It SHOULD leave the CLI's sessions alone.
 
+Switching accounts is not signing out. The app MUST skip ending the outgoing
+account's window sessions only for a hand-off the secure origin marked as a
+switch, so the outgoing session stays kept (§1.4). While the browser keeps
+other accounts, the app MUST offer two sign-outs. Signing out of the account
+in use MUST end only that account's sessions and MUST leave the kept ones,
+which the secure origin's sign-in page then offers to switch to. Signing out of
+all accounts MUST end every kept session too, on the server and in the secure
+origin's storage. A kept account MAY be signed out on its own, from the secure
+origin's page.
+
 A page that changes a user's password MUST make the change through the realm
 server, which sets it on the Matrix server and then ends every secure session
 of the account, the CLI's included. The page MUST be on the secure origin. The
 realm server MUST end the sessions only once the Matrix server has accepted
-the change. A change made with an access token MUST end the sessions of the
+the change, and MUST then delete the account's unredeemed hand-off tokens
+(ADR 061). A change made with an access token MUST end the sessions of the
 token's account. A reset by email MUST end the sessions of the account the
 page names by email address, and only once the new password checks out for
 that account. That check MUST NOT be refused under the limit on failed
@@ -134,13 +158,17 @@ of its own that returns to the app, such as single sign-on; its password
 login stays, for the CLI's terminal sign-ins and the realm server's password
 check.
 
-The secure origin MUST hand the app only a single-use Matrix login token, and
-MUST NOT hand it the secure session (§1.4). The token MUST travel only by a
+The secure origin MUST hand the app only a single-use Matrix login token, or,
+for a switch between accounts, a single-use hand-off token (ADR 061), and
+MUST NOT hand it the secure session (§1.4). The rules below for a login token
+apply to a hand-off token alike. The token MUST travel only by a
 top-level navigation to the page the app asked to come back to, in that
 page's URL fragment, or to the CLI's loopback listener (§1.5); never by
 `postMessage` or to an opener. The realm server MUST mint it only for a live
 secure session, and only for a request whose `Origin` is the secure
-origin's.
+origin's, or for an OAuth token whose grant holds `boxel:sign-in-as-you`
+(ADR 021 §1.6). The Boxel app MAY redeem a login token that such a token's
+OAuth client hands it in the URL of a top-level navigation.
 
 The page to come back to MUST travel to the secure origin in the URL's
 fragment, never its query string. The secure origin MUST hand a token only to
@@ -149,6 +177,23 @@ It MUST ask the user to confirm a hand-off to a loopback origin, of either
 scheme, which any program on the user's machine can listen on; the realm
 server's own origin is exempt, since the realm server is configured with
 it.
+
+The page that sends the user to sign in MAY name the account it needs, as
+`user` beside `return` in the fragment. The secure origin MUST take it only
+as a Matrix user ID, and MUST forget it along with `return`. While a page
+named one, the secure origin MUST hand a token over only when its session is
+that account's. Filling the account into the sign-in form MUST NOT count as
+that check, since the user can sign in as anyone there. The account named is
+not a credential, and the app MUST NOT send the user to sign in as it without
+a link asking it to, or the user picking that account to switch to.
+
+Card code can send the top window to the sign-in page with any kept account
+named, so the secure origin MUST NOT take the account named as the user's
+choice. Before it hands over an account other than the one its session was
+using when the page opened, it MUST have the user confirm that account on the
+sign-in page itself, a top-level secure-origin page no other page can frame.
+A pick in a framed list MUST NOT count as that confirmation, since the page
+that frames it can hide the frame under another control and take the click.
 
 A login token is something card code can get (§1.3), so the session the app
 redeems it for MUST NOT be a secure session. Signing out of the app SHOULD
@@ -166,6 +211,10 @@ page sends. A renewal MUST be answered only for a request whose `Origin` is
 the secure origin's, and MUST check that the device still exists. Ending a
 window's session (§1.6) MUST also end its binding, so the device can't renew
 it. The CLI's sessions MUST NOT be bound.
+
+A kept session (§1.4) MUST NOT be renewed: the app device it was bound to was
+signed out at the switch, so it ends at its stored expiry. A switch back to
+it MUST bind it to the device the realm server chooses for that hand-off.
 
 ## 2. Rationale
 
@@ -191,7 +240,7 @@ card code [2]. Reusing Synapse's Google client means existing users see no new
 consent screen [2].
 
 Secure-origin pages reach the Matrix server themselves to create an account
-and to send a reset email, so the password and the invite code are typed
+and to send a reset email, so the password is typed
 into, and sent from, the secure origin alone [3]. They set a new password
 through the realm server, for the reason below. The realm server writes the
 Matrix server's URL into the page from its own configuration, so card code
@@ -202,9 +251,23 @@ Signing out of the app has to reach the secure window, or a session the user
 believes ended keeps minting key write tickets for up to a week. Only the
 server can reach it. Ending sessions grants nothing, so letting the app's
 session, and with it card code, ask for that is harmless: the worst card code
-can do is sign the user out of key management. Rows aren't tied to a browser,
-so this ends the user's windows in every browser; the CLI usually runs on
-another machine and is left signed in.
+can do is sign the user out of key management. A window's row is tied to
+the app session it handed its sign-in to, by that session's Matrix device
+(§1.8), so the app names its device and those windows end. Ending every
+window of the user would also sign out the windows of the user's other
+browsers, whose apps are still signed in: opened from such an app, a key page
+would say to sign in to Boxel from a page that is already signed in, and only
+signing out of that app and back in would fix it. The windows bound to no
+device end too, since a framed app, which never reaches the secure origin's
+sign-out page, has only this request to end the windows of its browser. That
+ends an unbound window in another browser as well, and an unbound window can
+be serving an app that is signed in: the `authorize` and `device` pages sign
+the window in without handing a sign-in to the app, and so does `sign-in`
+without a `return`, and an app signed in with a CLI-minted token (`boxel
+browse`) is bound to no window. That window's key pages then say to sign in
+from an app that already is. A framed app's sign-out leaving its browser's
+windows signed in is the worse failure, so the cost is taken. The CLI
+usually runs on another machine and is left signed in.
 
 The request is best effort, so sign-out can't wait on it: when the realm
 server can't be reached or fails, the user's secure window sessions stay
@@ -315,6 +378,20 @@ program happens to listen there, so only a hand-off to one is confirmed. An
 already-signed-in window hands over to any other listed origin with no click,
 as an app already signed in would show the user straight into the app.
 
+A page that names the account it needs, as `boxel browse` does for a profile
+with no Matrix token (ADR 021 §1.5 forbids it turning its OAuth token into a
+sign-in), lets a browser signed in as another account sign in as the right
+one, instead of handing over whatever session the window holds. Anyone can
+link to the sign-in page naming any account, so the name decides only which
+account's sign-in the window offers, never which one it hands over: a
+hand-off still needs that account's session, signed in with its own
+credential. So when the app holds one account and the window another, a link
+naming the window's account switches the app to it with no click, signing the
+app's account out in its other tabs, as any hand-off to a listed origin does:
+the link gains nothing the browser doesn't already hold. A user who keeps the
+window's account rather than sign in as the one named goes back to the app
+page with no token, where the app opens as the account it holds.
+
 A window's session lasts a week, but the app's can last much longer, and the
 app comes back from the secure origin only when it signs in. Without
 renewal, a user signed in to the app for over a week would find the key pages
@@ -424,6 +501,25 @@ beside a device of its own, and `boxel keys sign-in` signs it in again.
 - **Confirming every hand-off, not only a loopback one.** Every sign-in
   would ask a question whose answer is always yes; the listed origins other
   than loopback are the deployment's own.
+
+- **Kept sessions, chosen (§1.4).** Testing a realm policy needs the realm as
+  each role sees it, and a browser profile or a fresh sign-in per account is
+  slow enough that people test policies locally instead of on staging. Kept
+  sessions are for one person with several accounts; a computer shared by
+  several people is out of scope, since it would need a password or PIN on
+  every switch. Each kept session keeps key authority in that browser until
+  it expires or the user signs out of it. A link naming a kept account can
+  start a switch into it, but only into the person's own account, only for an
+  app origin the deployment lists, and only once the person confirms that
+  account on the secure origin's sign-in page (§1.7), since card code can
+  follow such a link too. The number kept is bounded, and signing out of all
+  accounts ends them all (§1.6).
+- **A separate browser profile for each account.** It keeps each account
+  apart with no kept sessions, but switching roles takes long enough that
+  people stop testing policies on deployed realms.
+- **A password field for a kept account inside the framed account list.** It
+  teaches people to type their password into fields drawn inside the app
+  page, and card code can draw an identical fake row (§1.4).
 
 ## 4. Sources
 

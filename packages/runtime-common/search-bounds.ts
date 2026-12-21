@@ -1,17 +1,34 @@
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
 import { logger } from './log.ts';
 import type { Query } from './query.ts';
-import type { SearchEntryFieldset } from './search-entry.ts';
 
 const log = logger('search-bounds');
 
 // ---------------------------------------------------------------------------
 // Hard resource bounds for search, so no single search can exhaust the
-// realm-server's single event loop. They apply to the ITEM leg only — the live
-// serialization + `loadLinks` path whose per-request cost they contain. The
-// prerendered-HTML leg is the cheap precomputed path and is left unbounded, as
-// is the realm-server's own during-prerender traffic. When a request trips a
-// ceiling, the error steers the author toward the HTML leg
-// (`@context.searchResultsComponent`), which the ceilings don't apply to.
+// realm-server's single event loop. Who sends a search, and which leg it asks
+// for, decide which bounds hold:
+//
+//   - The server-side page bounds hold on every search, on either leg and
+//     whoever sends it. The prerendered-HTML leg is cheap per row, but a row
+//     can carry tens of KB of markup, so an unpaged search of a large public
+//     realm would otherwise assemble a response of tens of MB for an anonymous
+//     caller. A render's own searches are clamped as well: the headers that
+//     mark one are set by the caller, so an exemption keyed on them is an
+//     exemption anyone can claim. A federated search's realms share the
+//     absolute maximum (`applyFederatedRowBudget`), so naming more realms
+//     doesn't buy a larger response.
+//   - The time budget holds on every live search, on either leg, and not on a
+//     render's search, which the render's own timeout governs.
+//   - The card `@context` caps (page size, realms fan-out, concurrency) hold on
+//     the ITEM leg only — the live serialization + `loadLinks` path whose cost
+//     card code controls. When a card trips one, the error steers the author
+//     toward the HTML leg (`@context.searchResultsComponent`), which those
+//     caps don't apply to.
 //
 // Where each bound lives follows one rule: the server can't tell a trusted-host
 // request from untrusted card code, so a bound the host must be free to exceed
@@ -116,20 +133,20 @@ export const MAX_SEARCH_PAGE_SIZE = parsePositiveInt(
   MIN_PAGE_SIZE,
 );
 
-// The default page a server-side item-leg request gets when it asks for no
-// particular one, enforced regardless of caller (the trusted host and any card
-// that skips the client cap included). Higher than the card `@context` cap — the
-// host may legitimately page larger — and the reason a non-paginating caller
-// gets a first page rather than every row. It is not the rejection threshold:
-// a caller that names a larger size has opted into that cost, and is held to
-// SERVER_ABSOLUTE_MAX_PAGE_SIZE instead.
+// The default page a server-side search gets when it asks for no particular
+// one, on either leg, enforced regardless of caller (the trusted host and any
+// card that skips the client cap included). Higher than the card `@context`
+// cap — the host may legitimately page larger — and the reason a
+// non-paginating caller gets a first page rather than every row. It is not the
+// rejection threshold: a caller that names a larger size has opted into that
+// cost, and is held to SERVER_ABSOLUTE_MAX_PAGE_SIZE instead.
 export const SERVER_MAX_SEARCH_PAGE_SIZE = parsePositiveInt(
   env.SERVER_MAX_SEARCH_PAGE_SIZE,
   DEFAULT_SERVER_MAX_SEARCH_PAGE_SIZE,
   MIN_PAGE_SIZE,
 );
 
-// The size no item-leg request may exceed, however deliberately it asks. This
+// The size no search may exceed, however deliberately it asks. This
 // is the bound that keeps the server from assembling and serializing an
 // unbounded page; everything between it and the default above is opt-in
 // territory, reachable only by naming a size. Kept at or above the default, so
@@ -162,8 +179,8 @@ export const MAX_REALMS_PER_SEARCH_REQUEST = parsePositiveInt(
   MIN_REALMS,
 );
 
-// Wall-clock budget for a single item-leg search. Over-budget searches are cut
-// off rather than run to completion.
+// Wall-clock budget for a single live search, on either leg. Over-budget
+// searches are cut off rather than run to completion.
 export const SEARCH_TIME_BUDGET_MS = parsePositiveInt(
   env.SEARCH_TIME_BUDGET_MS,
   DEFAULT_SEARCH_TIME_BUDGET_MS,
@@ -553,31 +570,72 @@ export function assembledLinkResourceBudget(): number {
   return maxAssembledLinkResources;
 }
 
-// The item leg (`fields[entry]` includes "item" / "item.<field>") is the live
-// serialization + `loadLinks` path — the one whose cost the bounds contain. The
-// default/prerendered fieldset resolves to `kind: 'none'` (html-preferred, item
-// only as a per-row fallback) and is exempt.
-export function isItemLegSearch(fieldset: SearchEntryFieldset): boolean {
-  return fieldset.item.kind !== 'none';
-}
-
-// The HTTP statuses a bound violation maps to. 408 for the time budget so a
-// client reads it as "took too long — narrow the query / retry".
-export type SearchBoundStatus = 400 | 408;
+// The HTTP statuses a search refusal maps to. 408 for the time budget so a
+// client reads it as "took too long — narrow the query / retry"; 503 for a
+// definition the search could not read (`DefinitionNotReadyError`).
+export type SearchBoundStatus = 400 | 408 | 503;
 
 export class SearchBoundError extends Error {
   status: SearchBoundStatus;
-  constructor(status: SearchBoundStatus, message: string) {
+  // Set on a refusal a client recognizes by its code rather than its status
+  // (`definition-not-ready`); a query the bounds reject has none.
+  code: string | undefined;
+  title: string;
+  // Set on a refusal the caller should retry; sent as `Retry-After`.
+  retryAfterSeconds: number | undefined;
+  constructor(
+    status: SearchBoundStatus,
+    message: string,
+    opts: { code?: string; title?: string; retryAfterSeconds?: number } = {},
+  ) {
     super(message);
     this.status = status;
+    this.code = opts.code;
+    this.title = opts.title ?? 'Invalid Query';
+    this.retryAfterSeconds = opts.retryAfterSeconds;
     this.name = 'SearchBoundError';
   }
 }
 
-// The bounds cap the item leg only, so a genuinely large or wide result set
-// belongs on the prerendered-HTML leg (rendered lazily, never live-serialized).
-// Every bound error points there so an author can switch rather than fight the
-// cap.
+// A search that needs a type's definition and could not read it: its module's
+// prerender timed out or its server was unavailable, or a cached row records
+// that it did. Nothing about the type's cards follows from that, so the search
+// is refused as retryable, the way the card operations refuse a definition
+// still being rendered (a `definition-not-ready` 503 with `Retry-After`),
+// rather than answered `ok, 0`. Being a rejection, it is never cached.
+export class DefinitionNotReadyError extends SearchBoundError {
+  codeRef: { module: string; name: string };
+  constructor(
+    codeRef: { module: string; name: string },
+    opts?: { cause?: unknown },
+  ) {
+    super(
+      503,
+      `the definition of ${codeRef.name} in "${codeRef.module}" could not be read just now; retry the search shortly`,
+      {
+        code: DEFINITION_NOT_READY_CODE,
+        title: DEFINITION_NOT_READY_TITLE,
+        retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+      },
+    );
+    this.codeRef = codeRef;
+    if (opts?.cause !== undefined) {
+      (this as any).cause = opts.cause;
+    }
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isDefinitionNotReadyError(
+  e: unknown,
+): e is DefinitionNotReadyError {
+  return e instanceof DefinitionNotReadyError;
+}
+
+// The card `@context` caps hold on the item leg only, so a genuinely large or
+// wide result set belongs on the prerendered-HTML leg (rendered lazily, never
+// live-serialized). Each of those caps' errors points there so an author can
+// switch rather than fight the cap.
 const HTML_LEG_HINT =
   'for large or wide result sets, use prerendered HTML search results (@context.searchResultsComponent), which this cap does not apply to';
 
@@ -598,7 +656,7 @@ function warnOncePerClamp(size: number, max: number): void {
   }
   reportedClamps.add(key);
   log.warn(
-    `page.size ${size} exceeds the maximum of ${max}; clamped to ${max} (further identical clamps are not logged). The true match count rides meta.page.total; ${HTML_LEG_HINT}`,
+    `page.size ${size} exceeds the maximum of ${max}; clamped to ${max} (further identical clamps are not logged). The true match count rides meta.page.total; request pages of at most ${max} and step page.number to read the rest`,
   );
 }
 
@@ -614,7 +672,7 @@ export function assertRealmsBound(realms: string[]): void {
   }
 }
 
-// Enforce mandatory pagination on an item-leg query. `dflt` is the size a query
+// Enforce mandatory pagination on a search query. `dflt` is the size a query
 // that names none is clamped to, so a non-paginating caller gets the first page
 // rather than every row. `max` is the ceiling an explicit page may not pass;
 // between the two, a caller that named a size gets it, having asked for that
@@ -691,9 +749,10 @@ export function applySearchPageBound(query: Query): Query {
   return boundPageSize(query, maxPageSize, maxPageSize, 'reject');
 }
 
-// The server-side page bounds. These hold on every item-leg request the server
-// handles regardless of caller, and on the indexer's own in-process query-field
-// expansion, which is server work that no HTTP bound would otherwise reach.
+// The server-side page bounds. These hold on every search the server handles,
+// on either leg and regardless of caller (a render's own searches included),
+// and on the indexer's own in-process query-field expansion, which is server
+// work that no HTTP bound would otherwise reach.
 //
 // A request naming no page is clamped to the default (higher than the card
 // `@context` cap — the host may legitimately page larger). One naming a size is
@@ -719,7 +778,39 @@ export function applyServerSearchPageBound(query: Query): Query {
   );
 }
 
-// Run an item-leg search under the wall-clock budget. The runner receives an
+// The merged-response bound on a federated search. Each realm a federated
+// search fans out to answers its own page, and the merge concatenates them, so
+// the page bound alone lets a response grow with the number of realms named —
+// and a caller may name every public realm. The realms share
+// SERVER_ABSOLUTE_MAX_PAGE_SIZE instead: when the clamped page times the realm
+// count would pass it, each realm's page shrinks to its share (at least one
+// row). As with the page clamp, nothing is rejected, `page.number` is carried
+// through unchanged, and the true match count still rides `meta.page.total`
+// and each realm's own `meta.realmTotals` entry, so a caller can see it got a
+// short page and page a realm on its own.
+//
+// `realmCount` is the number of realms that will contribute rows. Apply this
+// after `applyServerSearchPageBound`, which guarantees the page has a size.
+export function applyFederatedRowBudget(
+  query: Query,
+  realmCount: number,
+): Query {
+  if (realmCount <= 1) {
+    return query;
+  }
+  let share = Math.max(
+    MIN_PAGE_SIZE,
+    Math.floor(serverAbsoluteMaxPageSize / realmCount),
+  );
+  let page = query.page;
+  let size = Number((page as { size?: unknown } | undefined)?.size);
+  if (!Number.isFinite(size) || size <= share) {
+    return query;
+  }
+  return { ...query, page: { ...page, size: share } } as Query;
+}
+
+// Run a live search under the wall-clock budget. The runner receives an
 // AbortSignal it threads into `loadLinks` so the expensive async work stops
 // promptly on timeout; the Promise.race guarantees the 408 return even though
 // the federated fan-out swallows the abort (it treats an aborted realm as a
@@ -739,7 +830,7 @@ export async function runWithSearchTimeBudget<T>(
           408,
           `search exceeded the ${Math.round(
             budgetMs / 1000,
-          )}s request time limit and was cancelled; narrow the query, request a smaller page, or ${HTML_LEG_HINT}`,
+          )}s request time limit and was cancelled; narrow the query or request a smaller page`,
         ),
       );
     }, budgetMs);

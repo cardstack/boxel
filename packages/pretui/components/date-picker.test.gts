@@ -66,4 +66,36 @@ module('Pretui | components/date-picker', function (hooks) {
     await render(<template><DatePicker @disabled={{true}} /></template>);
     assert.true(trigger().disabled);
   });
+
+  test('@min / @max disable out-of-range days and the month buttons only when the whole month is out', async function (assert) {
+    await render(<template><DatePicker @value='2026-03-14' @min='2026-03-10' @max='2026-03-20' /></template>);
+    await click(trigger());
+    assert.true(day(9).disabled, '9 Mar is before @min');
+    assert.false(day(10).disabled, '10 Mar is allowed');
+    assert.true(day(21).disabled, '21 Mar is after @max');
+    assert.true((document.querySelector('[aria-label="Previous month"]') as HTMLButtonElement).disabled);
+    assert.true((document.querySelector('[aria-label="Next month"]') as HTMLButtonElement).disabled);
+  });
+
+  test('the month buttons stay enabled while the adjacent month holds an allowed day', async function (assert) {
+    await render(<template><DatePicker @value='2026-03-14' @min='2026-02-20' @max='2026-04-02' /></template>);
+    await click(trigger());
+    assert.false((document.querySelector('[aria-label="Previous month"]') as HTMLButtonElement).disabled);
+    assert.false((document.querySelector('[aria-label="Next month"]') as HTMLButtonElement).disabled);
+  });
+
+  test('an out-of-range @value still leaves an allowed day as the tab stop', async function (assert) {
+    await render(<template><DatePicker @value='2026-03-01' @min='2026-03-10' @max='2026-03-20' /></template>);
+    await click(trigger());
+    assert.strictEqual(day(10).getAttribute('tabindex'), '0');
+    assert.strictEqual(day(1).getAttribute('tabindex'), '-1');
+  });
+
+  test('with no value, the calendar opens on the nearest month that has an allowed day', async function (assert) {
+    await render(<template><DatePicker @min='2099-06-10' /></template>);
+    await click(trigger());
+    assert.false(day(10).disabled);
+    assert.true(day(9).disabled);
+    assert.dom('.pretui-cal-month').includesText('2099');
+  });
 });

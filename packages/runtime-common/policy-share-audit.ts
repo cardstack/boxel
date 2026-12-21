@@ -106,16 +106,43 @@ export interface PolicyAuditOptions {
   confirmation: string | null;
   // Who is writing, for the notices.
   actor: string | null;
+  // The write is an OAuth caller's, which may not change what any realm's
+  // policy admits (ADR 021 §1.6): the realm refuses it if it would change
+  // `realm.json`'s `policy` or `config`, or write or remove the realm's
+  // policy card or any RealmPolicy card.
+  oauthCaller?: true;
 }
 
 export function policyAuditOptionsFor(
   request: Request,
   actor: string | null | undefined,
+  options: { oauthCaller?: boolean } = {},
+): PolicyAuditOptions {
+  return policyAuditOptions(
+    policyAuditConfirmation(request.headers),
+    actor,
+    options,
+  );
+}
+
+// The confirmation a request's headers carry, if any.
+export function policyAuditConfirmation(headers: {
+  get(name: string): string | null;
+}): string | null {
+  return headers.get(POLICY_AUDIT_CONFIRMATION_HEADER)?.trim() || null;
+}
+
+// What a write that may change a policy carries, from the confirmation its
+// call sent (`policyAuditConfirmation`).
+export function policyAuditOptions(
+  confirmation: string | null,
+  actor: string | null | undefined,
+  { oauthCaller = false }: { oauthCaller?: boolean } = {},
 ): PolicyAuditOptions {
   return {
-    confirmation:
-      request.headers.get(POLICY_AUDIT_CONFIRMATION_HEADER)?.trim() || null,
+    confirmation,
     actor: actor ?? null,
+    ...(oauthCaller ? { oauthCaller: true as const } : {}),
   };
 }
 

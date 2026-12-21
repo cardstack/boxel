@@ -28,7 +28,9 @@ The prefix determines the version bump applied post-merge:
 | `fix:`, `perf:`, `refactor:`                                                                                  | patch        |
 | `chore:`, `docs:`, `test:`, `build:`, `ci:`, `style:`                                                         | none         |
 
-Pick the prefix from what the change actually does: diagnostics / test-only changes are `test:`, source-behavior bug fixes are `fix:`, new commands, flags, or library functions are `feat:`. A **breaking** change to a published surface takes a `!` after the type (or scope) — `feat!:`, `fix!:`, `feat(cli)!:` — or a `BREAKING CHANGE:` footer in the body, either of which forces a major bump regardless of the base type. An optional scope in parentheses (`feat(cli): …`) is permitted and does not affect the bump level on its own.
+While boxel-cli's npm version is on 0.x, a breaking change bumps the minor over the last stable release (stable `0.13.0` → `0.14.0-unstable.<n>`), never the major: `applyBump` in `compute-release.ts` doesn't move a 0.x version to 1.0.0. Leaving 0.x takes a deliberate version change, not a `!` title. The boxel-cli plugin manifests are past 0.x and still take the major.
+
+Pick the prefix from what the change actually does: diagnostics / test-only changes are `test:`, source-behavior bug fixes are `fix:`, new commands, flags, or library functions are `feat:`. A **breaking** change to a published surface takes a `!` after the type (or scope) — `feat!:`, `fix!:`, `feat(cli)!:` — or a `BREAKING CHANGE:` footer in the body, either of which forces a major bump regardless of the base type (a minor one on boxel-cli's 0.x npm version, as above). An optional scope in parentheses (`feat(cli): …`) is permitted and does not affect the bump level on its own.
 
 ## Why it's scoped to those packages
 
@@ -52,5 +54,5 @@ Every publish flow also asks whether the merge changed anything the tarball actu
 ## Self-check before opening or retitling a PR
 
 1. Does the diff include any file under `packages/boxel-cli/`, `packages/bxl/`, `packages/glimmer-motion/`, `packages/choreo/` or `packages/choreo-player/`?
-   - **Yes** → ensure the title starts with the prefix matching the change's bump level. If the change is **breaking**, add a `!` (e.g. `feat!:`) or a `BREAKING CHANGE:` body footer so it cuts a major version.
+   - **Yes** → ensure the title starts with the prefix matching the change's bump level. If the change is **breaking**, add a `!` (e.g. `feat!:`) or a `BREAKING CHANGE:` body footer so it cuts a major version (a minor on boxel-cli's 0.x npm version).
    - **No** → ensure the title has no conventional-commit prefix; use plain prose.

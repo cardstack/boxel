@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedCSS } from 'glimmer-scoped-css/rollup';
 
-import { bundledBaseScopedCSS } from './lib/bundled-base-scoped-css.mjs';
+import { bundledScopedCSS } from './lib/bundled-scoped-css.mjs';
 import { boxelUIChecksumPlugin } from './lib/build/boxel-ui-checksum-plugin.mjs';
 import { versionStableShellReferencesPlugin } from './lib/build/version-stable-shell-references.mjs';
 import { glimmerMotionSource } from '../glimmer-motion/scripts/source-resolution.mjs';
@@ -54,6 +54,29 @@ const _devHttps = devHttpsConfig();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const require = createRequire(import.meta.url);
+
+// Pret UI's library modules are bundled too (app/lib/bundled-pretui.ts), and
+// one of them imports base. Pret UI can't depend on base, which depends on it,
+// so nothing resolves `@cardstack/base/` from packages/pretui. Host depends on
+// both: resolve a Pret UI module's base import as host's own, so it reaches the
+// same bundled base module.
+function pretuiBaseImports() {
+  let pretuiDir = path.join(__dirname, '..', 'pretui') + path.sep;
+  let hostImporter = path.join(__dirname, 'app', 'app.ts');
+  return {
+    name: 'pretui-base-imports',
+    enforce: 'pre',
+    resolveId(id, importer, options) {
+      if (
+        id.startsWith('@cardstack/base/') &&
+        importer?.split('?')[0].startsWith(pretuiDir)
+      ) {
+        return this.resolve(id, hostImporter, { ...options, skipSelf: true });
+      }
+      return null;
+    },
+  };
+}
 
 // Base-realm modules served from the host bundle (see shimBundledBase in
 // app/lib/bundled-base.ts) import host tools as
@@ -245,6 +268,82 @@ function quietOptimizedDepSourcemapWarnings() {
   };
 }
 
+// A built host links its stylesheets from index.html, so a page the realm
+// server prerenders is styled before the app boots. The dev server instead
+// injects each stylesheet from JavaScript, which leaves a prerendered page
+// unstyled until the app takes over. This serves every stylesheet the dev
+// server has compiled for a browser so far, in roughly the order it discovered
+// them (not exactly the order a browser applies them), as one file
+// the realm server links from a prerendered page in development. The
+// prerenderer runs this same host, so by the time a page is prerendered its
+// stylesheets are among them. serve-index.ts in the realm server names the
+// same path.
+const DEV_HOST_STYLES_PATH = '/_dev-host-styles.css';
+
+// Hot updates change only the stylesheets the app injected, so this module,
+// which the dev index.html loads, drops the linked snapshot at the first one.
+// Otherwise a rule taken out of a stylesheet would stay applied.
+const DEV_HOST_STYLES_RETIRE_ID = 'virtual:boxel-dev-host-styles-retire';
+
+function devHostStyles() {
+  return {
+    name: 'boxel-dev-host-styles',
+    apply: 'serve',
+    resolveId(id) {
+      return id === DEV_HOST_STYLES_RETIRE_ID ? `\0${id}` : undefined;
+    },
+    load(id) {
+      if (id !== `\0${DEV_HOST_STYLES_RETIRE_ID}`) {
+        return undefined;
+      }
+      return `import.meta.hot?.on('vite:beforeUpdate', () => {
+  document.querySelector('link[data-boxel-dev-host-styles]')?.remove();
+});
+`;
+    },
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            type: 'module',
+            src: `/@id/__x00__${DEV_HOST_STYLES_RETIRE_ID}`,
+          },
+          injectTo: 'head',
+        },
+      ];
+    },
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if ((req.url ?? '').split('?')[0] !== DEV_HOST_STYLES_PATH) {
+          return next();
+        }
+        try {
+          // Each stylesheet is read out of the module the dev server already
+          // compiled for the browser, which carries it as a string literal.
+          // Scoped stylesheets are virtual modules that resolve only from the
+          // component importing them, so they can't be requested afresh.
+          let sheets = [];
+          for (let mod of server.environments.client.moduleGraph.idToModuleMap.values()) {
+            let match = mod.transformResult?.code.match(
+              /const __vite__css = ("(?:[^"\\]|\\.)*")/,
+            );
+            if (match) {
+              sheets.push(JSON.parse(match[1]));
+            }
+          }
+          res.setHeader('Content-Type', 'text/css');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.end(sheets.join('\n'));
+        } catch (e) {
+          next(e);
+        }
+      });
+    },
+  };
+}
+
 // In environment mode (BOXEL_ENVIRONMENT set), scripts/vite-with-traefik.js
 // exposes the public Traefik hostname via BOXEL_HOST_HOSTNAME so we can let it
 // through Vite's host check (for both `vite` and `vite preview`) and tell the
@@ -364,11 +463,13 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     glimmerMotionSource(),
-    bundledBaseScopedCSS(),
+    pretuiBaseImports(),
+    bundledScopedCSS(),
     scopedCSS(),
     classicEmberSupport(),
     ember(),
     quietOptimizedDepSourcemapWarnings(),
+    devHostStyles(),
     // extra plugins here
     babel({
       babelHelpers: 'runtime',

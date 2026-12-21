@@ -3,10 +3,11 @@ import { action } from '@ember/object';
 import { next } from '@ember/runloop';
 import Component from '@glimmer/component';
 
+import { not } from '@cardstack/pretui/helpers';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
 
 import { IconButton } from '@cardstack/boxel-ui/components';
-import { not, pick } from '@cardstack/boxel-ui/helpers';
+import { pick } from '@cardstack/boxel-ui/helpers';
 import { ArrowUp } from '@cardstack/boxel-ui/icons';
 
 import type AttachButton from '../attachment-picker/attach-button';
@@ -205,7 +206,7 @@ export default class AiAssistantChatInput extends Component<Signature> {
     const startPos = textarea.selectionStart;
     const endPos = textarea.selectionEnd;
 
-    const newValue = `${value.substring(0, startPos)}\n\n${value.substring(
+    const newValue = `${value.substring(0, startPos)}\n${value.substring(
       endPos,
     )}`;
 
@@ -213,7 +214,7 @@ export default class AiAssistantChatInput extends Component<Signature> {
 
     // Set the cursor position to be right after the inserted new line
     next(() => {
-      textarea.selectionStart = textarea.selectionEnd = startPos + 2;
+      textarea.selectionStart = textarea.selectionEnd = startPos + 1;
     });
   }
 }

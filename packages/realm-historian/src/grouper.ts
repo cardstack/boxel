@@ -48,16 +48,27 @@ export interface GroupingLimits {
   readonly pushTimeoutMs: number;
 }
 
-// The proposed limits. The push values are placeholders until they are
-// measured under production load. Every function requires its limits as an
-// argument, so a task can run with others, and a caller hands the same limits
-// to each: the next event and the clock agree on a group's deadline only when
-// they measure it with the same limits.
+// The proposed limits. The push group limit is a placeholder until it is
+// measured under production load. A push sends its batches one at a time,
+// and boxel-cli lets each `/_atomic` request take 15 minutes
+// (`realm-fetch.ts`). A batch's request can spend up to that waiting for its
+// own writes to be indexed, and the next batch's transaction can wait for
+// indexing still in flight before it starts, so two batches' events can be
+// close to 30 minutes apart. The push timeout is longer than that, so one
+// push stays one revision. A push that stops to ask its user to confirm a
+// policy change can outlast it, and is then recorded as two revisions.
+// Another writer's event still closes a push group at once. A push that ends
+// with no final event waits out the timeout: one its client abandoned, and
+// one whose last request was refused, changed nothing, or got no answer.
+// Every function requires its limits as an argument, so a task can run with
+// others, and a caller hands the same limits to each: the next event and the
+// clock agree on a group's deadline only when they measure it with the same
+// limits.
 export const DEFAULT_GROUPING_LIMITS: GroupingLimits = {
   quietPeriodMs: 2_000,
   maxAgeMs: 30_000,
   pushGroupLimit: 1_000,
-  pushTimeoutMs: 60_000,
+  pushTimeoutMs: 35 * 60_000,
 };
 
 // Why a group closed, for the revision's log line.

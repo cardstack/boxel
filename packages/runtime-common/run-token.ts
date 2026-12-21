@@ -2,9 +2,11 @@
  * The run token: the session an automation run's calls carry (ADR 026 §1.2).
  * The realm server mints one per run attempt, for the run's identity, and it
  * names the run and the attempt that owns it. It admits read and write in the
- * automation's realm (the token's `realm`) and read in the realms its cards'
- * modules load from (`run.readRealms`: the base and catalog realms), and
- * nothing else. Its expiry is the run's time limit, and it carries the run's
+ * automation's realm (the token's `realm`), read in the base and catalog
+ * realms (`run.readRealms`), read in
+ * the other realms its automation's card names (`run.grantedRealms`, ADR 026
+ * §1.6), write in those of them the card gives `write` (`run.writeRealms`),
+ * and nothing else. Its expiry is the run's time limit, and it carries the run's
  * `writes` cap (`run.writesCap`), the most files the run may write.
  *
  * It is signed under its own key (`runTokenSecret`) rather than the bare
@@ -25,11 +27,34 @@ export interface RunTokenClaim {
   // The queue attempt the token was minted for: the run row's `attempt` when
   // the attempt started. A call is refused once another attempt owns the run.
   attempt: number;
-  // The URLs of the realms the run may read besides its own: the realms its
-  // cards' modules load from.
+  // The URLs of the realms every run may read besides its own: the base and
+  // catalog realms.
   readRealms: string[];
-  // The most files the run may write: the automation's `writes` cap.
+  // The realms the automation's card names for its runs to read (ADR 026
+  // §1.6). A call there is admitted only while the run's identity is a
+  // direct writer of that realm. A token without it names none.
+  grantedRealms?: string[];
+  // Those of `grantedRealms` the card gives `write` (ADR 026 §1.6): the run's
+  // writes there are staged in its overlay and commit as that realm's batch.
+  // A token without it lets the run write none of them.
+  writeRealms?: string[];
+  // The most files the run may write, in every realm together: the
+  // automation's `writes` cap.
   writesCap: number;
+  // Set on the apply token, which finishes a commit decided for every realm
+  // together (ADR 026 §1.6): it admits only `/_run-commit`, for a realm of that
+  // commit whose batch hasn't landed, whether or not the run is still
+  // running, and expires on its own clock rather than the run's time limit.
+  applyOnly?: true;
+  // Set on the token the worker commits a run's writes with (ADR 025 §1.4),
+  // minted with the run token and at the same time, so a revocation of the
+  // identity's sessions refuses both. It admits only `/_run-commit` and
+  // `/_run-commit-check`, under every check a run token's call takes. The
+  // run's tab never holds it, and those routes refuse the token the tab
+  // holds, so page code in the tab holds no token that commits the run's
+  // writes. (`/_run-commit` also admits the apply token, `applyOnly`, which
+  // the worker mints for a decided commit and the tab never holds either.)
+  commit?: true;
 }
 
 // What a verified run token says, in the shape a realm-server route or a
@@ -42,7 +67,11 @@ export interface RunTokenContext {
   // The URL of the automation's realm.
   realm: string;
   readRealms: string[];
+  grantedRealms: string[];
+  writeRealms: string[];
   writesCap: number;
+  applyOnly: boolean;
+  commit: boolean;
   iat: number;
   exp: number;
 }
@@ -124,7 +153,18 @@ export function runTokenContext(claims: {
   ) {
     return undefined;
   }
-  let { id, attempt, readRealms, writesCap } = run as Record<string, unknown>;
+  let {
+    id,
+    attempt,
+    readRealms,
+    grantedRealms,
+    writeRealms,
+    writesCap,
+    applyOnly,
+    commit,
+  } = run as Record<string, unknown>;
+  grantedRealms ??= [];
+  writeRealms ??= [];
   if (
     typeof id !== 'string' ||
     !id ||
@@ -132,6 +172,12 @@ export function runTokenContext(claims: {
     !Number.isSafeInteger(attempt) ||
     !Array.isArray(readRealms) ||
     !readRealms.every((r) => typeof r === 'string' && r) ||
+    !Array.isArray(grantedRealms) ||
+    !grantedRealms.every((r) => typeof r === 'string' && r) ||
+    !Array.isArray(writeRealms) ||
+    !writeRealms.every(
+      (r) => typeof r === 'string' && (grantedRealms as unknown[]).includes(r),
+    ) ||
     typeof writesCap !== 'number' ||
     !Number.isSafeInteger(writesCap) ||
     writesCap < 0
@@ -144,7 +190,11 @@ export function runTokenContext(claims: {
     actsAs: user,
     realm,
     readRealms: readRealms as string[],
+    grantedRealms: grantedRealms as string[],
+    writeRealms: writeRealms as string[],
     writesCap,
+    applyOnly: applyOnly === true,
+    commit: commit === true,
     iat,
     exp,
   };

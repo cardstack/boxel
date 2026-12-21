@@ -10,11 +10,13 @@ import { tracked } from '@glimmer/tracking';
 import ExternalLink from '@cardstack/boxel-icons/external-link';
 import Settings from '@cardstack/boxel-icons/settings';
 import Undo2 from '@cardstack/boxel-icons/undo-2';
+import { not } from '@cardstack/pretui/helpers';
 
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { formatDistance } from 'date-fns';
 import { restartableTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
+import { modifier } from 'ember-modifier';
 
 import {
   BoxelButton,
@@ -23,14 +25,11 @@ import {
   RealmIcon,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { not } from '@cardstack/boxel-ui/helpers';
 import { IconX, Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 
 import {
   deriveRealmName,
   ensureTrailingSlash,
-  isCardErrorJSONAPI,
-  isCardInstance,
   nowDate,
   publishedSpaceHost,
   resolvePublishedRealmUrl,
@@ -61,6 +60,10 @@ import type {
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import CheckDomainAvailabilityTool from '@cardstack/host/tools/check-domain-availability';
+import {
+  findDanglingRoutingRules,
+  type DanglingRoutingRule,
+} from '@cardstack/host/utils/dangling-routing-rules';
 import {
   publishProgressView,
   publishTargetHost,
@@ -127,9 +130,8 @@ export default class PublishRealmModal extends Component<Signature> {
   @tracked private errorDocumentViolations: ErrorDocumentViolation[] | null =
     null;
   @tracked private warningTypes: string[] | null = null;
-  @tracked private danglingRoutingRules:
-    | { path: string; reference: string }[]
-    | null = null;
+  @tracked private recheckRequested = false;
+  @tracked private danglingRoutingRules: DanglingRoutingRule[] | null = null;
 
   @tracked private initialSelectionsSet = false;
   @tracked private realmMetaLoaded = false;
@@ -204,8 +206,44 @@ export default class PublishRealmModal extends Component<Signature> {
     );
   }
 
+  // The report was answered while an index pass was still running, so the
+  // private dependencies and error documents it lists may be incomplete.
+  get shouldShowIndexPendingWarning() {
+    return this.warningTypes?.includes('index-pending') ?? false;
+  }
+
+  @action
+  recheckPublishability() {
+    this.recheckRequested = true;
+    this.checkPrivateDependenciesTask.perform();
+  }
+
+  // A re-check that clears every warning removes the control it was started
+  // from, so the result is stated in the status region and takes focus.
+  get shouldShowRecheckClean() {
+    return (
+      this.recheckRequested &&
+      !this.isCheckingPrivateDependencies &&
+      !this.privateDependencyCheckError &&
+      !this.shouldShowIndexPendingWarning &&
+      !this.shouldShowPrivateDependencyWarning &&
+      !this.shouldShowErrorDocumentWarning
+    );
+  }
+
+  private focusOnInsert = modifier((element: HTMLElement) => {
+    element.focus();
+  });
+
   get isCheckingPrivateDependencies() {
     return this.checkPrivateDependenciesTask.isRunning;
+  }
+
+  // Only the first check replaces the results with a loading message. A
+  // re-check keeps the previous results, and the control that started it,
+  // until the new report arrives.
+  get isAwaitingFirstCheck() {
+    return this.isCheckingPrivateDependencies && this.warningTypes === null;
   }
 
   get shouldShowDanglingRoutingWarning() {
@@ -579,7 +617,6 @@ export default class PublishRealmModal extends Component<Signature> {
 
   private checkPrivateDependenciesTask = restartableTask(async () => {
     this.privateDependencyCheckError = null;
-    this.warningTypes = null;
     try {
       let report = await this.realm.fetchPrivateDependencyReport(
         this.currentRealmURL,
@@ -608,9 +645,7 @@ export default class PublishRealmModal extends Component<Signature> {
   // Pre-publish check for host routing rules whose target card no longer
   // exists. Publishing copies the realm config verbatim, including such a
   // rule, and the published site then degrades the matched path to a 404
-  // placeholder — so warn the owner before they publish. Reads each rule's
-  // `instance` reference (preserved even when the link is broken) and
-  // confirms the target 404s.
+  // placeholder — so warn the owner before they publish.
   private checkDanglingRoutingRulesTask = restartableTask(async () => {
     this.danglingRoutingRules = null;
     let realmURL = this.currentRealmURL;
@@ -618,34 +653,11 @@ export default class PublishRealmModal extends Component<Signature> {
       return;
     }
     try {
-      let realmConfigId = `${ensureTrailingSlash(String(realmURL))}realm`;
-      let configCard = await this.store.get(realmConfigId);
-      if (!isCardInstance(configCard)) {
-        this.danglingRoutingRules = [];
-        return;
-      }
-      let api = await this.loadCardAPI();
-      let rules =
-        (configCard as unknown as { hostRoutingRules?: any[] })
-          .hostRoutingRules ?? [];
-      let dangling: { path: string; reference: string }[] = [];
-      for (let rule of rules) {
-        if (!rule) {
-          continue;
-        }
-        let slot = api.getRelationshipMembershipState(rule, 'instance')
-          .membership?.[0];
-        let reference = slot?.reference;
-        if (!reference) {
-          continue;
-        }
-        let targetId = new URL(reference, realmConfigId).href;
-        let target = await this.store.get(targetId);
-        if (isCardErrorJSONAPI(target) && target.status === 404) {
-          dangling.push({ path: rule.path ?? '/', reference: targetId });
-        }
-      }
-      this.danglingRoutingRules = dangling;
+      this.danglingRoutingRules = await findDanglingRoutingRules(
+        this.store,
+        await this.loadCardAPI(),
+        String(realmURL),
+      );
     } catch (error) {
       console.error(
         'Failed to check for dangling routing rules before publishing',
@@ -1060,75 +1072,121 @@ export default class PublishRealmModal extends Component<Signature> {
             </div>
           </div>
         {{/if}}
-        {{#if this.privateDependencyCheckError}}
-          <div class='publish-warning error' data-test-private-dependency-error>
-            {{this.privateDependencyCheckError}}
-          </div>
-        {{else if this.isCheckingPrivateDependencies}}
-          <div
-            class='publish-warning info'
-            data-test-private-dependency-loading
-          >
-            <LoadingIndicator />
-            Checking for private dependencies…
-          </div>
-        {{else}}
-          {{#if this.shouldShowPrivateDependencyWarning}}
+        <div role='status' data-test-publishability-status>
+          {{#if this.privateDependencyCheckError}}
             <div
-              class='publish-warning warning'
-              data-test-private-dependency-warning
+              class='publish-warning error'
+              data-test-private-dependency-error
             >
-              <WarningIcon
-                class='publish-warning-icon'
-                width='20'
-                height='20'
-                role='presentation'
-              />
-              <div class='publish-warning-body'>
-                <div>
-                  This workspace will have rendering errors when published
-                  because of private external dependencies.
-                </div>
-                <ul class='violation-list'>
-                  {{#each this.privateDependencyViolations as |violation|}}
-                    <PrivateDependencyViolationComponent
-                      @violation={{violation}}
-                      @privateRealmURLs={{this.privateRealmURLsForViolation
-                        violation
-                      }}
-                    />
-                  {{/each}}
-                </ul>
-              </div>
+              {{this.privateDependencyCheckError}}
             </div>
-          {{/if}}
-          {{#if this.shouldShowErrorDocumentWarning}}
+          {{else if this.isAwaitingFirstCheck}}
             <div
-              class='publish-warning warning'
-              data-test-error-document-warning
+              class='publish-warning info'
+              data-test-private-dependency-loading
             >
-              <WarningIcon
-                class='publish-warning-icon'
-                width='20'
-                height='20'
-                role='presentation'
-              />
-              <div class='publish-warning-body'>
-                <div>
-                  This workspace contains cards that failed to index and cannot
-                  be safely published.
-                </div>
-                <ul class='violation-list'>
-                  {{#each this.errorDocumentViolations as |violation|}}
-                    <li>
-                      {{violation.resource}}
-                    </li>
-                  {{/each}}
-                </ul>
-              </div>
+              <LoadingIndicator />
+              Checking for private dependencies…
             </div>
+          {{else}}
+            {{#if this.shouldShowRecheckClean}}
+              <div
+                class='publish-warning info'
+                tabindex='-1'
+                {{this.focusOnInsert}}
+                data-test-recheck-clean
+              >
+                Indexing finished. No private dependencies or cards that failed
+                to index were found.
+              </div>
+            {{/if}}
+            {{#if this.shouldShowIndexPendingWarning}}
+              <div
+                class='publish-warning warning'
+                data-test-index-pending-warning
+              >
+                <WarningIcon
+                  class='publish-warning-icon'
+                  width='20'
+                  height='20'
+                  role='presentation'
+                />
+                <div class='publish-warning-body'>
+                  <div>
+                    This workspace is still indexing, so the check for private
+                    dependencies and cards that failed to index may be
+                    incomplete.
+                  </div>
+                  <BoxelButton
+                    @kind='secondary-light'
+                    @size='extra-small'
+                    @loading={{this.isCheckingPrivateDependencies}}
+                    class='index-pending-recheck'
+                    {{on 'click' this.recheckPublishability}}
+                    data-test-index-pending-recheck
+                  >
+                    Check again
+                  </BoxelButton>
+                </div>
+              </div>
+            {{/if}}
+            {{#if this.shouldShowPrivateDependencyWarning}}
+              <div
+                class='publish-warning warning'
+                data-test-private-dependency-warning
+              >
+                <WarningIcon
+                  class='publish-warning-icon'
+                  width='20'
+                  height='20'
+                  role='presentation'
+                />
+                <div class='publish-warning-body'>
+                  <div>
+                    This workspace will have rendering errors when published
+                    because of private external dependencies.
+                  </div>
+                  <ul class='violation-list'>
+                    {{#each this.privateDependencyViolations as |violation|}}
+                      <PrivateDependencyViolationComponent
+                        @violation={{violation}}
+                        @privateRealmURLs={{this.privateRealmURLsForViolation
+                          violation
+                        }}
+                      />
+                    {{/each}}
+                  </ul>
+                </div>
+              </div>
+            {{/if}}
+            {{#if this.shouldShowErrorDocumentWarning}}
+              <div
+                class='publish-warning warning'
+                data-test-error-document-warning
+              >
+                <WarningIcon
+                  class='publish-warning-icon'
+                  width='20'
+                  height='20'
+                  role='presentation'
+                />
+                <div class='publish-warning-body'>
+                  <div>
+                    This workspace contains cards that failed to index and
+                    cannot be safely published.
+                  </div>
+                  <ul class='violation-list'>
+                    {{#each this.errorDocumentViolations as |violation|}}
+                      <li>
+                        {{violation.resource}}
+                      </li>
+                    {{/each}}
+                  </ul>
+                </div>
+              </div>
+            {{/if}}
           {{/if}}
-        {{/if}}
+        </div>
 
         {{#if this.shouldShowDanglingRoutingWarning}}
           <div
@@ -1796,6 +1854,10 @@ export default class PublishRealmModal extends Component<Signature> {
 
       .publish-warning-icon {
         flex-shrink: 0;
+      }
+
+      .index-pending-recheck {
+        align-self: flex-start;
       }
 
       .publish-warning.error {

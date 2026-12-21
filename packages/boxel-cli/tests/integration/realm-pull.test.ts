@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { createHash } from 'crypto';
 import { CheckpointManager } from '../../src/lib/checkpoint-manager.ts';
 import {
   startTestRealmServer,
@@ -108,6 +109,33 @@ describe('realm pull (integration)', () => {
     let cm = new CheckpointManager(localDir);
     expect(await cm.isInitialized()).toBe(false);
     expect(await cm.getCheckpoints()).toEqual([]);
+  });
+
+  it('records each pulled file and its realm mtime in the sync manifest', async () => {
+    let localDir = makeLocalDir();
+
+    let res = await runPull(realmUrl, localDir);
+    expect(res.ok, res.stderr).toBe(true);
+
+    let manifest = JSON.parse(
+      fs.readFileSync(path.join(localDir, '.boxel-sync.json'), 'utf8'),
+    ) as {
+      realmUrl: string;
+      files: Record<string, string>;
+      remoteMtimes?: Record<string, number>;
+    };
+    expect(manifest.realmUrl).toBe(realmUrl);
+    for (let file of [
+      'hello.gts',
+      'nested/card.gts',
+      'nested/deep/inner.gts',
+    ]) {
+      let expectedHash = createHash('md5')
+        .update(fs.readFileSync(path.join(localDir, file)))
+        .digest('hex');
+      expect(manifest.files[file]).toBe(expectedHash);
+      expect(typeof manifest.remoteMtimes?.[file]).toBe('number');
+    }
   });
 
   it('preserves local-only files without --delete', async () => {

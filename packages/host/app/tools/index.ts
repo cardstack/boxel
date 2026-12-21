@@ -5,6 +5,7 @@ import * as UseAiAssistantToolModule from './ai-assistant';
 import * as ApplyMarkdownEditToolModule from './apply-markdown-edit';
 import * as AskUserToolModule from './ask-user';
 import * as AuthedFetchToolModule from './authed-fetch';
+import * as AutomationRequestToolModule from './automation-request';
 import * as CreateListingPRRequestToolModule from './bot-requests/create-listing-pr-request';
 import * as SendBotTriggerEventToolModule from './bot-requests/send-bot-trigger-event';
 import * as CanReadRealmToolModule from './can-read-realm';
@@ -51,10 +52,13 @@ import * as InviteUserToRoomToolModule from './invite-user-to-room';
 import * as InvokeCardOperationToolModule from './invoke-card-operation';
 import * as LintAndFixToolModule from './lint-and-fix';
 import * as ListRealmKeySharesToolModule from './list-realm-key-shares';
+import * as ListWaitingAutomationApprovalsToolModule from './list-waiting-automation-approvals';
 import * as ListingBuildToolModule from './listing-action-build';
 import * as MigrateSkillToolModule from './migrate-skill';
+import * as MountHostURLToolModule from './mount-host-url';
 import * as OneShotLlmRequestToolModule from './one-shot-llm-request';
 import * as OpenAiAssistantRoomToolModule from './open-ai-assistant-room';
+import * as OpenCardHistoryToolModule from './open-card-history';
 import * as OpenCreateListingModalToolModule from './open-create-listing-modal';
 import * as OpenInInteractModeModule from './open-in-interact-mode';
 import * as OpenSecureWindowToolModule from './open-secure-window';
@@ -66,6 +70,7 @@ import * as PersistModuleInspectorViewToolModule from './persist-module-inspecto
 import * as PopulateWithSampleDataToolModule from './populate-with-sample-data';
 import * as PreviewFormatToolModule from './preview-format';
 import * as PublishRealmToolModule from './publish-realm';
+import * as ReadAutomationRunToolModule from './read-automation-run';
 import * as ReadBinaryFileToolModule from './read-binary-file';
 import * as ReadCardForAiAssistantToolModule from './read-card-for-ai-assistant';
 import * as ReadFileForAiAssistantToolModule from './read-file-for-ai-assistant';
@@ -96,6 +101,7 @@ import * as SuspendKeyShareToolModule from './suspend-key-share';
 import * as SwitchSubmodeToolModule from './switch-submode';
 import * as SyncOpenRouterModelsToolModule from './sync-openrouter-models';
 import * as TransformCardsToolModule from './transform-cards';
+import * as UnmountHostURLToolModule from './unmount-host-url';
 import * as UnpublishRealmToolModule from './unpublish-realm';
 import * as UnregisterBotToolModule from './unregister-bot';
 import * as UnshareKeyToolModule from './unshare-key';
@@ -132,6 +138,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
     AddFieldToCardDefinitionToolModule,
   );
   shimHostToolModule(virtualNetwork, 'authed-fetch', AuthedFetchToolModule);
+  shimHostToolModule(
+    virtualNetwork,
+    'automation-request',
+    AutomationRequestToolModule,
+  );
   shimHostToolModule(
     virtualNetwork,
     'apply-markdown-edit',
@@ -243,6 +254,7 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
     ListingBuildToolModule,
   );
   shimHostToolModule(virtualNetwork, 'migrate-skill', MigrateSkillToolModule);
+  shimHostToolModule(virtualNetwork, 'mount-host-url', MountHostURLToolModule);
   shimHostToolModule(
     virtualNetwork,
     'create-listing-pr-request',
@@ -259,6 +271,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
     PatchCardInstanceToolModule,
   );
   shimHostToolModule(virtualNetwork, 'run-realm-code', RunRealmCodeToolModule);
+  shimHostToolModule(
+    virtualNetwork,
+    'read-automation-run',
+    ReadAutomationRunToolModule,
+  );
   shimHostToolModule(virtualNetwork, 'run-automation', RunAutomationToolModule);
   shimHostToolModule(virtualNetwork, 'patch-fields', PatchFieldsToolModule);
   shimHostToolModule(virtualNetwork, 'patch-theme', PatchThemeToolModule);
@@ -309,6 +326,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'open-card-history',
+    OpenCardHistoryToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'create-and-open-submission-workflow-card',
     CreateAndOpenSubmissionWorkflowCard,
   );
@@ -345,6 +367,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'list-waiting-automation-approvals',
+    ListWaitingAutomationApprovalsToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'get-key-share-usage',
     GetKeyShareUsageToolModule,
   );
@@ -373,6 +400,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
     virtualNetwork,
     'transform-cards',
     TransformCardsToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
+    'unmount-host-url',
+    UnmountHostURLToolModule,
   );
   shimHostToolModule(
     virtualNetwork,
@@ -524,6 +556,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   CopySourceToolModule.default,
   DownloadFileToRealmToolModule.default,
   AuthedFetchToolModule.default,
+  AutomationRequestToolModule.default,
   CanReadRealmToolModule.default,
   CreateAIAssistantRoomToolModule.default,
   CopyAndEditToolModule.default,
@@ -550,12 +583,14 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   InvokeCardOperationToolModule.default,
   LintAndFixToolModule.default,
   ListRealmKeySharesToolModule.default,
+  ListWaitingAutomationApprovalsToolModule.default,
   GetKeyShareUsageToolModule.default,
   ListingBuildToolModule.default,
   CreateListingPRRequestToolModule.default,
   OneShotLlmRequestToolModule.default,
   OpenAiAssistantRoomToolModule.default,
   OpenCreateListingModalToolModule.default,
+  OpenCardHistoryToolModule.default,
   CreateAndOpenSubmissionWorkflowCard.default,
   CreateSubmissionWorkflowToolModule.default,
   RetrySubmissionWorkflowToolModule.default,
@@ -565,6 +600,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   OpenSecureWindowToolModule.default,
   OpenWorkspaceToolModule.default,
   GenerateThemeExampleToolModule.default,
+  ReadAutomationRunToolModule.default,
   RunAutomationToolModule.default,
   RunRealmCodeToolModule.default,
   PatchFieldsToolModule.default,
@@ -603,6 +639,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   SwitchSubmodeToolModule.default,
   SyncOpenRouterModelsToolModule.default,
   TransformCardsToolModule.default,
+  UnmountHostURLToolModule.default,
   UnpublishRealmToolModule.default,
   UnregisterBotToolModule.default,
   UnshareKeyToolModule.default,
@@ -618,6 +655,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   ValidateRealmToolModule.default,
   ViewVisuallyToolModule.default,
   MigrateSkillToolModule.default,
+  MountHostURLToolModule.default,
   WriteBinaryFileToolModule.default,
   WriteTextFileToolModule.default,
 ];

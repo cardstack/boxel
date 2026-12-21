@@ -10,7 +10,10 @@ import {
   ri,
 } from '@cardstack/runtime-common';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
-import { pauseRealmAutomations } from '@cardstack/runtime-common/automations';
+import {
+  pauseReadersOfRealm,
+  pauseRealmAutomations,
+} from '@cardstack/runtime-common/automations';
 import * as Sentry from '@sentry/node';
 import {
   sendResponseForSystemError,
@@ -25,6 +28,7 @@ import {
   notifyRealmsListUpdated,
   resolveAndAuthorizeArchiveTarget,
 } from './archive-realm-utils.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('handle-archive');
 
@@ -59,22 +63,31 @@ export default function handleArchiveRealm({
       // commits before that second pause reads the realm's automations (see
       // `lockRealmAutomations`), and one that starts later finds the realm
       // archived and is refused.
-      let pauseAutomations = () =>
-        pauseRealmAutomations(
+      //
+      // The automations in other realms whose runs read this realm stop the
+      // same way, paused with `read-realm-archived`, since an archived realm
+      // answers none of their reads.
+      let reporters = {
+        reportRunChange: realmServerRunChangeReporter({
           dbAdapter,
-          ri(virtualNetwork.unresolveURL(realmURL)),
-          {
-            reportRunChange: realmServerRunChangeReporter({
-              dbAdapter,
-              virtualNetwork,
-              reconciler,
-            }),
-            reportAutomationChange: realmServerAutomationChangeReporter({
-              virtualNetwork,
-              reconciler,
-            }),
-          },
+          virtualNetwork,
+          reconciler,
+        }),
+        reportAutomationChange: realmServerAutomationChangeReporter({
+          virtualNetwork,
+          reconciler,
+        }),
+      };
+      let realm = ri(virtualNetwork.unresolveURL(realmURL));
+      let pauseAutomations = async () => {
+        await pauseRealmAutomations(dbAdapter, realm, reporters);
+        await pauseReadersOfRealm(
+          dbAdapter,
+          realm,
+          { reason: 'read-realm-archived' },
+          reporters,
         );
+      };
       await pauseAutomations();
       await archiveRealm(dbAdapter, new URL(realmURL));
       await pauseAutomations();
@@ -108,10 +121,10 @@ export default function handleArchiveRealm({
           status: 200,
           headers: { 'content-type': SupportedMimeType.JSONAPI },
         },
-        requestContext: {
+        requestContext: withDisclosure({
           realm: { url: realmURL } as Realm,
           permissions,
-        },
+        }),
       });
       await setContextResponse(ctxt, response);
 

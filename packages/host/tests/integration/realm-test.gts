@@ -3587,6 +3587,78 @@ posts/ignore-me.gts
       null,
       'includePrerenderedDefaultRealmIndex',
     );
+    assert.strictEqual(
+      attributes.realmExtensionModules,
+      null,
+      'realmExtensionModules',
+    );
+  });
+
+  async function extensionModulesServed(
+    realmExtensionModules: { module: string; name: string }[],
+  ) {
+    let { realm } = await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      contents: {
+        'realm.json': realmConfigCardJSON({
+          name: 'Example Workspace',
+          realmExtensionModules,
+        }),
+      },
+    });
+    let response = await handle(
+      realm,
+      new Request(`${testRealmURL}_info`, {
+        method: 'QUERY',
+        headers: { Accept: 'application/vnd.api+json' },
+      }),
+    );
+    return (await response.json()).data.attributes.realmExtensionModules;
+  }
+
+  test('realm serves each of its extension modules once, as an absolute identifier', async function (assert) {
+    assert.deepEqual(
+      await extensionModulesServed([
+        { module: './menu-extension', name: 'MenuExtension' },
+        { module: `${testRealmURL}menu-extension`, name: 'MenuExtension' },
+        { module: './menu-extension.gts', name: 'MenuExtension' },
+        {
+          module: 'HTTP://TEST-REALM/test/menu-extension',
+          name: 'MenuExtension',
+        },
+        { module: `${testRealmURL}a/../menu-extension`, name: 'MenuExtension' },
+        { module: './other.ts', name: 'Other' },
+        { module: '@unregistered-prefix/x', name: 'X' },
+        { module: 'data:text/javascript,export class X {}', name: 'X' },
+      ]),
+      [
+        { module: `${testRealmURL}menu-extension`, name: 'MenuExtension' },
+        { module: `${testRealmURL}other.ts`, name: 'Other' },
+      ],
+    );
+  });
+
+  test('a prefix-mapped realm serves an extension module it lists as a URL and relatively once, in prefix form', async function (assert) {
+    // A prefix names a scope and a realm. The virtual network is shared across
+    // tests, so the mapping is removed afterward.
+    let virtualNetwork = getService('network').virtualNetwork;
+    virtualNetwork.addRealmMapping('@test-scope/test-realm/', testRealmURL);
+    try {
+      assert.deepEqual(
+        await extensionModulesServed([
+          { module: './menu-extension', name: 'MenuExtension' },
+          { module: `${testRealmURL}menu-extension`, name: 'MenuExtension' },
+        ]),
+        [
+          {
+            module: '@test-scope/test-realm/menu-extension',
+            name: 'MenuExtension',
+          },
+        ],
+      );
+    } finally {
+      virtualNetwork.removeRealmMapping('@test-scope/test-realm/');
+    }
   });
 
   test('realm can serve info requests if the RealmConfig card is missing', async function (assert) {

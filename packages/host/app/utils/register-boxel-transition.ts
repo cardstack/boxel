@@ -46,18 +46,32 @@ export function lastAttemptedRenderCardId(): string | undefined {
   return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
 
+// One helper per owner. A route can be entered many times on one page — a
+// pooled prerender tab returns to `standby` after every render — and each
+// entry reinstalls the owner's helper rather than registering another
+// destructor on it.
+const transitionFns = new WeakMap<
+  object,
+  (...args: Parameters<RouterService['transitionTo']>) => void
+>();
+
 export function registerBoxelTransitionTo(
   router: RouterService,
   owner: object,
 ): void {
-  let transitionFn = (...args: Parameters<RouterService['transitionTo']>) => {
-    recordAttemptedRenderCardId(args[0], args[1]);
-    router.transitionTo(...args);
-  };
+  let transitionFn = transitionFns.get(owner);
+  if (!transitionFn) {
+    let fn = (...args: Parameters<RouterService['transitionTo']>) => {
+      recordAttemptedRenderCardId(args[0], args[1]);
+      router.transitionTo(...args);
+    };
+    transitionFns.set(owner, fn);
+    registerDestructor(owner, () => {
+      if ((globalThis as any).boxelTransitionTo === fn) {
+        delete (globalThis as any).boxelTransitionTo;
+      }
+    });
+    transitionFn = fn;
+  }
   (globalThis as any).boxelTransitionTo = transitionFn;
-  registerDestructor(owner, () => {
-    if ((globalThis as any).boxelTransitionTo === transitionFn) {
-      delete (globalThis as any).boxelTransitionTo;
-    }
-  });
 }

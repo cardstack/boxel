@@ -1,9 +1,10 @@
-import { concat, fn } from '@ember/helper';
+import { concat } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 import type Owner from '@ember/owner';
 import { service } from '@ember/service';
+import { waitForPromise } from '@ember/test-waiters';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
@@ -12,7 +13,6 @@ import ChevronDown from '@cardstack/boxel-icons/chevron-down';
 import ChevronUp from '@cardstack/boxel-icons/chevron-up';
 import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
-import { Menu } from '@cardstack/pretui/components/menu';
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { eq } from '@cardstack/pretui/helpers';
@@ -21,13 +21,10 @@ import { modifier } from 'ember-modifier';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
-import { logger, type RealmIdentifier } from '@cardstack/runtime-common';
+import { logger } from '@cardstack/runtime-common';
 
-import { realmIdentifierSegments } from '@cardstack/host/lib/realm-utils';
-import { isHostedRealm } from '@cardstack/host/lib/workspace-list';
 import { NEW_SESSION_NAME } from '@cardstack/host/services/ai-assistant-panel-service';
 import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
-import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
@@ -35,9 +32,7 @@ import type RealmServerService from '@cardstack/host/services/realm-server';
 import type RecentCardsService from '@cardstack/host/services/recent-cards-service';
 
 import { AGENT_KINDS, usesCodingAgent } from './agent-kinds';
-import { sortByUpdatedAtDesc } from './workspace-layout';
-
-import type { MenuEntry } from '@cardstack/pretui/internal/menu';
+import { aiStarterPrompt } from './ai-starter-prompt';
 
 const log = logger('component:dashboard/get-started');
 
@@ -46,7 +41,7 @@ const ERROR_MESSAGES = {
   undo: 'Couldn’t undo. Try again.',
 };
 
-type StepId = 'open-card' | 'ask-ai' | 'publish' | 'agent';
+type StepId = 'open-card' | 'ask-ai' | 'agent';
 
 interface Step {
   id: StepId;
@@ -88,6 +83,9 @@ interface Signature {
   Args: {
     // Scrolls the dashboard to its Agents section.
     showAgents: () => void;
+    // Called once the steps' ticks are read and the steps, if the user left
+    // them open, are shown.
+    onLoad?: () => void;
   };
   Blocks: {
     // The page's header, which holds the button that opens the list. The
@@ -96,21 +94,26 @@ interface Signature {
   };
 }
 
-function countOf<T>(values: T[], value: T) {
-  return values.filter((other) => other === value).length;
+// Whether the steps show once Get started has loaded: the user left them
+// open and hasn't dismissed them.
+export function showsStepsOnLoad(matrixService: MatrixService) {
+  return (
+    Boolean(matrixService.getStartedSteps.onboardingOpen) &&
+    !matrixService.dashboardState.onboardingDismissed
+  );
 }
 
 // The dashboard's onboarding checklist. Every tick is read from state the
 // host already keeps. A button in the page's header opens and closes
-// the list; it starts closed. Only Dismiss hides both, even once every step
-// is done, so the user can come back to a step and do it again.
+// the list, which shows as the user last left it, closed until they first
+// open it and again after a dismissal. Only Dismiss hides both, even once
+// every step is done, so the user can come back to a step and do it again.
 export default class GetStarted extends Component<Signature> {
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service declare private matrixService: MatrixService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
-  @service declare private hostModeService: HostModeService;
   @service declare private recentCardsService: RecentCardsService;
 
   // The open list and the dismissed note each hold only for the dismissal
@@ -142,7 +145,7 @@ export default class GetStarted extends Component<Signature> {
     super(owner, args);
     this.loadTask.perform().catch((error: unknown) => {
       if (!didCancel(error)) {
-        log.warn(`waiting for Get started's signals failed: ${error}`);
+        log.warn(`loading Get started failed: ${error}`);
       }
     });
   }
@@ -150,17 +153,55 @@ export default class GetStarted extends Component<Signature> {
   // Shown only once every tick can be read, so a done step never flashes as
   // undone. Recent cards are read from local storage when their service is
   // made, so they need no wait. The rest have no loaded state of their own:
-  // login reads the dashboard state, the realm list and its info before it
-  // starts the sync, and the AI sessions are listed once the sync's first
-  // pass is processed.
+  // login reads the dashboard state before it starts the sync, and the AI
+  // sessions are listed once the sync's first pass is processed. The list is
+  // restored with them, so it shows as the user left it from its first paint.
   private loadTask = task(async () => {
-    await this.aiAssistantPanelService.waitForSessionRooms();
+    try {
+      await this.aiAssistantPanelService.waitForSessionRooms();
+    } catch (error) {
+      if (didCancel(error)) {
+        throw error;
+      }
+      // A failed wait still shows the list, with whatever ticks can be
+      // read, rather than hiding it for the rest of the session.
+      log.warn(`waiting for Get started's signals failed: ${error}`);
+    }
+    this.restoreSteps();
+    this.args.onLoad?.();
   });
 
-  // A failed wait still shows the list, with whatever ticks can be read,
-  // rather than hiding it for the rest of the session.
   private get isLoaded() {
-    return Boolean(this.loadTask.lastSuccessful || this.loadTask.lastErrored);
+    return Boolean(this.loadTask.lastSuccessful);
+  }
+
+  // Read once, so a change made in another tab or browser shows the next
+  // time the dashboard renders, rather than opening or closing the list
+  // under the user.
+  private restoreSteps() {
+    if (showsStepsOnLoad(this.matrixService)) {
+      this.openedIn = this.dismissalEpoch;
+      this.isExpanded = !this.matrixService.getStartedSteps.onboardingMinimized;
+    }
+  }
+
+  // Kept on the account for the next time the dashboard renders, here or in
+  // another browser. Closed, the list keeps no minimized state, since the
+  // header's button always opens it expanded. A failed save is only logged:
+  // the list shows as the user left it until the dashboard renders again,
+  // which shows the stored state.
+  private saveSteps() {
+    let isOpen = this.isOpen;
+    let saving = this.matrixService
+      .saveGetStartedSteps({
+        onboardingOpen: isOpen || undefined,
+        onboardingMinimized: (isOpen && !this.isExpanded) || undefined,
+      })
+      .catch((error: unknown) => {
+        log.warn(`saving Get started's open steps failed: ${error}`);
+      });
+    // Nothing awaits it, so tests' settled() waits on it here.
+    waitForPromise(saving);
   }
 
   // Read many times a render; aiSessionRooms walks and sorts every room.
@@ -179,14 +220,6 @@ export default class GetStarted extends Component<Signature> {
           Boolean(this.matrixService.dashboardState.openedCard),
       },
       this.buildStep,
-      {
-        id: 'publish',
-        title: 'Put a workspace on the web',
-        hint: 'Publish one from its menu to share it at its own address.',
-        done: this.realmServer.userRealmIdentifiers.some((url) =>
-          isHostedRealm(this.realm.info(url)),
-        ),
-      },
     ];
   }
 
@@ -244,10 +277,12 @@ export default class GetStarted extends Component<Signature> {
     }
     this.openedIn = this.isOpen ? undefined : this.dismissalEpoch;
     this.isExpanded = true;
+    this.saveSteps();
   }
 
   @action private toggleExpanded() {
     this.isExpanded = !this.isExpanded;
+    this.saveSteps();
   }
 
   private get nextStep() {
@@ -305,9 +340,14 @@ export default class GetStarted extends Component<Signature> {
     let epoch = this.dismissalEpoch;
     this.failure = undefined;
     try {
+      // Undone, here or elsewhere, the list is closed the next time the
+      // dashboard renders.
       await this.matrixService.updateDashboardState({
         onboardingDismissed: true,
+        onboardingOpen: undefined,
+        onboardingMinimized: undefined,
       });
+      this.matrixService.dropPendingGetStartedSteps();
     } catch (error) {
       log.warn(`dismissing Get started failed: ${error}`);
       // Shown only where the user still is. Once they've closed the list,
@@ -332,8 +372,12 @@ export default class GetStarted extends Component<Signature> {
     this.failure = undefined;
     this.openedIn = epoch + 1;
     try {
+      // The steps come back closed the next time the dashboard renders,
+      // even if a dismissal from an older version left them stored open.
       await this.matrixService.updateDashboardState({
         onboardingDismissed: false,
+        onboardingOpen: undefined,
+        onboardingMinimized: undefined,
       });
     } catch (error) {
       log.warn(`undoing the dismissal of Get started failed: ${error}`);
@@ -363,82 +407,20 @@ export default class GetStarted extends Component<Signature> {
     }
   }
 
-  // The workspaces the user can publish, most recently updated first.
-  // Read several times a render.
-  @cached
-  private get workspacesToPublish() {
-    return sortByUpdatedAtDesc(
-      this.realmServer.userRealmIdentifiers.filter((url) =>
-        this.realm.canPublish(url),
-      ),
-      this.realm.info,
-    );
-  }
-
-  // Why there's nothing to publish. A workspace made before workspaces were
-  // marked publishable isn't, so being able to edit one isn't enough.
-  private get publishUnavailableNote() {
-    return this.realmServer.userRealmIdentifiers.some((url) =>
-      this.realm.canAdminister(url),
-    )
-      ? 'None of your workspaces can be published. Create a new one to publish it.'
-      : 'Publishing needs a workspace you can edit. Create one to publish it.';
-  }
-
-  // The note waits for the info of every workspace the user administers: until a
-  // workspace's info loads, it may yet turn out publishable.
-  private get showsPublishUnavailableNote() {
-    return (
-      this.workspacesToPublish.length === 0 &&
-      this.realmServer.userRealmIdentifiers
-        .filter((url) => this.realm.canAdminister(url))
-        .every((url) => this.realm.isInfoLoaded(url))
-    );
-  }
-
-  // With one workspace to publish the button opens it in host mode to
-  // publish; with more, a menu asks which.
-  private get onlyWorkspaceToPublish() {
-    let [only, ...rest] = this.workspacesToPublish;
-    return rest.length === 0 ? only : undefined;
-  }
-
-  // Workspaces that share a name are told apart by the last segment of
-  // their address, or by the whole address when that segment is shared too.
-  private get publishMenuItems(): MenuEntry[] {
-    let workspaces = this.workspacesToPublish;
-    let names = workspaces.map((url) => this.realm.info(url).name);
-    let withSegment = workspaces.map((url, index) => {
-      let segment = realmIdentifierSegments(url).at(-1);
-      return segment ? `${names[index]} (${segment})` : undefined;
-    });
-    return workspaces.map((url, index) => {
-      let label = names[index];
-      if (countOf(names, label) > 1) {
-        let short = withSegment[index];
-        label =
-          short && countOf(withSegment, short) === 1
-            ? short
-            : `${label} (${this.realm.realmURLTextOf(url) ?? url})`;
-      }
-      return { label, onSelect: () => this.openToPublish(url) };
-    });
-  }
-
-  // Publishing happens in host mode, which shows the site it publishes.
-  @action private openToPublish(workspace: RealmIdentifier) {
-    this.hostModeService.openToPublishTask.perform(workspace);
-  }
-
   @action private async askBoxelAi() {
-    await this.aiAssistantPanelService.openNewSession();
+    let prompt = await aiStarterPrompt(
+      this.realm,
+      this.realmServer,
+      this.operatorModeStateService,
+    );
+    await this.aiAssistantPanelService.openNewSessionWithPrompt(prompt);
   }
 
   <template>
     {{yield this.toggleState to='head'}}
     {{#if this.toggleState.isOpen}}
       <section
-        class='get-started'
+        class={{cn 'get-started' is-folded=(unless this.isExpanded true)}}
         id={{this.panelId}}
         aria-labelledby={{this.titleId}}
         data-test-get-started
@@ -446,55 +428,66 @@ export default class GetStarted extends Component<Signature> {
       >
         <div class='get-started-body'>
           <header class='get-started-head'>
-            <h2 class='get-started-title' id={{this.titleId}}>Get started</h2>
-            <ProgressBar
-              class='get-started-progress'
-              @value={{this.doneCount}}
-              @max={{this.steps.length}}
-              aria-labelledby={{this.titleId}}
-            />
-            <p class='get-started-count' data-test-get-started-count>
-              {{this.doneCount}}
-              of
-              {{this.steps.length}}
-              done
-              {{#unless this.isExpanded}}
-                {{#if this.nextStep}}
-                  · Next:
-                  {{this.nextStep.title}}
-                {{/if}}
-              {{/unless}}
-            </p>
-            <Button
-              class='get-started-dismiss'
-              @tone='danger'
-              @appearance='link'
-              @size='s'
-              @busy={{this.dismissTask.isRunning}}
-              aria-describedby={{if
-                (eq this.failedControl 'dismiss')
-                this.errorId
-              }}
-              {{on 'click' this.dismissTask.perform}}
-              {{this.focusIfNext 'dismiss'}}
-              data-test-get-started-dismiss
-            >
-              Dismiss
-            </Button>
-            {{! The minimize button sits at the far end. Its tooltip wraps it,
-                so this wrapper is what the layout places. }}
-            <div class='get-started-actions'>
-              <IconButton
-                @icon={{if this.isExpanded ChevronUp ChevronDown}}
-                @label={{if this.isExpanded 'Minimize steps' 'Expand steps'}}
-                @tooltip={{if this.isExpanded 'Minimize steps' 'Expand steps'}}
-                @appearance='plain'
-                @size='s'
-                aria-expanded={{if this.isExpanded 'true' 'false'}}
-                aria-controls={{if this.isExpanded this.stepsId}}
-                {{on 'click' this.toggleExpanded}}
-                data-test-get-started-toggle
+            {{! The title, progress and count wrap among themselves, so a long
+                count drops under the title while Dismiss and the minimize
+                button stay at the end of the row. }}
+            <div class='get-started-summary'>
+              <h2 class='get-started-title' id={{this.titleId}}>Get started</h2>
+              <ProgressBar
+                class='get-started-progress'
+                @value={{this.doneCount}}
+                @max={{this.steps.length}}
+                aria-labelledby={{this.titleId}}
               />
+              <p class='get-started-count' data-test-get-started-count>
+                {{this.doneCount}}
+                of
+                {{this.steps.length}}
+                done
+                {{#unless this.isExpanded}}
+                  {{#if this.nextStep}}
+                    · Next:
+                    {{this.nextStep.title}}
+                  {{/if}}
+                {{/unless}}
+              </p>
+            </div>
+            <div class='get-started-controls'>
+              <Button
+                class='get-started-dismiss'
+                @tone='danger'
+                @appearance='link'
+                @size='s'
+                @busy={{this.dismissTask.isRunning}}
+                aria-describedby={{if
+                  (eq this.failedControl 'dismiss')
+                  this.errorId
+                }}
+                {{on 'click' this.dismissTask.perform}}
+                {{this.focusIfNext 'dismiss'}}
+                data-test-get-started-dismiss
+              >
+                Dismiss
+              </Button>
+              {{! The minimize button sits at the far end. Its tooltip wraps it,
+                  so this wrapper is what the layout places. }}
+              <div class='get-started-actions'>
+                <IconButton
+                  @icon={{if this.isExpanded ChevronUp ChevronDown}}
+                  @label={{if this.isExpanded 'Minimize steps' 'Expand steps'}}
+                  @tooltip={{if
+                    this.isExpanded
+                    'Minimize steps'
+                    'Expand steps'
+                  }}
+                  @appearance='plain'
+                  @size='s'
+                  aria-expanded={{if this.isExpanded 'true' 'false'}}
+                  aria-controls={{if this.isExpanded this.stepsId}}
+                  {{on 'click' this.toggleExpanded}}
+                  data-test-get-started-toggle
+                />
+              </div>
             </div>
             {{#if (eq this.failedControl 'dismiss')}}
               <p
@@ -531,64 +524,8 @@ export default class GetStarted extends Component<Signature> {
                         {{/if}}
                       </span>
                       <span class='step-hint'>{{step.hint}}</span>
-                      {{#if (eq step.id 'publish')}}
-                        {{#unless step.done}}
-                          {{#if this.showsPublishUnavailableNote}}
-                            <span
-                              class='step-note'
-                              data-test-get-started-publish-unavailable
-                            >{{this.publishUnavailableNote}}</span>
-                          {{/if}}
-                        {{/unless}}
-                      {{/if}}
                     </span>
-                    {{#if (eq step.id 'publish')}}
-                      {{#if this.onlyWorkspaceToPublish}}
-                        <Button
-                          class='step-action'
-                          @appearance={{actionAppearance}}
-                          @size='s'
-                          {{on
-                            'click'
-                            (fn this.openToPublish this.onlyWorkspaceToPublish)
-                          }}
-                          data-test-get-started-action={{step.id}}
-                        >Publish a workspace</Button>
-                      {{else if this.workspacesToPublish.length}}
-                        <Menu
-                          class='step-action'
-                          @items={{this.publishMenuItems}}
-                          @label='Workspaces to publish'
-                          @align='end'
-                        >
-                          <:trigger as |isMenuOpen toggle|>
-                            <Button
-                              @appearance={{actionAppearance}}
-                              @size='s'
-                              {{on 'click' toggle}}
-                              data-test-get-started-action={{step.id}}
-                            >Publish a workspace
-                              {{#if isMenuOpen}}
-                                <ChevronUp
-                                  width='14'
-                                  height='14'
-                                  class='publish-chevron'
-                                  aria-hidden='true'
-                                  data-test-get-started-publish-chevron='up'
-                                />
-                              {{else}}
-                                <ChevronDown
-                                  width='14'
-                                  height='14'
-                                  class='publish-chevron'
-                                  aria-hidden='true'
-                                  data-test-get-started-publish-chevron='down'
-                                />
-                              {{/if}}</Button>
-                          </:trigger>
-                        </Menu>
-                      {{/if}}
-                    {{else if (eq step.id 'open-card')}}
+                    {{#if (eq step.id 'open-card')}}
                       {{#if this.realmServer.userRealmIdentifiers.length}}
                         <Button
                           class='step-action'
@@ -676,6 +613,22 @@ export default class GetStarted extends Component<Signature> {
         align-items: center;
         gap: var(--boxel-sp-xs) var(--boxel-sp);
       }
+      /* A zero basis keeps the summary from pushing the controls onto a
+         line of their own; it takes the room they leave and wraps inside. */
+      .get-started-summary {
+        display: flex;
+        flex: 1 1 0;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs) var(--boxel-sp);
+        min-width: 0;
+      }
+      .get-started-controls {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: var(--boxel-sp);
+      }
       .get-started-title {
         margin: 0;
         font-size: var(--boxel-font-size);
@@ -688,10 +641,6 @@ export default class GetStarted extends Component<Signature> {
         margin: 0;
         font-size: var(--boxel-font-size-sm);
         color: var(--muted-foreground);
-      }
-      /* Dismiss and the minimize button sit together at the far end. */
-      .get-started-dismiss {
-        margin-inline-start: auto;
       }
       .get-started-actions {
         display: flex;
@@ -739,8 +688,7 @@ export default class GetStarted extends Component<Signature> {
         color: var(--muted-foreground);
         font-weight: 500;
       }
-      .step-hint,
-      .step-note {
+      .step-hint {
         font-size: var(--boxel-font-size-xs);
         color: var(--muted-foreground);
       }
@@ -750,10 +698,6 @@ export default class GetStarted extends Component<Signature> {
         margin: 0;
         font-size: var(--boxel-font-size-sm);
         color: var(--destructive-ink);
-      }
-      /* Keeps its size when the label runs short of room. */
-      .publish-chevron {
-        flex: none;
       }
       .get-started-dismissed {
         display: flex;
@@ -767,57 +711,46 @@ export default class GetStarted extends Component<Signature> {
         font-size: var(--boxel-font-size-sm);
         font-style: italic;
       }
+      /* Where each part sits once the box stacks, below. They place nothing
+         until the body is a grid. */
+      .get-started-title {
+        grid-area: title;
+      }
+      .get-started-dismiss {
+        grid-area: dismiss;
+      }
+      .get-started-actions {
+        grid-area: actions;
+      }
+      /* The rest take a whole row each, in DOM order, and only while they
+         show, so a missing error or folded steps leave no empty row. */
+      .get-started-progress,
+      .get-started-count,
+      .get-started-error,
+      .get-started-steps {
+        grid-column: 1 / -1;
+      }
       /* Narrow, the box stacks: the title row with Dismiss and the
          minimize button, the progress bar across the box, the count, a
          failed dismissal's error when there is one, then the steps. The
          header's items join the body's grid for that, in their DOM order
-         so Tab follows what's on screen. */
+         so Tab follows what's on screen. The folded layout below repeats
+         this grid, so keep the two in step. */
       @container get-started (max-width: 30rem) {
         .get-started-body {
           display: grid;
           grid-template-columns: minmax(0, 1fr) auto auto;
-          grid-template-areas:
-            'title dismiss actions'
-            'progress progress progress'
-            'count count count'
-            'steps steps steps';
+          grid-template-areas: 'title dismiss actions';
           align-items: center;
           gap: var(--boxel-sp-xs);
         }
-        .get-started-head {
+        .get-started-head,
+        .get-started-summary,
+        .get-started-controls {
           display: contents;
         }
-        .get-started-steps {
-          grid-area: steps;
-        }
-        .get-started-title {
-          grid-area: title;
-        }
-        .get-started-actions {
-          grid-area: actions;
-        }
         .get-started-progress {
-          grid-area: progress;
           width: 100%;
-        }
-        .get-started-count {
-          grid-area: count;
-        }
-        .get-started-dismiss {
-          grid-area: dismiss;
-        }
-        .get-started-error {
-          grid-area: error;
-        }
-        /* An empty row would still add a gap, so the row exists only while
-           an error shows. Keep this map in step with the one above. */
-        .get-started-body:has(.get-started-error) {
-          grid-template-areas:
-            'title dismiss actions'
-            'progress progress progress'
-            'count count count'
-            'error error error'
-            'steps steps steps';
         }
         .get-started-step {
           grid-template-columns: var(--_get-started-tick-size) minmax(0, 1fr);
@@ -828,6 +761,27 @@ export default class GetStarted extends Component<Signature> {
         .step-action {
           grid-column: 1 / -1;
           justify-self: end;
+        }
+      }
+      /* Folded, the box stacks the same way until it is wide enough for the
+         title, progress, buttons and the count with the longest next step to
+         share one line. Narrower, the count would wrap beside a short
+         progress bar. Its grid repeats the narrow one above. */
+      @container get-started (max-width: 48rem) {
+        .get-started.is-folded .get-started-body {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto auto;
+          grid-template-areas: 'title dismiss actions';
+          align-items: center;
+          gap: var(--boxel-sp-xs);
+        }
+        .get-started.is-folded .get-started-head,
+        .get-started.is-folded .get-started-summary,
+        .get-started.is-folded .get-started-controls {
+          display: contents;
+        }
+        .get-started.is-folded .get-started-progress {
+          width: 100%;
         }
       }
     </style>

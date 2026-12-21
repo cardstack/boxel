@@ -376,21 +376,69 @@ export class Loader {
   // counters can't be evicted, so their delta answers that.
   #moduleEvaluationCount = 0;
   #moduleEvaluationTotalMs = 0;
+  // The most recent evaluations in the order they ran, whatever they cost.
+  // The slowest-N history drops a cheap evaluation, so a reader whose count
+  // delta is small reads the identifiers from here instead: with the count
+  // before and after, the last `delta` entries are exactly what ran between.
+  #lastModuleEvaluations: string[] = [];
+  static #MAX_LAST_MODULE_EVALUATIONS = 10;
+  // Every module evaluated so far, keyed as `moduleCacheKey` keys them, and
+  // how many of this loader's evaluations were of a module already in it. A
+  // loader starts with a set of its own; a host shares one set among all the
+  // loaders it creates over a page's life, so the set covers the page. An
+  // evaluation of a module already in the set is paid again, whether a loader
+  // was replaced or a loader dropped the module and loaded it once more; any
+  // other evaluation is the module's first on the page, which a newly opened
+  // page pays for every module it renders.
+  #evaluatedModules: Set<string> = new Set();
+  #moduleReEvaluationCount = 0;
   get currentlyEvaluatingModule(): string | null {
     return this.#currentlyEvaluatingModule;
   }
   get recentModuleEvaluations(): Array<{ url: string; ms: number }> {
     return [...this.#moduleEvaluationHistory];
   }
-  get moduleEvaluationTotals(): { count: number; totalMs: number } {
+  get moduleEvaluationTotals(): {
+    count: number;
+    totalMs: number;
+    reEvaluationCount: number;
+  } {
     return {
       count: this.#moduleEvaluationCount,
       totalMs: this.#moduleEvaluationTotalMs,
+      reEvaluationCount: this.#moduleReEvaluationCount,
     };
+  }
+  // Shares the set of evaluated modules with other loaders, so this loader's
+  // evaluations count as repeats of what any of them evaluated. Set before
+  // the loader evaluates anything.
+  set sharedEvaluatedModules(keys: Set<string>) {
+    this.#evaluatedModules = keys;
+  }
+  // The identifiers of the last `count` evaluations, oldest first, or
+  // undefined when more than that have run since a reader's snapshot than are
+  // kept.
+  lastModuleEvaluations(count: number): string[] | undefined {
+    if (count > this.#lastModuleEvaluations.length) {
+      return undefined;
+    }
+    return count === 0 ? [] : this.#lastModuleEvaluations.slice(-count);
   }
   private recordModuleEvaluation(url: string, ms: number): void {
     this.#moduleEvaluationCount++;
     this.#moduleEvaluationTotalMs += ms;
+    let key = this.moduleCacheKey(url);
+    if (this.#evaluatedModules.has(key)) {
+      this.#moduleReEvaluationCount++;
+    } else {
+      this.#evaluatedModules.add(key);
+    }
+    this.#lastModuleEvaluations.push(url);
+    if (
+      this.#lastModuleEvaluations.length > Loader.#MAX_LAST_MODULE_EVALUATIONS
+    ) {
+      this.#lastModuleEvaluations.shift();
+    }
     let hist = this.#moduleEvaluationHistory;
     hist.push({ url, ms });
     // Keep only the slowest N. Sort desc by ms and truncate.

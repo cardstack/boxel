@@ -273,6 +273,7 @@ module(basename(import.meta.filename), function (hooks) {
             (
               await createAutomationRunToken(dbAdapter, realm, user, {
                 automation: TEST_AUTOMATION_PATH,
+                approveBindings: true,
               })
             ).token
           }`,
@@ -638,6 +639,84 @@ module(basename(import.meta.filename), function (hooks) {
         (n: Record<string, unknown>) => n.recipient === READER,
       ),
       'a reader gets none',
+    );
+  });
+
+  test('a share whose key the service refused at one of its destinations is listed as refused, and takes a direct writer’s key', async function (assert) {
+    let sharedKey = await addKey(OWNER, 'shared vendor');
+    let share = await shareKey(dbAdapter, {
+      owner: OWNER,
+      realm: realmURL.href,
+      keyId: sharedKey.id,
+      label: 'Vendor',
+      ticket: await ticket(OWNER, 'share', {
+        keyId: sharedKey.id,
+        realm: realmURL,
+      }),
+    });
+    await approve(OWNER, 'shared', { apiKey: { shareId: share.id } });
+    let writerKey = await addKey(WRITER, 'writer vendor');
+
+    async function listed() {
+      let response = await request
+        .get(`/_key-shares?realm=${encodeURIComponent(realmURL.href)}`)
+        .set('Authorization', await secureSessionAuth(dbAdapter, WRITER));
+      assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+      let [listedShare] = response.body.data;
+      return {
+        state: listedShare.attributes.state,
+        keyRefused: listedShare.attributes.keyRefused,
+      };
+    }
+    async function swapIn() {
+      let { ticket: swapTicket } = await mintKeyWriteTicket(dbAdapter, WRITER, {
+        action: 'swap',
+        keyId: writerKey.id,
+        realmURL: null,
+        shareId: share.id,
+      });
+      return await request
+        .post(`/_key-shares/${share.id}/swap`)
+        .set('Authorization', await secureSessionAuth(dbAdapter, WRITER))
+        .set('Content-Type', 'application/json')
+        .send({
+          data: { type: 'key-share', attributes: { keyId: writerKey.id } },
+          meta: { ticket: swapTicket },
+        });
+    }
+
+    assert.deepEqual(
+      await listed(),
+      { state: 'active', keyRefused: false },
+      'a share the service accepts',
+    );
+    let whileWorking = await swapIn();
+    assert.strictEqual(
+      whileWorking.status,
+      409,
+      'a working share takes no other key',
+    );
+
+    let refused = await call('shared', 401, WRITER);
+    assert.strictEqual(refused.status, 424, JSON.stringify(refused.body));
+    assert.deepEqual(
+      await listed(),
+      { state: 'active', keyRefused: true },
+      'the share stays active, with its key refused',
+    );
+
+    let swapped = await swapIn();
+    assert.strictEqual(swapped.status, 200, JSON.stringify(swapped.body));
+    let { attributes } = swapped.body.data;
+    assert.deepEqual(
+      [attributes.label, attributes.owner, attributes.keyId, attributes.state],
+      ['Vendor', WRITER, writerKey.id, 'active'],
+      'the share keeps its label and takes the writer and their key',
+    );
+    assert.deepEqual(
+      await listed(),
+      { state: 'active', keyRefused: false },
+      'the key swapped in is not refused',
     );
   });
 

@@ -12,6 +12,18 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **Evaluating formulas that read through links, without card-api.**
+  `createLinkedEvaluationPass(reader, options)` evaluates a computed field
+  over cards held as stored data, reading each linked card through a
+  host-supplied async `LinkedCardReader`. It reads only the cards on the
+  paths the formula follows, evaluates a linked card's own computed fields
+  when the path reaches them, and keeps one memo for the whole pass. A
+  missing or broken target reads as `null`, an evaluation error makes the
+  field it happened in `null` with the reason `evaluation-error`, and a
+  computed field that reaches the same card and field again is `null` with
+  the reason `computed-cycle`. Each result lists every linked card it read.
+  Browser evaluation through `bxl()` is unchanged.
+
 - **Request-context builtins for card operations.** A new eager
   `request-context` library gives a program what one request carries:
   `params("key")` reads the payload the caller sent, `actor()` returns the
@@ -74,6 +86,17 @@ versions may change syntax behavior until `1.0.0`.
   accepted; `strftime` supports the `-` no-padding flag for
   `%d %m %H %I %M %S %j` and reports a bad directive as a format error.
 
+- **jq 1.8.2 semantics.** `if` without `else` keeps the value (`else .`)
+  instead of dropping it. `|= empty` deletes the path instead of writing
+  `null`. `catch` receives an `error(value)`'s value itself. `E as $x | body`
+  binds all of `E` up to the nearest `,` or `|` (`1 + 2 as $x` binds 3), jq
+  1.8.0's rule; a program that relied on the old rule computes a different
+  value. An operator after a readable `LET` applies to the `LET`'s result:
+  `LET(x, 2, x + 1) * 3` is 9, where it was 5. `last(empty)` and `nth` past
+  the end yield nothing. `ltrimstr` and `rtrimstr` answer `null` for `null`
+  instead of `""`. A fractional index names its integer part's element,
+  programs may use CRLF line breaks, and `$__loc__` is defined.
+
 - **A `card(…)` reference is recognised by identity, not shape.** An object
   shaped like `{"kind": "card-reference", "id": …}` no longer writes a link;
   only a `card(…)` the program wrote does. Because the marker doesn't
@@ -89,6 +112,40 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- Inside a `def`, a parameter takes precedence over a field label of the
+  same name. The readable compiler used to compile such a parameter as the
+  field's path, in the parameter list and in the body, so
+  `def netOf(subtotal; discount): …` failed to parse with "Expecting
+  argument name" on any card with a Subtotal field, and a PascalCase
+  parameter such as `Severity` did the same without a schema. A label that
+  isn't a parameter, including a multi-word label that starts with one
+  (`Discount Percent` beside `discount`), still reads the field. One program
+  that compiled before changes value: a parameter named like a field of a
+  nested item (`def f(price): [Items[] | price]` with an Items field that has
+  a Price) used to read that item field and now reads the argument. A
+  zero-arity helper's name takes precedence the same way, from its own body
+  to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
+  helper on a card with a Qty field instead of failing to compile. A helper
+  with several parameters named like a variadic builtin (`def sum(a; b)`) is
+  refused with an error naming the builtin, since its calls pack their
+  arguments into one array and would run the builtin.
+- A slice keeps the type of what it slices, as in jq. The readable compiler
+  used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
+  `Name[#1..#4]` failed on text with "string … is not iterable". A
+  positional selector or `[* …]` filter after a slice
+  (`"Line Item"[0:3][#first]`) works too. Two results change to match jq:
+  a slice of a missing collection is `null` rather than `[]`, and a slice
+  after `[]` slices each item on its own (`.items[].tags[0:1]` yields one
+  slice per item) rather than collecting every item's slice into one array.
+- `sub` and `gsub` follow jq 1.8.1 and build their result in one pass over
+  the matches. They no longer exhaust the stack after a few hundred
+  characters of prose; the runtime step limit now bounds them instead, at
+  roughly 2,000 to 4,000 matches under the default budget. A `^` anchor
+  matches only at the start (`"aaa" | gsub("^a"; "")` is `"aa"`), a
+  replacement that emits several values yields one result per value, and a
+  replacement that emits nothing leaves the input unchanged
+  (`"abab" | gsub("b"; empty)` is `"abab"`). `match` accepts a repeated
+  flag, as jq does.
 - An overlay marked unavailable under a path no longer refuses a read the
   stored document can answer itself, such as a link edge under a linked
   card's unavailable fields; an `assert` over one stays a hard check.

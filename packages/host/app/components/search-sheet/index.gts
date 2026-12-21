@@ -6,6 +6,7 @@ import { cancel, debounce } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
+import { eq } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { modifier } from 'ember-modifier';
 
@@ -17,7 +18,6 @@ import {
   BoxelInputBottomTreatments,
 } from '@cardstack/boxel-ui/components';
 
-import { eq } from '@cardstack/boxel-ui/helpers';
 import { IconSearch } from '@cardstack/boxel-ui/icons';
 
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';

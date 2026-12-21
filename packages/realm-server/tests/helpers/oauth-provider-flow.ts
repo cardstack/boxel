@@ -7,6 +7,8 @@ import { join } from 'path';
 import { dirSync } from 'tmp';
 import fsExtra from 'fs-extra';
 import supertest from 'supertest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
 import {
@@ -20,8 +22,15 @@ import {
   testOAuthSecureOriginURL,
 } from './oauth-provider.ts';
 import type { CallerLimit } from '../../lib/oauth-provider/caller-limit.ts';
+import type { OAuthProviderMode } from '../../lib/oauth-provider/config.ts';
+import type { DeviceCodeLimit } from '../../lib/oauth-provider/device.ts';
+import type { LoopbackNetworkCheck } from '../../lib/oauth-provider/network-binding.ts';
+import { CONFIRMATION_CODE_PARAM } from '@cardstack/secure-origin/security/confirmation-code.js';
 import type { OAuthResourceDefinition } from '../../lib/oauth-provider/registry.ts';
 import type { TokenLimit } from '../../lib/oauth-provider/token-limit.ts';
+import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
+import type { ProviderTransport } from '../support/mock-oauth-client/client.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 
 const { copySync, ensureDirSync } = fsExtra;
@@ -52,6 +61,13 @@ export const ROOMY_TOKEN_LIMIT: TokenLimit = {
   },
 };
 
+// Device-code entry limits no test reaches, for modules that aren't testing
+// them.
+export const ROOMY_DEVICE_CODE_LIMIT: DeviceCodeLimit = {
+  perUser: { requests: 1000, windowSeconds: 600 },
+  caller: ROOMY_LIMIT,
+};
+
 // The verifier every flow these helpers start proves its code with, and the
 // S256 challenge it starts with.
 export const OAUTH_TEST_CODE_VERIFIER = 'test-verifier-'.padEnd(64, 'v');
@@ -74,14 +90,34 @@ export async function startOAuthProviderServer(
   name: string,
   {
     tokenLimit,
+    authorizationLimit,
+    deviceCodeLimit,
     testResources,
     documentOrigins,
+    trustedProxyHops = 0,
+    mode,
+    loopbackNetworkCheck,
+    mcpTools,
   }: {
     tokenLimit?: TokenLimit;
+    authorizationLimit?: CallerLimit;
+    deviceCodeLimit?: DeviceCodeLimit;
     testResources?: OAuthResourceDefinition[];
     // Client ID metadata documents served from a stub: each `https://` origin
     // maps to the stub's plain HTTP origin on loopback.
     documentOrigins?: ReadonlyMap<string, string>;
+    // 1 reads each caller's address from the last `X-Forwarded-For` entry,
+    // as behind the load balancer, so a test can send requests from
+    // addresses of its choosing; 0 reads the socket's.
+    trustedProxyHops?: number;
+    // What the provider serves: everything unless a test names
+    // `pre-registered`.
+    mode?: OAuthProviderMode;
+    // Whether a boxel-cli code exchange from another network is refused:
+    // `log`, the default, unless a test names `enforce`.
+    loopbackNetworkCheck?: LoopbackNetworkCheck;
+    // Tools added to the MCP server at `/mcp`.
+    mcpTools?: readonly McpTool[];
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
@@ -98,15 +134,60 @@ export async function startOAuthProviderServer(
     runner,
     matrixURL,
     secureOriginURL: testOAuthSecureOriginURL,
-    clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
-    oauthProvider: testOAuthProviderConfig(),
+    clientAddress: { trustedProxyHops, infraAddresses: [] },
+    oauthProvider: testOAuthProviderConfig(mode),
     oauthNewClientLimit: ROOMY_LIMIT,
-    oauthAuthorizationLimit: ROOMY_LIMIT,
+    oauthAuthorizationLimit: authorizationLimit ?? ROOMY_LIMIT,
     oauthTokenLimit: tokenLimit ?? ROOMY_TOKEN_LIMIT,
+    oauthDeviceCodeLimit: deviceCodeLimit ?? ROOMY_DEVICE_CODE_LIMIT,
+    ...(loopbackNetworkCheck
+      ? { oauthLoopbackNetworkCheck: loopbackNetworkCheck }
+      : {}),
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
+    ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
   });
   return testRealmHttpServer;
+}
+
+// An access token as the provider stores one, without running a flow: its
+// hash, bound to one resource, on a grant of its own that holds `scope` at
+// that resource. A negative `expiresInSeconds` gives a token already
+// expired.
+export async function mintOAuthToken(
+  dbAdapter: PgAdapter,
+  {
+    userId,
+    resource,
+    scope = 'boxel:read boxel:write',
+    expiresInSeconds = 600,
+  }: {
+    // The user's internal ID (`users.id`).
+    userId: string;
+    resource: string;
+    scope?: string;
+    expiresInSeconds?: number;
+  },
+): Promise<{ token: string; grantId: string }> {
+  let grantId = randomBytes(16).toString('base64url');
+  let token = randomBytes(32).toString('base64url');
+  await dbAdapter.execute(
+    `INSERT INTO oauth_provider_grants
+       (id, user_id, client_id, resources, renewing, expires_at)
+       VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
+               now() + interval '1 hour')`,
+    {
+      bind: [grantId, userId, JSON.stringify({ [resource]: scope.split(' ') })],
+    },
+  );
+  await dbAdapter.execute(
+    `INSERT INTO oauth_provider_tokens
+       (id_hash, kind, grant_id, resource, scope, payload, expires_at)
+       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
+               now() + make_interval(secs => $5))`,
+    { bind: [sha256Hex(token), grantId, resource, scope, expiresInSeconds] },
+  );
+  return { token, grantId };
 }
 
 // Registers a client by dynamic client registration, and answers its ID.
@@ -154,21 +235,28 @@ export async function startOAuthFlow(
     scope = 'boxel:read',
     resources = [OAUTH_TEST_MCP],
     codeChallenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    confirmationCode,
   }: {
-    redirectUri?: string;
+    // null leaves `redirect_uri` out, as a client with one registered may.
+    redirectUri?: string | null;
     scope?: string;
     resources?: string[];
     codeChallenge?: string;
+    // The code a pre-registered app on the user's computer sends.
+    confirmationCode?: string;
   } = {},
 ): Promise<string> {
   let query = new URLSearchParams({
     client_id: clientId,
     response_type: 'code',
-    redirect_uri: redirectUri,
+    ...(redirectUri === null ? {} : { redirect_uri: redirectUri }),
     scope,
     state: OAUTH_TEST_STATE,
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
+    ...(confirmationCode
+      ? { [CONFIRMATION_CODE_PARAM]: confirmationCode }
+      : {}),
   });
   for (let resource of resources) {
     query.append('resource', resource);
@@ -270,19 +358,23 @@ export async function codeForOAuthClient(
     scope = 'boxel:read',
     resources,
     redirectUri,
+    confirmationCode,
   }: {
     renew?: boolean;
     scope?: string;
     resources?: string[];
-    redirectUri?: string;
+    // null leaves `redirect_uri` out of the authorization request.
+    redirectUri?: string | null;
+    confirmationCode?: string;
   } = {},
 ): Promise<string> {
   let browser = supertest.agent(server);
   let uid = await startOAuthFlow(browser, clientId, {
     scope,
     codeChallenge: OAUTH_TEST_CODE_CHALLENGE,
+    confirmationCode,
     ...(resources ? { resources } : {}),
-    ...(redirectUri ? { redirectUri } : {}),
+    ...(redirectUri !== undefined ? { redirectUri } : {}),
   });
   let ticket = await decideOAuthFlow(server, uid, session, { renew });
   return await finishOAuthFlow(browser, uid, ticket);
@@ -388,4 +480,84 @@ export interface OAuthTestUser {
 
 export function randomMatrixId(prefix: string): string {
   return `@${prefix}-${randomBytes(6).toString('hex')}:localhost`;
+}
+
+// The mock client's requests to the provider, sent to the test's realm server
+// in process, as the issuer's host.
+export function inProcessProviderTransport(
+  server: () => Server,
+): ProviderTransport {
+  let pathOf = (url: string) => {
+    let parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}`;
+  };
+  let answer = (response: supertest.Response) => ({
+    status: response.status,
+    body: response.type === 'application/json' ? response.body : undefined,
+  });
+  return {
+    async get(url) {
+      return answer(
+        await supertest(server())
+          .get(pathOf(url))
+          .set('Host', OAUTH_TEST_SERVER_URL.host),
+      );
+    },
+    async post(url, contentType, body) {
+      return answer(
+        await supertest(server())
+          .post(pathOf(url))
+          .set('Host', OAUTH_TEST_SERVER_URL.host)
+          .set('Content-Type', contentType)
+          .send(body),
+      );
+    },
+  };
+}
+
+// A fetch that sends each request to `server` in process, as the issuer's
+// host, for the MCP SDK's client.
+export function inProcessFetch(server: Server): typeof fetch {
+  return async (url, init = {}) => {
+    let { pathname, search } = new URL(url instanceof Request ? url.url : url);
+    let method = (init.method ?? 'GET').toLowerCase() as
+      | 'get'
+      | 'post'
+      | 'delete';
+    let request = supertest(server)
+      [method](`${pathname}${search}`)
+      .set('Host', OAUTH_TEST_SERVER_URL.host);
+    new Headers(init.headers).forEach((value, name) => {
+      request = request.set(name, value);
+    });
+    let response = init.body
+      ? await request.send(String(init.body))
+      : await request;
+    let headers = new Headers();
+    for (let [name, value] of Object.entries(response.headers)) {
+      for (let one of [value].flat()) {
+        headers.append(name, String(one));
+      }
+    }
+    return new Response(response.text ? response.text : null, {
+      status: response.status,
+      headers,
+    });
+  };
+}
+
+// The MCP SDK's own client, connected to `server`'s `/mcp` with a token. The
+// test closes it.
+export async function connectMcpClient(
+  server: Server,
+  token: string,
+): Promise<Client> {
+  let client = new Client({ name: 'mcp-test-client', version: '1.0.0' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(OAUTH_TEST_MCP), {
+      fetch: inProcessFetch(server),
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
 }

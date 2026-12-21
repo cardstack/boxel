@@ -72,6 +72,13 @@ export PRERENDER_MULTIPLEX="${PRERENDER_MULTIPLEX:-1}"
 export WORKER_HIGH_PRIORITY_COUNT="${WORKER_HIGH_PRIORITY_COUNT:-0}"
 export WORKER_AUTOMATION_PRIORITY_COUNT="${WORKER_AUTOMATION_PRIORITY_COUNT:-0}"
 export WORKER_ALL_PRIORITY_COUNT="${WORKER_ALL_PRIORITY_COUNT:-1}"
+# One worker that takes only index jobs and never HTML rendering. The
+# all-priority worker claims jobs oldest-first, so without it any index job
+# queued after a realm's HTML pass — a write, a transient-render retry —
+# waits out the whole pass, and so does the realm's `_readiness-check`, which
+# waits on the jobs that write the index. For the catalog that pass runs for
+# half an hour.
+export WORKER_SYSTEM_INDEX_COUNT="${WORKER_SYSTEM_INDEX_COUNT:-1}"
 
 # Prices for local stacks (ADR 029). Deployed tasks get theirs from their own
 # environment and never source this file. The rates are list prices for x86
@@ -89,7 +96,7 @@ export PRICING_WORKER_USD_PER_VCPU_HOUR="${PRICING_WORKER_USD_PER_VCPU_HOUR:-0.0
 export PRICING_WORKER_USD_PER_MEMORY_GB_HOUR="${PRICING_WORKER_USD_PER_MEMORY_GB_HOUR:-0.004445}"
 export PRICING_WORKER_TASK_VCPUS="${PRICING_WORKER_TASK_VCPUS:-2}"
 export PRICING_WORKER_TASK_MEMORY_GB="${PRICING_WORKER_TASK_MEMORY_GB:-4}"
-export PRICING_WORKER_TASK_PROCESSES="${PRICING_WORKER_TASK_PROCESSES:-$((WORKER_HIGH_PRIORITY_COUNT + WORKER_AUTOMATION_PRIORITY_COUNT + WORKER_ALL_PRIORITY_COUNT))}"
+export PRICING_WORKER_TASK_PROCESSES="${PRICING_WORKER_TASK_PROCESSES:-$((WORKER_HIGH_PRIORITY_COUNT + WORKER_AUTOMATION_PRIORITY_COUNT + WORKER_SYSTEM_INDEX_COUNT + WORKER_ALL_PRIORITY_COUNT))}"
 export PRICING_USD_PER_DOWNLOADED_GB="${PRICING_USD_PER_DOWNLOADED_GB:-0.045}"
 export PRICING_USD_PER_FILE_STORAGE_GB_MONTH="${PRICING_USD_PER_FILE_STORAGE_GB_MONTH:-0.30}"
 export PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH="${PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH:-0.115}"
@@ -174,10 +181,18 @@ if [ -n "${BOXEL_ENVIRONMENT:-}" ]; then
   export PRERENDER_MGR_PORT=0
   export ICONS_PORT=0
   export SECURE_PORT=0
+  export REALM_HISTORIAN_PORT=0
 
-  # Paths
+  # Paths. The history root holds realm-historian's repos (see
+  # services/realm-historian), and it pairs with the database rather than the
+  # checkout: realm_history_state holds each recorded realm's HEAD, a commit
+  # in this root, so a stack that records into another root stalls the realm.
+  # Each slug has its own database and so its own root. Standard-mode
+  # checkouts all share the `boxel` database, so they share
+  # `localhost_4201`, which no slug can name, since a slug has no underscores.
   export REALMS_ROOT="./realms/${ENV_SLUG}"
   export REALMS_TEST_ROOT="./realms/${ENV_SLUG}_test"
+  export REALM_HISTORY_ROOT="$HOME/.local/share/boxel/realm-history/${ENV_SLUG}"
 else
   # Capture previous ENV_MODE before resetting it, so we can detect transitions
   _PREV_ENV_MODE="${ENV_MODE:-}"
@@ -215,10 +230,12 @@ else
     export PRERENDER_MGR_PORT=4222
     export ICONS_PORT=4206
     export SECURE_PORT=4208
+    export REALM_HISTORIAN_PORT=4214
 
     # Paths
     export REALMS_ROOT="./realms/localhost_4201"
     export REALMS_TEST_ROOT="./realms/localhost_4202"
+    export REALM_HISTORY_ROOT="$HOME/.local/share/boxel/realm-history/localhost_4201"
   else
     # Fresh standard mode or non-env-mode shell:
     # use :- so production/staging env vars are not clobbered.
@@ -250,10 +267,12 @@ else
     export PRERENDER_MGR_PORT="${PRERENDER_MGR_PORT:-4222}"
     export ICONS_PORT="${ICONS_PORT:-4206}"
     export SECURE_PORT="${SECURE_PORT:-4208}"
+    export REALM_HISTORIAN_PORT="${REALM_HISTORIAN_PORT:-4214}"
 
     # Paths
     export REALMS_ROOT="${REALMS_ROOT:-./realms/localhost_4201}"
     export REALMS_TEST_ROOT="${REALMS_TEST_ROOT:-./realms/localhost_4202}"
+    export REALM_HISTORY_ROOT="${REALM_HISTORY_ROOT:-$HOME/.local/share/boxel/realm-history/localhost_4201}"
   fi
 
   unset _PREV_ENV_MODE

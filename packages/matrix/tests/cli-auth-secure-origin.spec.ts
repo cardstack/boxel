@@ -1,25 +1,23 @@
 import { expect, test } from './fixtures.ts';
 import type { Page, TestInfo } from '@playwright/test';
 import {
-  REGISTRATION_TOKEN,
   createSubscribedUser,
-  getMatrixTestContext,
   oauthErrorResponseURL,
   subjectFor,
   updateSynapseUser,
 } from '../helpers/index.ts';
 import {
   STORAGE_KEY,
-  fillRegistration,
   followEmailLink,
-  keyWriteTicketStatus,
   openSecurePage,
   signedInUser,
-  uniqueName,
 } from '../helpers/secure-origin-pages.ts';
-import { appURL, secureOriginURL } from '../support/isolated-realm-server.ts';
-import { browserLogin } from '../../boxel-cli/src/lib/sso-login.ts';
-import type { BrowserLoginResult } from '../../boxel-cli/src/lib/sso-login.ts';
+import { secureOriginURL } from '../support/isolated-realm-server.ts';
+import {
+  expectOwnDevice,
+  expectSecureSession,
+  signInForProfile,
+} from '../helpers/cli-auth-secure-origin.ts';
 
 // `boxel profile add` signs in on the secure origin's `cli-auth` page, which
 // hands the CLI's loopback listener a single-use Matrix login token, and a
@@ -29,57 +27,11 @@ import type { BrowserLoginResult } from '../../boxel-cli/src/lib/sso-login.ts';
 // `browserLogin` takes its browser-opener as an argument, so these hand it a
 // Playwright page.
 
-const HOST_URL = new URL('/', appURL).href;
-
 async function snapshot(testInfo: TestInfo, page: Page, name: string) {
   await testInfo.attach(name, {
     body: await page.screenshot(),
     contentType: 'image/png',
   });
-}
-
-// `browserLogin` against the secure origin, with `openBrowser` driving the
-// page it opens.
-async function signInForProfile(
-  openBrowser: (link: string) => Promise<void>,
-): Promise<BrowserLoginResult> {
-  let { matrixUrl } = getMatrixTestContext();
-  return await browserLogin({
-    matrixUrl: matrixUrl!,
-    hostUrl: HOST_URL,
-    secureOriginUrl: secureOriginURL,
-    log: () => {},
-    openBrowserFn: async (link) => {
-      await openBrowser(link);
-      return true;
-    },
-  });
-}
-
-// The Matrix device the CLI redeemed the login token for is its own, and
-// works.
-async function expectOwnDevice(auth: BrowserLoginResult, userId: string) {
-  let { matrixUrl } = getMatrixTestContext();
-  expect(auth.userId).toBe(userId);
-  let whoami = await fetch(`${matrixUrl}/_matrix/client/v3/account/whoami`, {
-    headers: { Authorization: `Bearer ${auth.accessToken}` },
-  });
-  expect(whoami.status).toBe(200);
-  expect(await whoami.json()).toMatchObject({
-    user_id: userId,
-    device_id: auth.deviceId,
-  });
-}
-
-// The secure session handed beside it authorizes key changes, as `boxel keys`
-// uses it.
-async function expectSecureSession(
-  page: Page,
-  auth: BrowserLoginResult,
-  userId: string,
-) {
-  expect(auth.secureSession?.userId).toBe(userId);
-  expect(await keyWriteTicketStatus(page, auth.secureSession!.token)).toBe(201);
 }
 
 test.describe('boxel profile add on the secure origin', () => {
@@ -171,38 +123,6 @@ test.describe('boxel profile add on the secure origin', () => {
 
     await expectOwnDevice(auth, credentials.userId);
     await expectSecureSession(page, auth, credentials.userId);
-  });
-
-  test('creating an account hands the new account to the CLI', async ({
-    page,
-  }, testInfo) => {
-    let username = uniqueName('cli-auth-reg');
-    let email = `${username}@example.com`;
-
-    let auth = await signInForProfile(async (link) => {
-      await page.goto(link);
-      await page.locator('[data-test-secure-register]').click();
-      await expect(page).toHaveURL(/\/register(\?|#|$)/);
-      await fillRegistration(page, {
-        name: 'CLI Auth Registrant',
-        email,
-        username,
-      });
-      await page.getByLabel('Confirm Password').press('Enter');
-      await page.getByLabel('Your invite code').fill(REGISTRATION_TOKEN);
-      await page.locator('[data-test-next-btn]').click();
-      await expect(page.locator('[data-test-email-validation]')).toHaveText(
-        'Please check your email to complete registration',
-      );
-      await expect(page.locator('[data-test-secure-cli-wait]')).toHaveText(
-        "The CLI stops waiting after 30 minutes. If signing in doesn't reach it, run boxel profile add again.",
-      );
-      await snapshot(testInfo, page, 'cli-auth-5-register-check-email');
-      await followEmailLink(page, email, 'Verify Email');
-    });
-
-    await expectOwnDevice(auth, `@${username}:localhost`);
-    await expectSecureSession(page, auth, `@${username}:localhost`);
   });
 
   test('a forgotten password is reset without losing the CLI', async ({

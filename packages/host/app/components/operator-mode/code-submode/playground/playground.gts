@@ -1,6 +1,6 @@
 import Component from '@glimmer/component';
 
-import { not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 
 import { isFieldDef, isFileDef, isPrimitive } from '@cardstack/runtime-common';
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';

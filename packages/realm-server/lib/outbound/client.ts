@@ -116,8 +116,18 @@ function resetDispatcher() {
   previous?.close().catch(() => undefined);
 }
 
+// The total timeout bounds the whole exchange, body included, so undici's own
+// header and body timeouts are off: left at their defaults they would end,
+// after five minutes, a call the total timeout still allows — a model call
+// that sends nothing until its whole answer is ready, among them.
+export const GUARDED_AGENT_TIMEOUTS = Object.freeze({
+  headersTimeout: 0,
+  bodyTimeout: 0,
+});
+
 function guardedDispatcher(): Agent {
   return (dispatcher ??= new Agent({
+    ...GUARDED_AGENT_TIMEOUTS,
     connect: {
       timeout: settings.connectTimeoutMs,
       lookup: guardedLookup({
@@ -520,6 +530,9 @@ export interface OutboundRequest {
   // this call is added.
   headers: Record<string, string>;
   body?: BodyInit;
+  // How a string `body` is encoded, which is how a substitution filled into it
+  // is encoded. Absent, JSON.
+  bodyEncoding?: 'json' | 'form';
   // The caller's cancellation, e.g. its client going away.
   signal?: AbortSignal;
   sizePath: ResponseSizePath;
@@ -531,6 +544,11 @@ export interface OutboundRequest {
   // the budget refuses throws `OutboundResponseTooLargeError` with
   // `byBudget` set.
   responseByteBudget?: number;
+  // Adds each part of the response to a total the call shares with others,
+  // such as an automation run's response bytes, before it is handed on, and
+  // answers false once that total is past its cap. The response is then
+  // refused as by its budget.
+  claimResponseBytes?: (bytes: number) => Promise<boolean>;
   // Who chose the destination: the platform (a `proxy_endpoints` row, a
   // platform OAuth client, a vendor's fixed token endpoint) or a user (a
   // card's declared request, a user's own OAuth client). A guard refusal of a
@@ -565,8 +583,8 @@ export interface OutboundRequest {
 // request carries in the URL, a header value or the body wherever the value
 // goes, chosen from characters every one of those encodings leaves alone, so
 // it reads the same in each. The value is encoded for where it lands: as a
-// URL component in the URL, as a JSON string's contents in the body, and as
-// itself in a header.
+// URL component in the URL, as a JSON string's contents or a form value in the
+// body, as the body is encoded, and as itself in a header.
 export interface OutboundSubstitution {
   token: string;
   value: string;
@@ -597,6 +615,7 @@ function applySubstitutions(
   url: URL,
   headers: Record<string, string>,
   body: BodyInit | undefined,
+  bodyEncoding: 'json' | 'form',
   substitutions: OutboundSubstitution[] | undefined,
   scrubber: CredentialScrubber,
 ): { url: URL; body: BodyInit | undefined } {
@@ -648,8 +667,12 @@ function applySubstitutions(
     body:
       body === undefined
         ? undefined
-        : substituteInto(body, substitutions, (v) =>
-            JSON.stringify(v).slice(1, -1),
+        : substituteInto(
+            body,
+            substitutions,
+            bodyEncoding === 'form'
+              ? (v) => new URLSearchParams([['', v]]).toString().slice(1)
+              : (v) => JSON.stringify(v).slice(1, -1),
           ),
   };
 }
@@ -800,6 +823,7 @@ async function send(
     checked,
     headers,
     request.body,
+    request.bodyEncoding ?? 'json',
     request.substitutions,
     scrubber,
   );
@@ -852,6 +876,8 @@ async function send(
         sizePath: request.sizePath,
         cap: byBudget ? request.responseByteBudget! : sizeCap,
         byBudget,
+        claimResponseBytes: request.claimResponseBytes,
+        budget: request.responseByteBudget,
         timeout,
         hostname,
         callerSignal: request.signal,
@@ -936,6 +962,8 @@ async function capResponseSize(
     sizePath,
     cap,
     byBudget,
+    claimResponseBytes,
+    budget,
     timeout,
     hostname,
     callerSignal,
@@ -947,6 +975,8 @@ async function capResponseSize(
     cap: number;
     // The cap is the call's byte budget rather than its size cap.
     byBudget: boolean;
+    claimResponseBytes: ((bytes: number) => Promise<boolean>) | undefined;
+    budget: number | undefined;
     timeout: AbortSignal;
     hostname: string;
     callerSignal: AbortSignal | undefined;
@@ -1015,6 +1045,38 @@ async function capResponseSize(
         return;
       }
       bytes += result.value.byteLength;
+      let claimed = true;
+      if (claimResponseBytes) {
+        try {
+          claimed = await claimResponseBytes(result.value.byteLength);
+        } catch (error) {
+          finish('error');
+          reader.cancel().catch(() => undefined);
+          controller.error(error);
+          return;
+        }
+      }
+      if (!claimed) {
+        log.warn(
+          `outbound response over shared byte budget: ${describe} bytesRead=${bytes} refused=stream-reached-cap ${key}`,
+        );
+        finish('too-large');
+        reader.cancel().catch(() => undefined);
+        controller.error(
+          finalizeError(
+            new OutboundResponseTooLargeError(
+              hostname,
+              budget ?? cap,
+              'stream-reached-cap',
+              { byBudget: true, bytesRead: bytes },
+            ),
+            scrubber,
+            context,
+            callerSignal,
+          ),
+        );
+        return;
+      }
       if (bytes > cap) {
         log.warn(
           `outbound response over size cap: ${describe} bytesRead=${bytes} refused=stream-reached-cap ${key}`,

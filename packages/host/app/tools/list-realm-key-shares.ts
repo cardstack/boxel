@@ -22,7 +22,7 @@ export default class ListRealmKeySharesTool extends HostBaseTool<
   static actionVerb = 'List';
 
   description =
-    "List a workspace's (realm) shared API keys: each share's label, owner and state, why a suspended one is suspended, and the card operations it is approved for there. Only the workspace's direct writers see them; for anyone else the result is not visible.";
+    "List a workspace's (realm) shared API keys: each share's label, owner and state, why a suspended one is suspended, whether the service refused an active one's key, and the card operations it is approved for there. Only the workspace's direct writers see them; for anyone else the result is not visible.";
 
   async getInputType() {
     let commandModule = await this.loadToolModule();
@@ -57,6 +57,7 @@ export default class ListRealmKeySharesTool extends HostBaseTool<
             suspensionReason: share.suspensionReason ?? undefined,
             suspendedBy: share.suspendedBy ?? undefined,
             suspendedAt: share.suspendedAt ?? undefined,
+            keyRefused: share.keyRefused,
             operations: share.operations.map(
               (operation) =>
                 new RealmKeyShareOperationField({

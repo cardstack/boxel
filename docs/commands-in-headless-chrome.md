@@ -89,7 +89,9 @@ const event = {
 
 ## Run Command Job Payload
 
-`RunCommandArgs.realmURL` is derived from `event.content.realm`.
+`RunCommandArgs.realmURL` is derived from `event.content.realm`. `RunCommandArgs.runAs` is the user who sent the trigger. `RunCommandArgs.realms` is the `realms` list the bot command was registered with (`POST /_bot-commands`, attribute `realms`) when the bot registration's owner sent the trigger, and `null` otherwise or when the registration names none: a registration's realms are its owner's to name, so a trigger another user sends (as every trigger to the submission bot does) never holds that user's sessions for realms the user didn't choose. The command's tab holds a session for `realmURL`, for the realm its module is served from, and for each realm in `realms`, each held to `runAs`'s permissions there, and for no other realm. The `pr-listing-create` and `pr-listing-retry` triggers don't take this path: their handler names the realms from the trigger's own content.
+
+A webhook command runs as its webhook's owner, so a webhook command registered with `realms` (`POST /_webhook-commands`) always runs with them, each held to that owner's permissions.
 
 ```json
 {
@@ -100,7 +102,8 @@ const event = {
   "commandInput": {
     "cardId": "https://localhost:4201/experiments/Author/jane-doe",
     "format": "isolated"
-  }
+  },
+  "realms": ["https://localhost:4201/alice-notes/"]
 }
 ```
 
@@ -152,6 +155,7 @@ https://localhost:4200/command-runner/6f5508cf-0f10-44a8-a288-0f11f74c4f20/2
 ### Host-side consumption behavior
 
 - Host route reads and removes `boxel-command-request:${request_id}` from localStorage (one-time consume).
+- An automation run's request never goes through localStorage: the prerender server delivers it through the tab's run channel, which page code can't reach, and reads through the same channel how the run's script ended (`packages/host/app/lib/run-channel.ts`, `packages/realm-server/prerender/run-channel.ts`).
 - Route validates nonce match before command execution.
 - Route rejects stale entries using `createdAt` TTL checks.
 

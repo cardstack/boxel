@@ -4,7 +4,13 @@
 // Run with `boxel test` from this directory; deployment leaves `*.test.gts`
 // off the realm.
 import { module, test } from 'qunit';
-import { render, focus, settled, triggerKeyEvent } from '@ember/test-helpers';
+import {
+  render,
+  focus,
+  settled,
+  triggerKeyEvent,
+  waitUntil,
+} from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Tabs } from './components/tabs';
 import type { SegmentOption } from './components/segmented-control';
@@ -189,5 +195,40 @@ module('Pretui | Tabs', function (hooks) {
     await render(<template><Tabs @options={{OPTIONS}} /></template>);
     assert.dom('[data-test-pretui-tabpanel]').doesNotExist();
     assert.dom(tab('overview')).doesNotHaveAttribute('aria-controls');
+  });
+
+  test('@label names the tab list', async function (assert) {
+    await render(
+      <template><Tabs @options={{OPTIONS}} @label='Sections' /></template>,
+    );
+    assert
+      .dom('[data-test-pretui-tablist]')
+      .hasAttribute('aria-label', 'Sections');
+  });
+
+  test("@overflow='scroll' reveals the selected tab and fades only the edge that hides tabs", async function (assert) {
+    await render(
+      <template>
+        <Tabs
+          @options={{OPTIONS}}
+          @overflow='scroll'
+          @defaultValue='settings'
+        />
+      </template>,
+    );
+    let list = document.querySelector(
+      '[data-test-pretui-tablist]',
+    ) as HTMLElement;
+    // `boxel test` applies no `<style scoped>`; inline styles give the list a
+    // real overflow, and narrowing it runs the resize re-reveal
+    list.style.cssText = 'display: flex; overflow-x: auto; width: 5rem';
+    for (let t of list.querySelectorAll<HTMLElement>(
+      '[data-test-pretui-tab]',
+    )) {
+      t.style.flexShrink = '0';
+    }
+    await waitUntil(() => list.scrollLeft > 0);
+    assert.dom(list).hasAttribute('data-fade-left');
+    assert.dom(list).doesNotHaveAttribute('data-fade-right');
   });
 });

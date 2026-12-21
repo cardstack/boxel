@@ -19,6 +19,9 @@ import { Heartbeat, startHealthServer } from './src/health.ts';
 import { DEFAULT_BACKGROUND_CONCURRENCY } from './src/background.ts';
 import { probeGit } from './src/git-capabilities.ts';
 import { maintenanceKinds } from './src/maintenance.ts';
+import { sweepKind } from './src/sweeper.ts';
+import { backfillKind } from './src/backfill.ts';
+import { reconcileKind } from './src/reconciler.ts';
 
 const log = logger('realm-historian');
 
@@ -37,6 +40,7 @@ let { values: args } = parseArgs({
       type: 'string',
       default: String(DEFAULT_BACKGROUND_CONCURRENCY),
     },
+    journalRetentionHours: { type: 'string', default: '168' },
   },
   strict: true,
 });
@@ -68,6 +72,7 @@ let taskCount = integer('taskCount', 1);
 let leaseRenewMs = integer('leaseRenewMs', 1);
 let leaseExpiryMs = integer('leaseExpiryMs', 1);
 let backgroundConcurrency = integer('backgroundConcurrency', 1);
+let journalRetentionHours = integer('journalRetentionHours', 1);
 if (leaseExpiryMs <= leaseRenewMs) {
   console.error('--leaseExpiryMs must be greater than --leaseRenewMs');
   process.exit(2);
@@ -100,8 +105,14 @@ let historian = new Historian({
   },
   background: {
     concurrency: backgroundConcurrency,
-    kinds: maintenanceKinds({ historyRoot }),
+    kinds: [
+      ...maintenanceKinds({ historyRoot }),
+      sweepKind({ db }),
+      backfillKind({ db }),
+      reconcileKind({ db }),
+    ],
   },
+  retention: { retentionMs: journalRetentionHours * 60 * 60_000 },
 });
 
 let health = await startHealthServer({

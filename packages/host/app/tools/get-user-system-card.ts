@@ -23,7 +23,7 @@ export default class GetUserSystemCardTool extends HostBaseTool<
     let commandModule = await this.loadToolModule();
     const { GetUserSystemCardResult } = commandModule;
 
-    const systemCard = this.matrixService.systemCard;
+    const systemCard = await this.matrixService.systemCardReady();
     const cardId = systemCard?.id ?? undefined;
     return new GetUserSystemCardResult({
       cardId,

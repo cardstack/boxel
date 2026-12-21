@@ -695,6 +695,41 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      test('receive 400 error on a JSON null body', async function (assert) {
+        let response = await request
+          .patch('/_permissions')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/vnd.api+json')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'mary', [
+              'read',
+              'write',
+              'realm-owner',
+            ])}`,
+          )
+          .send('null');
+
+        assert.strictEqual(
+          response.status,
+          400,
+          `HTTP 400 status: ${response.text}`,
+        );
+        assert.strictEqual(
+          response.body.errors[0].message,
+          'The request body was missing permissions',
+        );
+        let permissions = await fetchRealmPermissions(dbAdapter, testRealmURL);
+        assert.deepEqual(
+          permissions,
+          {
+            mary: ['read', 'write', 'realm-owner'],
+            bob: ['read', 'write'],
+          },
+          'permissions are unchanged',
+        );
+      });
+
       test('receive 400 error on invalid permissions shape', async function (assert) {
         let response = await request
           .patch('/_permissions')

@@ -57,7 +57,7 @@ const LAUNCH_TIMEOUT_MS = 90_000;
 const LAUNCH_MAX_ATTEMPTS = 3;
 const LAUNCH_RETRY_BACKOFF_MS = 2_000;
 
-import { isHttpsLoopback } from '../lib/is-https-loopback.ts';
+import { isHttpsLoopback } from '@cardstack/runtime-common/is-https-loopback';
 
 const log = (msg: string) => console.log(`[wait-for-host-standby] ${msg}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

@@ -1,5 +1,6 @@
 // Pretui — Input: BoxelInput retrofit in Pretui control dress.
 import Component from '@glimmer/component';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';

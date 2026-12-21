@@ -55,7 +55,7 @@ import { focusInnerOnToken, focusOnToken } from '../internal/structure-flow';
 //  6. **It has a name.** The upstream had no accessible name of its own; the
 //     editor here is labelled by a visually-hidden `<label for>` carrying
 //     `@label`, and the mode change is announced through a polite status.
-//  7. **Zero hardcoded colour.** The upstream hardcoded `#7b61ff` and two
+//  7. **Zero hardcoded color.** The upstream hardcoded `#7b61ff` and two
 //     rgba values; every value here is a token with a light fallback.
 //  8. **An empty value still has a target.** The upstream rendered nothing
 //     for an empty value, leaving no way in; `@placeholder` renders a muted
@@ -535,7 +535,7 @@ export class EditInPlace extends Component<EditInPlaceSignature> {
           min-height: 1.25em;
           font-size: var(--text-ui-sm, 11.5px);
           font-weight: 500;
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         @media (prefers-reduced-motion: reduce) {
           .pretui-eip-trigger {

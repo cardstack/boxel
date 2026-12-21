@@ -1,6 +1,6 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { type FittedFormatSpec, cn, gt, gte } from '../../helpers.gts';
+import { cn, type FittedFormatSpec, gt, gte } from '../../helpers.gts';
 import CopyButton from '../copy-button/index.gts';
 
 export type Spec = Partial<FittedFormatSpec> & {
@@ -43,6 +43,10 @@ const QUERIES: Record<string, string> = {
     '(1.0 < aspect-ratio) and (width >= 400px) and (275px <= height < 445px)',
   'expanded-card':
     '(aspect-ratio <= 1.0) and (width >= 400px) and (445px <= height)',
+  'triple-extra-wide-strip':
+    '(1.0 < aspect-ratio) and (720px <= width) and (105px <= height < 170px)',
+  'extra-wide-card':
+    '(1.0 < aspect-ratio) and (720px <= width) and (170px <= height < 445px)',
 };
 
 const containerQuery = (spec: Spec) => {

@@ -7,12 +7,13 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { velcro } from 'ember-velcro';
 import { TrackedArray } from 'tracked-built-ins';
 
 import { ContextButton, Menu } from '@cardstack/boxel-ui/components';
-import { eq, MenuItem } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { DropdownArrowDown, IconTrash } from '@cardstack/boxel-ui/icons';
 

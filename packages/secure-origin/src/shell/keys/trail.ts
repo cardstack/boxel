@@ -148,7 +148,7 @@ function keyPageTitle(page: string, reconnecting = false): string | undefined {
     case 'share-key':
       return 'Share key';
     case 'swap-key':
-      return 'Swap key';
+      return 'Replace key';
     case 'replace-key':
       return 'Replace key';
     case 'share-limits':

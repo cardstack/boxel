@@ -1,8 +1,10 @@
 // What the key page says about an OAuth key, as the first rows of its
 // details, from the key listing. A connection names the app it signs in through and says when it
 // has stopped working: a sign-in the service expired or revoked, which its
-// owner fixes by signing in again (Reconnect), or an app that needs an
-// administrator, which its owner can't fix themselves. A client gives its
+// owner fixes by signing in again (Reconnect); a shared app a realm
+// administrator replaced with another app for the same service, which its
+// owner also fixes by signing in again, through the new app; or an app that
+// needs an administrator, which its owner can't fix themselves. A client gives its
 // client id and who signs in through it, and says when the service has
 // refused its secret, which replacing the secret fixes. Each row is a Pret UI
 // Item led by its icon, as the tile's other rows are.
@@ -46,6 +48,26 @@ const OAuthKeyStatus: TemplateOnlyComponent<Signature> = <template>
       <Alert @tone='danger' role='status' data-test-oauth-status='rejected'>
         <:default>Your sign-in expired or was cancelled on the site. Sign in
           again to keep using this account.</:default>
+        <:action><Button
+            class='action'
+            @variant='secondary'
+            @size='xs'
+            aria-describedby='key-name-{{@key.id}}'
+            data-test-key-reconnect
+            {{on 'click' (fn @onReconnect @key)}}
+          ><RefreshCw
+              class='action-icon'
+              aria-hidden='true'
+            />Reconnect</Button></:action>
+      </Alert>
+    {{else if (eq @key.oauth.connection.status 'app-replaced')}}
+      <Alert
+        @tone='warning'
+        role='status'
+        data-test-oauth-status='app-replaced'
+      >
+        <:default>A realm administrator replaced the app this account signs in
+          with. Sign in again through the new app to keep using this account.</:default>
         <:action><Button
             class='action'
             @variant='secondary'

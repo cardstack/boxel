@@ -340,6 +340,7 @@ module(basename(import.meta.filename), function (hooks) {
             (
               await createAutomationRunToken(dbAdapter, realm, user, {
                 automation: TEST_AUTOMATION_PATH,
+                approveBindings: true,
               })
             ).token
           }`,
@@ -460,11 +461,16 @@ module(basename(import.meta.filename), function (hooks) {
     let definition =
       (await realm.operationCore.definitionLookup.lookupDefinition(INBOX))!
         .operations!.list;
+    let { run } = await createAutomationRunToken(dbAdapter, realm, OWNER, {
+      automation: TEST_AUTOMATION_PATH,
+      approveBindings: true,
+    });
     let lookup = {
       type: { module: String(INBOX.module), name: INBOX.name },
       operation: 'list',
       caller: OWNER,
       mode: 'automation' as const,
+      runId: run.id,
       request: definition.callApi!,
     };
     let filled = await fillSlots(dbAdapter, () => keyring, {
@@ -827,7 +833,7 @@ module(basename(import.meta.filename), function (hooks) {
         ticket: swapTicket,
         via: undefined,
       }),
-      /secure window or the CLI/,
+      /Boxel popup or the CLI/,
       'a swap that moves bindings needs a secure-origin session',
     );
     let { reapprovedBindings } = await swapKeyIntoShare(dbAdapter, keyring, {
@@ -1216,6 +1222,35 @@ module(basename(import.meta.filename), function (hooks) {
       ),
       fingerprintOf(bindingSnapshot(request as never, slot)),
       'a query value does',
+    );
+
+    let asForm = {
+      ...request,
+      body: {
+        kind: 'form' as const,
+        fields: { title: { $ref: 'params', key: 'title' }, labels: ['bug'] },
+      },
+    };
+    assert.notStrictEqual(
+      fingerprintOf(bindingSnapshot(asForm as never, slot)),
+      fingerprintOf(bindingSnapshot(request as never, slot)),
+      'the same fields sent as a form rather than as JSON do',
+    );
+    assert.notStrictEqual(
+      fingerprintOf(
+        bindingSnapshot(
+          {
+            ...asForm,
+            body: {
+              ...asForm.body,
+              fields: { ...asForm.body.fields, labels: ['bug', 'p1'] },
+            },
+          } as never,
+          slot,
+        ),
+      ),
+      fingerprintOf(bindingSnapshot(asForm as never, slot)),
+      'a form field does',
     );
   });
 });

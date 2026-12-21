@@ -12,11 +12,11 @@ import FittedCardContainer from '../fitted-card-container/index.gts';
 import BoxelInput from '../input/index.gts';
 import Pill from '../pill/index.gts';
 import {
-  type FittedCardLayout,
-  type FittedCardTitleTag,
   FITTED_CARD_LAYOUT_OPTIONS,
   FITTED_CARD_TITLE_TAG_OPTIONS,
   FittedCard,
+  type FittedCardLayout,
+  type FittedCardTitleTag,
 } from './index.gts';
 import { FittedUsagePreview } from './usage-preview.gts';
 

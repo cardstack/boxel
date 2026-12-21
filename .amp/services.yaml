@@ -1,0 +1,24 @@
+# Services for Amp orbs. Docker is not here: .agents/setup enables it under
+# systemd, so it runs in every orb without being started.
+#
+# `amp orb services ensure` starts the realm-server test stack, the services
+# `pnpm test` in packages/realm-server talks to. It is sized for an a1.medium
+# orb, whose agent commands and services share 6 GiB: the development realm
+# server runs no workers of its own (the test stack skips its boot index), and
+# the stack leaves out realm-historian, which the suite doesn't use. The
+# prerender's tab pool comes from the project's PRERENDER_PAGE_POOL_*
+# variables, which also size the prerender a test run starts.
+services:
+  realm-server-test-stack:
+    command: mise run test-services:realm-server
+    # The test realm server opens this port once the development realms are
+    # up; `pnpm test:wait-for-servers` waits for its index as well.
+    port: 4202
+    env:
+      WORKER_ALL_PRIORITY_COUNT: "0"
+      WORKER_SYSTEM_INDEX_COUNT: "0"
+      SKIP_REALM_HISTORIAN: "true"
+      # env-vars.sh derives this from the worker counts above, and the
+      # stack's pricing check refuses 0; the test worker manager still runs one.
+      PRICING_WORKER_TASK_PROCESSES: "1"
+    platforms: [linux]

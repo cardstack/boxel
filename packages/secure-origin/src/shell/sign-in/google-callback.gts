@@ -1,15 +1,26 @@
 // Where Google sends the window back to. It finishes whichever sign-in began
 // there: the window's own, which it keeps, or the CLI's, which it hands to the
-// CLI's listener.
+// CLI's listener. A window's sign-in begun on the authorize page goes back to
+// that page's OAuth flow.
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
 
 import {
+  endSession,
   finishGoogleSignIn,
   readConfig,
   storeSession,
 } from '../../security/session.js';
+import {
+  accountSwitcherOn,
+  adoptSession,
+  forgetSwitchRequest,
+  noteAlreadyHere,
+  noteOtherAccount,
+  switchRequest,
+} from '../../security/accounts.js';
+import { pendingReturnUser } from '../../security/app-handoff.js';
 import { isCliCallback } from '../../security/cli-handoff.js';
 import type { Session } from '../../security/session.js';
 import type { CliCallback } from '../../security/cli-handoff.js';
@@ -18,7 +29,7 @@ import AuthContainer from '../../components/auth-container.gts';
 import BusyMessage from '../../components/busy-message.gts';
 import { navigation } from '../navigation.js';
 import { asSentence } from '../sign-in-copy.js';
-import { pageURL, startURL } from '../urls.js';
+import { oauthResumeURL, pageURL, startURL } from '../urls.js';
 
 import CliHandoff from './cli-handoff.gts';
 import IncompleteCliLink from './incomplete-cli-link.gts';
@@ -146,10 +157,48 @@ export default class GoogleCallback extends Component {
       };
       return;
     }
+    let oauthPage = oauthResumeURL(resume);
+    let switching = (accountSwitcherOn() ? switchRequest() : undefined) as
+      | 'switch'
+      | 'add'
+      | undefined;
+    if (switching && !oauthPage) {
+      this.continueSwitch(switching, session);
+      return;
+    }
+    if (switching) {
+      // A sign-in that began on the authorize or device page belongs to that
+      // flow; a switch this tab left without finishing doesn't catch it.
+      forgetSwitchRequest();
+    }
     storeSession(session);
+    if (oauthPage) {
+      // Back to the flow's consent, or to the device page, signed in.
+      navigation.replace(oauthPage);
+      return;
+    }
     // Back to the window's own address, so a reload shows the signed-in window
     // rather than this callback.
     history.replaceState(null, '', pageURL('sign-in'));
     this.page.state = { name: 'signed-in' };
+  }
+
+  // A Google sign-in in the middle of switching accounts, or adding one: the
+  // account joins the others this browser keeps, and the sign-in page carries
+  // the switch on. One that isn't the account a switch asked for is ended,
+  // never kept, and the sign-in page says so with the same Try again and
+  // Cancel a password sign-in gets.
+  private continueSwitch(request: 'switch' | 'add', session: Session) {
+    let wanted = request === 'switch' ? pendingReturnUser() : undefined;
+    if (wanted && session.user !== wanted) {
+      void endSession(readConfig(), session).catch(() => undefined);
+      noteOtherAccount(session.user);
+      navigation.replace(pageURL('sign-in'));
+      return;
+    }
+    if (adoptSession(readConfig(), session) && request === 'add') {
+      noteAlreadyHere();
+    }
+    navigation.replace(pageURL('sign-in'));
   }
 }

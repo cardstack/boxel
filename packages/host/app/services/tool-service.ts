@@ -47,25 +47,30 @@ import type Realm from '@cardstack/host/services/realm';
 import CheckCorrectnessTool from '@cardstack/host/tools/check-correctness';
 import SendAiAssistantMessageTool from '@cardstack/host/tools/send-ai-assistant-message';
 
-import HostBaseTool from '../lib/host-base-tool';
+import HostBaseTool, { aiToolContext } from '../lib/host-base-tool';
 import LimitedSet from '../lib/limited-set';
+import {
+  isAutomationStartCall,
+  type AutomationConfirmation,
+} from '../lib/realm-runner/automations';
 import { runDeliveryId } from '../lib/run-delivery';
 import {
   CHECK_CORRECTNESS_COMMAND_NAME,
   isAutoExecutableTool,
 } from '../lib/tool-auto-execute';
 
-import type LoaderService from './loader-service';
-import type MessageService from './message-service';
-import type OperatorModeStateService from './operator-mode-state-service';
-import type RealmServerService from './realm-server';
-import type SessionService from './session';
-import type StoreService from './store';
 import type MessageTool from '../lib/matrix-classes/message-tool';
 import type { RealmFileEdit } from '../lib/realm-runner/edits';
 import type { RoomResource } from '../resources/room';
 import type { ScriptAsk } from '../tools/run-realm-code';
 import type { EntrySummary } from '../tools/search-entries';
+import type LoaderService from './loader-service';
+import type MessageService from './message-service';
+import type NetworkService from './network';
+import type OperatorModeStateService from './operator-mode-state-service';
+import type RealmServerService from './realm-server';
+import type SessionService from './session';
+import type StoreService from './store';
 import type * as CardAPI from '@cardstack/base/card-api';
 import type { CardDef } from '@cardstack/base/card-api';
 import type { FileDef } from '@cardstack/base/file-api';
@@ -361,6 +366,7 @@ export default class ToolService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
   @service declare private messageService: MessageService;
+  @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: Realm;
   @service declare private realmServer: RealmServerService;
@@ -460,6 +466,28 @@ export default class ToolService extends Service {
     });
   }
 
+  // What the reader confirmed at a script's gate for each automation call
+  // the script names (the card, its triggers and its monthly cap, as Boxel
+  // read them for the gate), by tool request. The run reads it once, and
+  // starts or switches on only what the reader confirmed.
+  private automationConfirmations = new Map<string, AutomationConfirmation[]>();
+
+  confirmAutomations(
+    toolRequestId: string,
+    confirmations: AutomationConfirmation[],
+  ) {
+    this.automationConfirmations.set(toolRequestId, confirmations);
+  }
+
+  // The confirmations a run of the call gets, once: a later run of the same
+  // call, such as a retry, gets none and is refused until the reader
+  // confirms again.
+  takeAutomationConfirmations(toolRequestId: string): AutomationConfirmation[] {
+    let confirmations = this.automationConfirmations.get(toolRequestId) ?? [];
+    this.automationConfirmations.delete(toolRequestId);
+    return confirmations;
+  }
+
   // Click-required calls the reader allowed for the rest of a session, by
   // room: "Always for this session" on a script's gate. Kept for the tab.
   private alwaysAllowed = new TrackedMap<string, Set<string>>();
@@ -468,10 +496,16 @@ export default class ToolService extends Service {
     return this.alwaysAllowed.get(roomId)?.has(call) ?? false;
   }
 
+  // A call that starts an automation run or switches one on is never
+  // allowed for the session: each one spends on a card the person confirms
+  // at that call's own gate.
   allowAlways(roomId: string, calls: string[]) {
     this.alwaysAllowed.set(
       roomId,
-      new Set([...(this.alwaysAllowed.get(roomId) ?? []), ...calls]),
+      new Set([
+        ...(this.alwaysAllowed.get(roomId) ?? []),
+        ...calls.filter((call) => !isAutomationStartCall(call)),
+      ]),
     );
   }
 
@@ -586,25 +620,54 @@ export default class ToolService extends Service {
     return clientRequestId;
   }
 
+  // The client request id for a write the host applies for the AI assistant.
+  // The write goes out marked as the assistant's, with the room, the model
+  // the room uses and the tool call, so the realm's history records how it
+  // was made. Its author is still the signed-in user.
+  aiAssistantWriteClientRequestId({
+    action,
+    roomId,
+    toolCallId,
+    clientRequestId = this.registerAiAssistantClientRequestId(action, roomId),
+  }: {
+    action: string;
+    roomId: string;
+    toolCallId?: string;
+    clientRequestId?: string;
+  }): string {
+    let agent = this.matrixService.getRoomData(roomId)?.activeLLM;
+    this.network.markAiWrite(clientRequestId, {
+      room: roomId,
+      ...(agent ? { agent } : {}),
+      ...(toolCallId ? { toolCall: toolCallId } : {}),
+    });
+    return clientRequestId;
+  }
+
   // One write request can save several files: each file then takes the same
   // `clientRequestId`, so the request's index event settles every one.
   trackAiAssistantCardRequest({
     action,
     roomId,
     fileUrl,
+    toolCallId,
     clientRequestId: sharedClientRequestId,
   }: {
     action: string;
     roomId: string;
     fileUrl: string;
+    toolCallId?: string;
     clientRequestId?: string;
   }): string | undefined {
     if (!action || !roomId || !fileUrl) {
       return;
     }
-    let clientRequestId =
-      sharedClientRequestId ??
-      this.registerAiAssistantClientRequestId(action, roomId);
+    let clientRequestId = this.aiAssistantWriteClientRequestId({
+      action,
+      roomId,
+      toolCallId,
+      clientRequestId: sharedClientRequestId,
+    });
     // We only track invalidations for card instances and card definitions
     if (!fileUrl.endsWith('.gts') && !fileUrl.endsWith('.json')) {
       return clientRequestId;
@@ -1583,16 +1646,22 @@ export default class ToolService extends Service {
           // If we don't find it in the one-offs, start searching for
           // one in the skills we can construct
           let toolCodeRef = command.codeRef;
+          let runContext = commandRequestId
+            ? aiToolContext(this.toolContext, {
+                roomId: command.message.roomId,
+                toolCallId: commandRequestId,
+              })
+            : this.toolContext;
           if (toolCodeRef) {
             let ToolConstructor = (await getClass(
               toolCodeRef,
               this.loaderService.loader,
             )) as { new (context: ToolContext): Command<any, any> };
-            toolToRun = new ToolConstructor(this.toolContext);
+            toolToRun = new ToolConstructor(runContext);
           }
 
           if (!toolToRun && command.name === CHECK_CORRECTNESS_COMMAND_NAME) {
-            toolToRun = new CheckCorrectnessTool(this.toolContext);
+            toolToRun = new CheckCorrectnessTool(runContext);
           }
 
           if (toolToRun) {
@@ -1642,6 +1711,12 @@ export default class ToolService extends Service {
                 extendTimeout(this.#scriptAskMaxMs);
                 return this.askFromScript(requestId, request);
               };
+              (
+                toolToRun as {
+                  confirmedAutomations?: AutomationConfirmation[];
+                }
+              ).confirmedAutomations =
+                this.takeAutomationConfirmations(requestId);
               let stoppable = toolToRun as { stop?: () => void };
               if (typeof stoppable.stop === 'function') {
                 this.stoppableTools.set(requestId, {
@@ -1683,6 +1758,7 @@ export default class ToolService extends Service {
               action: 'patch-instance',
               roomId: command.message.roomId,
               fileUrl: `${cardId}.json`,
+              toolCallId: commandRequestId,
             });
 
             await this.store.patch(

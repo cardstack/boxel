@@ -9,6 +9,7 @@ import { buildWaiter } from '@ember/test-waiters';
 import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 
+import { eq, not } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 import { modifier } from 'ember-modifier';
@@ -18,7 +19,6 @@ import pluralize from 'pluralize';
 import { TrackedArray, TrackedObject } from 'tracked-built-ins';
 
 import { Button } from '@cardstack/boxel-ui/components';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
 
 import type { Loader, CardChooserQuery } from '@cardstack/runtime-common';
 import {
@@ -547,6 +547,7 @@ export default class CardChooserModal extends Component<Signature> {
             ? new URL(selectedItem.relativeTo)
             : undefined,
           new URL(selectedItem.realmURL),
+          selectedItem.localDir,
         );
         if (newCardId) {
           cardIds.push(newCardId.replace(/\.json$/, ''));
@@ -590,6 +591,7 @@ export default class CardChooserModal extends Component<Signature> {
       ref: CodeRef,
       relativeTo: URL | undefined /* this should be the spec ID */,
       realmURL: URL | undefined,
+      localDir: string | undefined,
     ) => {
       if (!this.state) {
         return;
@@ -603,6 +605,7 @@ export default class CardChooserModal extends Component<Signature> {
           {
             isLinkedCard: true,
             realmURL,
+            ...(localDir ? { localDir } : {}),
           },
         );
       } else {

@@ -14,7 +14,10 @@
 // - `keepalive` while the window is quiet, with the longest the main thread
 //   went without running a timer;
 // - `wedge` when the main thread froze for 10s or more, attributed to the
-//   scripts that blocked it.
+//   scripts that blocked it;
+// - `session-signed-out` when a page finds the window has no session of its
+//   own, with why: the window says to sign in to Boxel from the page that
+//   opened it, which may well be signed in.
 //
 // This origin holds secrets, so the events are built so they can't carry one:
 // a request is reduced to its endpoint label, method, status, timing and size
@@ -29,7 +32,7 @@
 // Nothing here may make a page fail: every hook swallows its own errors, and a
 // beacon that fails is dropped.
 
-import { observeRequests } from '../security/session.js';
+import { observeRequests, type SignedOutReason } from '../security/session.js';
 
 import {
   reportFromErrorEvent,
@@ -162,12 +165,31 @@ export interface WedgeEvent extends BaseEvent {
   }>;
 }
 
+// Why the window found itself with no session of its own (`SignedOutReason`
+// in `security/session.js`), and so told the user to sign in to Boxel from the
+// page that opened it. Every field is a fixed word, a status or a number of
+// hours: never the session, its user or anything a page shows.
+export interface SessionSignedOutEvent extends BaseEvent {
+  event_type: 'session-signed-out';
+  // `opening`: the window opened with no session; `open`: its session ended
+  // while it was open.
+  when: 'opening' | 'open';
+  reason: SignedOutReason;
+  // The realm server's status for the request that decided it, when one did
+  // (0: no response).
+  status: number | null;
+  // Hours from the decision until the stored session's own end, negative
+  // once that has passed; null when none was stored.
+  expires_in_hours: number | null;
+}
+
 export type TelemetryEvent =
   | ServerRequestEvent
   | PageLoadEvent
   | ClientErrorEvent
   | KeepaliveEvent
-  | WedgeEvent;
+  | WedgeEvent
+  | SessionSignedOutEvent;
 
 export interface TelemetryDeps {
   window: Window;
@@ -388,6 +410,19 @@ export class SecureTelemetry {
         }),
       signedOut: () => this.#guard(() => this.#settle(visit, 'signed-out')),
     };
+  }
+
+  // The window found itself with no session of its own: on the page open
+  // now, whether or not that page's load has already been reported.
+  sessionSignedOut(
+    details: DistributiveOmit<
+      SessionSignedOutEvent,
+      'ts' | 'page' | 'event_type'
+    >,
+  ): void {
+    this.#guard(() =>
+      this.#record({ event_type: 'session-signed-out', ...details }),
+    );
   }
 
   pageRendered(): void {

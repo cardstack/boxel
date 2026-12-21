@@ -10,13 +10,13 @@ import {
   captureSpecHash,
   insert,
   insertPermissions,
+  oauthCaptureReader,
   param,
   putMedia,
   REALM_AUTHORITY_RENDER,
   query,
   setCapturePerfSink,
 } from '@cardstack/runtime-common';
-import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   chooseCaptureCoalesceDecision,
   estimateCaptureQueueWait,
@@ -35,9 +35,15 @@ import type {
 import type { QueueJobSpec } from '@cardstack/runtime-common/queue';
 import type { PgAdapter } from '@cardstack/postgres';
 
-import handleCapture from '../handlers/handle-capture.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import { jwtMiddleware } from '../middleware/index.ts';
+import { jwtMiddleware, setRequester } from '../middleware/index.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import type { OAuthCaller } from '../lib/oauth-provider/lookup.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+} from '../lib/oauth-provider/registry.ts';
+import { captureRoute, registerServedRealm } from './helpers/capture-route.ts';
 import { createJWT } from '../utils/jwt.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
 import { realmSecretSeed, setupDB } from './helpers/index.ts';
@@ -49,7 +55,18 @@ module(basename(import.meta.filename), function () {
         kind: 'pg',
         async notify() {},
         isClosed: false,
-        async execute() {
+        // Every realm these requests name is registered here, and anyone may
+        // read it, so the realm server's Clear admits every caller: these
+        // tests are about what the capture does once it is admitted.
+        async execute(sql: string) {
+          if (sql.includes('FROM realm_registry')) {
+            return [{ id: '1', disk_id: 'example', kind: 'source' }];
+          }
+          if (sql.includes('FROM realm_user_permissions')) {
+            return [
+              { username: '*', read: true, write: false, realm_owner: false },
+            ];
+          }
           return [];
         },
         async close() {},
@@ -114,13 +131,35 @@ module(basename(import.meta.filename), function () {
       } as unknown as CreateRoutesArgs;
     }
 
+    // The Boxel API's resource, whose scopes set an OAuth caller's ceiling.
+    const BOXEL_API = boxelApiResource(
+      buildRegistry('http://localhost:4201/'),
+      'http://localhost:4201/',
+    );
+
+    // What the Boxel API's controller leaves for a route it admits: the
+    // caller its token names, and the requester built from it.
+    async function admittedByBoxelApi(ctxt: Koa.Context, next: Koa.Next) {
+      let caller: OAuthCaller = {
+        user: '@someone:localhost',
+        userId: '1',
+        grantId: 'grant-1',
+        clientId: 'boxel-cli',
+        scopes: ['boxel:read'],
+        grantCreatedAt: 0,
+      };
+      ctxt.state.oauthCaller = caller;
+      setRequester(ctxt, requesterFromOAuthCaller(caller, BOXEL_API));
+      await next();
+    }
+
     function buildApp(args: CreateRoutesArgs) {
       let app = new Koa();
       let router = new Router();
       router.post(
         '/_capture',
         jwtMiddleware(realmSecretSeed, args.dbAdapter),
-        handleCapture(args),
+        captureRoute(args),
       );
       app.use(router.routes());
       return app;
@@ -187,7 +226,116 @@ module(basename(import.meta.filename), function () {
         // still records the field so the capture's telemetry is explicit
         // about the absence.
         loggingCorrelationId: null,
+        oauth: null,
       });
+    });
+
+    // An OAuth app's capture (ADR 021 §1.5) renders with tab tokens its grant
+    // bounds, so it is published as a job only a worker that mints them
+    // claims, under a reader of its own, and is answered with its bytes: its
+    // served URL is one the app's token can't fetch.
+    test('publishes an OAuth app’s capture under its own job type and reader', async function (assert) {
+      let dbAdapter = makeDbAdapter();
+      let { queue, published } = makeQueue({
+        status: 'ready',
+        base64: 'iVBORw0KGgo=',
+        width: 800,
+        height: 600,
+        contentType: 'image/png',
+      } as unknown as PgPrimitive);
+      let args = buildArgs(dbAdapter, queue);
+      let app = new Koa();
+      let router = new Router();
+      router.post('/_capture', admittedByBoxelApi, captureRoute(args));
+      app.use(router.routes());
+      let realmURL = 'http://example.test/';
+      let cardId = `${realmURL}Person/example-card`;
+
+      let response = await supertest(app.callback())
+        .post('/_capture')
+        .send({
+          data: {
+            type: 'capture',
+            attributes: {
+              realmURL,
+              cardId,
+              format: 'isolated',
+              includeBase64: false,
+            },
+          },
+        })
+        .expect(201);
+
+      assert.strictEqual(published.length, 1, 'published exactly one job');
+      assert.strictEqual(published[0]?.jobType, 'capture-oauth');
+      let jobArgs = published[0]?.args as Record<string, unknown>;
+      assert.strictEqual(
+        jobArgs.runAs,
+        oauthCaptureReader('@someone:localhost'),
+      );
+      // No Boxel API is wired in here, so the job names no resource, which
+      // its tab tokens read as the Boxel API.
+      assert.deepEqual(jobArgs.oauth, {
+        user: '@someone:localhost',
+        grantId: 'grant-1',
+        resource: null,
+        scopes: ['boxel:read'],
+      });
+      assert.strictEqual(
+        response.body.data.attributes.base64,
+        'iVBORw0KGgo=',
+        'the bytes are answered even when not asked for',
+      );
+      for (let entry of response.body.data.attributes.captures ?? []) {
+        assert.strictEqual(entry.url, null, 'no served URL is answered');
+      }
+    });
+
+    test('an OAuth app’s capture job names the Boxel API, whose controller admitted it', async function (assert) {
+      let dbAdapter = makeDbAdapter();
+      let { queue, published } = makeQueue({
+        status: 'ready',
+        base64: 'iVBORw0KGgo=',
+        width: 800,
+        height: 600,
+        contentType: 'image/png',
+      } as unknown as PgPrimitive);
+      let app = new Koa();
+      let router = new Router();
+      router.post(
+        '/_capture',
+        admittedByBoxelApi,
+        captureRoute({
+          ...buildArgs(dbAdapter, queue),
+          oauthResource: {
+            id: 'http://example.test',
+            scopes: BOXEL_API.scopes,
+            challenge: () => 'Bearer',
+          },
+        }),
+      );
+      app.use(router.routes());
+      let realmURL = 'http://example.test/';
+
+      await supertest(app.callback())
+        .post('/_capture')
+        .send({
+          data: {
+            type: 'capture',
+            attributes: {
+              realmURL,
+              cardId: `${realmURL}Person/example-card`,
+              format: 'isolated',
+            },
+          },
+        })
+        .expect(201);
+
+      let jobArgs = published[0]?.args as Record<string, unknown>;
+      assert.strictEqual(
+        (jobArgs.oauth as { resource?: unknown } | null)?.resource,
+        'http://example.test',
+      );
     });
 
     test('threads a valid captureSpec into the enqueued job', async function (assert) {
@@ -1194,16 +1342,14 @@ module(basename(import.meta.filename), function () {
 
     let dbAdapter: PgAdapter;
     let adapter: FakeMediaCacheAdapter;
-    // The permission checker reads only the paired homeserver's name off the
-    // client; the account lookup behind a `users` grant goes to the database.
-    let matrixClient = { serverName: 'localhost' } as unknown as MatrixClient;
 
     setupDB(hooks, {
       beforeEach: async (_dbAdapter: PgAdapter): Promise<void> => {
         dbAdapter = _dbAdapter;
         adapter = new FakeMediaCacheAdapter();
-        // The ledger fast path is gated on realm read; `@stranger:localhost`
-        // is deliberately left without permissions for the negative tests.
+        // A capture is for a reader of the realm; `@stranger:localhost` is
+        // deliberately left without permissions for the negative tests.
+        await registerServedRealm(dbAdapter, REALM_URL);
         await insertPermissions(dbAdapter, new URL(REALM_URL), {
           '@someone:localhost': ['read'],
         });
@@ -1251,13 +1397,12 @@ module(basename(import.meta.filename), function () {
       router.post(
         '/_capture',
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handleCapture({
+        captureRoute({
           dbAdapter,
           queue,
-          matrixClient,
           mediaCacheAdapter: adapter,
           ...opts,
-        } as unknown as CreateRoutesArgs),
+        }),
       );
       app.use(router.routes());
       return app;
@@ -2011,7 +2156,7 @@ module(basename(import.meta.filename), function () {
       assert.false('captures' in attrs, 'no served URL for a target capture');
     });
 
-    test('a caller without realm read never touches the ledger', async function (assert) {
+    test('a caller without realm read is refused before anything is captured or served', async function (assert) {
       await seedInstanceRow();
       let ledgerBytes = new TextEncoder().encode('private-ledger-bytes');
       let ledgerBase64 = Buffer.from(ledgerBytes).toString('base64');
@@ -2033,28 +2178,38 @@ module(basename(import.meta.filename), function () {
         persistApp(queue),
         { realmURL: REALM_URL, cardId: CARD_ID, format: 'isolated' },
         '@stranger:localhost',
-      ).expect(201);
+      ).expect(403);
 
-      assert.strictEqual(
-        published.length,
-        1,
-        'goes to the render path (whose permissions the worker enforces) instead of the ledger',
+      assert.deepEqual(
+        response.body,
+        {
+          errors: [
+            `@stranger:localhost does not have enough permission to read ${REALM_URL}`,
+          ],
+        },
+        'refused as the realm server refuses a caller its ACL declines',
       );
-      assert.strictEqual(
-        (published[0]?.args as any)?.persist,
-        null,
-        'no persist identity without realm read',
-      );
-      let attrs = response.body.data.attributes;
-      assert.notStrictEqual(
-        attrs.base64,
-        ledgerBase64,
+      assert.strictEqual(published.length, 0, 'no capture job is queued');
+      assert.notOk(
+        response.text.includes(ledgerBase64),
         'the stored capture bytes never reach a caller without read',
       );
-      assert.false(
-        'captures' in attrs,
-        'no served URL is disclosed without read',
-      );
+    });
+
+    test('a realm this server does not register is not found', async function (assert) {
+      let { queue, published } = makePersistQueue('ready');
+      let elsewhere = 'http://elsewhere.test/';
+
+      let response = await post(persistApp(queue), {
+        realmURL: elsewhere,
+        cardId: `${elsewhere}Person/fadhlan`,
+        format: 'isolated',
+      }).expect(404);
+
+      assert.deepEqual(response.body, {
+        errors: [`Realm not found: ${elsewhere}`],
+      });
+      assert.strictEqual(published.length, 0, 'no capture job is queued');
     });
 
     test('an errored instance captures without persisting', async function (assert) {

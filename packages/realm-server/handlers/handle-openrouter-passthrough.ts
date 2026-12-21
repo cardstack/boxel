@@ -1,6 +1,10 @@
 import type Koa from 'koa';
 import type { DBAdapter } from '@cardstack/runtime-common';
-import { logger } from '@cardstack/runtime-common';
+import {
+  logger,
+  sanitizeLoggingCorrelationId,
+  X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
+} from '@cardstack/runtime-common';
 import * as Sentry from '@sentry/node';
 
 import {
@@ -8,7 +12,6 @@ import {
   systemKeyName,
 } from '../lib/allowed-proxy-destinations.ts';
 import {
-  clientDisconnectSignal,
   forwardJsonResponse,
   handleStreamingRequest,
   isClientDisconnectError,
@@ -25,12 +28,14 @@ import {
 import { scrubError } from '../lib/outbound/scrub-error.ts';
 import { CredentialScrubber } from '../lib/outbound/scrubber.ts';
 import { withBillableCall } from '../lib/billable-call.ts';
+import { koaAnswerSink } from '../lib/answer-sink.ts';
 import {
   fetchRequestFromContext,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForForbiddenRequest,
   sendResponseForSystemError,
+  requestUser,
 } from '../middleware/index.ts';
 
 const log = logger('openrouter-passthrough');
@@ -47,7 +52,8 @@ const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
  * OpenAI-compatible client (e.g. software-factory's opencode backend)
  * can point its `baseURL` straight at the realm server.
  *
- * Auth: the realm-server JWT (via `jwtMiddleware`). The static
+ * Auth: the realm-server JWT, or a Boxel API OAuth token holding
+ * `boxel:spend-credit` (both via `jwtMiddleware`). The static
  * `Authorization` header AI-SDK clients stamp onto every request goes
  * here; we never expose the OpenRouter API key to the caller.
  *
@@ -64,11 +70,14 @@ export default function handleOpenRouterPassthrough({
   dbAdapter: DBAdapter;
 }) {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
+    // The billable call's timing line counts the handler's own work from here.
+    let requestStartedAt = Date.now();
     // Shares the user's in-flight slots with `_request-forward`, so an
     // abandoned call here keeps one of them from that user's calls on either
     // endpoint until the upstream one finishes. Cancelling it is what gives
     // the slot back.
-    let clientGone = clientDisconnectSignal(ctxt);
+    let sink = koaAnswerSink(ctxt);
+    let clientGone = sink.gone;
     // Holds every form of the credential the outbound client attaches. No
     // error from this call is logged, reported or answered with until it has
     // been scrubbed with it.
@@ -77,15 +86,16 @@ export default function handleOpenRouterPassthrough({
     let call: OutboundErrorContext | undefined;
 
     try {
-      const token = ctxt.state.token;
-      if (!token) {
+      // The user a session or an OAuth caller names (`requestUser`, since an
+      // OAuth caller carries no session claims).
+      const matrixUserId = requestUser(ctxt);
+      if (!matrixUserId) {
         await sendResponseForForbiddenRequest(
           ctxt,
           'Token is required to forward requests',
         );
         return;
       }
-      const { user: matrixUserId } = token;
 
       const request = await fetchRequestFromContext(ctxt);
       const rawBody = await request.text();
@@ -141,6 +151,12 @@ export default function handleOpenRouterPassthrough({
           creditStrategy: destinationConfig.creditStrategy,
           signal: clientGone,
           destination: destinationConfig.url,
+          route: '_openrouter',
+          requestStartedAt,
+          correlationId:
+            sanitizeLoggingCorrelationId(
+              ctxt.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
+            ) ?? undefined,
         },
         (errorMessage) => sendResponseForForbiddenRequest(ctxt, errorMessage),
         async () => {
@@ -163,7 +179,7 @@ export default function handleOpenRouterPassthrough({
 
           if (isStreaming) {
             return await handleStreamingRequest(
-              ctxt,
+              sink,
               OPENROUTER_CHAT_URL,
               'POST',
               headers,
@@ -195,9 +211,8 @@ export default function handleOpenRouterPassthrough({
             scrubber,
           });
           upstreamCall.release();
-          return await forwardJsonResponse(ctxt, externalResponse, {
+          return await forwardJsonResponse(sink, externalResponse, {
             chargesForUsage: destinationConfig.creditStrategy.chargesForUsage,
-            signal: clientGone,
           });
         },
       );

@@ -310,6 +310,49 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Accept', 'application/vnd.card+json');
       assert.strictEqual(get.status, 400);
       assert.true(get.body.errors[0].message.includes('method must be QUERY'));
+
+      // Written as text: serializing a value this deep overflows the stack.
+      let depth = 50000;
+      let tooDeep = await request
+        .post(searchPath)
+        .set('Accept', 'application/vnd.card+json')
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .send(
+          `{"filter":${'{"not":'.repeat(depth)}{"eq":{"item.firstName":"John"}}${'}'.repeat(depth)}}`,
+        );
+      assert.strictEqual(tooDeep.status, 400);
+      assert.true(
+        tooDeep.body.errors[0].message.includes(
+          'Request body may nest at most 64 levels deep',
+        ),
+      );
+
+      // A filter as deep as a request may nest it is searched; one level
+      // deeper is refused before it reaches the engine.
+      let nested = (levels: number) => {
+        let filter: Record<string, unknown> = personFilter({
+          'item.firstName': 'John',
+        });
+        for (let level = 2; level <= levels; level++) {
+          filter = { every: [filter] };
+        }
+        return filter;
+      };
+      let atBound = await postSearch({ filter: nested(10) });
+      assert.strictEqual(atBound.status, 200, 'a filter 10 levels deep');
+      assert.strictEqual(
+        atBound.body.meta.page.total,
+        1,
+        'it matches as its innermost filter does',
+      );
+      let pastBound = await postSearch({ filter: nested(11) });
+      assert.strictEqual(pastBound.status, 400, 'a filter 11 levels deep');
+      assert.true(
+        pastBound.body.errors[0].message.includes(
+          'a filter may nest at most 10 levels deep',
+        ),
+      );
     });
 
     test('the item-leg page size is bounded server-side', async function (assert) {
@@ -383,21 +426,80 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       }
     });
 
-    test('the prerendered (html) leg is exempt from the page ceiling', async function (assert) {
-      // The ceiling bounds the live item leg only. The default/html fieldset is
-      // the cheap precomputed path and runs as asked even below the ceiling.
-      setSearchBoundsForTests({ serverMaxPageSize: 1 });
+    test('the prerendered (html) leg is held to the same page bounds', async function (assert) {
+      // A row's markup can run to tens of KB, so the HTML leg is bounded like
+      // the item leg: no page takes the default, an explicit page is clamped to
+      // the maximum, and the true match count rides meta.page.total.
+      setSearchBoundsForTests({
+        serverMaxPageSize: 1,
+        serverAbsoluteMaxPageSize: 1,
+      });
       try {
-        let response = await postSearch({
+        let unpaged = await postSearch({ filter: personFilter() });
+        assert.strictEqual(unpaged.status, 200);
+        assert.strictEqual(
+          unpaged.body.data.length,
+          1,
+          'an html-leg request naming no page gets the default',
+        );
+        assert.strictEqual(
+          unpaged.body.meta.page.total,
+          2,
+          'the true match count is preserved',
+        );
+
+        let over = await postSearch({
           filter: personFilter(),
+          fields: { entry: ['html'] },
           page: { size: 2 },
         });
+        assert.strictEqual(over.status, 200, 'clamped, not rejected');
         assert.strictEqual(
-          response.status,
-          200,
-          'an oversized html-leg page is not rejected',
+          over.body.data.length,
+          1,
+          'an html-leg page above the maximum is clamped to it',
         );
-        assert.strictEqual(response.body.data.length, 2);
+
+        // The header that marks a render is the caller's to set, so it does
+        // not lift the bound.
+        let duringRender = await postSearch({ filter: personFilter() }).set(
+          'x-boxel-during-prerender',
+          'true',
+        );
+        assert.strictEqual(duringRender.status, 200);
+        assert.strictEqual(
+          duringRender.body.data.length,
+          1,
+          "a render's search is held to the same page",
+        );
+        assert.strictEqual(duringRender.body.meta.page.total, 2);
+      } finally {
+        resetSearchBoundsForTests();
+      }
+    });
+
+    test('the time budget cuts off an html-leg search, but not a render', async function (assert) {
+      setSearchBoundsForTests({ timeBudgetMs: 0 });
+      try {
+        let live = await postSearch({
+          filter: personFilter(),
+          fields: { entry: ['html'] },
+        });
+        assert.strictEqual(
+          live.status,
+          408,
+          'an over-budget html-leg search is cut off',
+        );
+
+        let duringRender = await postSearch({
+          filter: personFilter(),
+          fields: { entry: ['html'] },
+        }).set('x-boxel-during-prerender', 'true');
+        assert.strictEqual(
+          duringRender.status,
+          200,
+          "a render's search runs to completion; the render's own timeout bounds it",
+        );
       } finally {
         resetSearchBoundsForTests();
       }

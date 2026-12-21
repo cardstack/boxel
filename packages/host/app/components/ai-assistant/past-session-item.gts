@@ -7,6 +7,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import ExternalLink from '@cardstack/boxel-icons/external-link';
+import { eq } from '@cardstack/pretui/helpers';
 
 import { format as formatDate, isSameDay, isSameYear } from 'date-fns';
 import { restartableTask, timeout } from 'ember-concurrency';
@@ -18,7 +19,7 @@ import {
   Menu,
   Tooltip,
 } from '@cardstack/boxel-ui/components';
-import { eq, menuItem } from '@cardstack/boxel-ui/helpers';
+import { menuItem } from '@cardstack/boxel-ui/helpers';
 import {
   IconPencil,
   IconTrash,

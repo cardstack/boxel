@@ -13,6 +13,9 @@
 // statement looks the realm up by URL in `realm_registry`, takes it only when
 // it is not published and `realm_history_state.enabled` is true, inserts the
 // event from that row, and inserts the path rows from the event's `seq`. A
+// `delete-realm` event is the one exception: it is taken for a realm with any
+// `realm_history_state` row, so a realm whose recording was turned off, which
+// keeps its history, still has that history removed when it is deleted. A
 // realm the statement doesn't take gets no row, so there is no per-realm flag
 // to cache or to refresh. The insert then notifies `realm_change_events` with
 // the realm's id, which Postgres delivers when the transaction commits, so
@@ -37,7 +40,11 @@ export class PostgresChangeJournal implements ChangeJournal {
       'JOIN realm_history_state state ON state.realm_id = registry.id',
       'WHERE registry.url =',
       param(event.realmURL),
-      "AND registry.kind <> 'published' AND state.enabled",
+      "AND registry.kind <> 'published' AND (state.enabled OR",
+      // A realm's deletion is the one event a realm that doesn't record
+      // still gets: realm-historian removes the history it kept.
+      param(event.intent?.kind === 'delete-realm'),
+      ')',
       '), event AS (',
       'INSERT INTO realm_change_events',
       '(realm_id, realm_url, author, channel, agent, room, operation_id,',

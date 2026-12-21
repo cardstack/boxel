@@ -1275,12 +1275,22 @@ return messages;`,
     );
   });
 
-  test('the tool description names the call that indexes a card that is not indexed, and rules out editing the card for it', function (assert) {
+  test('the tool description names the call that indexes a card that is not indexed, for a user who can write, and the calls the run refuses without direct access', function (assert) {
     let { description } = new RunRealmCodeTool(
       getService('tool-service').toolContext,
     );
     assert.true(
-      description.includes("realm.index.invalidate('<card path>.json')"),
+      description.includes(
+        "where the user can write, run realm.index.invalidate('<card path>.json')",
+      ),
+      description,
+    );
+    assert.true(
+      description.includes(
+        'The run refuses some calls before they start: realm.images.generate ' +
+          'and realm.index.* without direct write access to the workspace, ' +
+          'and realm.fs.list without direct read access',
+      ),
       description,
     );
     assert.true(
@@ -1455,7 +1465,7 @@ return { saved, exists: await realm.fs.exists('images/dot.png') };`,
         roomId: '!room:example.com',
         code: `await realm.fs.writeBytes('big.bin', 'AAAA'.repeat(700000));`,
       }),
-      /at most 2000000 bytes per file.*No file was saved/,
+      /realm\.fs\.writeBytes can write at most 2,000,000 bytes in one file; the content for big\.bin is 2,100,000 bytes.*No file was saved/s,
     );
   });
 
@@ -1583,6 +1593,19 @@ try {
         code: `await realm.fs.writeText('a.md', 'x');`,
       }),
       'a run that deletes nothing keeps the room mode',
+    );
+    assert.deepEqual(
+      RunRealmCodeTool.clickReasonsFor({
+        code: `await realm.fs.delete('notes/first.md');`,
+      }),
+      [
+        {
+          call: 'realm.fs.delete',
+          reason:
+            "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
+        },
+      ],
+      'the approval panel says a deleted file can be restored only where history is recorded',
     );
   });
 
@@ -4062,6 +4085,11 @@ const PATIENT_MODULE = `
 
     @operation static chart = { base: 'read' };
 
+    @operation static consult = {
+      base: 'callApi',
+      url: 'https://api.example.com/consults',
+    };
+
     @operation static northWard = {
       base: 'query',
       query: { filter: { on: () => Patient, eq: { ward: 'north' } } },
@@ -4101,6 +4129,7 @@ module(
     setupRenderingTest(hooks);
     setupLocalIndexing(hooks);
     let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
       autostart: true,
       activeRealms: [testRealmURL, readOnlyRealmURL],
       realmPermissions: {
@@ -4368,8 +4397,8 @@ return refused;`,
         JSON.parse(result.scriptResult!),
         `Card is not indexed: ${testRealmURL}Pet/unindexed. Its file ` +
           `Pet/unindexed.json is in the workspace, and the workspace is not ` +
-          `indexing, so reading the card again will not find it. You can ` +
-          `only read this workspace, so tell the user that ` +
+          `indexing, so reading the card again will not find it. You can't ` +
+          `write this workspace directly, so tell the user that ` +
           `Pet/unindexed.json needs indexing again by someone who can ` +
           `write to it`,
       );
@@ -5632,6 +5661,29 @@ return errors;`);
     assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
   });
 
+  test('realm.resolve in a chat run refuses the options that choose a model, and sends nothing', async function (assert) {
+    answer = () => chat('{"title":"Chili","servings":4}');
+
+    for (let option of [
+      "model: 'anthropic/claude-haiku-5.5'",
+      "reasoning: { effort: 'high' }",
+      "system: 'Normalize recipes.'",
+      'schemaInPrompt: true',
+    ]) {
+      await assert.rejects(
+        run(`await realm.resolve({
+  ${option},
+  instruction: 'Normalize this recipe header.',
+  input: { name: 'beef chili' },
+  outputSchema: ${JSON.stringify(RECIPE_SCHEMA)},
+});`),
+        /only in an automation run/,
+        option,
+      );
+    }
+    assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
+  });
+
   test('realm.resolve may be called at most 3 times per run', async function (assert) {
     answer = () => chat('{"title":"Chili","servings":4}');
 
@@ -5943,6 +5995,25 @@ return [out.length, out[39999].b, gauss];`);
     );
   });
 
+  test('an interactive run runs at most 100 transforms', async function (assert) {
+    let result = await run(`
+let ran = 0;
+let refusal;
+for (let i = 0; i < 101; i++) {
+  try {
+    await realm.transform({ i }, '.i');
+    ran++;
+  } catch (e) {
+    refusal = e.message;
+  }
+}
+return { ran, refusal };`);
+    assert.deepEqual(JSON.parse(result.scriptResult!), {
+      ran: 100,
+      refusal: 'Realm code may call realm.transform at most 100 times per run',
+    });
+  });
+
   // Auto-fix answers come from the same proxy. `fix` turns the code the
   // runner sent into the code the model answers with.
   function answerFixes(fix: (code: string) => string) {
@@ -6160,7 +6231,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: create',
+        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: consult, create',
       );
     });
 
@@ -6331,6 +6402,173 @@ await realm.operations.invokeBatchOperation([
       );
     });
 
+    // How many `_operations` requests for `operation` the realm has at once
+    // while the script runs. Each is held until `openAt` are out at once, or
+    // for a second when that many never are.
+    async function mostAtOnce(operation: string, code: string, openAt = 2) {
+      let url = `${testRealmURL}_operations`;
+      let inFlight = 0;
+      let most = 0;
+      let open!: () => void;
+      let opened = new Promise<void>((resolve) => (open = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        let body = await request.clone().text();
+        if (!body.includes(`"${operation}"`)) {
+          return null;
+        }
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        if (inFlight === openAt) {
+          open();
+        }
+        await Promise.race([
+          opened,
+          new Promise((resolve) => setTimeout(resolve, 1000)),
+        ]);
+        inFlight -= 1;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        await run(code);
+      } finally {
+        network.virtualNetwork.unmount(handler);
+      }
+      return most;
+    }
+
+    test('callApi operations a script sends together are out at the same time, and writes still go one at a time', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+        ),
+        2,
+        'the second callApi is sent while the first waits for its answer',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'transferTo',
+          `
+await Promise.all([
+  realm.operations.invoke('Patient/ana', 'transferTo', { ward: 'ICU' }),
+  realm.operations.invoke('Patient/ben', 'transferTo', { ward: 'ICU' }),
+]);`,
+        ),
+        1,
+        'the second write is sent only once the first is answered',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invokeBatchOperation([
+    { path: 'Patient/ana', operation: 'consult' },
+    { path: 'Patient/ben', operation: 'transferTo', payload: { ward: 'ICU' } },
+  ]),
+  realm.operations.invoke('Patient/cleo', 'consult'),
+]);`,
+        ),
+        1,
+        'a batch that writes holds the queue, though it also asks a callApi',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+const type = { module: './patient', name: 'Patient' };
+await Promise.allSettled([
+  realm.operations.invoke(type, 'consult'),
+  realm.operations.invoke(type, 'consult'),
+]);`,
+        ),
+        2,
+        'a callApi on a type is sent while another waits for its answer',
+      );
+    });
+
+    test('a run has at most 8 callApi operations out at once', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled(
+  ['ana', 'ben', 'cleo', 'dev', 'ana', 'ben', 'cleo', 'dev', 'ana'].map(
+    (name) => realm.operations.invoke('Patient/' + name, 'consult'),
+  ),
+);`,
+          Infinity,
+        ),
+        8,
+      );
+    });
+
+    test('Stop waits for the callApi operations a run has out', async function (assert) {
+      let url = `${testRealmURL}_operations`;
+      let out = 0;
+      let answered = false;
+      let release!: () => void;
+      let released = new Promise<void>((resolve) => (release = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        if (!(await request.clone().text()).includes('"consult"')) {
+          return null;
+        }
+        out += 1;
+        await released;
+        answered = true;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        let command = new RunRealmCodeTool(
+          getService('tool-service').toolContext,
+        );
+        let endedBeforeAnswers: boolean | undefined;
+        let ended = command
+          .execute({
+            realm: testRealmURL,
+            roomId: '!room:example.com',
+            code: `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+          })
+          .then(
+            () => 'returned',
+            (error: Error) => error.message,
+          )
+          .finally(() => (endedBeforeAnswers = !answered));
+        await waitUntil(() => out === 2, { timeout: 10000 });
+        command.stop();
+        // Past Stop's grace, after which only the run's own calls hold it.
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        release();
+        let outcome = await ended;
+        assert.true(/stopped/i.test(outcome), outcome);
+        assert.false(
+          endedBeforeAnswers,
+          'the run ends only once the realm has answered its callApi operations',
+        );
+      } finally {
+        release();
+        network.virtualNetwork.unmount(handler);
+      }
+    });
+
     test('a read-based operation answers the document', async function (assert) {
       let result = await run(`
 let answer = await realm.operations.invoke('Patient/ana', 'chart');
@@ -6353,7 +6591,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"discharge" is not an operation Patient declares. It declares: amend, chart, recordVitals, transferTo',
+        '"discharge" is not an operation Patient declares. It declares: amend, chart, consult, recordVitals, transferTo',
       );
     });
 

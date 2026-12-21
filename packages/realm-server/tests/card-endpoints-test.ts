@@ -26,6 +26,10 @@ import {
   type LooseSingleCardDocument,
   type SingleCardDocument,
 } from '@cardstack/runtime-common';
+import {
+  DEFINITION_RETRY_AFTER_SECONDS,
+  definitionNotReady,
+} from '@cardstack/runtime-common/card-operations';
 import { parse } from 'qs';
 import {
   setupPermissionedRealmCached,
@@ -997,8 +1001,8 @@ module(basename(import.meta.filename), function () {
           let etag = response.get('etag') ?? '';
           assert.ok(etag, 'response carries an ETag');
           assert.true(
-            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+"$/.test(etag),
-            `ETag matches "<indexed_at>(-<realmInfoHash>)?:card-srcver-lb<budget>" pattern (got ${etag})`,
+            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+~r[0-9a-f]{16}"$/.test(etag),
+            `ETag matches "<indexed_at>(-<realmInfoHash>)?:card-srcver-lb<budget>~r<reader>" pattern (got ${etag})`,
           );
           assert.strictEqual(
             response.get('cache-control'),
@@ -1076,7 +1080,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept, x-boxel-link-shape',
+            'Accept, x-boxel-link-shape, Accept-Encoding',
             'caches key on the negotiated type and on the link shape, which are the two request members that select which representation of this URL is returned',
           );
         });
@@ -1100,7 +1104,7 @@ module(basename(import.meta.filename), function () {
           assert.notOk(response.text, 'the 304 carries no body');
           assert.strictEqual(
             response.get('vary'),
-            'Accept, x-boxel-link-shape',
+            'Accept, x-boxel-link-shape, Accept-Encoding',
             'a 304 has to carry the same key as the 200 it revalidates, or a cache stores the response under a narrower one',
           );
         });
@@ -1221,6 +1225,56 @@ module(basename(import.meta.filename), function () {
             undefined,
             'nothing suggests the card is on its way',
           );
+        });
+
+        // A card's type definition comes from the realm's definition cache,
+        // not from the index. A read whose definition render outlasts the
+        // request's deadline is refused over the definition alone: the card
+        // here is indexed and healthy, and the lookup refusing stands in for
+        // that render.
+        test('a card whose type definition is still being rendered answers a retryable 503, not the awaiting-index 404', async function (assert) {
+          let lookup = testRealm.operationCore.definitionLookup;
+          let original = lookup.lookupDefinition;
+          lookup.lookupDefinition = async (codeRef) => {
+            throw definitionNotReady(undefined, codeRef);
+          };
+          try {
+            let response = await request
+              .get('/person-1')
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(
+              response.status,
+              503,
+              `HTTP 503 status: ${response.text}`,
+            );
+            assert.strictEqual(
+              response.get('Retry-After'),
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+              'the response says when to retry',
+            );
+            let [error] = response.body.errors;
+            assert.strictEqual(error.title, 'Definition not ready');
+            assert.true(
+              /still being rendered/.test(error.message),
+              `the detail says the definition is rendering: ${error.message}`,
+            );
+            assert.strictEqual(
+              error.awaitingIndex,
+              undefined,
+              'nothing suggests the card is waiting on the index',
+            );
+
+            let head = await request
+              .head('/person-1')
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(head.status, 503, 'a HEAD answers the same');
+            assert.strictEqual(
+              head.get('Retry-After'),
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+            );
+          } finally {
+            lookup.lookupDefinition = original;
+          }
         });
       });
 
@@ -2166,7 +2220,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the response varies on Accept',
           );
         });
@@ -2280,6 +2334,24 @@ module(basename(import.meta.filename), function () {
             response.status,
             400,
             `HTTP 400 status: ${response.text}`,
+          );
+        });
+
+        test('a POST whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .post('/')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'Request body is not valid card JSON-API',
           );
         });
 
@@ -4367,7 +4439,7 @@ module(basename(import.meta.filename), function () {
             'old ETag no longer matches → fresh 200',
           );
           assert.true(
-            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+"$/.test(
+            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+~r[0-9a-f]{16}"$/.test(
               staleResponse.get('etag') ?? '',
             ),
             `GET reports a validator for the read shape (got ${staleResponse.get('etag')})`,
@@ -4453,7 +4525,7 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(
             patchResponse.get('etag'),
             (initialEtag ?? '').replace(
-              /:card-srcver-lb\d+"$/,
+              /:card-srcver-lb\d+~r[0-9a-f]{16}"$/,
               ':card-srcver-write-echo"',
             ),
             'no-op PATCH validates the unchanged state under the write-echo shape',
@@ -6162,7 +6234,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the response varies on Accept',
           );
         });
@@ -6234,7 +6306,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the no-op response varies on Accept',
           );
         });
@@ -6385,6 +6457,57 @@ module(basename(import.meta.filename), function () {
             'the read serves the state the write just produced',
           );
         });
+        test('a PATCH whose body is not JSON is a 400 and leaves the card alone', async function (assert) {
+          let cardFile = join(
+            dir.name,
+            'realm_server_1',
+            'test',
+            'person-1.json',
+          );
+          let before = readJSONSync(cardFile);
+
+          let response = await request
+            .patch('/person-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('not json');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.ok(
+            response.body.errors[0].message.startsWith(
+              'The request body was not json',
+            ),
+            `the error says the body was not JSON: ${response.text}`,
+          );
+          assert.deepEqual(
+            readJSONSync(cardFile),
+            before,
+            'the card file is unchanged',
+          );
+        });
+
+        test('a PATCH whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .patch('/person-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'The request body was not a card document',
+          );
+        });
+
         test('broadcasts realm events', async function (assert) {
           let realmEventTimestampStart = Date.now();
 
@@ -6743,6 +6866,55 @@ module(basename(import.meta.filename), function () {
               card.data.attributes?.logTitle,
               'Probe (edited)',
               'patched top-level attribute persisted to disk',
+            );
+          });
+
+          test("PATCH keeps the links of a containsMany's items and drops those past its end", async function (assert) {
+            let cardFile = join(
+              dir.name,
+              'realm_server_1',
+              'test',
+              'log-1.json',
+            );
+            let patchEntries = (entries: Record<string, unknown>[]) =>
+              request
+                .patch('/log-1')
+                .send({
+                  data: {
+                    type: 'card',
+                    attributes: { entries },
+                    meta: {
+                      adoptsFrom: { module: rri('./log'), name: 'Log' },
+                    },
+                  },
+                })
+                .set('Accept', 'application/vnd.card+json');
+
+            // The stored entry is edited in place by a patch that names no
+            // relationships, as an AI patch of one item does.
+            let response = await patchEntries([
+              {
+                kind: 'phase',
+                at: '2026-07-17T02:45:29.259Z',
+                headline: 'edited entry',
+              },
+            ]);
+            assert.strictEqual(response.status, 200, 'HTTP 200 status');
+            assert.deepEqual(
+              readJSONSync(cardFile).data.relationships,
+              {
+                owner: { links: { self: './author-1' } },
+                'entries.0.author': { links: { self: './author-1' } },
+              },
+              'the edited entry keeps its author',
+            );
+
+            response = await patchEntries([]);
+            assert.strictEqual(response.status, 200, 'HTTP 200 status');
+            assert.deepEqual(
+              readJSONSync(cardFile).data.relationships,
+              { owner: { links: { self: './author-1' } } },
+              'no link is left for an entry the array no longer has',
             );
           });
 

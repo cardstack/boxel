@@ -19,13 +19,13 @@ import { cached, tracked } from '@glimmer/tracking';
 
 import LinkOffIcon from '@cardstack/boxel-icons/link-off';
 import { beacon } from '@cardstack/choreo';
+import { eq } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 import Modifier from 'ember-modifier';
 import { modifier } from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 
 import { MarkdownContentShell } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import {
   bfmRefFormatAndSize,

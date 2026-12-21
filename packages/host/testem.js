@@ -52,12 +52,19 @@ if (typeof module !== 'undefined') {
           '--headless',
           '--disable-dbus',
           '--disable-dev-shm-usage',
-          '--disable-software-rasterizer',
+          // A runner has no GPU, so Chrome gets a WebGL context only from
+          // SwiftShader, which it offers only with this flag (and not with
+          // --disable-software-rasterizer). Pret UI's ModelViewer needs one:
+          // without it, <model-viewer> throws as soon as it mounts.
+          '--enable-unsafe-swiftshader',
           '--js-flags=--max-old-space-size=4096 --expose-gc',
           '--enable-precise-memory-info',
           '--mute-audio',
           '--remote-debugging-port=0',
           '--window-size=1440,900',
+          // Cards format times on the viewer's clock, 12- or 24-hour, by the
+          // browser's locale; tests assert one clock on every machine.
+          '--lang=en-US',
           // The realm-server speaks HTTPS+HTTP/2 with a mkcert leaf cert
           // (see infra:ensure-dev-cert). `mkcert -install` is
           // best-effort in CI and doesn't reliably land mkcert's root

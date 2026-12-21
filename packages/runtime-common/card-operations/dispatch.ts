@@ -13,6 +13,14 @@ import {
 } from './call-api.ts';
 import { readSourceOperation } from './read-source.ts';
 import {
+  readHistoryOperation,
+  type OperationHistoryAccess,
+} from './read-history.ts';
+import { readAtRevisionOperation } from './read-at-revision.ts';
+import { dryRunRevertOperation } from './dry-run-revert.ts';
+import { revertHistoryOperation } from './revert-history.ts';
+import type { WriteContext } from '../realm-history.ts';
+import {
   hasTransforms,
   runInputTransform,
   runOutputTransform,
@@ -25,15 +33,28 @@ import {
   GATE_REFUSED,
   gateOperation,
   gateRefusal,
+  grantCoversPath,
+  grantsNaming,
+  ignoresTarget,
+  landingTarget,
   leavesToLock,
   loadPolicy,
+  noteTargetRead,
   recordPolicyLoadFailure,
+  type CreateLanding,
   type GateSubject,
+  type TargetPath,
   notPermitted,
+  targetPathOf,
   type GateDecision,
   type LoadedPolicy,
   type OperationPolicyAccess,
 } from './gate.ts';
+import { createLanding } from './executors.ts';
+import {
+  resolveDeclaredDirectory,
+  type DeclaredDirectory,
+} from './create-placement.ts';
 import { AnonymousRequest } from './anonymous-request.ts';
 import type { GateTrace } from './gate-trace.ts';
 import { INTERNAL_ROUTE, type PolicyRoute } from './telemetry.ts';
@@ -50,6 +71,9 @@ import {
   isHeadResult,
   isCallApiResult,
   travelsAsWrite,
+  isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
+  isWrite,
   type BaseOperation,
   type OperationDefinition,
   type OperationResult,
@@ -77,7 +101,10 @@ import type {
 } from '../document-types.ts';
 import type { LooseCardResource, FileMetaResource } from '../resource-types.ts';
 import type { InstanceOrError, IndexedFile } from '../index-query-engine.ts';
-import type { SearchResult } from '../realm-index-query-engine.ts';
+import type {
+  CrossRealmReader,
+  SearchResult,
+} from '../realm-index-query-engine.ts';
 import type { SearchEntryQuery } from '../search-entry.ts';
 
 // ============================================================================
@@ -214,6 +241,9 @@ export interface OperationCore {
   // Sends a `callApi`'s request through the realm server's guarded outbound
   // client. A core without it sends nothing.
   callApi?: CallApiSender;
+  // The realm's history, which the history operations read. A core without
+  // it records none, and they answer `history-unavailable`.
+  history?: OperationHistoryAccess;
 }
 
 // The realm's own `FileRef`, narrowed to what a stored-bytes read uses. Stated
@@ -285,6 +315,8 @@ export interface OperationIndexQueryEngine {
       skipQueryBackedExpansion?: boolean;
       resolveLinksOnly?: boolean;
       skipLinkAssemblyBudget?: boolean;
+      crossRealmReader?: CrossRealmReader;
+      onCrossRealmRead?: () => void;
     },
   ): Promise<SearchResult | undefined>;
   instance(
@@ -318,6 +350,9 @@ export interface RunOperationOptions {
   // recorded, once. It is judged as `resolveOperation` judges one, so a write
   // left to the lock and an archived realm's seal are refused here as there.
   gated?: GatedOperation;
+  // The context the request's writes carry, for an operation that commits
+  // its own batch rather than one the envelope stages: a revert.
+  writeContext?: WriteContext;
   // The metadata a response's headers are computed from, and no body: for a
   // `read` the four values the card+json headers rest on and no document, for
   // a `readSource` everything but the bytes. What a `HEAD`, or a conditional
@@ -341,6 +376,11 @@ export interface RunOperationOptions {
   // `skipQueryBackedExpansion`, which is already part of the response cache's
   // key — so the two shapes never share a cache entry.
   skipLinkAssemblyBudget?: boolean;
+  // Who a read's document is served to, which a card it carries from another
+  // realm is fetched as, and what fires when one was (see
+  // `CrossRealmReader`). Absent, another realm is read as this realm's owner.
+  crossRealmReader?: CrossRealmReader;
+  onCrossRealmRead?: () => void;
   // The request this invocation arrived in is part of a render, which a
   // `callApi` refuses: a render is replayed and its output shared, so it may
   // not send requests on anyone's behalf. The realm sets it for a request
@@ -529,6 +569,7 @@ export function newOperationScope(
       // Always with errors: an errored row is still a row, and the readers
       // that care about the difference check `type` themselves. Asking one
       // way keeps the memo to a single entry per URL.
+      noteTargetRead(core);
       cached = core.indexQueryEngine.instance(url, { includeErrors: true });
       rows.set(url.href, cached);
     }
@@ -611,6 +652,10 @@ const ALL_BASE_OPERATIONS: Readonly<Record<BaseOperation, true>> = {
   explain: true,
   validate: true,
   callApi: true,
+  readHistory: true,
+  readAtRevision: true,
+  dryRunRevert: true,
+  revertHistory: true,
 };
 
 // Keyed by kind for the lookup dispatch actually does, but built from a table
@@ -631,6 +676,13 @@ const CARRIED_BY: Readonly<Record<BaseOperation, readonly DefKind[]>> = {
   explain: [],
   validate: [],
   callApi: [],
+  // Carried by no def kind: they run against a path in the realm, whatever
+  // it holds or once held, which `RealmPath` names (see
+  // `REALM_PATH_OPERATIONS`).
+  readHistory: [],
+  readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
 };
 
 // The behaviors a target carries only under a name its type declares on
@@ -759,7 +811,7 @@ const DEFINITION_FREE_OPERATIONS: Readonly<
   ),
 );
 
-function isBaseOperation(name: string): name is BaseOperation {
+export function isBaseOperation(name: string): name is BaseOperation {
   return own(ALL_BASE_OPERATIONS, name) !== undefined;
 }
 
@@ -866,6 +918,167 @@ function admittedDefinition(
   return definition;
 }
 
+// Where a create's card will be stored, for the operation `definition`
+// resolved to: the gate matches a grant's paths against it.
+export type LandingFor = (
+  definition: OperationDefinition,
+) => Promise<CreateLanding | undefined>;
+
+// Where a create asked about without its document lands: where `aim` sends
+// it, or else in the directory its declaration names, or at the realm's root,
+// under the type its declaration mints, or for the base create the type the
+// question names. A capability check and an explain ask about a create this
+// way.
+export function rootLanding(
+  core: OperationCore,
+  target: OperationTarget,
+  aim: Pick<
+    CreatePlacementRequest,
+    'directory' | 'creationPath' | 'mintIds'
+  > = {},
+): LandingFor {
+  return async (definition) => {
+    let type =
+      definition.of ?? (target.kind === 'type' ? target.codeRef : undefined);
+    return (await placeCreate(core, definition, { type, ...aim })).landing;
+  };
+}
+
+// What a route knows about a create it is placing, before the operation it
+// invokes has resolved.
+export interface CreatePlacementRequest {
+  // The type the new card adopts.
+  type: CodeRef | undefined;
+  lid?: string;
+  // The directory the caller aimed the create at, such as the one a `POST`
+  // was sent to. The realm's root, or none, is naming no directory.
+  directory?: string;
+  creationPath?: string;
+  // Whether the batch mints its ids (see `CommitBatchOptions.mintIds`), which
+  // is how the realm treats a caller who may not read it.
+  mintIds?: boolean;
+}
+
+// Where the realm places a create, worked out once, so the gate judges the
+// path the batch then stages the card at.
+export interface CreatePlacement {
+  // Where the card lands, as the gate matches a grant's paths against it.
+  landing: CreateLanding | undefined;
+  // The directory the batch entry stages the card under.
+  directory: string | undefined;
+  // Why the realm can't place the card: a declared directory its settings
+  // don't let it use. The card is then placed nowhere (see `landingToGate`).
+  refusal?: OperationFailure;
+}
+
+// The landing a route hands the gate for a create it placed. A caller who can
+// read the realm is told a refused directory as the error naming the setting
+// (ADR 038 §1.4), raised here rather than after the gate, since a card placed
+// nowhere is outside every grant with paths and the gate would only say the
+// create isn't permitted. A caller who can't read the realm is told that and
+// no more, so for them the card is placed nowhere and the gate admits it only
+// through a grant with no path limit. The route then throws the refusal.
+export function landingToGate(
+  placement: CreatePlacement,
+  coarseDeclined: CoarseDeclined,
+): CreateLanding | undefined {
+  if (placement.refusal && coarseDeclined !== 'all') {
+    throw placement.refusal;
+  }
+  return placement.landing;
+}
+
+// Where a create for `definition` stores its card (ADR 038 §1.4). A creation
+// path names the file. Otherwise the card lands under its type's directory,
+// in the directory the declaration names wherever the caller doesn't choose
+// one: when they name no directory, and always when they may not read the
+// realm. The declared directory comes from the realm's settings, read here
+// once for both the landing and the directory the entry is staged under.
+export async function placeCreate(
+  core: OperationCore,
+  definition: OperationDefinition,
+  request: CreatePlacementRequest,
+): Promise<CreatePlacement> {
+  let { type, lid, creationPath, mintIds = false } = request;
+  let directory = request.directory;
+  let callerChooses = !mintIds && (directory ?? '') !== '';
+  let declared =
+    definition.directory && creationPath === undefined && !callerChooses
+      ? {
+          declaration: definition.directory,
+          resolved: resolveDeclaredDirectory(
+            definition.directory,
+            await core.realmConfig(),
+          ),
+        }
+      : undefined;
+  // A setting that isn't a directory refuses the create rather than falling
+  // back to the default, since the administrator meant another directory.
+  if (declared && !declared.resolved.ok) {
+    return {
+      landing: undefined,
+      directory,
+      refusal: directoryRefusal(
+        declared.declaration,
+        declared.resolved.fromSetting,
+        declared.resolved.message,
+      ),
+    };
+  }
+  if (declared?.resolved.ok) {
+    directory = declared.resolved.directory;
+  }
+  let landing = !type
+    ? undefined
+    : createLanding(type, lid, directory, pathsFor(core), {
+        mintIds,
+        ...(creationPath === undefined ? {} : { creationPath }),
+        allowCreationPath: definition.allowCreationPath === true,
+      });
+  // Nor does a declared directory where the realm ignores the card's file,
+  // which would be stored and never indexed. The gate refuses a landing there
+  // too, but the setting is what went wrong, so the refusal names it. Asked of
+  // the file the card is stored at, as the gate asks (see `ignoresTarget`),
+  // including where the realm picks the card's id.
+  if (
+    declared?.resolved.ok &&
+    declared.resolved.directory !== '' &&
+    landing &&
+    (await ignoresTarget(core, landingTarget(landing)))
+  ) {
+    let { declaration, resolved } = declared;
+    return {
+      landing: undefined,
+      directory,
+      refusal: directoryRefusal(
+        declaration,
+        resolved.fromSetting,
+        `${
+          resolved.fromSetting
+            ? `realm setting "${declaration.setting}" names "${resolved.source}"`
+            : `this create declares "${resolved.source}" as its default directory`
+        }, and a card created there is stored at a path the realm ignores, ` +
+          `so it would never be indexed`,
+      ),
+    };
+  }
+  return { landing, directory };
+}
+
+function directoryRefusal(
+  declared: DeclaredDirectory,
+  fromSetting: boolean,
+  detail: string,
+): OperationFailure {
+  return new OperationFailure({
+    status: 400,
+    code: 'invalid-params',
+    title: 'Invalid directory',
+    detail,
+    ...(fromSetting ? { meta: { setting: declared.setting } } : {}),
+  });
+}
+
 // An operation resolved for a target, with what the policy gate decided about
 // invoking it.
 export interface GatedOperation {
@@ -888,61 +1101,101 @@ export interface GatedOperation {
 // what the gate's refusal is written not to say. For the same reason such a
 // caller's policy is loaded before the target resolves, so a policy the realm
 // cannot load is answered the same way for every target.
-export async function resolveGatedOperation(
-  core: OperationCore,
-  target: OperationTarget,
-  name: string,
-  scope: OperationScope = newOperationScope(core),
-): Promise<GatedOperation> {
-  return await resolveAndGate(core, target, name, scope);
-}
-
-// What the policy gate decides about a write one of the card verbs carries
-// out: a card+json `POST` creating a card, a `PATCH` updating one, or a
-// `DELETE` removing one.
 //
-// A verb performs the built-in behavior it is named for, on the document it
-// was sent, whatever the target's type declares under that name. A declaration
-// is how an author specializes the behavior: an `update` with an `input`
-// stage, a `delete` rebound onto `transform` as a soft delete. A grant on the
-// name admits what the declaration does, and the verb would do something else.
-// So a grant reaches a verb only where the name means the built-in behavior,
-// and a write to a type that declares the name is refused as one no grant
-// admits. The operations envelope runs the declaration, and is where such a
-// grant is used.
-//
-// That refusal is made before the gate judges anything, for every caller the
-// realm ACL declined. The gate judges an operation by the base its declaration
-// builds on, and the verb writes whatever that base is: a declared `update`
-// built on `read` would read to the gate as a read the ACL allowed a reader,
-// and the verb would then write for them with no grant at all.
-//
-// A caller the realm ACL allowed is answered as the gate answers them, without
-// the policy, and the verb performs the built-in behavior for them whatever the
-// type declares.
+// Every route that writes a card resolves its write here, under the name its
+// verb carries out: a card+json `POST` is the card's `create`, a `PATCH` its
+// `update` and a `DELETE` its `delete`, and a verbatim write of a card's
+// document is its `create` or `update`, its removal its `delete`. So a write
+// does what the target's type declares under that name for every caller, and
+// how the caller was admitted decides only whether the gate judges them.
 //
 // `asFile` judges an instance target as the file stored at its URL rather than
 // as whatever its extension names. A verbatim write sets it for a path that
 // holds no card document: the extension table does not name every file a
 // realm stores (a `.css`, a `.yml`), and a path it doesn't name would
-// otherwise be judged as a card.
-export async function resolveFacadeWrite(
+// otherwise be judged as a card. The operations envelope and the capability
+// check set it for an `update` of such a file through
+// `storedFileUpdateOptions`, and explain sets it for one too, so each answers
+// as the verbatim write that would carry the operation out.
+//
+// A route that writes a card sets `cardRoute`. The route answers with the card
+// its write left, or carries out the bytes it was sent at the path it names,
+// so it refuses a write name declared on a behavior that writes nothing, and
+// an `update` or `delete` declared on a create, which leaves a new card rather
+// than changing the one named. Either name is then carried out on the card or
+// file the route names, so for a caller who may not read the realm, a path no
+// grant covers is refused before the target's index row is read.
+//
+// `landing` says where a create's card will be stored, for the operation it
+// resolved to, which the gate matches a grant's paths against. `loaded` is the
+// realm's policy, where the caller already loaded it with `loadPolicyToGate`.
+export interface GatedResolveOptions {
+  asFile?: true;
+  cardRoute?: true;
+  landing?: LandingFor;
+  loaded?: LoadedPolicy;
+}
+
+export async function resolveGatedOperation(
   core: OperationCore,
   target: OperationTarget,
-  base: 'create' | 'update' | 'delete',
+  name: string,
+  scope: OperationScope = newOperationScope(core),
+  opts: GatedResolveOptions = {},
+): Promise<GatedOperation> {
+  return await resolveAndGate(core, target, name, scope, opts);
+}
+
+// The members of a definition that describe an operation without changing
+// what it does: how it is shown, whether it is deterministic, whether it reads
+// its caller, and whether a policy may grant it.
+const DESCRIPTIVE_MEMBERS = new Set<keyof OperationDefinition>([
+  'base',
+  'label',
+  'optimistic',
+  'deterministic',
+  'readsActor',
+  'nonGrantable',
+]);
+
+// Whether `definition`, which `name` resolved to, does exactly what the
+// built-in behavior of that name does: it is the built-in itself, or a
+// declaration that builds on it and adds nothing but description, as a
+// declaration that only marks the operation non-grantable does.
+//
+// A route that writes a card carries out such a write along its own path,
+// which is the built-in behavior with the route's own conventions: the
+// card+json merge and side-loads, and the bytes a verbatim write is given.
+// Any other definition is carried out as the operations envelope carries out
+// an entry of that name.
+export function performsBuiltIn(
+  name: string,
+  definition: OperationDefinition,
+): boolean {
+  return (
+    definition.base === name &&
+    (Object.keys(definition) as (keyof OperationDefinition)[]).every(
+      (member) =>
+        DESCRIPTIVE_MEMBERS.has(member) || definition[member] === undefined,
+    )
+  );
+}
+
+// Load the realm's policy for a caller the realm ACL declined outright, ahead
+// of the gate's decision on `name`, which then counts the load as part of it.
+// A load that fails is recorded as that decision.
+export async function loadPolicyToGate(
+  core: OperationCore,
   scope: OperationScope,
-  opts: { asFile?: true } = {},
-): Promise<GateDecision> {
-  let { decision } = await resolveAndGate(core, target, base, scope, {
-    builtInOnly: true,
-    ...opts,
-  });
-  // The verb writes, and a write the ACL declined is never the ACL's to allow,
-  // so for such a caller the gate's answer is a grant or a refusal.
-  if (decision.kind === 'coarse' && scope.coarseDeclined !== 'none') {
-    throw notPermitted(target, base);
+  name: string,
+): Promise<LoadedPolicy> {
+  let started = performance.now();
+  try {
+    return { ...(await loadPolicy(core)), started };
+  } catch (e: unknown) {
+    recordPolicyLoadFailure(core, scope, name, started, e);
+    throw e;
   }
-  return decision;
 }
 
 async function resolveAndGate(
@@ -950,16 +1203,14 @@ async function resolveAndGate(
   target: OperationTarget,
   name: string,
   scope: OperationScope,
-  // Refuse a name the target's type declares, for a caller the ACL declined,
-  // before the gate runs, and judge the target as a file (see
-  // `resolveFacadeWrite`).
-  opts: { builtInOnly?: true; asFile?: true } = {},
+  // See `resolveGatedOperation`.
+  opts: GatedResolveOptions = {},
 ): Promise<GatedOperation> {
   let refusal = (e: unknown): unknown =>
     scope.coarseDeclined === 'all' && isOperationFailure(e)
       ? notPermitted(target, name)
       : e;
-  let loaded: LoadedPolicy | undefined;
+  let loaded: LoadedPolicy | undefined = opts.loaded;
   if (scope.coarseDeclined === 'all') {
     // A target outside this realm is refused before the policy is consulted
     // at all. That refusal is arithmetic on the URL the caller sent, so it
@@ -969,12 +1220,28 @@ async function resolveAndGate(
     } catch (e: unknown) {
       throw refusal(e);
     }
-    let started = performance.now();
-    try {
-      loaded = { ...(await loadPolicy(core)), started };
-    } catch (e: unknown) {
-      recordPolicyLoadFailure(core, scope, name, started, e);
-      throw e;
+    loaded ??= await loadPolicyToGate(core, scope, name);
+    // Resolving the operation reads the target's index row, so an operation
+    // no grant can admit at the target's path is refused first (ADR 038
+    // §1.3). A grant is matched on the name the caller invokes, so a name no
+    // grant names needs nothing resolved. Where the target is placed before
+    // anything resolves, so do its paths. The gate makes the same checks once
+    // the operation resolves, and makes them alone for an explain, after the
+    // reads that let it report which rules match.
+    if (loaded.policy && !scope.trace?.explains) {
+      let named = grantsNaming(loaded.policy, name);
+      let path = placedBeforeResolving(core, target, name, opts);
+      if (named.length === 0) {
+        scope.trace?.refused('no-grant');
+        throw notPermitted(target, name);
+      }
+      if (
+        path !== 'unplaced' &&
+        !named.some((entry) => grantCoversPath(entry, path))
+      ) {
+        scope.trace?.refused('outside-paths');
+        throw notPermitted(target, name);
+      }
     }
   }
   let resolved: Awaited<ReturnType<typeof resolveUngated>>;
@@ -986,10 +1253,7 @@ async function resolveAndGate(
     }
     throw refusal(e);
   }
-  let { definition, typeDefinition, typeChain, declared } = resolved;
-  if (opts.builtInOnly && declared && scope.coarseDeclined !== 'none') {
-    throw notPermitted(target, name);
-  }
+  let { definition, typeDefinition, typeChain } = resolved;
   // A refusal the gate's own reads raise is told as resolution's are: a
   // definition that is not ready names the type a stored document adopts,
   // which a caller the ACL declined may not learn.
@@ -997,9 +1261,15 @@ async function resolveAndGate(
   try {
     decision = await gateOperation(
       core,
-      opts.asFile && target.kind === 'instance'
-        ? fileSubject(target.url)
-        : gateSubject(target, typeChain),
+      subjectOf(
+        target,
+        typeChain,
+        definition.base === 'create'
+          ? await opts.landing?.(definition)
+          : undefined,
+        opts.asFile,
+        name,
+      ),
       name,
       definition,
       typeDefinition,
@@ -1016,7 +1286,38 @@ async function resolveAndGate(
   ) {
     throw gateRefusal(core, decision, target, name);
   }
+  if (opts.cardRoute) {
+    assertCardRouteWrite(target, name, definition);
+  }
   return { definition, decision };
+}
+
+// Refuse a write name a card route can't carry out on the card or file it
+// names (see `resolveGatedOperation`). The operations envelope carries it out.
+function assertCardRouteWrite(
+  target: OperationTarget,
+  name: string,
+  definition: OperationDefinition,
+): void {
+  let { base } = definition;
+  let reason = !isWrite(base)
+    ? 'which writes nothing'
+    : name !== 'create' && base === 'create'
+      ? 'which makes a new card rather than changing this one'
+      : undefined;
+  if (!reason) {
+    return;
+  }
+  throw new OperationFailure({
+    ...(target.kind === 'instance' ? { id: target.url } : {}),
+    status: 405,
+    code: 'operation-not-allowed',
+    title: 'Operation not allowed',
+    detail:
+      `the card's type declares "${name}" on "${base}", ${reason}, so this ` +
+      `request has no write to carry out; invoke "${name}" through ` +
+      `/_operations`,
+  });
 }
 
 // The target as the gate judges it. A card is judged by the row the index
@@ -1031,17 +1332,68 @@ async function resolveAndGate(
 function gateSubject(
   target: OperationTarget,
   typeChain: string[] | undefined,
+  landing: CreateLanding | undefined,
 ): GateSubject {
   if (target.kind === 'type') {
     return typeChain
-      ? { kind: 'type', types: typeChain }
+      ? { kind: 'type', types: typeChain, ...(landing ? { landing } : {}) }
       : { kind: 'unmatched' };
   }
   let url = parseTargetURL(target.url);
   if (!url) {
     return { kind: 'unmatched' };
   }
-  return urlNamesFile(url) ? { kind: 'file', url } : { kind: 'card', url };
+  return urlNamesFile(url)
+    ? { kind: 'file', url }
+    : { kind: 'card', url, ...(landing ? { landing } : {}) };
+}
+
+// Where the gate will place a target, worked out before the operation
+// resolves, or `'unplaced'` where that waits on resolving it. A create is
+// placed where its card lands, and any other operation at its target. Which
+// one a name is depends on the base its declaration builds on, so a target is
+// placed here only where that is known from the name: a card route's `update`
+// and `delete`, which the route carries out on the card or file it names
+// whatever they build on (see `resolveGatedOperation`), and a definition-free
+// operation. A create's landing can depend on what its declaration mints, and
+// a type target is resolved without reading any stored card, so leaving
+// either unplaced costs no target read.
+function placedBeforeResolving(
+  core: OperationCore,
+  target: OperationTarget,
+  name: string,
+  opts: GatedResolveOptions,
+): TargetPath | undefined | 'unplaced' {
+  let atTarget =
+    (opts.cardRoute && name !== 'create') ||
+    isDefinitionFreeBaseOperation(name);
+  if (!atTarget || target.kind === 'type') {
+    return 'unplaced';
+  }
+  return targetPathOf(
+    core,
+    subjectOf(target, [], undefined, opts.asFile, name),
+    name as BaseOperation,
+  );
+}
+
+function subjectOf(
+  target: OperationTarget,
+  typeChain: string[] | undefined,
+  landing: CreateLanding | undefined,
+  asFile: true | undefined,
+  name: string,
+): GateSubject {
+  // A history operation runs against a path, and is matched on `RealmPath`
+  // whatever the path holds.
+  if (isRealmPathOperation(name)) {
+    let url =
+      target.kind === 'instance' ? parseTargetURL(target.url) : undefined;
+    return url ? { kind: 'path', url } : { kind: 'unmatched' };
+  }
+  return asFile && target.kind === 'instance'
+    ? fileSubject(target.url)
+    : gateSubject(target, typeChain, landing);
 }
 
 function fileSubject(url: string): GateSubject {
@@ -1071,6 +1423,14 @@ async function resolveUngated(
     // decides whether the target carries the operation, so it comes from the
     // target alone, which is where an instance target's kind comes from
     // anyway.
+    if (isRealmPathOperation(name)) {
+      // A path in the realm, whatever it holds: a card's file, a file, a
+      // directory, the realm's root, or a path that holds nothing now.
+      if (target.kind !== 'instance') {
+        throw notAllowed(target, name, undefined, name);
+      }
+      return { definition: { base: name, deterministic: true } };
+    }
     let kind = definitionFreeKind(target);
     if (!kind || !own(ALLOWED_BASE_OPERATIONS[kind], name)) {
       throw notAllowed(target, name, kind, name);
@@ -1423,6 +1783,7 @@ export async function runOperation(
   // before anything is read.
   let target = canonicalizeTarget(core, request.target, {
     rootNamesIndexCard: !isDefinitionFreeOperation(request.name),
+    keepsDirectory: isRealmPathOperation(request.name),
   });
   let canonical: OperationRequest =
     target === request.target ? request : { ...request, target };
@@ -1439,10 +1800,11 @@ export async function runOperation(
   // made about. The envelope canonicalizes the realm root to its index card for
   // every name, and a stored-bytes read here keeps the root, so the two can
   // differ.
-  let definition =
+  let gated =
     opts.gated && sameTarget(target, request.target)
-      ? admittedDefinition(opts.gated, target, canonical.name, scope)
-      : await resolveOperation(core, target, canonical.name, scope);
+      ? opts.gated
+      : await resolveGatedOperation(core, target, canonical.name, scope);
+  let definition = admittedDefinition(gated, target, canonical.name, scope);
   // The four stages of an invocation, in the one order they run: the `input`
   // transform over the payload, the `params` check against what it produced,
   // the behavior, and the `output` transform over its result. The check runs
@@ -1465,7 +1827,13 @@ export async function runOperation(
     };
   }
   validateParams(canonical, definition);
-  let result = await runBaseOperation(core, canonical, definition, opts, scope);
+  let result = await runBaseOperation(
+    core,
+    canonical,
+    definition,
+    { ...opts, gated },
+    scope,
+  );
   return await projectResult(core, canonical, definition, result);
 }
 
@@ -1627,6 +1995,23 @@ async function runBaseOperation(
       // and an executor that peeked a row would put back the index read
       // resolving it definition-free just took out.
       return await readSourceOperation(core, canonical, opts);
+    case 'readHistory':
+      return await readHistoryOperation(core, canonical, opts.gated?.decision);
+    case 'readAtRevision':
+      return await readAtRevisionOperation(
+        core,
+        canonical,
+        opts.gated?.decision,
+      );
+    case 'dryRunRevert':
+      return await dryRunRevertOperation(core, canonical, opts.gated?.decision);
+    case 'revertHistory':
+      return await revertHistoryOperation(
+        core,
+        canonical,
+        opts.gated?.decision,
+        opts.writeContext,
+      );
     case 'explain':
       return await explainOperation(core, canonical);
     case 'validate':
@@ -1778,6 +2163,10 @@ export interface CanonicalizeOptions {
   // happens to carry that bare name in answer to a request for a directory.
   // Defaults to true — a caller addressing paths says so.
   rootNamesIndexCard?: boolean;
+  // Whether a URL ending in `/` keeps it, naming a directory rather than the
+  // card or file of that name. A history operation reads a path, and a
+  // directory's history is everything under it. Defaults to false.
+  keepsDirectory?: boolean;
 }
 
 export function canonicalizeTarget(
@@ -1812,7 +2201,11 @@ export function canonicalizeTarget(
   // Everything else here is common to both addressings: a trailing slash, a
   // query string and a fragment all name the thing they hang off, whether that
   // thing is a card or a file.
-  let canonical = paths.fileURL(localPath).href;
+  let canonical = (
+    opts.keepsDirectory && localPath !== '' && url.pathname.endsWith('/')
+      ? paths.directoryURL(localPath)
+      : paths.fileURL(localPath)
+  ).href;
   return canonical === target.url
     ? target
     : { kind: 'instance', url: canonical };
@@ -1833,6 +2226,146 @@ export function localPathFor(core: OperationCore, url: URL): LocalPath {
       detail: `realm ${core.realmURL} does not contain ${url.href}`,
     });
   }
+}
+
+export type StoredAs = 'card' | 'file';
+
+// What an instance target is, as a verbatim write judges it, or `undefined`
+// where nothing is stored for it. A path whose extension names a file def is a
+// file where its bytes are stored. Any other path is a card where the index
+// holds a row for it, a row recording that it failed to index included, and
+// otherwise the file stored there: the extension table does not name every
+// file a realm stores (module source in `.js`, a `.css`), and a card id
+// carrying a dot is the card it names. A target outside the realm is nothing.
+//
+// The row is read first, so a card costs the row read alone, which a `scope`
+// memoizes for the gate's own read of it. The stored bytes are opened only
+// for a path no row holds, and the open counts as a target read.
+export async function storedAs(
+  core: OperationCore,
+  target: OperationTarget & { kind: 'instance' },
+  scope?: OperationScope,
+): Promise<StoredAs | undefined> {
+  let url = parseTargetURL(target.url);
+  if (!url || !pathsFor(core).inRealm(url)) {
+    return undefined;
+  }
+  if (!urlNamesFile(url)) {
+    let row = await (scope
+      ? scope.peekInstance(url)
+      : core.indexQueryEngine.instance(url, { includeErrors: true }));
+    if (row) {
+      return 'card';
+    }
+  }
+  noteTargetRead(core);
+  let file: OperationStoredFile | undefined;
+  try {
+    file = await core.openStoredFile(pathsFor(core).local(url));
+  } catch {
+    return undefined;
+  }
+  return file ? 'file' : undefined;
+}
+
+// Whether the gate's answer about an `update` of `target` turns on what is
+// stored there: a target in the realm whose extension names no file def. The
+// gate judges a path whose extension does name one as a file already (see
+// `gateSubject`), and every other operation answers alike for a file and for
+// a card with no row, so only such an `update` is judged `asFile` where the
+// path holds a file (see `updatesStoredFile`).
+export function updateTurnsOnStoredFile(
+  core: OperationCore,
+  target: OperationTarget,
+): target is OperationTarget & { kind: 'instance' } {
+  if (target.kind !== 'instance') {
+    return false;
+  }
+  let url = parseTargetURL(target.url);
+  return url !== undefined && pathsFor(core).inRealm(url) && !urlNamesFile(url);
+}
+
+// Whether an `update` of `target` is judged `asFile`, as the verbatim write
+// routes that carry it out judge it (see `resolveGatedOperation`). For a caller
+// whose writes the policy judges, `loaded` is the policy the gate decides on:
+// a realm with no policy, or an update no grant covers at the target's path,
+// as the file or as the card's `.json`, is refused by the gate before anything
+// is read (ADR 038 §1.3), so nothing is read here either.
+export async function updatesStoredFile(
+  core: OperationCore,
+  target: OperationTarget & { kind: 'instance' },
+  scope: OperationScope,
+  loaded?: LoadedPolicy,
+): Promise<boolean> {
+  if (loaded) {
+    if (!loaded.policy) {
+      return false;
+    }
+    let named = grantsNaming(loaded.policy, 'update');
+    let paths = [
+      targetPathOf(core, fileSubject(target.url), 'update'),
+      targetPathOf(core, gateSubject(target, [], undefined), 'update'),
+    ];
+    if (
+      !named.some((entry) => paths.some((path) => grantCoversPath(entry, path)))
+    ) {
+      return false;
+    }
+  }
+  return (await storedAs(core, target, scope)) === 'file';
+}
+
+// The options under which `name` on `target` is resolved where an `update` of
+// a file is judged as the file stored at its URL, as the verbatim write routes
+// that carry it out judge it, whatever its extension names (see
+// `updatesStoredFile`). For a caller whose writes the policy judges, the
+// policy the gate decides on is loaded first and returned for the gate to
+// decide on, so an update no grant covers at the path reads nothing stored
+// there. Anything else resolves with neither option.
+export async function storedFileUpdateOptions(
+  core: OperationCore,
+  target: OperationTarget,
+  name: string,
+  scope: OperationScope,
+): Promise<Pick<GatedResolveOptions, 'asFile' | 'loaded'>> {
+  if (name !== 'update' || !updateTurnsOnStoredFile(core, target)) {
+    return {};
+  }
+  let loaded =
+    scope.coarseDeclined === 'none'
+      ? undefined
+      : await loadPolicyToGate(core, scope, name);
+  let asFile = await updatesStoredFile(core, target, scope, loaded);
+  return {
+    ...(asFile ? { asFile: true as const } : {}),
+    ...(loaded ? { loaded } : {}),
+  };
+}
+
+// Where a history operation's target is in the realm: `''` for the realm's
+// root, a directory with its trailing `/` where its URL ends in one, a file
+// by its path, and a card by its stored `.json`. A card is named by its id,
+// which carries no file extension, so an id resolves to its file without the
+// index, and a deleted card's id resolves as a live one's does.
+export function realmPathOf(
+  core: OperationCore,
+  url: URL,
+): { path: string; directory: boolean } {
+  let local = localPathFor(core, url);
+  if (local === '') {
+    return { path: '', directory: true };
+  }
+  if (url.pathname.endsWith('/')) {
+    return { path: `${local}/`, directory: true };
+  }
+  // A path whose last segment has no extension at all is a card's id. One
+  // with an extension the realm doesn't register, such as `styles.css`, is a
+  // file. A card id that carries a dot is named by its `.json`.
+  let name = local.slice(local.lastIndexOf('/') + 1);
+  return {
+    path: urlNamesFile(url) || name.includes('.') ? local : `${local}.json`,
+    directory: false,
+  };
 }
 
 export function instanceTargetURL(request: OperationRequest): URL {

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/runtime-common/**/*run-overlay*
@@ -55,13 +55,18 @@ index, and the overlay MUST NOT change the index. A search MUST return the
 staged version of each card it finds, and MUST omit a card the run has
 staged for deletion. Which cards match, and their order, MUST follow the
 indexed values, so a returned card's staged version MAY no longer match the
-query. Staged files MUST NOT be indexed.
+query. Staged files MUST NOT be indexed. So a staged file has nothing that
+indexing makes from a file, such as its html, markdown or captures, and a
+read of one of those for a path the run staged MUST be refused rather than
+answered from the index.
 
 ### 1.4. One batch at the end, or nothing
 
 When the script finishes, the overlay MUST be committed as one batch, all or
 none, under one write lock and one index pass. A run that fails, is canceled or times out, and every
-Preview, MUST discard its overlay. The batch MUST NOT contain a `callApi`
+Preview, MUST discard its overlay, except a run whose commit across several
+realms is decided and hasn't landed in every realm, which keeps it until
+every realm has its writes (ADR 026 §1.6). The batch MUST NOT contain a `callApi`
 entry. A run MUST commit at most once, also when its job is retried.
 
 ## 2. Rationale
@@ -104,7 +109,3 @@ created in this run keeps it in memory.
   from a place it doesn't trust, and the stage would be lost with the tab.
 - **Index staged cards so that search sees them.** Each staged card costs a
   render, and the index would hold cards that may never commit.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/027.md](remediation/027.md).

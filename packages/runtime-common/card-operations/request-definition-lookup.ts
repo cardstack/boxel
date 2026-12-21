@@ -1,9 +1,12 @@
 import type { ResolvedCodeRef } from '../code-ref.ts';
-import type { DefinitionLookupOptions } from '../definition-lookup.ts';
+import {
+  isTransientDefinitionLookupError,
+  type DefinitionLookupOptions,
+} from '../definition-lookup.ts';
 import type { Definition, ModuleDefinitionResult } from '../index.ts';
 import { userInitiatedPriority } from '../queue.ts';
 import type { OperationDefinitionLookup } from './dispatch.ts';
-import { definitionNotReady } from './types.ts';
+import { definitionNotReady, transientDefinitionRefusal } from './types.ts';
 
 // How long a request waits for a definition before it is turned away. A cache
 // miss renders the module, which takes a few seconds on an idle prerenderer;
@@ -43,9 +46,13 @@ export interface RequestDefinitionLookup extends OperationDefinitionLookup {
 // default of 0, below every card render the re-index queued, and a realm with
 // a few thousand instances of the module answers nothing until they drain. And
 // the wait is bounded: a lookup still unanswered at the deadline refuses with a
-// retryable `target-not-indexed` 503 instead of holding the request open. The
+// retryable `definition-not-ready` 503 instead of holding the request open. The
 // render is left running, so the definition it populates is there for the
 // retry.
+//
+// A lookup that fails transiently refuses with the same 503. Its own error
+// would reach readers that turn an unresolvable type into `undefined`, which
+// would read the type as one that does not exist.
 export function requestDefinitionLookup(
   lookup: RequestPathLookup,
   opts: { deadlineMs?: number } = {},
@@ -82,7 +89,7 @@ async function withinDeadline<T>(
           definitionNotReady(
             undefined,
             codeRef,
-            `did not finish rendering within ${deadlineMs} ms`,
+            `is still being rendered after ${deadlineMs} ms`,
           ),
         ),
       deadlineMs,
@@ -92,6 +99,11 @@ async function withinDeadline<T>(
   // settles later without surfacing as an unhandled rejection.
   try {
     return await Promise.race([pending, expired]);
+  } catch (err: unknown) {
+    if (isTransientDefinitionLookupError(err)) {
+      throw transientDefinitionRefusal(err.codeRef);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }

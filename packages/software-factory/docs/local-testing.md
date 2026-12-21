@@ -40,8 +40,9 @@ If none is active (or the active one points at the wrong realm
 server), add or switch to the right one:
 
 ```bash
-# First time — interactive wizard (environment + credentials)
-boxel profile add
+# First time — signs in through the browser. --allow-ai-credits lets an
+# OAuth profile spend AI credits, which --agent openrouter needs.
+boxel profile add --local --allow-ai-credits
 
 # Already have profiles — switch the active one
 boxel profile switch <profile-id>

@@ -1,10 +1,11 @@
-/* eslint-env browser */
 import {
   PROFILE_PARAM,
   PROFILE_VALUE,
   SECURE_SESSION_PARAM,
   SECURE_SESSION_VALUE,
 } from '../security/cli-handoff.js';
+
+import { isInteractionId } from '../security/oauth-provider.ts';
 
 import { splitPagePath } from './pages.js';
 
@@ -77,11 +78,34 @@ export function cliSignInPage(cli) {
   return cli?.profile ? 'cli-auth' : 'cli-sign-in';
 }
 
+// The authorize page for an OAuth flow, by its interaction ID.
+export function authorizeURL(interaction) {
+  return pageURL('authorize', { interaction });
+}
+
+// The OAuth page a Google sign-in was started from, when it was started on
+// one: the window's own sign-in on the authorize page for a valid OAuth flow,
+// or on the device page. Undefined for any other sign-in.
+export function oauthResumeURL(resume) {
+  if (resume?.client !== 'window') {
+    return undefined;
+  }
+  if (isInteractionId(resume.interaction)) {
+    return authorizeURL(resume.interaction);
+  }
+  return resume.page === 'device' ? pageURL('device') : undefined;
+}
+
 // The page a Google sign-in started from, rebuilt from the `resume` the window
-// kept when it sent the user to Google: the CLI's sign-in, for the same
-// listener and with the same username, or else the window's own. The CLI keeps
-// waiting on its listener while the user starts again there.
+// kept when it sent the user to Google: the authorize page for the same OAuth
+// flow, the device page, the CLI's sign-in, for the same listener and with the same username,
+// or else the window's own. The CLI keeps waiting on its listener while the
+// user starts again there.
 export function startURL(resume) {
+  let oauthPage = oauthResumeURL(resume);
+  if (oauthPage) {
+    return oauthPage;
+  }
   let cli = resume?.client === 'cli' ? resume.cli : undefined;
   let params = cliParams(cli, resume?.username);
   if (!params.port || !params.state) {

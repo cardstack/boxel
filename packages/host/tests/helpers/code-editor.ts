@@ -2,6 +2,8 @@ import { settled, waitFor } from '@ember/test-helpers';
 
 import { EditorView } from '@codemirror/view';
 
+import { scopedRenderContext } from '@cardstack/runtime-common/render-context';
+
 // Drives Pret UI's CodeEditor in host tests. `selector` names the editor's
 // root (`[data-test-pretui-code-editor]`, or a caller's own data-test
 // attribute on the component). Each helper finds the live CodeMirror view, so
@@ -15,11 +17,57 @@ export function codeEditorContentSelector(selector = CODE_EDITOR_SELECTOR) {
   return `${selector} [aria-multiline='true']`;
 }
 
+// On a timeout, the error says how far the editor got: whether its root is on
+// the page, whether CodeMirror loaded (`data-loaded`), whether it is
+// read-only, and whether the page has a CodeMirror loader at all.
 export async function waitForCodeEditor(
   selector = CODE_EDITOR_SELECTOR,
   options?: { timeout?: number },
 ): Promise<void> {
-  await waitFor(codeEditorContentSelector(selector), options);
+  let started = performance.now();
+  try {
+    await waitFor(codeEditorContentSelector(selector), options);
+  } catch (e) {
+    throw new Error(
+      `${e instanceof Error ? e.message : String(e)} (${describeCodeEditor(
+        selector,
+        performance.now() - started,
+      )})`,
+    );
+  }
+}
+
+function describeCodeEditor(selector: string, waitedMs: number): string {
+  let root = document.querySelector(selector);
+  let editor = root?.matches(CODE_EDITOR_SELECTOR)
+    ? root
+    : root?.querySelector(CODE_EDITOR_SELECTOR);
+  let loader = typeof (globalThis as { __loadCodeMirror?: unknown })
+    .__loadCodeMirror;
+  // An editor the tab's own index render holds is never loaded. The context
+  // is set only while that render runs, so this reads it at the timeout.
+  let scope = scopedRenderContext();
+  let context = (globalThis as { __boxelRenderContext?: unknown })
+    .__boxelRenderContext
+    ? `render context set, scope ${scope ?? 'none'}${
+        scope && editor
+          ? `, editor ${editor.closest(`#${scope}`) ? 'inside' : 'outside'} it`
+          : ''
+      }`
+    : 'no render context';
+  return [
+    `waited ${Math.round(waitedMs)}ms`,
+    `root ${root ? 'present' : 'absent'}`,
+    `data-loaded=${editor?.getAttribute('data-loaded') ?? 'n/a'}`,
+    `data-read-only=${editor?.getAttribute('data-read-only') ?? 'n/a'}`,
+    `editor host ${
+      root?.querySelector('[data-test-pretui-code-editor-host]')
+        ? 'present'
+        : 'absent'
+    }`,
+    `__loadCodeMirror is ${loader}`,
+    context,
+  ].join(', ');
 }
 
 export function codeEditorView(selector = CODE_EDITOR_SELECTOR): EditorView {

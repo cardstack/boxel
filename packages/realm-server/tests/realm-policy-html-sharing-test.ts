@@ -13,7 +13,21 @@ import type {
   QueuePublisher,
   QueueRunner,
   Realm,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
+import { randomUUID } from 'node:crypto';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import {
+  buildRegistry,
+  MCP_RESOURCE_PATH,
+  oauthIssuer,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -21,6 +35,7 @@ import {
   closeServer,
   createJWT,
   createVirtualNetwork,
+  makeTestReconciler,
   matrixURL,
   realmConfigCardJSON,
   realmSecretSeed,
@@ -30,6 +45,12 @@ import {
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { settlePrerenderHtmlJobs } from './helpers/indexing.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import { randomBytes } from 'node:crypto';
+import { sha256Hex } from '../lib/oauth-provider/objects.ts';
+import {
+  testOAuthProviderConfig,
+  testOAuthSecureOriginURL,
+} from './helpers/oauth-provider.ts';
 
 // ============================================================================
 // Which prerendered formats a read or a query serves, and who decides.
@@ -245,6 +266,8 @@ module(basename(import.meta.filename), function (hooks) {
   let request: SuperTest<Test>;
   let server: Server;
   let db: PgAdapter;
+  let virtualNetwork: VirtualNetwork;
+  let realmsRootPath: string;
 
   setupCatalogTestSubset(hooks);
 
@@ -258,9 +281,11 @@ module(basename(import.meta.filename), function (hooks) {
     runner: QueueRunner;
   }) {
     db = dbAdapter;
+    virtualNetwork = createVirtualNetwork();
+    realmsRootPath = join(dirSync().name, 'realm_server_1');
     let result = await runTestRealmServerWithRealms({
-      virtualNetwork: createVirtualNetwork(),
-      realmsRootPath: join(dirSync().name, 'realm_server_1'),
+      virtualNetwork,
+      realmsRootPath,
       realms: [
         {
           realmURL: new URL(EDUCATION),
@@ -318,6 +343,9 @@ module(basename(import.meta.filename), function (hooks) {
       publisher,
       runner,
       matrixURL,
+      // So an OAuth caller's search can be asked too (see 'a render').
+      oauthProvider: testOAuthProviderConfig(),
+      secureOriginURL: testOAuthSecureOriginURL,
     });
     server = result.testRealmHttpServer;
     request = supertest(server);
@@ -375,6 +403,38 @@ module(basename(import.meta.filename), function (hooks) {
       filter: { eq: { htmlQuery: { eq: { format } } } },
       ...(fields ? { fields: { entry: fields } } : {}),
     };
+  }
+
+  // A Boxel API access token for `user`, stored as the provider stores one,
+  // on a grant of its own.
+  async function oauthAccessToken(user: string): Promise<string> {
+    let resource = oauthIssuer(new URL(EDUCATION).origin);
+    let [{ id: userId }] = (await db.execute(
+      `INSERT INTO users (matrix_user_id) VALUES ($1)
+         ON CONFLICT (matrix_user_id)
+         DO UPDATE SET matrix_user_id = EXCLUDED.matrix_user_id
+         RETURNING id`,
+      { bind: [user] },
+    )) as { id: string }[];
+    let grantId = randomBytes(16).toString('base64url');
+    let token = randomBytes(32).toString('base64url');
+    await db.execute(
+      `INSERT INTO oauth_provider_grants
+         (id, user_id, client_id, resources, renewing, expires_at)
+         VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
+                 now() + interval '1 hour')`,
+      {
+        bind: [grantId, userId, JSON.stringify({ [resource]: ['boxel:read'] })],
+      },
+    );
+    await db.execute(
+      `INSERT INTO oauth_provider_tokens
+         (id_hash, kind, grant_id, resource, scope, payload, expires_at)
+         VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, 'boxel:read',
+                 '{}'::jsonb, now() + interval '10 minutes')`,
+      { bind: [sha256Hex(token), grantId, resource] },
+    );
+    return token;
   }
 
   function realmSearch(caller: Caller, payload: object) {
@@ -684,6 +744,151 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
     });
+
+    // A Boxel API OAuth caller (ADR 021) is never a render, whatever headers
+    // it sends: an access token's caller sets their own, and a tab token's
+    // tab, which marks every request it sends as a render's, runs code the
+    // caller chose and answers them with what it draws.
+    test('an OAuth caller’s search is served as a live search’s, whatever it says', async function (assert) {
+      let token = await oauthAccessToken(ADMIN);
+      let sends = [
+        [
+          'the realm’s own search',
+          (payload: object) =>
+            request
+              .post(`${new URL(EDUCATION).pathname}_search`)
+              .set('Accept', SupportedMimeType.CardJson)
+              .set('Content-Type', 'application/json')
+              .set('X-HTTP-Method-Override', 'QUERY')
+              .set('Authorization', `Bearer ${token}`)
+              .set(DURING_PRERENDER_HEADER, 'true')
+              .send(payload),
+        ],
+        [
+          'the federated search',
+          (payload: object) =>
+            request
+              .post('/_federated-search')
+              .set('Accept', SupportedMimeType.CardJson)
+              .set('Content-Type', 'application/json')
+              .set('X-HTTP-Method-Override', 'QUERY')
+              .set('Authorization', `Bearer ${token}`)
+              .set(DURING_PRERENDER_HEADER, 'true')
+              .send(payload),
+        ],
+      ] as const;
+      for (let [label, send] of sends) {
+        let response = await send(named('listPrivate', 'embedded'));
+        assert.strictEqual(response.status, 200, `${label}: ${response.text}`);
+        let served = markup(response.body as EntryBody);
+        assert.true(served.has(ALGEBRA), `${label}: the row is served`);
+        assert.false(
+          (served.get(ALGEBRA) ?? '').includes('Ada, Ben'),
+          `${label}: the embedded markup the query withholds is withheld`,
+        );
+      }
+    });
+  });
+
+  module('through /mcp', function () {
+    // The connector's search runs the route's procedure in process, for the
+    // caller the `/mcp` controller verified, which is an OAuth caller and so
+    // never a render: a named query's unshareable formats are withheld from
+    // it, and it is answered the document the route answers the same user.
+    async function throughMcp(user: string, payload: Record<string, unknown>) {
+      let origin = new URL(EDUCATION).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let oauthCaller: OAuthCaller = {
+        user,
+        userId: randomUUID(),
+        grantId: 'unused',
+        clientId: 'boxel-cli',
+        scopes: ['boxel:read'],
+        grantCreatedAt: Math.floor(Date.now() / 1000),
+      };
+      let mounted = [education, org, notices];
+      let access = inProcessRealmAccess(
+        inProcessHostFor(db, origin, async () => undefined, {
+          realms: mounted,
+          reconciler: makeTestReconciler(db, mounted),
+          realmsRootPath,
+          virtualNetwork,
+        }),
+      );
+      let { realms, ...query } = payload;
+      return await access.searchEntries(
+        { query, realms: realms as string[] },
+        {
+          scopes: oauthCaller.scopes,
+          oauthCaller,
+          requester: requesterFromOAuthCaller(oauthCaller, mcp),
+        },
+      );
+    }
+
+    async function throughRoute(user: string, payload: object) {
+      let response = await request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Authorization', `Bearer ${await oauthAccessToken(user)}`)
+        .send(payload);
+      if (response.status !== 200) {
+        throw new Error(`search answered ${response.status}: ${response.text}`);
+      }
+      return response.body as unknown;
+    }
+
+    test('a connector caller is withheld what the query withholds, and answered as the route answers its user', async function (assert) {
+      let payload = named('listPrivate', 'embedded');
+      let connector = await throughMcp(ADMIN, payload);
+      assert.false(isRealmRefusal(connector), JSON.stringify(connector));
+      let served = markup(connector as unknown as EntryBody);
+      assert.true(served.has(ALGEBRA), 'the row is served');
+      assert.false(
+        (served.get(ALGEBRA) ?? '').includes('Ada, Ben'),
+        'the embedded markup the query withholds is withheld',
+      );
+      assert.deepEqual(
+        connector,
+        await throughRoute(ADMIN, payload),
+        'the route’s document',
+      );
+    });
+
+    // Where `/mcp` runs the search differently from the route (the policy
+    // decision's transport, the connection tenant), the answer is the same.
+    test('a caller the realm’s policy scopes, and one it doesn’t know, are answered as the route answers them', async function (assert) {
+      let payload = named('listShared', 'embedded');
+      let teacher = await throughMcp(TEACHER, payload);
+      assert.false(isRealmRefusal(teacher), JSON.stringify(teacher));
+      assert.true(
+        rowIds(teacher as unknown as EntryBody).length > 0,
+        'the policy grants the teacher rows',
+      );
+      assert.deepEqual(
+        teacher,
+        await throughRoute(TEACHER, payload),
+        'the teacher: the route’s document',
+      );
+
+      let stranger = `@stranger-${randomUUID()}:localhost`;
+      let unknown = await throughMcp(stranger, payload);
+      assert.false(isRealmRefusal(unknown), JSON.stringify(unknown));
+      assert.deepEqual(
+        rowIds(unknown as unknown as EntryBody),
+        [],
+        'no rows for a stranger',
+      );
+      assert.deepEqual(
+        unknown,
+        await throughRoute(stranger, payload),
+        'the stranger: the route’s document',
+      );
+    });
   });
 
   module('both endpoints', function () {
@@ -772,8 +977,10 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a validator names the withheld formats a request selects, and no others', async function (assert) {
       let withheld = (await cardHtml(BIOLOGY, 'embedded')).get('etag') ?? '';
+      // A validator for a response that carries card data also names the
+      // reader its cross-realm links were assembled for (`~r<hash>`).
       assert.true(
-        withheld.endsWith(':dataonly-embedded"'),
+        /:dataonly-embedded(~r[0-9a-f]{16})?"$/.test(withheld),
         `the validator names the withheld format asked for, got ${withheld}`,
       );
       let shared = (await cardHtml(BIOLOGY, 'isolated')).get('etag') ?? '';

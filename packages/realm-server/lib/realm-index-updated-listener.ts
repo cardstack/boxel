@@ -3,10 +3,15 @@ import {
   logger,
   noteRealmIndexMoved,
   REALM_INDEX_UPDATED_CHANNEL,
+  uuidv4,
 } from '@cardstack/runtime-common';
 import type { PgAdapter, NotificationSubscription } from '@cardstack/postgres';
 
 const log = logger('realm-server:index-updated-listener');
+
+// How long to wait before trying again to queue the rebuilds of indexes a
+// database crash emptied, when queueing one of them failed.
+const LOST_INDEX_RETRY_MS = 30_000;
 
 // CS-11119: cross-instance invalidation for
 // RealmIndexQueryEngine.#inFlightSearch. When any realm-server commits a
@@ -41,12 +46,26 @@ export interface RealmIndexUpdatedListenerDeps {
   // Every realm mounted here, for catching up after the notification
   // connection reconnects (see `#handleReconnect`).
   listMountedRealms: () => readonly Realm[];
+  // Whether a realm is still registered. A realm deleted while the
+  // notification connection was down stays mounted here until the reconciler
+  // hears of the delete, and must not be indexed again in the meantime.
+  isRealmRegistered: (url: string) => Promise<boolean>;
 }
 
 export class RealmIndexUpdatedListener {
   #deps: RealmIndexUpdatedListenerDeps;
   #subscription?: NotificationSubscription;
   #starting?: Promise<void>;
+  // This process's row in `crash_recovery_sentinels` (see
+  // `#recoverLostIndexes`).
+  #processId = uuidv4();
+  #armed = false;
+  // Realms whose lost index still needs its rebuild queued, after a crash
+  // this listener detected (see `#recover`).
+  #awaitingRebuild = new Set<Realm>();
+  #recovering?: Promise<void>;
+  #retryTimer?: ReturnType<typeof setTimeout>;
+  #stopped = false;
 
   constructor(deps: RealmIndexUpdatedListenerDeps) {
     this.#deps = deps;
@@ -58,19 +77,34 @@ export class RealmIndexUpdatedListener {
       return;
     }
     this.#starting = (async () => {
+      if (!this.#armed) {
+        await this.armCrashDetection();
+      }
       this.#subscription = await this.#deps.dbAdapter.subscribe(
         REALM_INDEX_UPDATED_CHANNEL,
         (notification) => {
           this.#handleNotification(notification.payload);
         },
-        { onReconnect: () => this.#handleReconnect() },
+        { onReconnect: () => void this.#handleReconnect() },
       );
+      // A crash between arming and subscribing brings no reconnect, since
+      // the subscription's first connection is opened after it.
+      await this.#recoverLostIndexes();
     })();
     try {
       await this.#starting;
     } finally {
       this.#starting = undefined;
     }
+  }
+
+  // Writes this process's crash-recovery sentinel. Called before any realm
+  // mounts, so that a crash at any point after a realm reads its index is
+  // seen by `start`'s first check or by a reconnect. `start` arms detection
+  // itself when nothing did.
+  async armCrashDetection(): Promise<void> {
+    await this.#writeSentinel();
+    this.#armed = true;
   }
 
   async shutDown(): Promise<void> {
@@ -84,9 +118,24 @@ export class RealmIndexUpdatedListener {
     } catch {
       // ignore
     }
+    // The recovery loop stops at its next realm once it sees this. It isn't
+    // awaited: a queueing call waiting on an unreachable database would hold
+    // the shutdown for as long as the database stays away.
+    this.#stopped = true;
+    clearTimeout(this.#retryTimer);
     const sub = this.#subscription;
     this.#subscription = undefined;
     await sub?.unsubscribe();
+    try {
+      await this.#deps.dbAdapter.execute(
+        'DELETE FROM crash_recovery_sentinels WHERE process_id = $1',
+        { bind: [this.#processId] },
+      );
+    } catch (err: unknown) {
+      log.warn(
+        `removing this process's crash-recovery sentinel failed: ${String(err)}`,
+      );
+    }
   }
 
   // Exposed for tests; invoked internally by the LISTEN handler.
@@ -95,17 +144,17 @@ export class RealmIndexUpdatedListener {
   }
 
   // Exposed for tests; invoked internally after the notification connection
-  // reconnects.
-  handleReconnect(): void {
-    this.#handleReconnect();
+  // reconnects. Resolves once the rebuilds of any lost indexes are queued.
+  handleReconnect(): Promise<void> {
+    return this.#handleReconnect();
   }
 
   // Any realm's index may have moved while the connection was down, and its
   // notification is lost. Clear every mounted realm's index caches, as its
   // own notification would have. A compiled policy that reads from a realm
   // not mounted here revalidates on its own within its staleness bound.
-  #handleReconnect(): void {
-    for (const realm of this.#deps.listMountedRealms()) {
+  #handleReconnect(): Promise<void> {
+    for (const realm of [...this.#deps.listMountedRealms()]) {
       try {
         realm.clearRealmIndexCaches();
       } catch (err: unknown) {
@@ -114,6 +163,87 @@ export class RealmIndexUpdatedListener {
         );
       }
     }
+    return this.#recoverLostIndexes();
+  }
+
+  // The connection also drops when Postgres restarts, and a restart after a
+  // crash or a failover empties every unlogged table, the index tables among
+  // them. This process's row in the unlogged `crash_recovery_sentinels` goes
+  // with them, and nothing but this listener writes it, so its absence says
+  // every mounted realm's index is gone even when a write has since given a
+  // realm a `realm_generations` row again.
+  //
+  // The row is written again first, so that another crash while the rebuilds
+  // are being queued is seen too. A realm whose rebuild failed to queue stays
+  // in `#awaitingRebuild`, and only those realms are tried again later.
+  #recoverLostIndexes(): Promise<void> {
+    if (!this.#recovering) {
+      this.#recovering = this.#recover().finally(() => {
+        this.#recovering = undefined;
+      });
+    }
+    return this.#recovering;
+  }
+
+  async #recover(): Promise<void> {
+    try {
+      let rows = await this.#deps.dbAdapter.execute(
+        'SELECT 1 FROM crash_recovery_sentinels WHERE process_id = $1',
+        { bind: [this.#processId] },
+      );
+      if (rows.length === 0) {
+        log.warn(
+          `the database lost its unlogged tables in a crash or failover; indexing every realm mounted here from scratch`,
+        );
+        await this.#writeSentinel();
+        this.#awaitingRebuild = new Set(this.#deps.listMountedRealms());
+      }
+    } catch (err: unknown) {
+      log.warn(`checking for lost indexes failed: ${String(err)}`);
+      this.#retryLater();
+      return;
+    }
+    for (const realm of [...this.#awaitingRebuild]) {
+      if (this.#stopped) {
+        return;
+      }
+      try {
+        if (
+          this.#deps.lookupMountedRealm(realm.url) === realm &&
+          (await this.#deps.isRealmRegistered(realm.url))
+        ) {
+          await realm.rebuildLostIndex();
+        }
+        this.#awaitingRebuild.delete(realm);
+      } catch (err: unknown) {
+        log.warn(
+          `queueing the rebuild of ${realm.url}'s lost index failed: ${String(err)}`,
+        );
+      }
+    }
+    if (this.#awaitingRebuild.size > 0) {
+      this.#retryLater();
+    }
+  }
+
+  #retryLater(): void {
+    if (this.#stopped) {
+      return;
+    }
+    clearTimeout(this.#retryTimer);
+    this.#retryTimer = setTimeout(
+      () => void this.#recoverLostIndexes(),
+      LOST_INDEX_RETRY_MS,
+    );
+    this.#retryTimer.unref?.();
+  }
+
+  async #writeSentinel(): Promise<void> {
+    await this.#deps.dbAdapter.execute(
+      `INSERT INTO crash_recovery_sentinels (process_id) VALUES ($1)
+       ON CONFLICT (process_id) DO NOTHING`,
+      { bind: [this.#processId] },
+    );
   }
 
   #handleNotification(payload: string | undefined): void {

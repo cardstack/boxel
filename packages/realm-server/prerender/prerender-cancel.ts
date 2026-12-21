@@ -35,20 +35,34 @@ export class PrerenderCancelledError extends Error {
   // reason). Carried as its own field — not only embedded in the
   // message — so log lines can print it without re-parsing.
   reason?: string;
+  // True when the caller was queued behind the holder of its affinity's tab
+  // (`TabQueue`), rather than waiting for a render slot, a fresh tab or
+  // file admission. A run affinity has one tab, so a run cancelled here was
+  // waiting for another run of the same realm and identity to finish.
+  waitedForTabHolder: boolean;
   constructor(
-    opts?: { state?: PrerenderCancelState; reason?: string } | string,
+    opts?:
+      | {
+          state?: PrerenderCancelState;
+          reason?: string;
+          waitedForTabHolder?: boolean;
+        }
+      | string,
   ) {
     let reason: string | undefined;
     let state: PrerenderCancelState = 'queued';
+    let waitedForTabHolder = false;
     if (typeof opts === 'string') {
       reason = opts;
     } else if (opts) {
       reason = opts.reason;
       state = opts.state ?? 'queued';
+      waitedForTabHolder = opts.waitedForTabHolder === true;
     }
     super(reason ? `prerender cancelled: ${reason}` : 'prerender cancelled');
     this.state = state;
     this.reason = reason;
+    this.waitedForTabHolder = waitedForTabHolder;
   }
 }
 

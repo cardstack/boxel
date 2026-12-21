@@ -40,6 +40,8 @@ export interface RealmKeyShare {
   suspendedBy: string | null;
   suspendedAt: string | null;
   operations: RealmKeyShareOperation[];
+  // Whether the service refused the key an active share holds.
+  keyRefused: boolean;
 }
 
 // The realm server refused a change or a listing, with its status and its own
@@ -102,6 +104,7 @@ export async function listRealmKeyShares(
     suspendedBy: attributes.suspendedBy ?? null,
     suspendedAt: attributes.suspendedAt ?? null,
     operations: attributes.operations ?? [],
+    keyRefused: attributes.keyRefused === true,
   }));
 }
 
@@ -204,4 +207,49 @@ export async function unshareKey(
   if (!response.ok) {
     throw await refusal(response);
   }
+}
+
+// A workspace's automations that wait for key approvals the user can give,
+// as the realm server summarizes them for every surface that asks: each
+// automation, what changed since the user last approved it as short lines,
+// and the code the approve page shows. Undefined when the user isn't one of
+// the workspace's direct writers.
+export interface WaitingAutomationApprovals {
+  realm: string;
+  automations: {
+    id: string;
+    title: string | null;
+    version: string;
+    changes: { first: boolean; script: boolean; params: string[] };
+  }[];
+  changes: { lines: string[]; code: string; digest: string } | null;
+  operations: {
+    card: string | null;
+    label: string;
+    method: string;
+    path: string;
+    status: string;
+  }[];
+  remaining: number;
+}
+
+export async function waitingAutomationApprovals(
+  realmServer: RealmServerService,
+  realm: string,
+): Promise<WaitingAutomationApprovals | undefined> {
+  let url = new URL('_key-bindings/waiting', realmServer.url);
+  url.searchParams.set('realm', realm);
+  let response = await realmServer.authedFetch(url.href, {
+    headers: { Accept: 'application/vnd.api+json' },
+  });
+  if (response.status === 404 || response.status === 403) {
+    return undefined;
+  }
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  let { data } = (await response.json()) as {
+    data: { attributes: WaitingAutomationApprovals };
+  };
+  return data.attributes;
 }

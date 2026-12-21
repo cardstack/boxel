@@ -33,8 +33,6 @@ const EMBEDDED_MAX_NODES = 200;
 // Root and its direct children render expanded; deeper levels start collapsed.
 const TREE_AUTO_OPEN_DEPTH = 1;
 
-// content-tag misparses angle brackets inside regex literals in .gts files,
-// so we use RegExp constructor instead.
 const AMP_RE = new RegExp('&', 'g');
 const LT_RE = new RegExp('<', 'g');
 const GT_RE = new RegExp('>', 'g');
@@ -50,8 +48,6 @@ function escapeHtml(unsafe: string): string {
     .replace(APOS_RE, '&#039;');
 }
 
-// content-tag misparses HTML tag literals in .gts files, so we build tags via
-// helpers instead of writing them out.
 function tag(name: string, content: string, attrs?: string): string {
   return attrs
     ? `<${name} ${attrs}>${content}</${name}>`

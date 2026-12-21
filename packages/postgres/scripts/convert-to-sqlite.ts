@@ -1,4 +1,3 @@
-/* eslint-env node */
 import { readFileSync, readdirSync, writeFileSync } from 'fs';
 import { resolve, join } from 'path';
 import {
@@ -297,7 +296,7 @@ function getSchemaFilename(): string {
   // migrations/ and destructive ones in migrations-removal/ (applied
   // post-deploy). Only timestamped migration files count — ignores
   // non-migration entries such as `package.json` (pins the dir to
-  // type:commonjs) and `.eslintrc.js`. Must stay in sync with
+  // type:commonjs). Must stay in sync with
   // getLatestSchemaFile in packages/host/config/environment.js, which validates
   // the schema file name.
   let files = [

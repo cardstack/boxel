@@ -10,10 +10,12 @@
 // secret can never start runs that a realm's payer pays for.
 //
 // Switch-on and resume check every webhook trigger with
-// `unusableWebhookProblems` before they take the payer on. The automation
-// card's editor lists the webhooks a realm can use through the realm's
-// `_automation-webhooks` route (`answerAutomationWebhooks`), so a trigger is
-// picked from that list rather than typed.
+// `unusableWebhookProblems` before they take the payer on, and each delivery
+// checks its webhook's owner again before it starts a run
+// (`takeWebhookDelivery`). The automation card's editor lists the webhooks a
+// realm can use through the realm's `_automation-webhooks` route
+// (`answerAutomationWebhooks`), so a trigger is picked from that list rather
+// than typed.
 
 import type {
   AutomationDeclaration,
@@ -36,40 +38,6 @@ import {
 
 export const AUTOMATION_WEBHOOKS_PATH = '_automation-webhooks';
 export const AUTOMATION_WEBHOOK_TYPE = 'automation-webhook';
-
-// Whether the webhook receiver starts automation runs from deliveries. It
-// matches a delivery only against `webhook_commands`, so a webhook trigger
-// never fires and is never spent. The status route, the webhook list and the
-// switch-on routes report this, and the card warns under each webhook trigger
-// while it is false.
-export const WEBHOOK_DELIVERIES_START_RUNS = false;
-
-// A code for the notice the switch-on routes attach while webhook deliveries
-// start no automation runs.
-export const WEBHOOK_TRIGGERS_START_NO_RUNS = 'webhook-triggers-start-no-runs';
-export const WEBHOOK_TRIGGERS_START_NO_RUNS_MESSAGE =
-  'The webhook triggers can’t fire, Boxel doesn’t run automations from webhooks.';
-
-export interface AutomationNotice {
-  code: typeof WEBHOOK_TRIGGERS_START_NO_RUNS;
-  message: string;
-}
-
-// The notices switching the automation on carries, for a declaration with a
-// webhook trigger.
-export function switchOnNotices(
-  declaration: Pick<AutomationDeclaration, 'triggers'>,
-): AutomationNotice[] {
-  return !WEBHOOK_DELIVERIES_START_RUNS &&
-    declaration.triggers.some((trigger) => trigger.kind === 'webhook')
-    ? [
-        {
-          code: WEBHOOK_TRIGGERS_START_NO_RUNS,
-          message: WEBHOOK_TRIGGERS_START_NO_RUNS_MESSAGE,
-        },
-      ]
-    : [];
-}
 
 // The webhook paths a declaration's webhook triggers name, each once, in
 // order. The caps snapshot keeps them, so a switched-on automation that comes
@@ -127,7 +95,7 @@ export async function unusableWebhookProblems(
       problems.push({
         code: 'foreign-webhook',
         path,
-        message: `The incoming webhook "${trigger.webhookPath}" doesn’t belong to a workspace administrator. Pick one of the workspace’s webhooks for the "${trigger.label}" trigger`,
+        message: `The incoming webhook "${trigger.webhookPath}" doesn’t belong to a realm administrator. Pick one of the workspace’s webhooks for the "${trigger.label}" trigger`,
       });
     }
   }
@@ -144,24 +112,41 @@ export interface AutomationWebhook {
   createdAt: string;
 }
 
+// The answer to a direct writer of the realm.
 export interface AutomationWebhooksDocument {
   data: {
     type: typeof AUTOMATION_WEBHOOK_TYPE;
     id: string;
     attributes: AutomationWebhook;
   }[];
-  meta: { webhookDeliveriesStartRuns: boolean };
+  meta: { directWriter: true };
 }
 
-export type AutomationWebhooksAnswer =
-  | { status: 200; document: AutomationWebhooksDocument }
-  | { status: 403; message: string };
+// The answer to any other caller the realm admits: it says the caller isn't a
+// direct writer, and lists nothing.
+export interface AutomationWebhooksNotDirectWriterDocument {
+  data: [];
+  meta: { directWriter: false };
+}
+
+export interface AutomationWebhooksAnswer {
+  status: 200;
+  document:
+    | AutomationWebhooksDocument
+    | AutomationWebhooksNotDirectWriterDocument;
+}
 
 // Answers `GET <realm>/_automation-webhooks` for `viewer`: every incoming
 // webhook the realm can use, oldest first. Only a direct writer of the realm
-// gets an answer, since only direct writers edit an automation card. A
-// webhook's signing secret is never part of the answer; its path alone lets
-// no one send a delivery that verifies.
+// is listed the webhooks, since direct writers are who switch automations on
+// and own the webhooks a trigger may name. Any other caller the realm ACL
+// lets read, a reader or a writer by the `*` or `users` row, is told it
+// isn't a direct writer and listed nothing, and the card's editor takes a
+// typed path. The answer isn't an HTTP refusal, for the reason
+// `answerAutomationStatus` gives. A caller the realm hands to its policy asks
+// as no one, so they get the same answer.
+// A webhook's signing secret is never part of the answer; its path alone
+// lets no one send a delivery that verifies.
 export async function answerAutomationWebhooks({
   dbAdapter,
   realmURL,
@@ -179,8 +164,8 @@ export async function answerAutomationWebhooks({
     !(await isDirectWriter(dbAdapter, realmURL, viewer, matrixServerName))
   ) {
     return {
-      status: 403,
-      message: `only a direct writer of ${realmURL.href} can list the incoming webhooks its automations may use`,
+      status: 200,
+      document: { data: [], meta: { directWriter: false } },
     };
   }
   let writers = await fetchDirectWriters(dbAdapter, realmURL, matrixServerName);
@@ -211,7 +196,7 @@ export async function answerAutomationWebhooks({
           createdAt: new Date(row.created_at).toISOString(),
         },
       })),
-      meta: { webhookDeliveriesStartRuns: WEBHOOK_DELIVERIES_START_RUNS },
+      meta: { directWriter: true },
     },
   };
 }

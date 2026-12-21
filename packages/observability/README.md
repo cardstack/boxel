@@ -44,8 +44,9 @@ provisioning/          # mounted into Grafana at /etc/grafana/provisioning/
   alerting/            # alert rule groups for every env; a rule routes
                        # through Grafana's default notification policy, or
                        # to a contact point by `notification_settings.receiver`
-                       # (the response size cap rules in keys-group.json go
-                       # to Techops). local-techops-contact-point.json is the
+                       # (the response size cap rules in keys-group.json
+                       # and every rule in oauth-provider-group.json go to
+                       # Techops). local-techops-contact-point.json is the
                        # local stand-in for that contact point, with no SMTP
                        # behind it; apply-alerting.sh skips it, as it skips
                        # any file here with no rule groups
@@ -53,7 +54,11 @@ provisioning/          # mounted into Grafana at /etc/grafana/provisioning/
                        # <env>/rules/ exist in that hosted env only;
                        # apply-alerting.sh pushes contact points first, with
                        # ${VAR} secrets from SSM. A rule here may route to
-                       # one through `notification_settings.receiver`.
+                       # one through `notification_settings.receiver`. A
+                       # rule file in both staging/rules/ and
+                       # production/rules/ is one rule copied for each env
+                       # (only the env name differs); lint.sh checks the
+                       # copies match. See "Hosted alert rules".
   local-only/          # local-dev overrides — bind-mounted file-by-file over
                        # `datasources/`. apply-datasources.sh ignores this dir.
 collectors/
@@ -346,12 +351,12 @@ you change it, change it everywhere — `alloy/config.alloy` (local) and
 `cardstack/infra:modules/aws/ecs/firelens/templates/extra.conf.tftpl`
 (staging + production).
 
-| Label       | Local source                                                                                                                                                 | Staging / production source                                                                                                                                                    | When set                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `env`       | constant `local` — Alloy relabel rule (Docker source) and inline target attribute (file source)                                                              | constant `staging` / `production` (Fluent Bit static `Labels`)                                                                                                                 | always                                   |
-| `service`   | Docker container name, leading `/` stripped (Docker source) — or `realm-server` / `worker` / `prerender` / `prerender-manager` (file source, mise dev tasks) | ECS task family — `realm-server`, `worker`, `prerender`, `prerender-manager`, `synapse`                                                                                        | always                                   |
-| `realm`     | opt-in via Docker label `boxel.realm=<name>`                                                                                                                 | task env when the task pins a single realm (omitted on multi-realm workloads)                                                                                                  | when meaningful                          |
-| `worker_id` | not set locally                                                                                                                                              | per-process worker id (`<instance-id>-pid-<pid>`), parsed from `[worker <id> priority N]:` log line prefixes by a Fluent Bit Lua filter. Matches `job_reservations.worker_id`. | worker tasks only, lines with the prefix |
+| Label       | Local source                                                                                                                                                                     | Staging / production source                                                                                                                                                    | When set                                 |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `env`       | constant `local` — Alloy relabel rule (Docker source) and inline target attribute (file source)                                                                                  | constant `staging` / `production` (Fluent Bit static `Labels`)                                                                                                                 | always                                   |
+| `service`   | Docker container name, leading `/` stripped (Docker source) — or `realm-server` / `worker` / `prerender` / `prerender-manager` / `realm-historian` (file source, mise dev tasks) | ECS task family — `realm-server`, `worker`, `prerender`, `prerender-manager`, `realm-historian` (staging), `synapse`                                                           | always                                   |
+| `realm`     | opt-in via Docker label `boxel.realm=<name>`                                                                                                                                     | task env when the task pins a single realm (omitted on multi-realm workloads)                                                                                                  | when meaningful                          |
+| `worker_id` | not set locally                                                                                                                                                                  | per-process worker id (`<instance-id>-pid-<pid>`), parsed from `[worker <id> priority N]:` log line prefixes by a Fluent Bit Lua filter. Matches `job_reservations.worker_id`. | worker tasks only, lines with the prefix |
 
 The local Alloy scraper drops the observability stack's own Compose
 services (`grafana`, `loki`, `alloy`) so `{env="local"}` queries don't
@@ -421,12 +426,16 @@ selector matches and the time it covers, not by its line filter: Loki reads
 every line of `{service=~"realm-server|worker"}` in the window before `|=`
 discards most of them. Measured on staging:
 
-| Query                                                        | Bytes read | Time      |
-| ------------------------------------------------------------ | ---------- | --------- |
-| one alert rule over realm-server + worker, `[5m]` or `[10m]` | 2–50 MB    | 10–230 ms |
-| the same selector over `[1d]` (an instant query)             | 0.3–2.4 GB | 2–17 s    |
+| Query                                                           | Bytes read | Time        |
+| --------------------------------------------------------------- | ---------- | ----------- |
+| one alert rule over realm-server + worker, `[5m]` or `[10m]`    | 2–50 MB    | 10–230 ms   |
+| the same selector over `[1d]` (an instant query)                | 0.3–2.4 GB | 2–17 s      |
+| the prerender pricing rule, `{service="prerender"}` over `[6m]` | 0–350 MB   | up to 0.9 s |
 
-The alert rules together read about 5 GB an hour. About 100 `[1d]` queries sent
+The alert rules together read about 5 GB an hour. The prerender pricing rule
+evaluates every 5 minutes rather than every minute because its stream is the
+busiest: it adds about 0.7 GB an hour averaged over a week, and up to about 4 GB an
+hour while prerender logs at its busiest. About 100 `[1d]` queries sent
 every 30 s for 23 minutes read 159 GB, and Loki cancelled queries, alert rules
 among them, until they stopped. By those figures, a 24-panel dashboard over a day reads
 7–60 GB each time it loads or refreshes. So:
@@ -592,7 +601,8 @@ as true when the query failed:
   `DatasourceError` shows: say the query failed and what to check, naming
   the rule's own data source (Loki or CloudWatch). Do the
   same for every other annotation the rule's contact point shows: the
-  `Techops` email uses `title` as its subject and `description` as its body.
+  `Techops` email uses `title` as the subject of the rule's own alert, and
+  shows `description` under its opening line for a `DatasourceError` too.
 - With `noDataState: Alerting`, a rule that found no data has no values
   either, so the `else` text cannot tell the two apart: give both cases there,
   keyed on the alert name (`DatasourceError` or the rule's title). When the
@@ -604,6 +614,69 @@ A resolved notification keeps the text from the last evaluation that had
 values. When a rule moves to Normal through no data, Grafana copies the
 alert's state and does not expand its annotations again, so the `else` text
 does not appear on a rule's resolved notice.
+
+### Reading a DatasourceError email
+
+The `Techops` email tells a `DatasourceError` apart from a rule's own alert:
+
+- Its subject starts with `[<env>] Monitoring problem, not the rule's alert:`
+  (after `[RESOLVED]` on a recovery) and names the rule that could not run its
+  query and the data source (Loki, CloudWatch or the Boxel database). When
+  more than one rule in the email still fails, it gives their number instead
+  of a name.
+- Its body opens with `MONITORING PROBLEM, NOT THE RULE'S ALERT`, then
+  `Grafana's error:` with the alert's `Error` annotation, the reason the query
+  failed (for example `dial tcp <Loki's address>:3100: i/o timeout`). The
+  template cuts everything from a `?` to the next `"` out of it, which removes
+  a URL's query string: that holds the whole query and buries the reason. The
+  rule's own `description` follows, and one "How urgent" paragraph ends the
+  email.
+- When the rule's query runs again, a `[RESOLVED]` email says
+  `The rule "<rule>" runs its query again`. It comes with the next update of
+  the email's group, about 5 minutes after the first email at the earliest.
+
+Grafana groups notifications by each rule's own grouping
+(`notification_settings.group_by`), so a data source outage sends one email
+for each group of `Techops` rules that ran during it, several at once, plus
+the notifications of every other contact point whose rules read that data
+source. So judge by when the `[RESOLVED]` email comes, not by how many emails
+arrive:
+
+| What arrives                                                   | What it means                                                                                 | What to do                                                                                          |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `[RESOLVED]` comes with the next update, about 5 minutes later | The data source missed a query or two, such as Loki freezing for a minute under a heavy query | Nothing                                                                                             |
+| No `[RESOLVED]` within 10 minutes                              | The data source is down, and every alert rule that reads it is blind until it recovers        | Look at the data source: for Loki, the `loki-<env>` ECS service and its log group `/ecs/loki-<env>` |
+| One rule keeps failing while the others recover                | That rule's query is broken, or too heavy for the data source                                 | Fix the rule's query                                                                                |
+
+The `Techops` subject and message templates are written out in each
+environment's contact point (`alerting-hosted/<env>/contact-points/techops.json`
+and the local stand-in `alerting/local-techops-contact-point.json`).
+`scripts/lint.sh` fails when they differ in more than the `[<env>]` in the
+subject. They contain no `$` sign: local Grafana's file provisioning expands
+`$`-variables in them.
+
+## Hosted alert rules
+
+A rule in `provisioning/alerting-hosted/<env>/rules/` is pushed to that hosted
+environment only. There are two reasons to put a rule there:
+
+- The rule watches a service that runs in that environment only, such as the
+  actions-queue collector (see [Collectors](#collectors)).
+- The rule exists in each environment, but routes to that environment's own
+  contact point. Then there is one copy of the rule for each environment, and
+  the copies are identical apart from the environment name. Change all copies
+  together. `scripts/lint.sh` fails when a rule file in
+  `alerting-hosted/staging/rules/` differs from the file of the same name in
+  `alerting-hosted/production/rules/` in more than the environment name.
+
+The alert "Prerender server aborts every render"
+(`prerender-pool-group.json`, one copy for each environment) posts to the
+`alarms-<env>-internal` Discord channel when, in 15 minutes, the prerender
+manager aborts 2 or more renders it sent to one prerender server and gets no
+successful response from that server. That server can no longer make browser
+tabs, and the manager keeps sending it the realms that have affinity with it.
+The alert names the server, and its summary gives the commands that find and
+stop its ECS task.
 
 ## Staging / production workflow
 

@@ -24,6 +24,92 @@ module('Unit | Service | operator-mode-state-service', function (hooks) {
     service = getService('operator-mode-state-service');
   });
 
+  module('trimItemsFromStack', function () {
+    function addStacks(count: number) {
+      let items: StackItem[][] = [];
+      for (let stackIndex = 0; stackIndex < count; stackIndex++) {
+        let stackItems = [0, 1].map(
+          (position) =>
+            new StackItem({
+              id: `https://example.com/cards/${stackIndex}-${position}`,
+              format: 'isolated',
+              stackIndex,
+            }),
+        );
+        for (let item of stackItems) {
+          service.addItemToStack(item);
+        }
+        items.push(stackItems);
+      }
+      return items;
+    }
+
+    function stackIds() {
+      return service.state.stacks.map((stack) => stack.map((item) => item.id));
+    }
+
+    test('closing a middle stack moves the items to its right to their new stack', function (assert) {
+      let [left, middle, right] = addStacks(3);
+
+      service.trimItemsFromStack(middle[0]);
+
+      assert.deepEqual(stackIds(), [
+        ['https://example.com/cards/0-0', 'https://example.com/cards/0-1'],
+        ['https://example.com/cards/2-0', 'https://example.com/cards/2-1'],
+      ]);
+      assert.deepEqual(
+        service.state.stacks.map((stack) =>
+          stack.map((item) => item.stackIndex),
+        ),
+        [
+          [0, 0],
+          [1, 1],
+        ],
+        'every item carries the index of the stack it stands in',
+      );
+
+      service.trimItemsFromStack(right[1]);
+      assert.deepEqual(
+        stackIds(),
+        [
+          ['https://example.com/cards/0-0', 'https://example.com/cards/0-1'],
+          ['https://example.com/cards/2-0'],
+        ],
+        'the top card of the right stack closes',
+      );
+
+      service.trimItemsFromStack(right[0]);
+      assert.deepEqual(
+        stackIds(),
+        [['https://example.com/cards/0-0', 'https://example.com/cards/0-1']],
+        'the last card of the right stack closes its stack',
+      );
+
+      service.trimItemsFromStack(left[1]);
+      assert.deepEqual(stackIds(), [['https://example.com/cards/0-0']]);
+    });
+
+    test('closing the first of three stacks moves both stacks to its right', function (assert) {
+      let [left, middle, right] = addStacks(3);
+
+      service.trimItemsFromStack(left[0]);
+
+      assert.deepEqual(
+        service.state.stacks.map((stack) =>
+          stack.map((item) => item.stackIndex),
+        ),
+        [
+          [0, 0],
+          [1, 1],
+        ],
+      );
+
+      service.trimItemsFromStack(right[0]);
+      service.trimItemsFromStack(middle[1]);
+      assert.deepEqual(stackIds(), [['https://example.com/cards/1-0']]);
+    });
+  });
+
   module('setItemFormat', function () {
     test('mutates an item in place; preserves identity', function (assert) {
       let item = new StackItem({

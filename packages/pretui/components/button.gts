@@ -484,19 +484,28 @@ export class Button extends Component<ButtonSignature> {
             var(--background)
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            )
           );
         }
         .pretui-btn[data-appearance='outlined'] {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
           --pretui-btn-edge: var(
-            --pretui-btn-hairline,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--border))
+            --pretui-button-edge,
+            var(
+              --pretui-btn-hairline,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--border))
+            )
           );
           /* hover answers on the edge, not the fill: the hairline pulls
              toward --foreground, so it strengthens in both schemes */
@@ -506,12 +515,18 @@ export class Button extends Component<ButtonSignature> {
             var(--pretui-btn-edge)
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            )
           );
         }
         .pretui-btn[data-appearance='filled-outlined'] {
@@ -526,16 +541,25 @@ export class Button extends Component<ButtonSignature> {
             var(--background)
           );
           --pretui-btn-edge: var(
-            --pretui-btn-hairline,
-            color-mix(in oklch, var(--pretui-tone) 40%, var(--border))
+            --pretui-button-edge,
+            var(
+              --pretui-btn-hairline,
+              color-mix(in oklch, var(--pretui-tone) 40%, var(--border))
+            )
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            )
           );
         }
         .pretui-btn[data-appearance='plain'] {
@@ -545,12 +569,18 @@ export class Button extends Component<ButtonSignature> {
             transparent
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink-quiet,
-            color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink-quiet,
+              color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 30%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 30%, var(--foreground))
+            )
           );
         }
         /* a standalone text action: the tone's ink, no fill or edge, flush
@@ -584,7 +614,7 @@ export class Button extends Component<ButtonSignature> {
            name) and the busy layer sits on top of it, so the width never
            changes. fitBusyContent picks what the layer shows. */
         /* an icon, from @icon or passed as a child, sits on the label's
-           centre line rather than its text baseline */
+           center line rather than its text baseline */
         .pretui-btn-label:has(> svg) {
           display: inline-flex;
           align-items: center;

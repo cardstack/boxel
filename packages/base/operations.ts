@@ -1,9 +1,11 @@
 import {
   assertQuery,
   buildOperations,
+  CALL_API_BODY_KINDS,
   CALL_API_KEY_KINDS,
   type CallApiKeyKind,
   codeRefForDef,
+  declaredDirectoryProblem,
   type CallApiResponse,
   getOperationsTransport,
   identifyCard,
@@ -45,6 +47,7 @@ import {
   type FileDefConstructor,
   type LinkableDefConstructor,
 } from './card-api';
+import { RealmPath } from './realm-path';
 
 // ============================================================================
 // The `@operation` authoring surface for card definitions.
@@ -117,6 +120,10 @@ export const BASE_OPERATIONS = [
   'explain',
   'validate',
   'callApi',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ] as const;
 
 export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
@@ -124,8 +131,10 @@ export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
 // The def families a base operation belongs to. `base` is every addressable
 // def that is neither a card nor a file — `BaseDef` itself and a direct
 // subclass of one — which carries the two reads and nothing else; a field is
-// not addressable at all, so it appears here nowhere.
-type DefFamily = 'card' | 'file' | 'base';
+// not addressable at all, so it appears here nowhere. `path` is `RealmPath`,
+// a path in a realm, which carries the realm's history operations and nothing
+// else.
+type DefFamily = 'card' | 'file' | 'base' | 'path';
 
 // Which families carry which behavior. The table is keyed by base operation
 // rather than by family so it is exhaustive over `BASE_OPERATIONS`: a tenth
@@ -153,6 +162,11 @@ const CARRIED_BY: Record<BaseOperationName, readonly DefFamily[]> = {
   explain: [],
   validate: [],
   callApi: [],
+  // A realm's history is read by path, whatever the path holds, or held once.
+  readHistory: ['path'],
+  readAtRevision: ['path'],
+  dryRunRevert: ['path'],
+  revertHistory: ['path'],
 };
 
 // The behaviors a def reaches only by declaring an operation built on them.
@@ -188,6 +202,7 @@ function declarationOnlyBases(family: DefFamily): readonly BaseOperationName[] {
 const CARD_OPERATIONS = operationsCarriedBy('card');
 const FILE_OPERATIONS = operationsCarriedBy('file');
 const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
+const PATH_OPERATIONS = operationsCarriedBy('path');
 
 // The base operations a declaration may neither build on nor be named after.
 // A stored-bytes read serves what is on disk: there is no payload to reshape,
@@ -202,7 +217,28 @@ const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
 // what keeps a new declaration out of that state, and refusing the base is
 // what stops the behavior being reached under some other name. Lowering
 // refuses the name too, so no stored definition can carry one either.
-const NOT_DECLARABLE: readonly BaseOperationName[] = ['readSource'];
+//
+// The history operations are refused for the same reason: the realm answers
+// them by name, from the realm's history, and reads no definition.
+const NOT_DECLARABLE: readonly BaseOperationName[] = [
+  'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
+
+// The operations a card's write routes carry out: a card+json `POST`, `PATCH`
+// or `DELETE` runs the one its verb is named for, and an `/_atomic` or
+// card+source write of a card document runs its `create`, `update` or
+// `delete`. Each route answers as it always does, so a card declares no
+// `output` under these names: it would reshape an `/_operations` call's answer
+// and no other route's. Lowering refuses the same projection in a stored entry.
+const CARD_ROUTE_OPERATION_NAMES: readonly string[] = [
+  'create',
+  'update',
+  'delete',
+];
 
 function isNotDeclarable(name: string): boolean {
   return NOT_DECLARABLE.includes(name as BaseOperationName);
@@ -572,6 +608,19 @@ export interface CreateOperationDeclaration extends OperationCommon {
   // program instead.
   readonly of?: CardDefConstructor | (() => CardDefConstructor);
   readonly fill?: FillClause;
+  // The directory the cards this creates are stored in when the caller names
+  // neither a directory nor a creation path: the realm setting it is read
+  // from, and the directory used where the realm doesn't set it, such as
+  // `{ setting: 'submissionDirectory', default: 'submissions/' }`. A caller
+  // who can't read the realm always creates here, unless they name a creation
+  // path this create allows. The realm still picks such a caller's card id. A
+  // directory ends in `/`, and `/` is the realm's root.
+  readonly directory?: { setting: string; default: string };
+  // Let a caller who can't read the realm name the path the card is stored
+  // at. A caller who can read the realm may always name one. A create at a
+  // path that is taken is refused, so such a caller learns whether a path
+  // inside the grant's paths is taken: opting in accepts that.
+  readonly allowCreationPath?: boolean;
 }
 
 export interface UpdateOperationDeclaration extends OperationCommon {
@@ -817,7 +866,7 @@ export { CALL_API_KEY_KINDS, type CallApiKeyKind };
 //     is the base64 of `user:password` that HTTP Basic authentication takes.
 //
 // A slot may appear in a header value, a query value, a path value or a string
-// in the JSON body, and once in the request. It is filled at send time, after
+// in the body, and once in the request. It is filled at send time, after
 // the destination has been checked against the request as declared, and it is
 // never carried across a redirect to another destination. Nothing that
 // records the request — logs, errors, telemetry — ever sees a filled one.
@@ -850,6 +899,28 @@ export interface CallApiOperationDeclaration extends OperationCommon {
   readonly query?: { readonly [name: string]: OperationValue };
   // A JSON body, sent as `application/json`.
   readonly json?: OperationValue;
+  // A form body, sent as `application/x-www-form-urlencoded`, for an API that
+  // takes only that, such as Twilio's or Stripe's:
+  //
+  //   form: {
+  //     To: params('to'),
+  //     Body: params('message'),
+  //     MediaUrl: params('images'),        // MediaUrl=a&MediaUrl=b
+  //     metadata: { order: params('id') }, // metadata[order]=…
+  //     line_items: params('lines'),       // line_items[0][price]=…
+  //   },
+  //
+  // Text, a number or a boolean is one field. An object's members are named
+  // with brackets, `name[member]`. A field whose value is a list repeats its
+  // name for each item that is text, a number or a boolean (name the field
+  // `expand[]` for an API that wants the brackets), and numbers each item
+  // that is an object or a list, `name[0][member]`. A list nested in an
+  // object or another list is numbered item by item, `name[0][tags][1]`,
+  // unless its member's name ends in `[]`. A value that is null, and an empty
+  // list or object, is left out, since a form has no way to send one. Fields,
+  // and an object's members, are sent in the order of their names rather
+  // than the order they are written in; a list keeps its order.
+  readonly form?: { readonly [name: string]: OperationValue };
   // A GraphQL request, sent as a JSON body. The document is a fixed string,
   // and every value it takes is passed as a variable, never written into it.
   readonly graphql?: {
@@ -973,20 +1044,34 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   explain: [],
   // Nor a validate: the card it is invoked on is the whole question.
   validate: [],
+  // The history operations take no declaration at all, as `readSource`
+  // doesn't.
+  readHistory: [],
+  readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
   // The parts of the request it sends.
-  callApi: ['method', 'url', 'path', 'headers', 'query', 'json', 'graphql'],
+  callApi: [
+    'method',
+    'url',
+    'path',
+    'headers',
+    'query',
+    ...CALL_API_BODY_KINDS,
+  ],
 };
 
-// Keys that shape how a base operation answers rather than describing work for
-// it to do. They are legal only on the base named here — a `links` on a
-// `create` would be read by nothing, and a key that is quietly ignored is
-// worse than one that is refused — and they are not clauses, so a declaration
-// carrying one may still express its work with a raw `transformations`
-// program.
+// Keys that shape how a base operation answers, or where a create stores its
+// card, rather than describing work for it to do. They are legal only on the
+// base named here — a `links` on a `create` would be read by nothing, and a
+// key that is quietly ignored is worse than one that is refused — and they
+// are not clauses, so a declaration carrying one may still express its work
+// with a raw `transformations` program.
 const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
   read: ['links', 'html'],
   query: ['links', 'html'],
   callApi: ['perInstance', 'keyKind'],
+  create: ['directory', 'allowCreationPath'],
 };
 
 // Clauses without which an authored declaration names no work at all: a
@@ -1130,6 +1215,9 @@ function impliedOperations(
     // not its document is the interesting one.
     return BASE_DEF_OPERATIONS;
   }
+  if (family === 'path') {
+    return PATH_OPERATIONS;
+  }
   return [];
 }
 
@@ -1156,6 +1244,9 @@ function defFamily(owner: typeof BaseDef): DefFamily | undefined {
   }
   if (isSubclassOf(owner, FileDef)) {
     return 'file';
+  }
+  if (isSubclassOf(owner, RealmPath)) {
+    return 'path';
   }
   return 'base';
 }
@@ -1480,6 +1571,18 @@ function assertValidDeclaration(
   if (declaration.html !== undefined) {
     assertValidHtmlDeclaration(label, base, declaration.html);
   }
+  if (declaration.directory !== undefined) {
+    let problem = declaredDirectoryProblem(declaration.directory);
+    if (problem) {
+      throw new Error(`${label}: ${problem}`);
+    }
+  }
+  if (
+    declaration.allowCreationPath !== undefined &&
+    typeof declaration.allowCreationPath !== 'boolean'
+  ) {
+    throw new Error(`${label}: \`allowCreationPath\` must be a boolean`);
+  }
   if (declaration.input !== undefined) {
     assertBxlProgram(label, 'input', declaration.input);
   }
@@ -1542,6 +1645,15 @@ function assertValidDeclaration(
   if (base === 'validate' && declaration.output !== undefined) {
     throw new Error(
       `${label}: a "validate" operation answers with what the policy card compiles to, as compiling reports it, so it carries no \`output\` to reshape it`,
+    );
+  }
+  if (
+    declaration.output !== undefined &&
+    defFamily(owner) === 'card' &&
+    CARD_ROUTE_OPERATION_NAMES.includes(key)
+  ) {
+    throw new Error(
+      `${label}: "${key}" is the operation a card's write routes carry out, and each of them answers as it always does, so it carries no \`output\` to reshape its answer`,
     );
   }
   assertReferencesResolve(label, declaration, paramNames);
@@ -1791,7 +1903,10 @@ function assertDeclaresARequest(
   label: string,
   declaration: Record<string, unknown>,
 ) {
-  let { method, url, json, graphql } = declaration;
+  let { method, url, graphql, form } = declaration;
+  let bodies = CALL_API_BODY_KINDS.filter(
+    (body) => declaration[body] !== undefined,
+  );
   if (typeof url !== 'string' || url.length === 0) {
     throw new Error(
       `${label}: \`url\` must be the absolute URL the request is sent to, with each path segment the payload fills written \`{name}\``,
@@ -1813,9 +1928,14 @@ function assertDeclaresARequest(
       );
     }
   }
-  if (json !== undefined && graphql !== undefined) {
+  if (bodies.length > 1) {
     throw new Error(
-      `${label}: a request carries one body — \`json\` or \`graphql\`, not both`,
+      `${label}: a request carries one body — \`json\`, \`graphql\` or \`form\` — and this one gives ${bodies.map((body) => `\`${body}\``).join(' and ')}`,
+    );
+  }
+  if (form !== undefined && !isPlainObject(form)) {
+    throw new Error(
+      `${label}: \`form\` must be an object mapping each field name to its value`,
     );
   }
   if (graphql !== undefined) {
@@ -1831,9 +1951,9 @@ function assertDeclaresARequest(
       );
     }
   }
-  if (method === 'GET' && (json !== undefined || graphql !== undefined)) {
+  if (method === 'GET' && bodies.length > 0) {
     throw new Error(
-      `${label}: a GET request carries no body, so it takes no \`${json !== undefined ? 'json' : 'graphql'}\``,
+      `${label}: a GET request carries no body, so it takes no \`${bodies[0]}\``,
     );
   }
 }

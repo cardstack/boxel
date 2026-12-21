@@ -1,18 +1,36 @@
-import type { ProfileManager } from '../lib/profile-manager.ts';
+import type { Profile, ProfileManager } from '../lib/profile-manager.ts';
 import {
   getProfileManager,
   formatProfileBadge,
   getDomainFromMatrixId,
   getEnvironmentFromMatrixId,
   getUsernameFromMatrixId,
+  matrixProfileRetiredMessage,
+  PASSWORD_ENV_VARS,
+  passwordFromEnv,
+  signInAgainCommand,
+  signInKind,
 } from '../lib/profile-manager.ts';
-import { ensurePersonalRealm } from '../lib/personal-realm.ts';
-import { prompt, promptPassword } from '../lib/prompt.ts';
-import { SsoTimeoutError, browserLogin } from '../lib/sso-login.ts';
+import { matrixLogout } from '../lib/auth.ts';
+import { ENVIRONMENTS, type EnvironmentDefaults } from '../lib/environments.ts';
 import {
-  secureOriginForProfiles,
-  secureSignOut,
-} from '../lib/secure-session.ts';
+  SIGN_IN_AS_YOU_COMMANDS,
+  grantsSignInAsYou,
+} from '../lib/oauth-refusals.ts';
+import {
+  ensurePersonalRealmWithOAuth,
+  type EnsurePersonalRealmResult,
+} from '../lib/personal-realm.ts';
+import { prompt } from '../lib/prompt.ts';
+import {
+  grantsSpendCredit,
+  oauthDeviceLogin,
+  oauthLogin,
+  revokeConnection,
+  type OAuthLoginOptions,
+  type OAuthLoginResult,
+} from '../lib/oauth-login.ts';
+import { secureSignOut } from '../lib/secure-session.ts';
 import {
   FG_GREEN,
   FG_YELLOW,
@@ -31,8 +49,17 @@ export interface ProfileCommandOptions {
   matrixUrl?: string;
   realmServerUrl?: string;
   // Commander sets this to false for `--no-browser`. Undefined means the
-  // default: sign in through the browser.
+  // default: sign in through the browser. On an OAuth sign-in it signs in
+  // with a code on another device instead; on a Matrix sign-in it asks for a
+  // username and password in the terminal.
   browser?: boolean;
+  // `--oauth`: accepted and does nothing, so scripts that pass it keep
+  // working: `profile add` signs in with OAuth unless -u, -p or --host-url
+  // ask for Matrix, which it refuses alongside.
+  oauth?: boolean;
+  // `--allow-ai-credits`: on an OAuth sign-in, also let the connection spend
+  // the user's AI credits.
+  allowAiCredits?: boolean;
   hostUrl?: string;
   staging?: boolean;
   production?: boolean;
@@ -42,44 +69,6 @@ export interface ProfileCommandOptions {
   // listing.
   json?: boolean;
 }
-
-interface EnvironmentDefaults {
-  domain: string;
-  matrixUrl: string;
-  realmServerUrl: string;
-  // Only set where the app is served from a different origin than the realm
-  // server. Deployed environments serve both from one, so the sign-in page is
-  // reachable at realmServerUrl and this stays unset. Local dev splits them
-  // across ports, and the origin matters: the browser session lives in
-  // origin-scoped storage, so a page loaded from the realm server's port
-  // wouldn't see the session established on the app's.
-  appUrl?: string;
-  // Set by `--host-url`, which names the sign-in page to open: the host app's
-  // own, even where the realm server's secure origin could sign in instead.
-  signInOnHostApp?: boolean;
-}
-
-type PresetName = 'staging' | 'production' | 'local';
-
-const ENVIRONMENTS: Record<PresetName, EnvironmentDefaults> = {
-  staging: {
-    domain: 'stack.cards',
-    matrixUrl: 'https://matrix-staging.stack.cards',
-    realmServerUrl: 'https://realms-staging.stack.cards/',
-  },
-  production: {
-    domain: 'boxel.ai',
-    matrixUrl: 'https://matrix.boxel.ai',
-    realmServerUrl: 'https://app.boxel.ai/',
-  },
-  local: {
-    domain: 'localhost',
-    matrixUrl: 'http://localhost:8008',
-    realmServerUrl: 'https://localhost:4201/',
-    // The host vite dev server, which is where local dev signs in.
-    appUrl: 'https://localhost:4200/',
-  },
-};
 
 // Validate and normalize a URL provided by the user via --matrix-url,
 // --realm-server-url, or --host-url. Returns the trimmed input on success;
@@ -255,12 +244,14 @@ export function resolveEnvironment(
   };
 }
 
+// `deps` stands in for the sign-ins and the profile store in tests.
 export async function profileCommand(
   subcommand?: string,
   arg?: string,
   options?: ProfileCommandOptions,
+  deps: AddProfileDeps & { manager?: ProfileManager } = {},
 ): Promise<void> {
-  const manager = getProfileManager();
+  const { manager = getProfileManager(), ...signInDeps } = deps;
 
   switch (subcommand) {
     case 'list':
@@ -268,7 +259,52 @@ export async function profileCommand(
       break;
 
     case 'add': {
-      const password = options?.password || process.env.BOXEL_PASSWORD;
+      // Retired with stored Matrix tokens: a password on the command line
+      // lingers in shell history, and the host app's own sign-in page signed
+      // the CLI in with a Matrix token.
+      if (options?.password) {
+        console.error(
+          `${FG_RED}Error:${RESET} -p/--password is no longer accepted. ` +
+            `For a job with nobody to sign in, set BOXEL_PASSWORD and pass -u. ` +
+            `To sign in yourself, run \`boxel profile add\`.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      if (options?.hostUrl) {
+        console.error(
+          `${FG_RED}Error:${RESET} --host-url signed in with Matrix, which the CLI no longer does. ` +
+            `Run \`boxel profile add\` to sign in with OAuth.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      if (options?.user && options?.oauth) {
+        console.error(
+          `${FG_RED}Error:${RESET} --oauth signs in with OAuth, ` +
+            `so it can't be combined with -u/--user, which signs in with a password.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      if (options?.user && options?.allowAiCredits) {
+        console.error(
+          `${FG_RED}Error:${RESET} --allow-ai-credits lets an OAuth connection spend your AI credits, ` +
+            `and -u/--user signs in with a password, which can spend them already.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const password = passwordFromEnv();
+      if (options?.user && !password) {
+        console.error(
+          `${FG_RED}Error:${RESET} -u/--user signs in with the password in ` +
+            `${PASSWORD_ENV_VARS.join(' or ')}, and neither is set. ` +
+            `To sign in yourself, run \`boxel profile add\` without -u.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
       const { environment, source, overrides } = resolveEnvironment(
         options ?? {},
       );
@@ -277,7 +313,13 @@ export async function profileCommand(
           `${DIM}Using BOXEL_ENVIRONMENT=${process.env.BOXEL_ENVIRONMENT}${RESET}`,
         );
       }
-      if (options?.user && password) {
+      if (!options?.user) {
+        await addOAuthProfile(manager, environment, signInDeps, {
+          browser: options?.browser,
+          allowAiCredits: options?.allowAiCredits === true,
+          name: options?.name,
+        });
+      } else {
         // A -u Matrix ID whose domain we don't recognize, with nothing else
         // naming an environment, is a mistake rather than a request for
         // production: pass only what the caller actually specified so
@@ -288,13 +330,12 @@ export async function profileCommand(
         await addProfileNonInteractive(
           manager,
           options.user,
-          password,
+          password!,
           options.name,
           urls.matrixUrl,
           urls.realmServerUrl,
+          signInDeps,
         );
-      } else {
-        await addProfile(manager, environment, options?.browser !== false);
       }
       break;
     }
@@ -328,6 +369,7 @@ export async function profileCommand(
 
     default:
       manager.printStatus();
+      await suggestOAuthSignIn(manager);
       console.log(`\n${DIM}Commands:${RESET}`);
       console.log(
         `  ${FG_CYAN}boxel profile list${RESET}      List all profiles`,
@@ -379,6 +421,18 @@ export async function listProfiles(
           domain: getDomainFromMatrixId(id),
           matrixUrl: profile.matrixUrl,
           realmServerUrl: profile.realmServerUrl,
+          signIn: signInKind(profile),
+          ...(profile.oauth
+            ? {
+                connectionEndsAt: profile.oauth.connectionEndsAt,
+                canSpendAiCredits:
+                  grantsSpendCredit(profile.oauth.scope) ?? null,
+                unavailableCommands:
+                  grantsSignInAsYou(profile.oauth.scope) === true
+                    ? []
+                    : [...SIGN_IN_AS_YOU_COMMANDS],
+              }
+            : {}),
           active: id === activeId,
         };
       }),
@@ -422,6 +476,12 @@ export async function listProfiles(
     console.log(`    ${DIM}Name:${RESET} ${profile.displayName}`);
     console.log(`    ${DIM}Environment:${RESET} ${envColor}${domain}${RESET}`);
     console.log(`    ${DIM}Realm Server:${RESET} ${profile.realmServerUrl}`);
+    console.log(`    ${DIM}Sign-in:${RESET} ${describeSignIn(profile)}`);
+    if (profile.oauth && grantsSignInAsYou(profile.oauth.scope) !== true) {
+      console.log(
+        `    ${DIM}Sign in again to use:${RESET} ${SIGN_IN_AS_YOU_COMMANDS.map((c) => `boxel ${c}`).join(', ')}`,
+      );
+    }
     console.log('');
   }
 
@@ -430,188 +490,132 @@ export async function listProfiles(
   }
 }
 
+// How a profile is signed in, for the listing. An OAuth connection names when
+// it ends, and warns once that is close.
+const CONNECTION_ENDING_WARNING_MS = 3 * 24 * 60 * 60 * 1000;
+
+export function describeSignIn(
+  profile: Profile,
+  now: number = Date.now(),
+): string {
+  if (!profile.oauth) {
+    return profile.passwordFromEnv
+      ? `Password, from ${PASSWORD_ENV_VARS.join(' or ')}`
+      : `Matrix, ${FG_RED}no longer supported${RESET}. Run \`${signInAgainCommand(profile)}\` to sign in again.`;
+  }
+  const ends = Date.parse(profile.oauth.connectionEndsAt);
+  const signInAgain = `\`${signInAgainCommand(profile)}\``;
+  if (!(ends > now)) {
+    return `OAuth, ${FG_RED}ended ${new Date(ends).toLocaleString()}${RESET}. Run ${signInAgain} to sign in again.`;
+  }
+  const when = new Date(ends).toLocaleString();
+  if (ends - now <= CONNECTION_ENDING_WARNING_MS) {
+    return `OAuth, ${FG_YELLOW}ends ${when}${RESET}. Run ${signInAgain} to sign in again before then.`;
+  }
+  return `OAuth, ends ${when}${describeProfileAiCredits(profile)}`;
+}
+
+// For the listing: whether an OAuth profile may spend AI credits.
+function describeProfileAiCredits(profile: Profile): string {
+  return grantsSpendCredit(profile.oauth?.scope) === true
+    ? ', may spend AI credits'
+    : '';
+}
+
 // What adding a profile reaches beyond this module. Tests stand in for the
 // browser and for the person at the terminal through it.
 export interface AddProfileDeps {
-  browserLogin?: typeof browserLogin;
-  secureOriginForProfiles?: typeof secureOriginForProfiles;
   secureSignOut?: typeof secureSignOut;
-  ensurePersonalRealm?: typeof ensurePersonalRealm;
   prompt?: (question: string) => Promise<string>;
   // Whether a person is at the terminal to answer questions. A coding agent or
   // a script runs the CLI without a TTY, and a question asked there is never
   // answered.
   isTty?: () => boolean;
+  oauthLogin?: (options: OAuthLoginOptions) => Promise<OAuthLoginResult>;
+  oauthDeviceLogin?: (options: OAuthLoginOptions) => Promise<OAuthLoginResult>;
+  // Whether this computer has no browser in front of the user: a terminal
+  // reached over SSH, or Linux with no display.
+  noBrowserHere?: () => boolean;
+  revokeConnection?: typeof revokeConnection;
+  matrixLogout?: typeof matrixLogout;
+  ensurePersonalRealmWithOAuth?: typeof ensurePersonalRealmWithOAuth;
 }
 
 interface AddProfileContext {
-  browserLogin: typeof browserLogin;
-  secureOriginForProfiles: typeof secureOriginForProfiles;
   secureSignOut: typeof secureSignOut;
-  ensurePersonalRealm: typeof ensurePersonalRealm;
   prompt: (question: string) => Promise<string>;
   interactive: boolean;
+  oauthLogin: (options: OAuthLoginOptions) => Promise<OAuthLoginResult>;
+  oauthDeviceLogin: (options: OAuthLoginOptions) => Promise<OAuthLoginResult>;
+  noBrowserHere: boolean;
+  revokeConnection: typeof revokeConnection;
+  matrixLogout: typeof matrixLogout;
+  ensurePersonalRealmWithOAuth: typeof ensurePersonalRealmWithOAuth;
 }
 
-// Returns false when the user declined to replace an existing profile.
-async function confirmOverwrite(
-  manager: ProfileManager,
-  matrixId: string,
-  ctx: AddProfileContext,
-): Promise<boolean> {
-  if (!manager.getProfile(matrixId)) {
-    return true;
-  }
-  console.log(`\n${FG_YELLOW}Profile ${matrixId} already exists.${RESET}`);
-  const overwrite = await ctx.prompt('Overwrite? [y/N]: ');
-  if (overwrite.toLowerCase() !== 'y') {
-    console.log('Cancelled.');
-    return false;
-  }
-  return true;
-}
-
-async function promptDisplayName(
-  matrixId: string,
-  ctx: AddProfileContext,
-): Promise<string> {
-  const defaultDisplayName = `${getUsernameFromMatrixId(matrixId)} \u00b7 ${getDomainFromMatrixId(matrixId)}`;
-  const displayNameInput = await ctx.prompt(
-    `Display name [${defaultDisplayName}]: `,
-  );
-  return displayNameInput || defaultDisplayName;
-}
-
-// `usePassword` is distinct from `cancelled`: the first means the browser path
-// couldn't finish and the caller should ask for a password instead, the second
-// means the user chose to stop and nothing more should be asked.
-type AddProfileOutcome =
-  | { status: 'added'; matrixId: string }
-  | { status: 'cancelled' }
-  | { status: 'usePassword' };
-
-// Browser sign-in. The authorization page offers both a password form and a
-// Google button, and reports back whichever account the user signed in as — so
-// unlike the terminal password path there is nothing to ask for up front.
-//
-// Without a TTY the questions that follow the sign-in are not asked: the
-// person already chose to sign in, in the browser, and a question nobody can
-// answer leaves the profile unsaved — so whoever ran the command runs it
-// again and the person is sent through the browser again. The profile is
-// saved as the defaults would have it, and a profile already stored for the
-// account is replaced, since the browser has just proven it is that account.
-// It keeps its display name. `addProfile` leaves a different active profile
-// active.
-//
-// The sign-in page is the realm server's secure origin when it can sign a
-// profile in, and the host app's own page otherwise, or when `--host-url`
-// names one. The secure origin also hands over a secure session, kept with
-// the profile, so `boxel keys` works without a separate `boxel keys sign-in`.
-async function addProfileViaBrowser(
-  manager: ProfileManager,
-  matrixUrl: string,
-  hostUrl: string,
-  realmServerUrl: string,
-  signInOnHostApp: boolean,
-  ctx: AddProfileContext,
-): Promise<AddProfileOutcome> {
-  let auth;
-  try {
-    let secureOriginUrl = signInOnHostApp
-      ? undefined
-      : await ctx.secureOriginForProfiles(realmServerUrl);
-    auth = await ctx.browserLogin({
-      matrixUrl,
-      hostUrl,
-      secureOriginUrl,
-      discardSecureSession: (s) => ctx.secureSignOut(realmServerUrl, s.token),
-    });
-  } catch (err) {
-    if (err instanceof SsoTimeoutError) {
-      console.log(`\n${FG_YELLOW}${err.message}${RESET}`);
-      return { status: 'usePassword' };
-    }
-    throw err;
-  }
-
-  // A secure session is for the account the Matrix device is. The secure
-  // origin signs both in from one sign-in, so they always agree; one that
-  // doesn't is ended rather than kept.
-  let { secureSession, ...matrixAuth } = auth;
-  if (secureSession && secureSession.userId !== auth.userId) {
-    await ctx
-      .secureSignOut(realmServerUrl, secureSession.token)
-      .catch(() => {});
-    secureSession = undefined;
-  }
-  const endUnused = async () => {
-    if (secureSession) {
-      await ctx
-        .secureSignOut(realmServerUrl, secureSession.token)
-        .catch(() => {});
-    }
+function addProfileContext(deps: AddProfileDeps): AddProfileContext {
+  return {
+    secureSignOut: deps.secureSignOut ?? secureSignOut,
+    prompt: deps.prompt ?? prompt,
+    interactive: (deps.isTty ?? (() => Boolean(process.stdin.isTTY)))(),
+    oauthLogin: deps.oauthLogin ?? oauthLogin,
+    oauthDeviceLogin: deps.oauthDeviceLogin ?? oauthDeviceLogin,
+    noBrowserHere: (deps.noBrowserHere ?? (() => noBrowserHere()))(),
+    revokeConnection: deps.revokeConnection ?? revokeConnection,
+    matrixLogout: deps.matrixLogout ?? matrixLogout,
+    ensurePersonalRealmWithOAuth:
+      deps.ensurePersonalRealmWithOAuth ?? ensurePersonalRealmWithOAuth,
   };
+}
 
-  // The page can sign in as an account other than the one the user expected —
-  // a Google identity whose verified email matches no existing account gets a
-  // brand-new one. Naming it before anything is written makes that visible
-  // rather than silent.
-  console.log(
-    `\n${FG_GREEN}✓${RESET} Signed in as ${formatProfileBadge(auth.userId)}`,
+// Said when an OAuth sign-in replaces a profile that stores a Matrix token.
+const OAUTH_REPLACES_MATRIX =
+  'This replaces a profile signed in with Matrix, and signs its Matrix token out.';
+
+// Said whenever a password profile is saved: it stores no credential, so every
+// command it runs needs the password in its environment.
+function passwordProfileNote(): string {
+  return (
+    `${DIM}This profile signs in with the password in ${PASSWORD_ENV_VARS.join(' or ')} ` +
+    `whenever it needs a new sign-in, and stores no Matrix token: keep one set for the ` +
+    `\`boxel\` commands it runs. People sign in with \`boxel profile add\`, without -u.${RESET}`
   );
-  let displayName: string | undefined;
-  if (ctx.interactive) {
-    const proceed = await ctx.prompt('Save this profile? [Y/n]: ');
-    if (proceed.toLowerCase() === 'n') {
-      await endUnused();
-      console.log('Cancelled.');
-      return { status: 'cancelled' };
-    }
+}
 
-    if (!(await confirmOverwrite(manager, auth.userId, ctx))) {
-      await endUnused();
-      return { status: 'cancelled' };
-    }
+type AddProfileOutcome =
+  | { status: 'added'; matrixId: string; replaced: boolean }
+  | { status: 'cancelled' };
 
-    displayName = await promptDisplayName(auth.userId, ctx);
-  } else {
-    // Undefined for a new profile, which addProfileWithAuth names by default.
-    displayName = manager.getProfile(auth.userId)?.displayName;
-  }
-  // A secure session the profile had is ended, on the realm server that
-  // issued it, when saving the profile replaces it or drops it (as moving the
-  // profile to another realm server does), rather than left to run out its
-  // week.
-  let previous = manager.getProfile(auth.userId);
-  await manager.addProfileWithAuth(
-    auth.userId,
-    matrixAuth,
-    displayName,
-    realmServerUrl,
-    secureSession,
-  );
-  let kept = manager.getProfile(auth.userId)?.secureSession;
-  if (previous?.secureSession && kept?.token !== previous.secureSession.token) {
-    await ctx
-      .secureSignOut(previous.realmServerUrl, previous.secureSession.token)
-      .catch(() => {});
-  }
-  if (secureSession) {
-    console.log(
-      `${FG_GREEN}✓${RESET} Signed in to manage keys until ${new Date(
-        secureSession.expiresAt,
-      ).toLocaleString()}`,
-    );
-  }
+// After an OAuth sign-in the profile is saved without asking anything, with
+// a TTY or without one: the person signed in to keep it, and a question in
+// between only lets Enter throw the sign-in away. A profile already saved for
+// the account is replaced, since the browser has just proven it is that
+// account, and signing in again is how a profile whose sign-in ended is
+// renewed. The one question is a terminal's before it replaces a profile
+// signed in with Matrix (see `addProfileViaOAuth`). The "Signed in as" line
+// names the account before anything is written, so an unexpected account is
+// visible, and `announceAdded` leaves which profile is active to the person.
+//
+// The display name is `--name`, else the one the profile already has;
+// undefined for a new profile, which the profile manager names
+// `<username> · <domain>`.
+function displayNameAfterSignIn(
+  manager: ProfileManager,
+  matrixId: string,
+  name: string | undefined,
+): string | undefined {
+  return name || manager.getProfile(matrixId)?.displayName;
+}
 
-  // The browser can hand back an account with no personal realm: one made on
-  // the Matrix server directly, or one whose realm went missing from its
-  // account data. Give it one here. For every other account this is a no-op
-  // (a first sign-in on the secure origin already made one), and a failure
-  // only warns: the profile works without it, and signing in to the web app
-  // offers workspace creation.
+// Reports the personal-workspace bootstrap, which only warns when it fails:
+// the profile works without one, and signing in to the web app offers
+// workspace creation.
+async function reportPersonalRealm(
+  bootstrap: Promise<EnsurePersonalRealmResult>,
+  realmServerUrl: string,
+): Promise<void> {
   try {
-    const result = await ctx.ensurePersonalRealm(matrixAuth, realmServerUrl);
+    const result = await bootstrap;
     if (result.outcome === 'created') {
       console.log(
         `${FG_GREEN}✓${RESET} Created your personal workspace: ${FG_CYAN}${result.realmUrl}${RESET}`,
@@ -631,119 +635,323 @@ async function addProfileViaBrowser(
       `${DIM}You can create one by signing in at ${realmServerUrl}${RESET}`,
     );
   }
-
-  return { status: 'added', matrixId: auth.userId };
 }
 
-async function addProfileViaPassword(
-  manager: ProfileManager,
-  domain: string,
-  matrixUrl: string,
-  realmServerUrl: string,
-  ctx: AddProfileContext,
-): Promise<AddProfileOutcome> {
-  console.log(`\nEnter your Boxel username (without @ or domain)`);
-  console.log(`${DIM}Example: ctse, aallen90${RESET}`);
-  const username = await ctx.prompt('Username: ');
-
-  if (!username) {
-    console.error(`${FG_RED}Error:${RESET} Username is required.`);
-    process.exit(1);
-  }
-
-  const matrixId = `@${username}:${domain}`;
-
-  if (!(await confirmOverwrite(manager, matrixId, ctx))) {
-    return { status: 'cancelled' };
-  }
-
-  const password = await promptPassword('Password: ');
-
-  if (!password) {
-    console.error(`${FG_RED}Error:${RESET} Password is required.`);
-    process.exit(1);
-  }
-
-  const displayName = await promptDisplayName(matrixId, ctx);
-
-  await manager.addProfile(
-    matrixId,
-    password,
-    displayName,
-    matrixUrl,
-    realmServerUrl,
-  );
-  return { status: 'added', matrixId };
+// What ends a profile's sign-ins on the servers that issued them. Tests stand
+// in for those servers through it.
+export interface SignInEnderDeps {
+  revokeConnection?: typeof revokeConnection;
+  matrixLogout?: typeof matrixLogout;
+  secureSignOut?: typeof secureSignOut;
 }
 
-export async function addProfile(
+export type SignInEnders = Required<SignInEnderDeps>;
+
+export function signInEnders(deps: SignInEnderDeps = {}): SignInEnders {
+  return {
+    revokeConnection: deps.revokeConnection ?? revokeConnection,
+    matrixLogout: deps.matrixLogout ?? matrixLogout,
+    secureSignOut: deps.secureSignOut ?? secureSignOut,
+  };
+}
+
+// Ends, on the server that issued it, each sign-in `previous` held that
+// `kept` no longer holds: an OAuth connection, a Matrix access token and a
+// secure session. Saving a profile again, or removing it, drops them from the
+// profiles file. A Matrix access token never expires, and stays on the
+// account's session list until it is signed out.
+//
+// A sign-in `kept` still holds is left alone, so signing in again can't end
+// the new session. Each is best-effort, since the caller has already saved
+// or removed the profile: one that couldn't be ended gets a warning saying
+// how to end it. The CLI never writes a Matrix token: one is only on a
+// profile an older CLI saved.
+export async function endDroppedSignIns(
+  previous: Profile | undefined,
+  kept: Profile | undefined,
+  enders: SignInEnders,
+): Promise<void> {
+  if (!previous) {
+    return;
+  }
+  // `its` for a removed profile, `the replaced` for one saved again.
+  let whose = kept ? 'the replaced' : 'its';
+  if (
+    previous.oauth &&
+    previous.oauth.accessToken !== kept?.oauth?.accessToken
+  ) {
+    let ended = await enders
+      .revokeConnection(previous.oauth, previous.oauth)
+      .catch(() => false);
+    if (!ended) {
+      // Connected apps would also list the connection that replaced it, so
+      // only a removed profile's connection is sent there.
+      console.log(
+        `${FG_YELLOW}Warning:${RESET} could not end ${whose} OAuth connection. ` +
+          (kept
+            ? `It ends on its own at ${new Date(
+                previous.oauth.connectionEndsAt,
+              ).toLocaleString()}.`
+            : 'Disconnect Boxel CLI on Connected apps to end it.'),
+      );
+    }
+  }
+  if (
+    previous.matrixAccessToken &&
+    previous.matrixAccessToken !== kept?.matrixAccessToken
+  ) {
+    let ended = await enders
+      .matrixLogout(previous.matrixUrl, previous.matrixAccessToken)
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!ended) {
+      let device = previous.matrixDeviceId
+        ? ` (device ${previous.matrixDeviceId})`
+        : '';
+      console.log(
+        `${FG_YELLOW}Warning:${RESET} could not sign out ${whose} Matrix session${device}. ` +
+          "Sign it out from the session list in Element's settings to end it.",
+      );
+    }
+  }
+  if (
+    previous.secureSession &&
+    previous.secureSession.token !== kept?.secureSession?.token
+  ) {
+    let ended = await enders
+      .secureSignOut(previous.realmServerUrl, previous.secureSession.token)
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!ended) {
+      console.log(
+        `${FG_YELLOW}Warning:${RESET} could not end ${whose} key-management sign-in. ` +
+          `It ends on its own at ${new Date(
+            previous.secureSession.expiresAt,
+          ).toLocaleString()}.`,
+      );
+    }
+  }
+}
+
+// Whether there is no browser in front of the user here: a terminal reached
+// over SSH, where a browser opened here would be on the remote computer, or
+// Linux with no display, where `xdg-open` starts but nothing appears.
+export function noBrowserHere(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (env.SSH_CONNECTION || env.SSH_TTY) {
+    return true;
+  }
+  return platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+}
+
+// `boxel profile add`: the OAuth sign-in. Through the browser on this
+// computer, or with a code entered on any device (`oauthDeviceLogin`) with
+// `--no-browser`, over SSH, on Linux with no display, or when no browser
+// opens here.
+//
+// It never signs in with Matrix. A realm server that doesn't offer OAuth
+// sign-in fails it, and the error names the sign-in that does choose Matrix
+// (`-u` with a password): a token that never expires is handed out only when
+// someone asks for one by name.
+export async function addOAuthProfile(
   manager: ProfileManager,
   environment: EnvironmentDefaults,
-  useBrowser = true,
   deps: AddProfileDeps = {},
+  {
+    browser,
+    allowAiCredits = false,
+    name,
+  }: { browser?: boolean; allowAiCredits?: boolean; name?: string } = {},
 ): Promise<void> {
-  const ctx: AddProfileContext = {
-    browserLogin: deps.browserLogin ?? browserLogin,
-    secureOriginForProfiles:
-      deps.secureOriginForProfiles ?? secureOriginForProfiles,
-    secureSignOut: deps.secureSignOut ?? secureSignOut,
-    ensurePersonalRealm: deps.ensurePersonalRealm ?? ensurePersonalRealm,
-    prompt: deps.prompt ?? prompt,
-    interactive: (deps.isTty ?? (() => Boolean(process.stdin.isTTY)))(),
-  };
+  const ctx = addProfileContext(deps);
   console.log(`\n${BOLD}Add New Profile${RESET}\n`);
-  // The environment comes from flags rather than a prompt, so name it. The
-  // realm server identifies it — that's the host every later command talks to,
-  // and how `profile list` labels a profile. The sign-in page can be served
-  // from somewhere else (local dev splits the two across ports); the browser
-  // path prints the URL it actually opens.
   console.log(
     `${DIM}Environment: ${new URL(environment.realmServerUrl).host}${RESET}`,
   );
-
-  // The realm server serves the app, so it serves the sign-in page too wherever
-  // the two share an origin — which is everywhere except local dev.
-  let outcome: AddProfileOutcome = useBrowser
-    ? await addProfileViaBrowser(
-        manager,
-        environment.matrixUrl,
-        environment.appUrl ?? environment.realmServerUrl,
-        environment.realmServerUrl,
-        Boolean(environment.signInOnHostApp),
-        ctx,
-      )
-    : { status: 'usePassword' };
-
-  if (outcome.status === 'usePassword') {
-    // The terminal password sign-in is a run of questions, so without a TTY
-    // it would wait on an answer that never comes.
-    if (!ctx.interactive) {
-      console.error(
-        `${FG_RED}Error:${RESET} Signing in with a password here needs a terminal. ` +
-          `Without one, pass the Matrix ID and the password in the environment: ` +
-          `BOXEL_PASSWORD=... boxel profile add -u @<username>:${environment.domain}`,
-      );
-      process.exitCode = 1;
-      return;
-    }
-    outcome = await addProfileViaPassword(
-      manager,
-      environment.domain,
-      environment.matrixUrl,
-      environment.realmServerUrl,
-      ctx,
-    );
-  }
-
+  const withCode = browser === false || ctx.noBrowserHere;
+  const outcome = await addProfileViaOAuth(manager, environment, ctx, {
+    withCode,
+    allowAiCredits,
+    name,
+  });
   if (outcome.status !== 'added') {
     return;
   }
+  await announceAdded(manager, outcome, ctx);
+}
 
-  const matrixId = outcome.matrixId;
+async function addProfileViaOAuth(
+  manager: ProfileManager,
+  environment: EnvironmentDefaults,
+  ctx: AddProfileContext,
+  {
+    withCode,
+    allowAiCredits = false,
+    name,
+  }: { withCode: boolean; allowAiCredits?: boolean; name?: string },
+): Promise<AddProfileOutcome> {
+  const { realmServerUrl, matrixUrl } = environment;
+  let result;
+  try {
+    result = withCode
+      ? await ctx.oauthDeviceLogin({ realmServerUrl, allowAiCredits })
+      : await ctx.oauthLogin({
+          realmServerUrl,
+          allowAiCredits,
+          deviceFallback: true,
+        });
+  } catch (err) {
+    console.error(
+      `\n${FG_RED}Error:${RESET} ${err instanceof Error ? err.message : String(err)}`,
+    );
+    process.exitCode = 1;
+    return { status: 'cancelled' };
+  }
+  const { provider, tokens, user } = result;
+  const endUnused = async () => {
+    await ctx.revokeConnection(provider, tokens).catch(() => false);
+  };
 
+  // As with the Matrix browser sign-in, the account is named before anything
+  // is written, and nothing is asked (see `displayNameAfterSignIn`) unless it
+  // would replace a Matrix profile: the browser may have been signed in as
+  // someone unexpected.
   console.log(
-    `\n${FG_GREEN}\u2713${RESET} Profile created: ${formatProfileBadge(matrixId)}`,
+    `\n${FG_GREEN}\u2713${RESET} Signed in as ${formatProfileBadge(user.userId)}`,
   );
+  const displayName = displayNameAfterSignIn(manager, user.userId, name);
+  const previous = manager.getProfile(user.userId);
+  // Replacing a Matrix profile is the one replacement another browser sign-in
+  // can't undo: its token is signed out, and getting it back takes a password.
+  // So a terminal asks first; Enter keeps the new sign-in.
+  if (previous && signInKind(previous) === 'matrix') {
+    console.log(`\n${FG_YELLOW}${OAUTH_REPLACES_MATRIX}${RESET}`);
+    if (ctx.interactive) {
+      const answer = await ctx.prompt('Replace your Matrix profile? [Y/n]: ');
+      if (answer.trim().toLowerCase().startsWith('n')) {
+        await endUnused();
+        console.log(
+          'Kept the profile signed in with Matrix. The new connection was ended.',
+        );
+        return { status: 'cancelled' };
+      }
+    }
+  }
+  try {
+    manager.addOAuthProfile(
+      user.userId,
+      {
+        issuer: provider.issuer,
+        tokenEndpoint: provider.tokenEndpoint,
+        ...(provider.revocationEndpoint
+          ? { revocationEndpoint: provider.revocationEndpoint }
+          : {}),
+        ...tokens,
+      },
+      { matrixUrl, realmServerUrl },
+      displayName,
+    );
+  } catch (err) {
+    // Nothing holds the new connection if the profile wasn't saved, so it is
+    // ended rather than left live until it expires.
+    await endUnused();
+    console.error(
+      `\n${FG_RED}Error:${RESET} Couldn't save the profile: ${
+        err instanceof Error ? err.message : String(err)
+      }. The new connection was ended, so nothing is left connected.`,
+    );
+    process.exitCode = 1;
+    return { status: 'cancelled' };
+  }
+  // What the profile held before is ended on the server that issued it,
+  // rather than left live with nothing holding it: an earlier OAuth
+  // connection, and a Matrix token and secure session, which an OAuth
+  // profile never keeps. Each is best-effort: the new profile is saved.
+  await endDroppedSignIns(previous, manager.getProfile(user.userId), ctx);
+
+  console.log(describeConnectionEnd(tokens));
+  console.log(describeAiCredits(tokens.scope, allowAiCredits));
+  await reportPersonalRealm(
+    ctx.ensurePersonalRealmWithOAuth(
+      {
+        accessToken: tokens.accessToken,
+        userId: user.userId,
+        displayName: user.displayName,
+      },
+      realmServerUrl,
+    ),
+    realmServerUrl,
+  );
+  return {
+    status: 'added',
+    matrixId: user.userId,
+    replaced: Boolean(previous),
+  };
+}
+
+// Whether the new connection may spend AI credits, said once it is saved.
+function describeAiCredits(scope: string | undefined, asked: boolean): string {
+  if (grantsSpendCredit(scope) === true) {
+    return `${FG_GREEN}\u2713${RESET} It may spend your AI credits.`;
+  }
+  if (asked && grantsSpendCredit(scope) === false) {
+    return `${FG_YELLOW}It was granted without spending AI credits.${RESET}`;
+  }
+  if (asked) {
+    return `${DIM}It asked to spend your AI credits; the realm server decides on each call.${RESET}`;
+  }
+  return `${DIM}It can't spend your AI credits. To let it, sign in again with --allow-ai-credits.${RESET}`;
+}
+
+function describeConnectionEnd(tokens: {
+  refreshToken?: string;
+  connectionEndsAt: string;
+}): string {
+  const ends = new Date(tokens.connectionEndsAt).toLocaleString();
+  if (tokens.refreshToken) {
+    return `${FG_GREEN}\u2713${RESET} Connected to the Boxel API until ${ends}. Sign in again then.`;
+  }
+  return (
+    `${FG_YELLOW}This connection doesn't renew, so it ends at ${ends}.${RESET} ` +
+    `${DIM}To keep it for 30 days, sign in again and allow it to renew.${RESET}`
+  );
+}
+
+// `boxel profile`: when the active profile stores a Matrix token, which the
+// CLI refuses, says how to sign it in again.
+export async function suggestOAuthSignIn(
+  manager: ProfileManager,
+): Promise<void> {
+  const active = manager.getActiveProfile();
+  if (!active || signInKind(active.profile) !== 'matrix') {
+    return;
+  }
+  console.log(
+    `\n${FG_YELLOW}${matrixProfileRetiredMessage(active.id, signInAgainCommand(active.profile))}${RESET}`,
+  );
+  console.log(
+    `${DIM}Signing in as the same account replaces this profile and signs its Matrix token out.${RESET}`,
+  );
+}
+
+async function announceAdded(
+  manager: ProfileManager,
+  { matrixId, replaced }: { matrixId: string; replaced: boolean },
+  ctx: AddProfileContext,
+): Promise<void> {
+  console.log(
+    `\n${FG_GREEN}\u2713${RESET} Profile ${replaced ? 'updated' : 'created'}: ${formatProfileBadge(matrixId)}`,
+  );
+  let saved = manager.getProfile(matrixId);
+  if (saved && signInKind(saved) === 'password') {
+    console.log(passwordProfileNote());
+  }
 
   if (manager.getActiveProfileId() === matrixId) {
     console.log(`${DIM}This profile is now active.${RESET}`);
@@ -808,9 +1016,16 @@ async function switchProfile(
   }
 }
 
-async function removeProfile(
+// What removing a profile reaches beyond this module. Tests stand in for the
+// person at the terminal and for the servers its sign-ins are ended on.
+export interface RemoveProfileDeps extends SignInEnderDeps {
+  prompt?: (question: string) => Promise<string>;
+}
+
+export async function removeProfile(
   manager: ProfileManager,
   profileId: string,
+  deps: RemoveProfileDeps = {},
 ): Promise<void> {
   const profile = manager.getProfile(profileId);
   if (!profile) {
@@ -818,14 +1033,21 @@ async function removeProfile(
     process.exit(1);
   }
 
-  const confirm = await prompt(`Remove profile ${profileId}? [y/N]: `);
+  const confirm = await (deps.prompt ?? prompt)(
+    `Remove profile ${profileId}? [y/N]: `,
+  );
   if (confirm.toLowerCase() !== 'y') {
     console.log('Cancelled.');
     return;
   }
 
-  if (await manager.removeProfile(profileId)) {
+  let removed = await manager.removeProfile(profileId);
+  if (removed) {
     console.log(`${FG_GREEN}\u2713${RESET} Profile removed.`);
+    // Its sign-ins are ended too, rather than left live with nothing holding
+    // them: an OAuth connection leaves Connected apps, and a Matrix token
+    // leaves the account's session list.
+    await endDroppedSignIns(removed, undefined, signInEnders(deps));
 
     const newActive = manager.getActiveProfileId();
     if (newActive) {
@@ -837,13 +1059,14 @@ async function removeProfile(
   }
 }
 
-async function addProfileNonInteractive(
+export async function addProfileNonInteractive(
   manager: ProfileManager,
   matrixId: string,
   password: string,
   displayName?: string,
   matrixUrl?: string,
   realmServerUrl?: string,
+  deps: SignInEnderDeps = {},
 ): Promise<void> {
   if (!matrixId.startsWith('@') || !matrixId.includes(':')) {
     console.error(
@@ -852,12 +1075,13 @@ async function addProfileNonInteractive(
     process.exit(1);
   }
 
-  const isUpdate = Boolean(manager.getProfile(matrixId));
+  const previous = manager.getProfile(matrixId);
+  const isUpdate = Boolean(previous);
 
-  // addProfile performs a real matrixLogin and persists the resulting
-  // access token (the password never lands on disk). It also handles the
-  // create-vs-reauth split uniformly: re-running it on an existing profile
-  // refreshes the stored token while preserving cached realm tokens.
+  // addProfile checks the password with a real Matrix sign-in, mints a
+  // realm-server token from it, and logs it out: neither the password nor a
+  // Matrix token lands on disk. Re-running it on an existing password profile
+  // keeps its cached realm tokens.
   try {
     await manager.addProfile(
       matrixId,
@@ -885,15 +1109,22 @@ async function addProfileNonInteractive(
         );
       }
     }
+    await endDroppedSignIns(
+      previous,
+      manager.getProfile(matrixId),
+      signInEnders(deps),
+    );
     console.log(
       `${FG_GREEN}\u2713${RESET} Profile updated: ${formatProfileBadge(matrixId)}`,
     );
+    console.log(passwordProfileNote());
     return;
   }
 
   console.log(
     `${FG_GREEN}\u2713${RESET} Profile created: ${formatProfileBadge(matrixId)}`,
   );
+  console.log(passwordProfileNote());
 
   const activeId = manager.getActiveProfileId();
   if (activeId !== matrixId) {
@@ -923,6 +1154,11 @@ async function migrateFromEnv(manager: ProfileManager): Promise<void> {
 
   const result = await manager.migrateFromEnv();
   if (result) {
+    await endDroppedSignIns(
+      result.replaced,
+      manager.getProfile(result.profileId),
+      signInEnders(),
+    );
     if (result.created) {
       console.log(
         `${FG_GREEN}\u2713${RESET} Created profile: ${formatProfileBadge(result.profileId)}`,
@@ -935,9 +1171,10 @@ async function migrateFromEnv(manager: ProfileManager): Promise<void> {
         `${FG_GREEN}\u2713${RESET} Refreshed profile: ${formatProfileBadge(result.profileId)}`,
       );
       console.log(
-        `\n${DIM}Use 'boxel profile add -u ${result.profileId} -p <password>' to update other fields.${RESET}`,
+        `\n${DIM}Use 'BOXEL_PASSWORD=... boxel profile add -u ${result.profileId}' to update other fields.${RESET}`,
       );
     }
+    console.log(passwordProfileNote());
   } else {
     console.log(`${FG_YELLOW}Migration failed.${RESET}`);
   }

@@ -2,11 +2,21 @@ import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
+import { readConnectEnabled } from './lib/boxel-connect.ts';
+import {
+  ACCOUNT_SETUP_LIMIT,
+  ACCOUNT_SETUP_LIMIT_VAR,
+  parseAccountSetupLimit,
+} from './lib/session-room.ts';
+import { callerLimitFormat } from './lib/oauth-provider/caller-limit.ts';
 import {
   readAuthorizationLimit,
+  readDeviceCodeLimit,
+  readLoopbackNetworkCheck,
   readTokenLimit,
   readNewClientLimit,
   readOAuthProviderConfig,
+  readUnconnectedClientCap,
 } from './lib/oauth-provider/config.ts';
 import { writeSync } from 'node:fs';
 import {
@@ -38,6 +48,7 @@ import {
   SessionProbe,
   startSessionSampling,
 } from '@cardstack/postgres';
+import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 
 import 'decorator-transforms/globals';
@@ -77,6 +88,7 @@ import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
 import { publishedMountOf } from './lib/published-realm.ts';
 import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
 import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
+import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
 import { realmPolicyPointer } from './lib/realm-policy-pointer.ts';
 import { probeIntervalFromEnv } from './lib/key-grant-rejection.ts';
@@ -100,6 +112,10 @@ import {
 } from './utils/matrix-server-name.ts';
 import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/indexing';
 import { checkPricingAtStartup } from './lib/pricing.ts';
+import { recordCurrentPricing } from './lib/metered-charge.ts';
+import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
+import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
 // FD-level synchronous stderr write — `writeSync(2, ...)` calls the
 // write(2) syscall directly, bypassing Node's stream layer.
@@ -184,11 +200,20 @@ const MATRIX_REGISTRATION_SHARED_SECRET =
 // provisioned (and rotated, CS-11567) alongside ai-bot.
 const AI_BOT_DELEGATION_SECRET = process.env.AI_BOT_DELEGATION_SECRET;
 
-// Shared secret the homeserver's invite module presents when it asks
-// `/_invite-check` whether one user may invite another (ADR 011 §1.6). The
-// module reads the same value from its config in homeserver.yaml. Optional:
-// when unset the endpoint responds 503, which the module treats as a denial.
-const MATRIX_INVITE_CHECK_SECRET = process.env.MATRIX_INVITE_CHECK_SECRET;
+// Shared secret every Boxel Synapse module presents when it calls the realm
+// server, such as the invite module asking `/_invite-check` whether one user
+// may invite another (ADR 011 §1.6, ADR 061 §1.4). Each module reads the same
+// value from its config in homeserver.yaml. The old name is read while
+// deployments move to the new one. Optional: when unset those endpoints
+// respond 503, which the modules treat as a denial.
+const MATRIX_MODULE_SECRET =
+  process.env.MATRIX_MODULE_SECRET || process.env.MATRIX_INVITE_CHECK_SECRET;
+
+// Keeps other accounts on the secure origin and switches between them
+// (ADR 061 §1.5). Off unless `true`: a deployment turns it on only once its
+// homeserver loads the `boxel_handoff` module.
+const ACCOUNT_SWITCHER_ENABLED =
+  process.env.ACCOUNT_SWITCHER_ENABLED === 'true';
 
 // Synapse admin credentials. Optional: only consumed by operator-action
 // endpoints that need to admin-impersonate a target user to read or write
@@ -288,6 +313,19 @@ const anonymousRateLimit = process.env.BOXEL_ANONYMOUS_RATE_LIMIT
 if (process.env.BOXEL_ANONYMOUS_RATE_LIMIT && !anonymousRateLimit) {
   throw new Error(
     `BOXEL_ANONYMOUS_RATE_LIMIT must be a limit as requests/windowSeconds, for example 300/60, not "${process.env.BOXEL_ANONYMOUS_RATE_LIMIT}"`,
+  );
+}
+
+// The limit on first-time account setups, as named parts of
+// `requests/windowSeconds` (see `parseCallerLimit`). Unset,
+// `ACCOUNT_SETUP_LIMIT`. A value that is not a limit stops the server rather
+// than leaving the limit on something nobody chose.
+const accountSetupCallerLimit = process.env[ACCOUNT_SETUP_LIMIT_VAR]
+  ? parseAccountSetupLimit(process.env[ACCOUNT_SETUP_LIMIT_VAR])
+  : undefined;
+if (process.env[ACCOUNT_SETUP_LIMIT_VAR] && !accountSetupCallerLimit) {
+  throw new Error(
+    `${ACCOUNT_SETUP_LIMIT_VAR} must be ${callerLimitFormat(ACCOUNT_SETUP_LIMIT)}, not "${process.env[ACCOUNT_SETUP_LIMIT_VAR]}"`,
   );
 }
 
@@ -492,7 +530,8 @@ const secureOriginURL =
       ? `${serviceURL(secureServiceName)}/secure`
       : `https://localhost:${secureListenerPort}/secure`);
 
-// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED=true.
+// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED is `true`
+// or `pre-registered`.
 // Read before anything starts, so a missing or malformed configuration stops
 // the server at boot instead of at the first OAuth request.
 const oauthProvider = readOAuthProviderConfig(process.env, {
@@ -501,10 +540,22 @@ const oauthProvider = readOAuthProviderConfig(process.env, {
 const oauthNewClientLimit = oauthProvider
   ? readNewClientLimit(process.env)
   : undefined;
+const oauthUnconnectedClientCap = oauthProvider
+  ? readUnconnectedClientCap(process.env)
+  : undefined;
 const oauthAuthorizationLimit = oauthProvider
   ? readAuthorizationLimit(process.env)
   : undefined;
 const oauthTokenLimit = oauthProvider ? readTokenLimit(process.env) : undefined;
+const oauthDeviceCodeLimit = oauthProvider
+  ? readDeviceCodeLimit(process.env)
+  : undefined;
+const oauthLoopbackNetworkCheck = oauthProvider
+  ? readLoopbackNetworkCheck(process.env)
+  : undefined;
+
+// Boxel Connect, on only where BOXEL_CONNECT_ENABLED is `true`.
+const connectEnabled = readConnectEnabled(process.env);
 
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
 let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
@@ -700,6 +751,11 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   let queue = new PgQueuePublisher(dbAdapter);
   await reportPlaintextCensus(dbAdapter);
   await reportSealedCensus(dbAdapter, secretsKeyring());
+  // The AI charges this process writes record its pricing version, so it
+  // records what the version stands for, as every worker does. Not awaited, so
+  // a slow or failing insert never holds up the start; `recordCurrentPricing`
+  // logs any failure.
+  void recordCurrentPricing(dbAdapter, 'realm-server');
   // DB-backed job-scoped search cache, shared across replicas via Postgres.
   // One instance per process, shared between the request handlers (via
   // RealmServer → createRoutes) and the JobsFinishedListener so a
@@ -777,12 +833,37 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     process.env.REALM_HISTORY_JOURNAL === 'off'
       ? undefined
       : new PostgresChangeJournal();
+  // One history reader for every realm this server mounts, so its cap on git
+  // processes is this task's. It reads the repos realm-historian writes under
+  // `REALM_HISTORY_ROOT`, read-only, and never calls realm-historian. Without
+  // the variable the history operations answer `history-unavailable`.
+  let historyReader =
+    changeJournal && process.env.REALM_HISTORY_ROOT
+      ? new GitRealmHistoryReader({
+          historyRoot: process.env.REALM_HISTORY_ROOT,
+        })
+      : undefined;
 
   // One card+json response cache for the whole process, shared across every
   // realm it mounts: entries are keyed on absolute card URLs, and the byte
   // cap is meant to bound this process's heap rather than each realm's share
   // of it.
   let cardDocumentCache = new CardDocumentCache();
+
+  // Names the installed packages that compile modules, so a module compiled
+  // under other ones isn't served from a cache. The same installation gives
+  // the same value in every process, so peers serving the same realm share
+  // their compiles. Without it the server still serves, with only
+  // `TRANSPILE_VERSION` to tell one transpiler from another.
+  let transpilerId: string | undefined;
+  try {
+    transpilerId = transpilerIdentity();
+    log.info(`Transpiler identity: ${transpilerId}`);
+  } catch (e) {
+    log.error(
+      `Could not compute the transpiler identity; cached module compiles are checked against TRANSPILE_VERSION alone: ${String(e)}`,
+    );
+  }
 
   if (SKIP_MODULES_CACHE_CLEAR_ON_STARTUP) {
     log.info('Skipping modules cache clear on startup (opted out via env)');
@@ -859,6 +940,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // they have open shows that one is waiting.
   let sendKeyNoticeEvent = createSendEvent({ matrixClient, dbAdapter });
   setKeyLimitNoticeSender(sendKeyNoticeEvent);
+  setKeyApprovalNoticeSender(sendKeyNoticeEvent);
 
   // One for every realm this process serves: a policy card in one realm can
   // govern another, so the audit of a write looks across all of them.
@@ -879,6 +961,20 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
         : null,
     sendEvent: sendKeyNoticeEvent,
   });
+
+  // Each realm is one of the Boxel API's controllers while the OAuth provider
+  // is on (ADR 021 §1.5): it gets the realm routes the API's scopes map, and
+  // the shared lookup.
+  let realmOAuth = oauthProvider
+    ? boxelApiForRealms(
+        boxelApi(dbAdapter, {
+          issuer: oauthIssuer(serverURL),
+          registry: buildRegistry(oauthIssuer(serverURL), [], {
+            mode: oauthProvider.mode,
+          }),
+        }),
+      )
+    : undefined;
 
   // Construct the reconciler before the server so the server can hold a
   // reference to it. The reconciler doesn't begin its background poll
@@ -920,6 +1016,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // crosstalk between the two flows is a benign hash miss in
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
+          transpilerIdentity: transpilerId,
           cardSizeLimitBytes: Number(
             process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
           ),
@@ -947,7 +1044,16 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
               : {}),
           }),
           policyWriteAuditor,
-          ...(changeJournal ? { history: { journal: changeJournal } } : {}),
+          connectEnabled: readConnectEnabled,
+          ...(realmOAuth ? { oauth: realmOAuth } : {}),
+          ...(changeJournal
+            ? {
+                history: {
+                  journal: changeJournal,
+                  ...(historyReader ? { reader: historyReader } : {}),
+                },
+              }
+            : {}),
         },
         {
           ...(fullIndexOnStartup ? { fullIndexOnStartup: true as const } : {}),
@@ -1000,7 +1106,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     grafanaSecret: GRAFANA_SECRET,
     grafanaURL: GRAFANA_URL,
     aiBotDelegationSecret: AI_BOT_DELEGATION_SECRET,
-    matrixInviteCheckSecret: MATRIX_INVITE_CHECK_SECRET,
+    matrixModuleSecret: MATRIX_MODULE_SECRET,
     dbAdapter,
     queue,
     searchCache,
@@ -1022,15 +1128,21 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     prerenderer,
     reportHostShell: () => reportHostShellToManager(dbAdapter),
     linkShapePolicy,
+    ...(accountSetupCallerLimit ? { accountSetupCallerLimit } : {}),
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
+    accountSwitcherEnabled: ACCOUNT_SWITCHER_ENABLED,
     ...(googleSignIn ? { googleSignIn } : {}),
+    connectEnabled,
     ...(oauthProvider
       ? {
           oauthProvider,
           oauthNewClientLimit,
+          oauthUnconnectedClientCap,
           oauthAuthorizationLimit,
           oauthTokenLimit,
+          oauthDeviceCodeLimit,
+          oauthLoopbackNetworkCheck,
         }
       : {}),
   });
@@ -1197,6 +1309,26 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     stopRealmServer(false);
   });
 
+  // CS-11119: cross-instance #inFlightSearch invalidation. Sibling of
+  // fileChangesListener — same lookup function, different channel. Fires
+  // at INDEX-UPDATE time (peer's worker batch.done committed boxel_index)
+  // rather than write time, so post-update callers on this replica don't
+  // coalesce into pre-update pending promises.
+  indexUpdatedListener = new RealmIndexUpdatedListener({
+    dbAdapter,
+    lookupMountedRealm: (url) => realms.find((r) => r.url === url),
+    listMountedRealms: () => realms,
+    isRealmRegistered: async (url) =>
+      (
+        await dbAdapter.execute('SELECT 1 FROM realm_registry WHERE url = $1', {
+          bind: [url],
+        })
+      ).length > 0,
+  });
+  // Armed before any realm mounts, so a database crash after a realm reads
+  // its index is never missed (see `RealmIndexUpdatedListener`).
+  await indexUpdatedListener.armCrashDetection();
+
   // Phase 3: server.start() awaits reconciler.reconcile() to do the
   // initial pinned mount (bootstrap realms — base, catalog) before the
   // HTTP listener accepts traffic. Non-pinned realms (source, published)
@@ -1241,16 +1373,6 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   });
   await fileChangesListener.start();
 
-  // CS-11119: cross-instance #inFlightSearch invalidation. Sibling of
-  // fileChangesListener — same lookup function, different channel. Fires
-  // at INDEX-UPDATE time (peer's worker batch.done committed boxel_index)
-  // rather than write time, so post-update callers on this replica don't
-  // coalesce into pre-update pending promises.
-  indexUpdatedListener = new RealmIndexUpdatedListener({
-    dbAdapter,
-    lookupMountedRealm: (url) => realms.find((r) => r.url === url),
-    listMountedRealms: () => realms,
-  });
   await indexUpdatedListener.start();
 
   // CS-11179: NOTIFY-driven eviction for the DB-backed JobScopedSearchCache.

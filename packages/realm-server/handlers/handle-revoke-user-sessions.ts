@@ -6,6 +6,7 @@ import {
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { revokeUserSessionsAndOAuthGrants } from '../lib/oauth-provider/grants.ts';
+import { deleteHandoffTokens } from '../lib/handoff-tokens.ts';
 
 const log = logger('realm-server');
 
@@ -13,7 +14,9 @@ const log = logger('realm-server');
 // covered — the realm-server session and the per-realm sessions — because both
 // are checked against the same recorded revocation instant. It also ends the
 // user's OAuth connections: every OAuth grant created until now (ADR 021
-// §1.9), in the same statement and at the same instant.
+// §1.9), in the same statement and at the same instant. And it deletes the
+// user's unredeemed hand-off tokens (ADR 061), so none minted just before the
+// revocation signs in afterwards.
 //
 // This does not end the user's access on its own. A client that still holds a
 // valid matrix session re-authenticates and receives fresh tokens, by design:
@@ -40,6 +43,7 @@ export default function handleRevokeUserSessions({
     }
 
     let revokedAt = await revokeUserSessionsAndOAuthGrants(dbAdapter, user);
+    await deleteHandoffTokens(dbAdapter, { user });
     log.info(
       `[revoke-user-sessions] revoked sessions for ${user} issued before ${revokedAt}`,
     );

@@ -6,10 +6,14 @@ import GlimmerComponent from '@glimmer/component';
 
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import { Button } from '@cardstack/pretui/components/button';
+import { Collapsible } from '@cardstack/pretui/components/collapsible';
+import { CommandPalette } from '@cardstack/pretui/components/command-palette';
 import { EmailInput } from '@cardstack/pretui/components/email-input';
 import { Field } from '@cardstack/pretui/components/field';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input as PretuiInput } from '@cardstack/pretui/components/input';
+import { LayoutControl } from '@cardstack/pretui/components/layout-control';
+import { Menu } from '@cardstack/pretui/components/menu';
 import { NativeSelect } from '@cardstack/pretui/components/native-select';
 import { Select } from '@cardstack/pretui/components/select';
 import { Switch } from '@cardstack/pretui/components/switch';
@@ -113,6 +117,127 @@ module('Integration | pretui components', function (hooks) {
     assert.strictEqual(
       getComputedStyle(option).fontSize,
       `${rootSize * 0.625}px`,
+    );
+  });
+
+  test("a Collapsible's caret is centred on a one-line label, and on the first line of a label that wraps", async function (assert) {
+    let wraps = htmlSafe(
+      'width: 10rem; --pretui-collapsible-caret-align: baseline',
+    );
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-test-one-line>
+            <Collapsible>
+              <:trigger><span
+                  data-test-label
+                  style={{htmlSafe
+                    'display: flex; align-items: center; gap: 0.5em'
+                  }}
+                ><PlusIcon
+                    width='14'
+                    height='14'
+                    aria-hidden='true'
+                  />Archived</span></:trigger>
+            </Collapsible>
+          </div>
+          <div data-test-wraps style={{wraps}}>
+            <Collapsible>
+              <:trigger><span
+                  data-test-label
+                  style={{htmlSafe 'white-space: normal'}}
+                >POST /v1/chat/completions · key in the Authorization header</span></:trigger>
+            </Collapsible>
+          </div>
+        </template>
+      },
+    );
+    let caret = (host: string) =>
+      document.querySelector(
+        `${host} [data-test-pretui-collapsible-trigger] [aria-hidden='true']`,
+      )!;
+    let label = (host: string) =>
+      document.querySelector(`${host} [data-test-label]`)!;
+    let centre = (r: DOMRect) => r.top + r.height / 2;
+
+    let one = caret('[data-test-one-line]').getBoundingClientRect();
+    let oneLabel = label('[data-test-one-line]');
+    let scale =
+      oneLabel.getBoundingClientRect().height /
+        (oneLabel as HTMLElement).offsetHeight || 1;
+    let delta =
+      Math.abs(centre(one) - centre(oneLabel.getBoundingClientRect())) / scale;
+    assert.true(
+      delta <= 0.5,
+      `one line: caret centre is ${delta}px from the label centre`,
+    );
+
+    let lines = label('[data-test-wraps]').getClientRects();
+    assert.true(lines.length > 1, 'the label wraps');
+    let first = lines[0]!;
+    let mid = centre(caret('[data-test-wraps]').getBoundingClientRect());
+    let besideFirstLine = mid > first.top && mid < first.bottom;
+    assert.true(
+      besideFirstLine,
+      'wrapped: the caret sits beside the first line',
+    );
+  });
+
+  test('an open Collapsible lifts its clip once the expand ends', async function (assert) {
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-test-open-host>
+            <Collapsible @label='Open' @defaultOpen={{true}}><p
+              >a</p></Collapsible>
+          </div>
+          <div
+            data-test-closed-host
+            style={{htmlSafe '--pretui-dur-morph: 60s'}}
+          >
+            <Collapsible @label='Closed'><p>b</p></Collapsible>
+          </div>
+        </template>
+      },
+    );
+
+    let overflow = (host: string) =>
+      getComputedStyle(
+        document.querySelector(`${host} [data-test-pretui-collapsible-inner]`)!,
+      ).overflowY;
+    let toggle = (host: string) =>
+      click(`${host} [data-test-pretui-collapsible-trigger]`);
+
+    let reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    assert.strictEqual(overflow('[data-test-open-host]'), 'visible', 'open');
+    assert.strictEqual(overflow('[data-test-closed-host]'), 'hidden', 'closed');
+
+    await toggle('[data-test-open-host]');
+    assert.strictEqual(
+      overflow('[data-test-open-host]'),
+      'hidden',
+      'the clip returns at once on collapse',
+    );
+
+    await toggle('[data-test-closed-host]');
+    assert.strictEqual(
+      overflow('[data-test-closed-host]'),
+      reducedMotion ? 'visible' : 'hidden',
+      'the clip holds while the expand runs, unless motion is reduced',
+    );
+
+    // Collapsing mid-expand cancels the pending lift, so a reopen with no
+    // morph lifts the clip at once instead of waiting on the first expand.
+    await toggle('[data-test-closed-host]');
+    document
+      .querySelector<HTMLElement>('[data-test-closed-host]')!
+      .style.setProperty('--pretui-dur-morph', '0s');
+    await toggle('[data-test-closed-host]');
+    assert.strictEqual(
+      overflow('[data-test-closed-host]'),
+      'visible',
+      'a reopen after an interrupted expand lifts the clip',
     );
   });
 
@@ -353,5 +478,102 @@ module('Integration | pretui components', function (hooks) {
       '0.45',
       'disabled wins over read-only',
     );
+  });
+
+  test('the field-look CommandPalette trigger is as tall as the Button beside it in a sized LayoutControl row, and keeps its default height outside one', async function (assert) {
+    let items: never[] = [];
+    let noop = () => {};
+    let one = [{ name: 'only', minWidth: 4 }];
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <LayoutControl @label='Shop' @controlHeight='2.5rem' as |lc|>
+            <lc.Slot @id='search' @forms={{one}} @pinned={{true}}>
+              <span data-test-in-row>
+                <CommandPalette
+                  @items={{items}}
+                  @onOpen={{noop}}
+                  @onClose={{noop}}
+                  @triggerLabel='Search signs…'
+                />
+              </span>
+            </lc.Slot>
+            <lc.Slot @id='account' @forms={{one}} @pinned={{true}}>
+              <Button data-test-row-button>My account</Button>
+            </lc.Slot>
+          </LayoutControl>
+          <span data-test-out-of-row>
+            <CommandPalette
+              @items={{items}}
+              @onOpen={{noop}}
+              @onClose={{noop}}
+              @triggerLabel='Search signs…'
+            />
+          </span>
+        </template>
+      },
+    );
+    let minHeight = (selector: string) =>
+      parseFloat(getComputedStyle(document.querySelector(selector)!).minHeight);
+    let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    let inRow = minHeight(
+      '[data-test-in-row] [data-test-pretui-palette-trigger]',
+    );
+
+    assert.strictEqual(inRow, 2.5 * rem, "the trigger takes the row's height");
+    assert.strictEqual(
+      inRow,
+      minHeight('[data-test-row-button]'),
+      'as tall as the Button in that row',
+    );
+    assert.strictEqual(
+      minHeight('[data-test-out-of-row] [data-test-pretui-palette-trigger]'),
+      1.75 * rem,
+      'a trigger outside a sized row keeps its default height',
+    );
+  });
+
+  test("a destructive Menu item takes the theme's -ink in light and dark", async function (assert) {
+    let noop = () => {};
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{#each (array 'light' 'dark') as |theme|}}
+            <div data-theme={{theme}} data-test-menu-scope={{theme}}>
+              <Menu
+                @open={{true}}
+                @items={{array
+                  (hash label='Open' onSelect=noop)
+                  (hash label='Unpublish' destructive=true onSelect=noop)
+                }}
+              >
+                <:trigger>
+                  <Button>Actions</Button>
+                </:trigger>
+              </Menu>
+              <span data-test-ink-probe></span>
+            </div>
+          {{/each}}
+        </template>
+      },
+    );
+
+    for (let theme of ['light', 'dark']) {
+      let scope = `[data-test-menu-scope="${theme}"]`;
+      let item = document.querySelector(
+        `${scope} [data-test-pretui-menu-panel] [data-destructive="true"]`,
+      )!;
+      // The probe resolves --destructive-ink in the same theme scope, so the
+      // comparison holds for whatever value the theme gives it.
+      let probe = document.querySelector<HTMLElement>(
+        `${scope} [data-test-ink-probe]`,
+      )!;
+      probe.style.color = 'var(--destructive-ink)';
+      assert.strictEqual(
+        getComputedStyle(item).color,
+        getComputedStyle(probe).color,
+        `${theme}: the destructive item is --destructive-ink`,
+      );
+    }
   });
 });

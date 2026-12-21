@@ -257,6 +257,9 @@ module(basename(import.meta.filename), function () {
         renewing: true,
         consentedAt: new Date(Date.now() - 60_000),
       });
+      if (!grantId) {
+        throw new Error('the grant was not created');
+      }
       let response = await supertest(buildApp().callback())
         .post(`/_grafana-revoke-user-sessions?user=${encodeURIComponent(user)}`)
         .set('Authorization', `Bearer ${grafanaSecret}`);
@@ -294,6 +297,33 @@ module(basename(import.meta.filename), function () {
         response.body.revokedAt,
         Number(recorded.sessions_revoked_at),
         'which the answer names',
+      );
+    });
+
+    test("deletes the user's unredeemed hand-off tokens", async function (assert) {
+      for (let [hash, owner] of [
+        ['alice-token', user],
+        ['other-token', '@other:localhost'],
+      ]) {
+        await dbAdapter.execute(
+          `INSERT INTO handoff_tokens
+             (token_hash, user_id, device_id, secure_session_id, expires_at)
+           VALUES ($1, $2, 'DEVICE', gen_random_uuid(),
+                   NOW() + interval '2 minutes')`,
+          { bind: [hash, owner] },
+        );
+      }
+      let response = await supertest(buildApp().callback())
+        .post(`/_grafana-revoke-user-sessions?user=${encodeURIComponent(user)}`)
+        .set('Authorization', `Bearer ${grafanaSecret}`);
+      assert.strictEqual(response.status, 200, 'the action succeeds');
+      let rows = (await dbAdapter.execute(
+        `SELECT token_hash FROM handoff_tokens ORDER BY token_hash`,
+      )) as { token_hash: string }[];
+      assert.deepEqual(
+        rows.map((r) => r.token_hash),
+        ['other-token'],
+        "only the named user's tokens are deleted",
       );
     });
 

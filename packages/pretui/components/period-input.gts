@@ -1064,7 +1064,7 @@ export class PeriodInput extends Component<PeriodInputSignature> {
           color: var(--muted-foreground);
         }
         .pretui-period[data-invalid='true'] .pretui-period-readout {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: var(--weight-medium, 500);
         }
         .pretui-period-forms {

@@ -65,7 +65,7 @@ import type { LinkStrategy } from '@cardstack/base/operations';
 
 // A grant whose rows this check walks from.
 export interface ReachingGrant {
-  rule: CompiledPolicyRule;
+  policyRule: CompiledPolicyRule;
   grant: CompiledOperationGrant;
   // The definition of the rule's type, which is where the walk starts.
   definition: Definition;
@@ -241,7 +241,7 @@ class ClosureWalker {
     reach: ReachingGrant,
     lane: 'document' | 'rendering',
   ): Promise<Reached[]> {
-    let root = reach.rule.targetType;
+    let root = reach.policyRule.targetType;
     let key = `${lane} ${keyOf(root, this.#env) ?? `${root.module}#${root.name}`}`;
     let walked = this.#closures.get(key);
     if (!walked) {
@@ -257,8 +257,12 @@ class ClosureWalker {
     lane: 'document' | 'rendering',
   ): Promise<Reached[]> {
     // The rule's type is where the walk starts, however the rule spelled it,
-    // so a link back to it is not a reach.
-    let seen = new Set<string>(
+    // so it is never walked again. A link back to it is still reported once,
+    // as any reached type is: a grant limited to some paths admits cards of
+    // its own type only under them, and links hand over cards of that type
+    // from anywhere. Whether the type is granted is decided with every other
+    // reached type's, so a grant with no path limit doesn't report it.
+    let rootKeys = new Set<string>(
       keysOf(
         {
           codeRef: root,
@@ -269,6 +273,8 @@ class ClosureWalker {
         this.#env,
       ),
     );
+    let seen = new Set<string>(rootKeys);
+    let rootReached = false;
     let reached: Reached[] = [];
     let queue: { definition: Definition; via: string[]; isRoot: boolean }[] = [
       { definition, via: [], isRoot: true },
@@ -280,6 +286,20 @@ class ClosureWalker {
       });
       for (let link of links) {
         let key = keyOf(link.codeRef, this.#env);
+        if (key && rootKeys.has(key)) {
+          if (!rootReached) {
+            rootReached = true;
+            let entry = await this.#env.readType(link.codeRef);
+            if (entry) {
+              reached.push({
+                codeRef: link.codeRef,
+                types: entry.types,
+                via: [...current.via, ...link.via],
+              });
+            }
+          }
+          continue;
+        }
         if (!key || seen.has(key)) {
           continue;
         }
@@ -384,7 +404,7 @@ function documentMessage(
   anyType: boolean,
 ): string {
   let { operation } = reach.grant;
-  let from = reach.rule.targetType.name;
+  let from = reach.policyRule.targetType.name;
   let to = reached.codeRef.name;
   let sends =
     reach.governedBy === 'read'
@@ -405,7 +425,7 @@ function renderingMessage(
   anyType: boolean,
 ): string {
   let { operation } = reach.grant;
-  let from = reach.rule.targetType.name;
+  let from = reach.policyRule.targetType.name;
   let to = reached.codeRef.name;
   return [
     `The pages \`${operation}\` shows for ${from} cards can display the ${to} cards linked through \`${reached.via.join('.')}\`, ${ungrantedClause(to, kind, anyType)}.`,
@@ -466,7 +486,7 @@ function deliberately(
 }
 
 function narrowingFix(reach: ReachingGrant): string {
-  let from = reach.rule.targetType.name;
+  let from = reach.policyRule.targetType.name;
   let { operation } = reach.grant;
   switch (reach.governedBy) {
     case 'read':

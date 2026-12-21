@@ -5,7 +5,9 @@ import {
 } from '../lib/profile-manager.ts';
 import { FG_GREEN, FG_RED, FG_CYAN, DIM, RESET } from '../lib/colors.ts';
 import { cliLog } from '../lib/cli-log.ts';
+import { describeInsufficientScope } from '../lib/oauth-refusals.ts';
 import { resolveRealmIdentifier } from '../lib/resolve-realm-identifier.ts';
+import { describeFetchError } from '../lib/describe-fetch-error.ts';
 
 export interface RunCommandResult {
   status: 'ready' | 'error' | 'unusable';
@@ -15,12 +17,16 @@ export interface RunCommandResult {
 
 export interface RunCommandOptions {
   input?: Record<string, unknown>;
+  // Realms besides `realmUrl` the command holds a session for, each held to
+  // the profile user's permissions there.
+  realms?: string[];
   json?: boolean;
   profileManager?: ProfileManager;
 }
 
 interface RunCommandCliOptions {
   realm: string;
+  withRealm?: string[];
   input?: string;
   json?: boolean;
 }
@@ -46,6 +52,17 @@ export async function runCommand(
   }
   realmUrl = resolvedRealm.url;
 
+  let realms: string[] = [];
+  for (let realm of options?.realms ?? []) {
+    let resolved = await resolveRealmIdentifier(realm, {
+      profileManager: pm,
+    });
+    if (!resolved.ok) {
+      return { status: 'error', error: resolved.error };
+    }
+    realms.push(resolved.url);
+  }
+
   let realmServerUrl = active.profile.realmServerUrl.replace(/\/$/, '');
   let url = `${realmServerUrl}/_run-command`;
 
@@ -56,6 +73,7 @@ export async function runCommand(
         realmURL: realmUrl,
         command: commandSpecifier,
         commandInput: options?.input ?? null,
+        ...(realms.length > 0 ? { realms } : {}),
       },
     },
   };
@@ -73,11 +91,20 @@ export async function runCommand(
   } catch (err) {
     return {
       status: 'error',
-      error: `run-command fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+      error: `run-command fetch failed: ${describeFetchError(err)}`,
     };
   }
 
   if (!response.ok) {
+    let insufficientScope = describeInsufficientScope(
+      response,
+      'Running a command',
+      pm.signInAgainCommand(),
+      pm.oauthScope(),
+    );
+    if (insufficientScope) {
+      return { status: 'error', error: insufficientScope };
+    }
     let text = await response.text().catch(() => '(no body)');
     return {
       status: 'error',
@@ -127,6 +154,11 @@ export function registerRunCommand(program: Command): void {
       'The realm URL context for the command',
     )
     .option('--input <json>', 'JSON string of command input')
+    .option(
+      '--with-realm <realm-url>',
+      'Another realm the command reads or writes, beyond --realm (repeat for more)',
+      collect,
+    )
     .option('--json', 'Output raw JSON response')
     .action(async (commandSpecifier: string, opts: RunCommandCliOptions) => {
       let input: Record<string, unknown> | undefined;
@@ -154,7 +186,10 @@ export function registerRunCommand(program: Command): void {
 
       let result: RunCommandResult;
       try {
-        result = await runCommand(commandSpecifier, opts.realm, { input });
+        result = await runCommand(commandSpecifier, opts.realm, {
+          input,
+          realms: opts.withRealm,
+        });
       } catch (err) {
         console.error(
           `${FG_RED}Error:${RESET} ${err instanceof Error ? err.message : String(err)}`,
@@ -185,6 +220,10 @@ export function registerRunCommand(program: Command): void {
         process.exit(1);
       }
     });
+}
+
+function collect(value: string, previous: string[] = []): string[] {
+  return [...previous, value];
 }
 
 function statusColor(status: string): string {

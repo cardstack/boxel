@@ -7,9 +7,9 @@
 // from 2.27, and with several only from 2.51, so a reader with several path
 // filters on an older git walks every commit's trees. The probe builds a
 // two-commit repo in a temporary directory, writes its commit-graph with
-// Bloom filters, and runs `git log` with one path filter and then two. Git
-// reports a "bloom" "statistics" event to trace2 only when it used the
-// filters.
+// Bloom filters of the version maintenance writes, and runs `git log` with
+// one path filter and then two. Git reports a "bloom" "statistics" event to
+// trace2 only when it used the filters.
 
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { BLOB_MODE, ObjectStore, TreeBuilder } from './git-objects.ts';
 import { initRepo, MAIN_REF, runGit, updateMain } from './repo-format.ts';
+import { BLOOM_FILTER_VERSION } from './maintenance.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +40,8 @@ export async function probeGit(): Promise<GitCapabilities> {
     await writeProbeRepo(gitDir);
     try {
       await runGit(gitDir, [
+        '-c',
+        `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
         'commit-graph',
         'write',
         '--reachable',

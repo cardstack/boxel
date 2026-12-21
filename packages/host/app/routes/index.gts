@@ -19,6 +19,14 @@ import { Submodes } from '@cardstack/host/components/submode-switcher';
 import ENV from '@cardstack/host/config/environment';
 import type IndexController from '@cardstack/host/controllers';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
+import {
+  clearRedirectGuard,
+  framing,
+  holdSignInAs,
+  peekSignInAs,
+  redirectedRecently,
+  stripSignInAs,
+} from '@cardstack/host/lib/secure-sign-in';
 import type { StackItemType } from '@cardstack/host/lib/stack-item';
 
 import type BillingService from '@cardstack/host/services/billing-service';
@@ -179,27 +187,36 @@ export default class Card extends Route {
         routed?.id ??
         `${this.hostModeService.hostModeOrigin}/${normalizedPath}`;
 
-      let model = await this.store.get(cardUrl);
-      // A card's own path is still served while the route set is
-      // incomplete; any other path is an error then, as on the server.
-      // The server also serves a realm file there (`isRealmFilePath`); the
-      // host has no counterpart, so a realm file the store does not load
-      // shows the error page here while a full page load serves the file.
-      if (
-        !routed &&
-        dynamic?.kind === 'unavailable' &&
-        isCardErrorJSONAPI(model) &&
-        model.status === 404
-      ) {
-        console.error(
-          `/${normalizedPath} resolved to nothing while a host route is dropped for a type that is not available yet`,
-        );
-        throw new HostRouteResolutionError();
-      }
-      return model;
+      return await this.store.get(cardUrl);
     }
 
     let { operatorModeState, cardPath } = params;
+
+    // A link that names the account to sign in as (`?signInAs=`, from an
+    // older boxel-cli's `boxel browse` on an OAuth profile). Signed in as another
+    // account, the stored session isn't booted: <SecureSignIn> sends the user
+    // to the secure origin to sign in as the named account, and the login
+    // token it hands back switches accounts below. Signed out, or holding a
+    // session for that account, the app boots as usual and drops the
+    // parameter once that session is up; should the stored session be dead,
+    // <SecureSignIn> names the account it holds. A frame is never navigated,
+    // and a page back from the secure origin without switching boots the
+    // stored account rather than going round again.
+    let signInAs = peekLoginToken() ? undefined : peekSignInAs();
+    if (signInAs && !this.didMatrixServiceStart) {
+      await this.matrixService.ready;
+      let storedUser = this.matrixService.persistedUserId;
+      if (storedUser && storedUser !== signInAs) {
+        if (!framing.isFramed() && !redirectedRecently()) {
+          return;
+        }
+        stripSignInAs();
+      } else {
+        holdSignInAs(signInAs);
+      }
+    } else if (signInAs) {
+      stripSignInAs();
+    }
 
     // Account switch: a loginToken next to a session stored in this browser
     // means "switch to the token's account" (`boxel browse --profile B` against
@@ -217,9 +234,13 @@ export default class Card extends Route {
       // through to booting the stored session — the behavior this block removes.
       await this.matrixService.ready;
     }
-    if (loginToken && this.matrixService.persistedUserId) {
-      // single-use: strip up front so a refresh can't retry
-      let handoff = consumeLoginTokenFromUrl() ?? { token: loginToken };
+    // Single-use: stripped up front so a refresh can't retry. A hand-off
+    // missing its account or device comes back null and switches nothing.
+    let handoff =
+      loginToken && this.matrixService.persistedUserId
+        ? consumeLoginTokenFromUrl()
+        : null;
+    if (handoff) {
       let didStart = this.didMatrixServiceStart;
       let controller = this.operatorModeStateService.operatorModeController;
       controller.accountSwitchFailed = false;
@@ -229,6 +250,9 @@ export default class Card extends Route {
         // the boot below (the new session is already up).
         this.didMatrixServiceStart = true;
         await this.matrixService.switchAccount(handoff);
+        // Signed in: the next signed-out arrival is a new one, which
+        // redirects, as after <SecureSignIn>'s own sign-in.
+        clearRedirectGuard();
         return;
       } catch (e) {
         this.didMatrixServiceStart = didStart;
@@ -254,6 +278,9 @@ export default class Card extends Route {
       await this.matrixService.ready;
       await this.matrixService.start();
       this.didMatrixServiceStart = true;
+      if (signInAs && this.matrixService.isLoggedIn) {
+        stripSignInAs();
+      }
     } else if (this.matrixService.needsPostLoginRecovery) {
       // `start()` above is a one-shot (guarded by `didMatrixServiceStart`). If
       // `postLoginCompleted` was cleared after that first start while there's
@@ -494,8 +521,19 @@ export default class Card extends Route {
     let stackItems = this.hostModeStateService.stackItems;
     let headCardId =
       stackItems.length > 0 ? stackItems[stackItems.length - 1] : primaryCardId;
+    // A page whose card is not found or failed shows the realm's 404 or
+    // 500 page, so the page's head, its title included, is that card's.
+    let statusCardId =
+      stackItems.length === 0 && model
+        ? this.hostModeService.statusCardIdFor(
+            primaryCardId,
+            isCardErrorJSONAPI(model) ? model : undefined,
+          )
+        : undefined;
 
-    await this.hostModeService.updateHeadTemplate(headCardId);
+    await this.hostModeService.updateHeadTemplate(statusCardId ?? headCardId, {
+      statusPage: Boolean(statusCardId),
+    });
   }
 
   private async resolvePathToStackItem(

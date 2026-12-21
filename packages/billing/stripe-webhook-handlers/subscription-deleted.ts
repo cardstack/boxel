@@ -12,8 +12,6 @@ import {
   getPlanByMonthlyPrice,
 } from '../billing-queries.ts';
 
-import type { PgAdapter } from '@cardstack/postgres';
-import { TransactionManager } from '@cardstack/postgres';
 import { getStripe } from './stripe.ts';
 
 export async function handleSubscriptionDeleted(
@@ -24,13 +22,11 @@ export async function handleSubscriptionDeleted(
   // it will be applied at the end of the billing period, not immediately. This means we can safely expire
   // all the plan allowance credits for the subscription that is being canceled (deleted).
 
-  let txManager = new TransactionManager(dbAdapter as PgAdapter);
-
-  await txManager.withTransaction(async () => {
-    await insertStripeEvent(dbAdapter, event);
+  let expired = await dbAdapter.withTransaction(async (txQuery) => {
+    await insertStripeEvent(txQuery, event);
 
     let subscription = await getSubscriptionByStripeSubscriptionId(
-      dbAdapter,
+      txQuery,
       event.data.object.id,
     );
 
@@ -45,13 +41,13 @@ export async function handleSubscriptionDeleted(
         ? 'canceled'
         : 'expired';
 
-    await updateSubscription(dbAdapter, subscription.id, {
+    await updateSubscription(txQuery, subscription.id, {
       status: newStatus,
       endedAt: event.data.object.canceled_at,
     });
 
     let currentSubscriptionCycle = await getMostRecentSubscriptionCycle(
-      dbAdapter,
+      txQuery,
       subscription.id,
     );
 
@@ -61,25 +57,29 @@ export async function handleSubscriptionDeleted(
       );
     }
 
-    let creditsToExpire = await sumUpCreditsLedger(dbAdapter, {
+    let creditsToExpire = await sumUpCreditsLedger(txQuery, {
       creditType: ['plan_allowance', 'plan_allowance_used'],
       subscriptionCycleId: currentSubscriptionCycle.id,
     });
 
-    await addToCreditsLedger(dbAdapter, {
+    await addToCreditsLedger(txQuery, {
       userId: subscription.userId,
       creditAmount: -creditsToExpire,
       creditType: 'plan_allowance_expired',
       subscriptionCycleId: currentSubscriptionCycle.id,
     });
 
-    // This happens when the payment method fails for a couple of times and then Stripe subscription gets expired.
-    if (newStatus === 'expired') {
-      await subscribeUserToFreePlan(dbAdapter, event.data.object.customer);
-    }
-
-    await markStripeEventAsProcessed(dbAdapter, event.id);
+    await markStripeEventAsProcessed(txQuery, event.id);
+    return newStatus === 'expired';
   });
+
+  // This happens when the payment method fails for a couple of times and then Stripe subscription gets expired.
+  // It calls Stripe, so it runs after the commit: a rollback can't undo a
+  // subscription Stripe has already created, and Stripe's retry would create
+  // another.
+  if (expired) {
+    await subscribeUserToFreePlan(dbAdapter, event.data.object.customer);
+  }
 }
 
 async function subscribeUserToFreePlan(

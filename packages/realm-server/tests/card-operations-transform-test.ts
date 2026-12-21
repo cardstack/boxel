@@ -151,6 +151,9 @@ function stub(opts: StubOptions = {}): {
     async lookupDefinition(codeRef) {
       return 'name' in codeRef ? definitions[codeRef.name] : undefined;
     },
+    async lookupAdoptionChain() {
+      return undefined;
+    },
     async realmConfig() {
       settingsReads++;
       return settings;
@@ -629,6 +632,45 @@ module(basename(import.meta.filename), function () {
         attributesOf(commits[0], 'report-1.json').status,
         `${REALM}reviewer`,
         'the computed link the card never stores is read from the index',
+      );
+    });
+
+    test('a transform waits for module passes to settle before it reads the index, and an update does not', async function (assert) {
+      // A module change re-renders its dependents in a pass that can run long
+      // after the module's definitions are dropped, and until it does a
+      // dependent's row holds what the old module computed. An update stages
+      // against definitions alone, so it waits only for those; a transform
+      // reads the row, so it asks for the whole pass.
+      let { core } = stub(openReport());
+      let drains: (boolean | undefined)[] = [];
+      core.drainIndexing = (opts) => {
+        drains.push(opts?.readsIndexedValues);
+        return undefined;
+      };
+      async function drainsOf(entry: BatchEntry) {
+        drains = [];
+        await commitBatch(core, [entry]);
+        return [...new Set(drains)];
+      }
+
+      assert.deepEqual(
+        await drainsOf({
+          op: 'update',
+          href: `${REALM}report-1`,
+          document: JSON.parse(report({ status: 'triaged' })),
+        }),
+        [undefined],
+        'the update asked only for the passes that move what it stages against',
+      );
+      assert.deepEqual(
+        await drainsOf({
+          op: 'transform',
+          name: 'escalate',
+          href: `${REALM}report-1`,
+          definition: transformOperation('.status="escalated";'),
+        }),
+        [true],
+        'the transform asked for passes over changed modules to settle',
       );
     });
 

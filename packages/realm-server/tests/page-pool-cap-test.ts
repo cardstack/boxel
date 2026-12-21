@@ -229,6 +229,119 @@ module(basename(import.meta.filename), function (hooks) {
     return page;
   }
 
+  // Each affinity holds a busy tab and an idle one, and the budget is spent.
+  // The busy renders model ones waiting on the sub-render below, as a render
+  // waits on a definition from another realm's module, so none of them will
+  // leave its affinity idle for `#trimToCap`.
+  async function fillWithBusyAndIdleTabs(pool: PagePool) {
+    await pool.warmStandbys();
+    let idleTabs: string[] = [];
+    for (let key of ['A', 'B']) {
+      await hold(pool, key);
+      let idle = await pool.getPage(key);
+      idleTabs.push(idle.pageId);
+      idle.release();
+    }
+    await pool.warmStandbys();
+    return idleTabs;
+  }
+
+  test("a module sub-render at the pool's ceiling closes another affinity's idle tab rather than wait on that affinity's renders", async function (assert) {
+    let pool = makePool({
+      maxPages: 4,
+      browserManager: makeBrowserStub().browserManager,
+    });
+    let idleTabs = await fillWithBusyAndIdleTabs(pool);
+    await hold(pool, 'C');
+
+    let sub = await within(pool.getPage('C', 'module'), 5000);
+    assert.notStrictEqual(sub, 'timeout', 'the sub-render got a tab');
+    if (sub !== 'timeout') {
+      assert.false(
+        idleTabs.includes(sub.pageId),
+        'a fresh tab, not the idle tab of another affinity',
+      );
+      sub.release();
+    }
+  });
+
+  test("a module sub-render of an affinity with no tab, at the pool's ceiling, closes another affinity's idle tab rather than wait", async function (assert) {
+    let pool = makePool({
+      maxPages: 4,
+      browserManager: makeBrowserStub().browserManager,
+    });
+    let idleTabs = await fillWithBusyAndIdleTabs(pool);
+    await hold(pool, 'C');
+
+    let sub = await within(pool.getPage('D', 'module'), 5000);
+    assert.notStrictEqual(sub, 'timeout', 'the sub-render got a tab');
+    if (sub !== 'timeout') {
+      assert.false(
+        idleTabs.includes(sub.pageId),
+        'a fresh tab, not the idle tab of another affinity',
+      );
+      sub.release();
+    }
+  });
+
+  test("a module sub-render at the pool's ceiling closes another affinity's idle tab while a close is parked behind a render", async function (assert) {
+    let pool = makePool({
+      maxPages: 4,
+      browserManager: makeBrowserStub().browserManager,
+      affinityTeardownWaitMs: 50,
+    });
+    let idleTabs = await fillWithBusyAndIdleTabs(pool);
+    await hold(pool, 'C');
+    // C's tab stays in the budget until its render releases, which it never
+    // does here: the close is parked on the render's lease.
+    await pool.disposeAffinity('C');
+
+    let sub = await within(pool.getPage('D', 'module'), 5000);
+    assert.notStrictEqual(
+      sub,
+      'timeout',
+      'the sub-render got a tab without waiting on the parked close',
+    );
+    if (sub !== 'timeout') {
+      assert.false(
+        idleTabs.includes(sub.pageId),
+        'a fresh tab, not the idle tab of another affinity',
+      );
+      sub.release();
+    }
+  });
+
+  test("disposing an affinity frees each tab's budget as that tab's close lands, not when its busiest tab's render ends", async function (assert) {
+    let pool = makePool({
+      maxPages: 2,
+      browserManager: makeBrowserStub().browserManager,
+      affinityTeardownWaitMs: 50,
+    });
+    await pool.warmStandbys();
+    await hold(pool, 'A');
+    let idle = await pool.getPage('A');
+    idle.release();
+    await pool.warmStandbys();
+    // A's busy tab, its idle tab and a standby spend the budget. Disposing A
+    // closes the idle tab now; the busy one's close waits on its render.
+    await pool.disposeAffinity('A');
+    let b = await within(pool.getPage('B'));
+    assert.notStrictEqual(b, 'timeout', 'B took the standby');
+    if (b !== 'timeout') {
+      held.push(b.release);
+    }
+
+    let c = await within(pool.getPage('C'));
+    assert.notStrictEqual(
+      c,
+      'timeout',
+      "a brand-new affinity got the tab that A's idle tab's budget paid for",
+    );
+    if (c !== 'timeout') {
+      c.release();
+    }
+  });
+
   test('a brand-new affinity gets a tab while the LRU affinity is mid-render', async function (assert) {
     let { browserManager, contexts } = makeBrowserStub();
     let pool = makePool({ maxPages: 2, browserManager });
@@ -483,8 +596,8 @@ module(basename(import.meta.filename), function (hooks) {
     let b = await pool.getPage('B');
     await pool.warmStandbys();
     let c = await pool.getPage('C');
-    // A waiter behind every holder leaves nothing to steal, and the budget
-    // is spent, so the refill can't make a tab either.
+    // Every tab is busy with a waiter behind it, and the budget is spent, so
+    // the refill can't make a tab either.
     let waiters = ['A', 'B', 'C'].map((key) => pool.getPage(key));
 
     let settled: 'pending' | 'resolved' | 'rejected' = 'pending';

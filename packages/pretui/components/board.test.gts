@@ -11,6 +11,7 @@ import { module, test } from 'qunit';
 import { render } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Board } from './board';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { KanbanColumnConfig, KanbanPlacement } from '@cardstack/boxel-ui/components';
 
 const COLUMNS: KanbanColumnConfig[] = [

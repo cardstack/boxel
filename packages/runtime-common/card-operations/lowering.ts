@@ -17,6 +17,10 @@ import {
   lowerCallApi,
   type CallApiClauses,
 } from './call-api.ts';
+import {
+  declaredDirectoryProblem,
+  type DeclaredDirectory,
+} from './create-placement.ts';
 import { operationLabelProblem } from './label.ts';
 import { isBxl, isMarker, lowerQueryTemplate } from './query.ts';
 import {
@@ -181,6 +185,12 @@ const DECLARABLE_BY: Record<BaseOperationName, readonly Definition['type'][]> =
     // Reached only through a declaration: a card with a request to send says
     // what it is.
     callApi: ['card-def'],
+    // Answered by name from the realm's history, with no definition read, as
+    // `readSource` is, so nothing may build on either.
+    readHistory: [],
+    readAtRevision: [],
+    dryRunRevert: [],
+    revertHistory: [],
   };
 
 function declarableBases(
@@ -218,6 +228,20 @@ function runsNoProgram(base: BaseOperationName, kind: Definition['type']) {
 
 // The name an ad-hoc search is invoked under, which no declaration may take.
 const AD_HOC_QUERY_NAME = 'query';
+
+// The operations a card's write routes carry out: a card+json `POST`, `PATCH`
+// or `DELETE` runs the one its verb is named for, and an `/_atomic` or
+// card+source write of a card document runs its `create` or `update`, or its
+// `delete` for a removal. Each route answers as it always does, so only an
+// `/_operations` call answers with what an `output` shapes. A projection under
+// one of these names would reshape that one route's answer and no other. The
+// authoring decorator refuses it where it is written, and lowering refuses it
+// in a stored entry, which outlives the code that built it.
+const CARD_ROUTE_OPERATION_NAMES: ReadonlySet<string> = new Set([
+  'create',
+  'update',
+  'delete',
+]);
 
 // Lower every declared operation on one type.
 //
@@ -607,6 +631,16 @@ async function lowerOperation(
       'output',
       `a "validate" operation answers with what the policy card compiles to, as compiling reports it, so this projection would never be reached`,
     );
+  } else if (
+    declaration.output !== undefined &&
+    context.definition.type === 'card-def' &&
+    CARD_ROUTE_OPERATION_NAMES.has(sink.operation)
+  ) {
+    sink.add(
+      'output-on-card-route-write',
+      'output',
+      `"${sink.operation}" is the operation a card's write routes carry out, and each of them answers as it always does, so this projection would reshape the answer to an /_operations call and to no other route`,
+    );
   } else {
     let output = await lowerOutput(
       declaration.output,
@@ -627,6 +661,24 @@ async function lowerOperation(
       context,
       operation,
     );
+    lowerCreatePlacement(declaration, sink, operation);
+  } else {
+    // Where a create's cards land, on a base that stores no new card. The
+    // authoring decorator refuses it; a stored entry carrying it would read as
+    // a placement nothing applies.
+    let placement = declaration as {
+      directory?: unknown;
+      allowCreationPath?: unknown;
+    };
+    for (let key of ['directory', 'allowCreationPath'] as const) {
+      if (placement[key] !== undefined) {
+        sink.add(
+          'invalid-create-placement',
+          key,
+          `\`${key}\` says where a "create" stores the card it makes, and a "${base}" operation makes none`,
+        );
+      }
+    }
   }
   if (base === 'query') {
     let query = lowerQueryTemplate(
@@ -1674,6 +1726,45 @@ async function lowerCreate(
     });
   }
   operation.fill = fill;
+}
+
+// Where a `create` stores its cards: a declared directory, which the realm
+// resolves from its settings for each create, and whether a caller who can't
+// read the realm may name a creation path instead. A default that isn't a
+// directory is refused here, where it is written, rather than at the first
+// create that falls back to it.
+function lowerCreatePlacement(
+  declaration: OperationDeclaration,
+  sink: IssueSink,
+  operation: OperationDefinition,
+) {
+  let { directory, allowCreationPath } = declaration as {
+    directory?: unknown;
+    allowCreationPath?: unknown;
+  };
+  if (directory !== undefined) {
+    let problem = declaredDirectoryProblem(directory);
+    if (problem) {
+      sink.add('invalid-create-placement', 'directory', problem);
+    } else {
+      let declared = directory as DeclaredDirectory;
+      operation.directory = {
+        setting: declared.setting,
+        default: declared.default,
+      };
+    }
+  }
+  if (allowCreationPath !== undefined) {
+    if (typeof allowCreationPath !== 'boolean') {
+      sink.add(
+        'invalid-create-placement',
+        'allowCreationPath',
+        '`allowCreationPath` must be true or false',
+      );
+    } else if (allowCreationPath) {
+      operation.allowCreationPath = true;
+    }
+  }
 }
 
 // A value carried to invocation time as data: markers stay exactly as the

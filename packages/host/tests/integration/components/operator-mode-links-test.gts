@@ -349,7 +349,11 @@ module('Integration | operator-mode | links', function (hooks) {
     await waitFor(`[data-test-card-chooser-modal]`);
     assert
       .dom('[data-test-item-button-create-new]')
-      .hasText('Create New Pet in Operator Mode Workspace');
+      .hasText('Create New')
+      .hasAttribute(
+        'aria-label',
+        'Create new Pet card in Operator Mode Workspace',
+      );
     let firstSection = document.querySelector(
       '[data-test-card-chooser-modal] [data-test-realm-url]',
     );
@@ -403,7 +407,11 @@ module('Integration | operator-mode | links', function (hooks) {
     await waitFor(`[data-test-card-chooser-modal]`);
     assert
       .dom('[data-test-item-button-create-new]')
-      .hasText('Create New Pet in Operator Mode Workspace');
+      .hasText('Create New')
+      .hasAttribute(
+        'aria-label',
+        'Create new Pet card in Operator Mode Workspace',
+      );
     await click('[data-test-item-button-create-new]');
 
     await waitFor(`[data-test-stack-card-index="1"]`);
@@ -425,7 +433,11 @@ module('Integration | operator-mode | links', function (hooks) {
     await waitFor(`[data-test-card-chooser-modal]`);
     assert
       .dom('[data-test-item-button-create-new]')
-      .hasText('Create New Pet in Operator Mode Workspace');
+      .hasText('Create New')
+      .hasAttribute(
+        'aria-label',
+        'Create new Pet card in Operator Mode Workspace',
+      );
   });
 
   test('can remove all items of a linksToMany field', async function (assert) {

@@ -97,6 +97,9 @@ export async function runRegistryBackfill(
     await safeStep('env-permission-parity', () =>
       seedEnvironmentPermissionParity(opts),
     );
+    await safeStep('env-catalog-flag-parity', () =>
+      seedEnvironmentCatalogFlagParity(opts),
+    );
   }
 
   // Note: `sourceDiscovered` is the number of realm directories seen on
@@ -268,6 +271,48 @@ async function seedEnvironmentPermissionParity(
     log.info(
       `seeded env-mode permission parity for ${realmURL.href}: ${Object.keys(toInsert).join(', ')}`,
     );
+  }
+  return seeded;
+}
+
+// The catalog migration flags `realm_metadata.show_as_catalog` at the
+// standard-mode URL, and `/_catalog-realms` lists a realm only when the flag
+// and its public-read row share a URL. Copy the flag onto each bootstrap
+// realm's env-mode URL by matching pathname, as the permission parity above
+// does. A decision already made at the env-mode URL, true or false (for
+// example through `/_grafana-set-realm-catalog`), is left as it is.
+async function seedEnvironmentCatalogFlagParity(
+  opts: RegistryBackfillOpts,
+): Promise<number> {
+  let flaggedRows = (await query(opts.dbAdapter, [
+    `SELECT url FROM realm_metadata WHERE show_as_catalog = true AND archived_at IS NULL`,
+  ])) as { url: string }[];
+  let flaggedPaths = new Set<string>();
+  for (let { url } of flaggedRows) {
+    try {
+      flaggedPaths.add(new URL(url).pathname);
+    } catch {
+      continue;
+    }
+  }
+
+  let seeded = 0;
+  for (let { url } of opts.bootstrapRealms) {
+    let realmURL = new URL(ensureTrailingSlash(url));
+    if (!flaggedPaths.has(realmURL.pathname)) {
+      continue;
+    }
+    let written = (await query(opts.dbAdapter, [
+      `INSERT INTO realm_metadata (url, show_as_catalog) VALUES (`,
+      param(realmURL.href),
+      `, true) ON CONFLICT (url) DO UPDATE SET show_as_catalog = true, updated_at = now()
+       WHERE realm_metadata.show_as_catalog IS NULL
+       RETURNING url`,
+    ])) as { url: string }[];
+    if (written.length > 0) {
+      seeded++;
+      log.info(`seeded env-mode catalog flag for ${realmURL.href}`);
+    }
   }
   return seeded;
 }

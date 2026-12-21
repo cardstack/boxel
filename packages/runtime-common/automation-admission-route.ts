@@ -17,6 +17,12 @@ export interface RunAdmissionAnswer {
     // the refusal is about one.
     operation?: string;
     targetType?: { module: string; name: string };
+    // The realm's share that refused it, when a share did: the run's
+    // admission line keeps it, so a `share-suspended` notice can open the
+    // fix for that share. Only the run's worker reads this answer, and a
+    // run's log goes only to the realm's direct writers, who see every
+    // share of the realm anyway.
+    shareId?: string;
   } | null;
   // How many declared operations were checked, when none was refused.
   operations?: number;

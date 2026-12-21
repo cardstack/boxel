@@ -27,6 +27,11 @@ import {
 import { listOwnSharedRealms, type SharedRealm } from '../lib/key-shares.ts';
 import { registrableDomain } from '../lib/secure-window.ts';
 import {
+  followEndedKeyApprovals,
+  realmsBoundToKey,
+  reportKeyApprovalChanges,
+} from '../lib/automation-key-approvals.ts';
+import {
   addOAuthClient,
   describeOAuthKeys,
   type OAuthKeyDescription,
@@ -141,9 +146,10 @@ export async function sendJSON(
 }
 
 // The signed-in user. Keys are managed only in the user's own session. The
-// session check ahead of these routes already refuses a delegated session; a
-// realm-authority session is a realm acting on its own authority, not the
-// user, so it is refused here.
+// session check ahead of these routes already refuses a delegated session, a
+// render or diagnostic session (on its signature) and an ordinary session that
+// carries realm authority. A realm-authority session is refused here as well,
+// in case one ever reaches this far.
 export function ownerOf(ctxt: Koa.Context): string {
   let token = ctxt.state.token as RealmServerTokenClaim | undefined;
   if (!token?.user) {
@@ -313,7 +319,7 @@ export function handleMintKeyWriteTicket({
     if (!mayMintKeyWriteTicket(ctxt, secureOriginURL)) {
       throw new UserKeyError(
         403,
-        'key write tickets are issued only to the secure window and the CLI',
+        'key write tickets are issued only to the Boxel popup and the CLI',
       );
     }
     if (
@@ -440,7 +446,8 @@ export function handleAddUserKey({ dbAdapter }: CreateRoutesArgs): Handler {
   });
 }
 
-export function handleReplaceUserKey({ dbAdapter }: CreateRoutesArgs): Handler {
+export function handleReplaceUserKey(args: CreateRoutesArgs): Handler {
+  let { dbAdapter } = args;
   return keysHandler(async (ctxt) => {
     let owner = ownerOf(ctxt);
     let body = await readBody(ctxt);
@@ -453,19 +460,27 @@ export function handleReplaceUserKey({ dbAdapter }: CreateRoutesArgs): Handler {
       scopes: attributes.scopes,
       ticket: ticketOf(body),
     });
+    // A replaced key clears a rejection the automations sending it show.
+    await reportKeyApprovalChanges(
+      args,
+      await realmsBoundToKey(dbAdapter, key.id),
+    );
     await sendJSON(ctxt, 200, { data: serialize(key) });
   });
 }
 
-export function handleDeleteUserKey({ dbAdapter }: CreateRoutesArgs): Handler {
+export function handleDeleteUserKey(args: CreateRoutesArgs): Handler {
+  let { dbAdapter } = args;
   return keysHandler(async (ctxt) => {
     let owner = ownerOf(ctxt);
     let body = await readJSON(ctxt);
-    await deleteUserKey(dbAdapter, {
+    // The key's own bindings are revoked with it.
+    let affected = await deleteUserKey(dbAdapter, {
       owner,
       id: ctxt.params.keyId,
       ticket: ticketOf(body),
     });
+    await followEndedKeyApprovals(args, affected);
     await setContextResponse(ctxt, new Response(null, { status: 204 }));
   });
 }

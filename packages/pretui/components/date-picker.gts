@@ -3,7 +3,8 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
-import { Input } from './input';
+// Aliased: Ember's built-in Input component shares the bare name
+import { Input as TextInput } from './input';
 import { Popover } from './popover';
 import { Calendar } from './calendar';
 import { DISPLAY_FMT, fromIso } from '../internal/reading-extras';
@@ -16,6 +17,8 @@ export interface DatePickerSignature {
   Args: {
     value?: string; // ISO yyyy-mm-dd (controlled)
     defaultValue?: string; // ISO yyyy-mm-dd (uncontrolled seed)
+    min?: string; // ISO yyyy-mm-dd — earlier days cannot be picked
+    max?: string; // ISO yyyy-mm-dd — later days cannot be picked
     disabled?: boolean;
     onValueChange?: (iso: string) => void;
   };
@@ -53,7 +56,7 @@ export class DatePicker extends Component<DatePickerSignature> {
     <span class='pretui-datepicker' data-test-pretui-date-picker ...attributes>
       <Popover @placement='bottom-start' @label='Choose date'>
         <:trigger as |open toggle|>
-          <Input
+          <TextInput
             @value={{this.display}}
             @placeholder='Select date'
             @disabled={{@disabled}}
@@ -68,6 +71,8 @@ export class DatePicker extends Component<DatePickerSignature> {
         <:default as |close|>
           <Calendar
             @value={{this.selectedIso}}
+            @minDate={{@min}}
+            @maxDate={{@max}}
             @onValueChange={{fn this.pick close}}
           />
         </:default>

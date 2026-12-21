@@ -34,6 +34,7 @@ import { Breadcrumb } from '@cardstack/pretui/components/breadcrumb';
 
 import {
   liveSession,
+  noteSignedOut,
   onStoredSessionChange,
   readConfig,
 } from '../../security/session.js';
@@ -45,7 +46,7 @@ import IconX from '../../components/icons/icon-x.gts';
 import { handToCli } from '../../security/cli-handoff.js';
 import type { CliCallback } from '../../security/cli-handoff.js';
 import { navigation } from '../navigation.js';
-import { pageAwaitsData } from '../telemetry.ts';
+import { pageAwaitsData, sessionSignedOut } from '../telemetry.ts';
 import type { PageVisit } from '../../telemetry/instrument.ts';
 
 import EditPage from './edit-page.gts';
@@ -82,6 +83,9 @@ interface Signature {
     page: string;
     // The CLI listener the window was opened for, if any.
     cli?: CliCallback;
+    // What the signed-out window tells the user to open again once signed
+    // in: "your keys" unless the page says otherwise.
+    reopen?: string;
   };
   Blocks: { default: [KeysWindowAPI] };
 }
@@ -136,7 +140,9 @@ export default class KeysWindow extends Component<Signature> {
             data-test-keys-signed-out
           >
             <:intro>Sign in to Boxel in the Boxel window you opened this from,
-              then open your keys from there.</:intro>
+              then open
+              {{this.reopen}}
+              from there.</:intro>
             <:actions>
               <Button
                 @variant='primary'
@@ -261,6 +267,10 @@ export default class KeysWindow extends Component<Signature> {
 
   private is = (state: State) => this.page.state === state;
 
+  private get reopen(): string {
+    return this.args.reopen ?? 'your keys';
+  }
+
   private get crumbs(): Crumb[] {
     return (this.trailCrumbs ??= trail());
   }
@@ -294,6 +304,7 @@ export default class KeysWindow extends Component<Signature> {
     if (session) {
       this.begin(session);
     } else {
+      sessionSignedOut('opening', 'no-session');
       this.visit.signedOut();
       this.page.state = 'signed-out';
     }
@@ -305,6 +316,7 @@ export default class KeysWindow extends Component<Signature> {
     this.stopListening = onStoredSessionChange(
       (stored: Session | undefined) => {
         if (stored?.user !== this.signedInAs) {
+          noteSignedOut(stored ? 'other-account' : 'changed-elsewhere', stored);
           this.ended();
         }
       },
@@ -314,14 +326,17 @@ export default class KeysWindow extends Component<Signature> {
   }
 
   // Coming back into view or focus, the window asks the server whether its
-  // session still stands: the app's sign-out ends it on the server without
-  // touching this origin's storage, and so does signing out in another
-  // browser.
+  // session still stands: the sign-out of the app this window handed its
+  // sign-in to ends it on the server without touching this origin's storage,
+  // and so do a password change and an operator revoking the user's sessions.
   private recheck = async () => {
     if (document.visibilityState !== 'visible' || !this.is('signed-in')) {
       return;
     }
     let session = await liveSession(this.config);
+    if (session && session.user !== this.signedInAs) {
+      noteSignedOut('other-account', session);
+    }
     if (!session || session.user !== this.signedInAs) {
       this.ended();
     }
@@ -332,6 +347,9 @@ export default class KeysWindow extends Component<Signature> {
       return;
     }
     this.page.wasSignedIn = true;
+    // A page's own refusal reaches here through `api.signedOut`, after
+    // `authorizedRequest` noted why.
+    sessionSignedOut('open', 'request-refused');
     this.visit.signedOut();
     this.stopListening?.();
     document.removeEventListener('visibilitychange', this.recheck);

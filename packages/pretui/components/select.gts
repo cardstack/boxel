@@ -7,6 +7,7 @@ import { consume } from 'ember-provide-consume-context';
 import { on } from '@ember/modifier';
 import { schedule } from '@ember/runloop';
 import SearchIcon from '@cardstack/boxel-icons/search';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { BoxelSelect } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import { POPUPS_IN_PLACE } from '../internal/overlay';

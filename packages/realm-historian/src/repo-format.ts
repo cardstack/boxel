@@ -5,12 +5,17 @@
 // size-only entry, the shape a large appended file takes when its content is
 // not kept.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
-import { BLOB_MODE, type Identity, type ObjectStore } from './git-objects.ts';
+import {
+  BLOB_MODE,
+  isDotGitName,
+  type Identity,
+  type ObjectStore,
+} from './git-objects.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,25 +31,111 @@ export function repoPath(historyRoot: string, realmId: string): string {
 // allowed size (50 MB for video), so a blob read whole always fits.
 export const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 
+// How long a git that was sent SIGTERM has to exit before it is sent SIGKILL.
+const KILL_AFTER_MS = 5_000;
+
 // Runs a git command against the repo and returns its standard output as
 // bytes, so blob content and NUL-separated listings come back unaltered.
-// Aborting `signal` sends git SIGTERM, on which git removes its lock files,
-// and rejects with an `AbortError`.
+// Aborting `signal` stops git and every process it started, and rejects
+// with an `AbortError`. With a signal, git runs in a process group of its
+// own, which the abort sends SIGTERM, and SIGKILL `KILL_AFTER_MS` later if
+// any of it is still running, as git blocked on a slow file system can be:
+// SIGTERM to `git repack` alone leaves the `git pack-objects` it runs
+// writing. On SIGTERM git removes its lock files, and on SIGKILL it can't,
+// so `writeCommitGraph` removes the lock an aborted write took.
+// `pack-objects` leaves its `tmp_pack_*` file, which `git prune` removes
+// once it passes its expiry, and `repack` has no handler of its own, so it
+// can leave a pack, or only its index, under a `.tmp-*` name, which the next
+// maintenance pass replaces once it is an hour old.
 export async function runGit(
   gitDir: string,
   args: string[],
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<Buffer> {
-  let { stdout } = await execFileAsync(
-    'git',
-    [`--git-dir=${gitDir}`, ...args],
-    {
-      encoding: 'buffer',
-      maxBuffer: GIT_MAX_BUFFER_BYTES,
-      signal,
-    },
-  );
-  return stdout;
+  signal?.throwIfAborted();
+  let command = [`--git-dir=${gitDir}`, ...args];
+  return await new Promise<Buffer>((resolve, reject) => {
+    let child = spawn('git', command, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: signal !== undefined,
+    });
+    let stdout: Buffer[] = [];
+    let length = 0;
+    let stderr: Buffer[] = [];
+    let failure: Error | undefined;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    let send = (killSignal: NodeJS.Signals) => {
+      try {
+        if (signal) {
+          process.kill(-child.pid!, killSignal);
+        } else {
+          child.kill(killSignal);
+        }
+      } catch {
+        // It has already exited.
+      }
+    };
+    let stop = () => {
+      send('SIGTERM');
+      killTimer ??= setTimeout(() => send('SIGKILL'), KILL_AFTER_MS);
+      killTimer.unref();
+    };
+    let settle = (code: number | null, killedBy: NodeJS.Signals | null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      // `close` comes once git has exited and every process holding its
+      // output has closed it. The gits it starts, such as `pack-objects`,
+      // inherit its stderr, so by then its group has exited and the group's
+      // id may be reused.
+      clearTimeout(killTimer);
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) {
+        reject(
+          Object.assign(
+            new Error('The operation was aborted', { cause: signal.reason }),
+            { name: 'AbortError', code: 'ABORT_ERR' },
+          ),
+        );
+      } else if (failure) {
+        reject(failure);
+      } else if (code !== 0) {
+        let text = Buffer.concat(stderr).toString();
+        reject(
+          Object.assign(
+            new Error(`Command failed: git ${command.join(' ')}\n${text}`),
+            {
+              code: code ?? killedBy,
+              stdout: Buffer.concat(stdout),
+              stderr: text,
+            },
+          ),
+        );
+      } else {
+        resolve(Buffer.concat(stdout));
+      }
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      length += chunk.byteLength;
+      if (length > GIT_MAX_BUFFER_BYTES) {
+        failure ??= new Error(
+          `git ${args.join(' ')} wrote more than ${GIT_MAX_BUFFER_BYTES} bytes`,
+        );
+        stop();
+      } else {
+        stdout.push(chunk);
+      }
+    });
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.on('error', (error) => {
+      failure ??= error;
+      settle(null, null);
+    });
+    child.on('close', settle);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
 }
 
 // Creates an empty bare repo at `gitDir`, or leaves an existing one alone.
@@ -341,7 +432,9 @@ export function parseJournalSeq(value: string): JournalSeqRange | undefined {
 // `Boxel-Includes-Superseded`: a path whose diff in this revision also
 // contains a superseded write's change, and the revision that recorded that
 // write, as `<revision> <path>`. The revision comes first because a path may
-// hold a space.
+// hold a space. A path superseded more than once since the last write to it
+// that wasn't superseded has one value per superseding revision, newest
+// first.
 export interface IncludedSuperseded {
   revision: string;
   path: string;
@@ -506,6 +599,24 @@ export function parseSizeOnlyMarker(
     return undefined;
   }
   return { size, fingerprint };
+}
+
+// Why history can't hold a realm path, or undefined when it can: a segment
+// git reads as `.git`, a segment size-only entries reserve, or a line break,
+// which would split the message lines the path appears in.
+export function unrecordableReason(path: string): string | undefined {
+  if (path.includes('\n')) {
+    return 'it has a line break';
+  }
+  for (let segment of path.split('/')) {
+    if (isDotGitName(segment)) {
+      return `git refuses the name ${JSON.stringify(segment)}`;
+    }
+    if (segment === SIZE_ONLY_MARKER_NAME) {
+      return `size-only entries reserve the name ${SIZE_ONLY_MARKER_NAME}`;
+    }
+  }
+  return undefined;
 }
 
 // Writes the marker blob and its tree, and returns the tree's id, which goes

@@ -1,4 +1,4 @@
-import { render, settled } from '@ember/test-helpers';
+import { render, settled, waitUntil } from '@ember/test-helpers';
 
 import { tracked } from '@glimmer/tracking';
 
@@ -47,6 +47,40 @@ module('Integration | modifier | monaco', function (hooks) {
       },
     };
   }
+
+  test('it highlights an invisible character in a regex, comment and string, but not common typography', async function (assert) {
+    let zwnbsp = String.fromCharCode(0xfeff);
+    let state = new EditorArgs();
+    state.content = [
+      `let regex = /a${zwnbsp}b/;`,
+      `// comment${zwnbsp}`,
+      `let text = 'str${zwnbsp}ing';`,
+      `let typography = 'it’s “quoted” – 5×…';`,
+    ].join('\n');
+    let monacoSDK = await getService('monaco-service').getMonacoContext();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div
+          data-test-editor
+          style='height: 10rem'
+          {{monacoModifier
+            content=state.content
+            contentChanged=state.contentChanged
+            language='typescript'
+            readOnly=false
+            monacoSDK=monacoSDK
+          }}
+        ></div>
+      </template>,
+    );
+    await waitUntil(
+      () =>
+        document.querySelectorAll('[data-test-editor] .unicode-highlight')
+          .length === 3,
+    );
+    assert.dom('[data-test-editor] .unicode-highlight').exists({ count: 3 });
+  });
 
   test('it shows a change made somewhere else right after the editor opens', async function (assert) {
     let args = new EditorArgs();

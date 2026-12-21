@@ -163,6 +163,7 @@ const tests = Object.freeze({
           operation: 'openIssues',
         },
       ],
+      realms: [],
       caps: CAPS,
       params: { owner: 'cardstack' },
       batchedAI: true,
@@ -195,6 +196,144 @@ const tests = Object.freeze({
     assert.true(result.ok);
     assert.false(result.ok && result.declaration.batchedAI);
   },
+
+  'reads the other realms the runs read, each with a trailing slash': async (
+    assert,
+  ) => {
+    let result = read(
+      entry({
+        attributes: {
+          realms: [
+            { realm: 'https://realm.example/roster' },
+            { realm: 'https://realm.example/calendar/' },
+          ],
+        },
+      }),
+    );
+    assert.true(result.ok, JSON.stringify(codes(result)));
+    assert.deepEqual(
+      result.ok &&
+        result.declaration.realms.map(({ realm }) => realm as string),
+      ['https://realm.example/roster/', 'https://realm.example/calendar/'],
+    );
+    let none = read(entry());
+    assert.deepEqual(none.ok && none.declaration.realms, []);
+  },
+
+  'reads each realm’s access, read when the card gives none': async (
+    assert,
+  ) => {
+    let result = read(
+      entry({
+        attributes: {
+          realms: [
+            { realm: 'https://realm.example/roster/' },
+            { realm: 'https://realm.example/attendance/', access: 'write' },
+            { realm: 'https://realm.example/calendar/', access: 'read' },
+            { realm: 'https://realm.example/staff/', access: ' ' },
+          ],
+        },
+      }),
+    );
+    assert.true(result.ok, JSON.stringify(codes(result)));
+    assert.deepEqual(
+      result.ok &&
+        result.declaration.realms.map(({ realm, access }) => [
+          realm as string,
+          access,
+        ]),
+      [
+        ['https://realm.example/roster/', 'read'],
+        ['https://realm.example/attendance/', 'write'],
+        ['https://realm.example/calendar/', 'read'],
+        ['https://realm.example/staff/', 'read'],
+      ],
+    );
+  },
+
+  'refuses an access other than read or write': async (assert) => {
+    let result = read(
+      entry({
+        attributes: {
+          realms: [
+            { realm: 'https://realm.example/roster/', access: 'admin' },
+            { realm: 'https://realm.example/calendar/', access: 'write' },
+            { realm: 'https://realm.example/staff/', access: 1 },
+          ],
+        },
+      }),
+    );
+    assert.deepEqual(codes(result), [
+      ['invalid-realm-access', 'realms.0.access'],
+      ['invalid-realm-access', 'realms.2.access'],
+    ]);
+  },
+
+  'keeps each realm as its canonical identifier, so a URL and its prefix are one realm':
+    async (assert) => {
+      let rosterURL = 'https://roster.example.test/';
+      let network = new PrefixRealmNetwork({
+        '@cardstack/catalog/': 'https://catalog.example.test/',
+        '@school/roster/': rosterURL,
+      });
+      let result = readAutomationDeclaration(
+        entry({
+          attributes: {
+            realms: [{ realm: `${rosterURL}` }, { realm: '@school/roster' }],
+          },
+        }),
+        { automationTypeKey: TYPE_KEY, virtualNetwork: network },
+      );
+      assert.deepEqual(
+        codes(result),
+        [['duplicate-realm', 'realms.1.realm']],
+        'the URL and the prefix name one realm',
+      );
+      let single = readAutomationDeclaration(
+        entry({ attributes: { realms: [{ realm: rosterURL }] } }),
+        { automationTypeKey: TYPE_KEY, virtualNetwork: network },
+      );
+      assert.deepEqual(
+        single.ok &&
+          single.declaration.realms.map(({ realm }) => realm as string),
+        ['@school/roster/'],
+        'a realm named by its URL is kept by its prefix',
+      );
+      let catalog = readAutomationDeclaration(
+        entry({
+          attributes: { realms: [{ realm: 'https://catalog.example.test/' }] },
+        }),
+        { automationTypeKey: TYPE_KEY, virtualNetwork: network },
+      );
+      assert.deepEqual(codes(catalog), [
+        ['always-readable-realm', 'realms.0.realm'],
+      ]);
+    },
+
+  'refuses a realm that is no URL, the automation’s own, one every run reads, or one named twice':
+    async (assert) => {
+      let result = read(
+        entry({
+          attributes: {
+            realms: [
+              { realm: 'roster' },
+              { realm: '' },
+              { realm: REALM },
+              { realm: '@cardstack/catalog/' },
+              { realm: 'https://realm.example/roster/' },
+              { realm: 'https://realm.example/roster' },
+            ],
+          },
+        }),
+      );
+      assert.deepEqual(codes(result), [
+        ['invalid-realm', 'realms.0.realm'],
+        ['invalid-realm', 'realms.1.realm'],
+        ['own-realm', 'realms.2.realm'],
+        ['always-readable-realm', 'realms.3.realm'],
+        ['duplicate-realm', 'realms.5.realm'],
+      ]);
+    },
 
   'an until time is read in the trigger time zone': async (assert) => {
     let result = read(

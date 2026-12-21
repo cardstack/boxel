@@ -161,9 +161,9 @@ function validation(
     ...(compiled.version !== undefined ? { version: compiled.version } : {}),
     ...(compiled.uncompilable ? { uncompilable: true as const } : {}),
     issues: compiled.issues.map(positioned),
-    rules: compiled.rules.map((rule) => ({
-      path: rule.path,
-      grants: rule.grants.map((grant) => {
+    rules: compiled.rules.map((policyRule) => ({
+      path: policyRule.path,
+      grants: policyRule.grants.map((grant) => {
         let inertia = inertiaOf(grant, compiled.issues);
         return {
           path: grant.path,
@@ -174,13 +174,24 @@ function validation(
   };
 }
 
-// Why a grant that compiled can admit nothing, if it can't. A grant that
-// carries a search filter is on a query, and admits what the filter matches.
-// Without one, a grant on a query is recorded as not filterable.
+// Why a grant that compiled can admit nothing, if it can't. A grant whose
+// paths share none with its rule's admits nothing, whatever else it says.
+// Otherwise a grant that carries a search filter is on a query, and admits
+// what the filter matches. Without one, a grant on a query is recorded as not
+// filterable.
 function inertiaOf(
   grant: CompiledOperationGrant,
   issues: PolicyIssue[],
 ): ValidatedGrantInertia | undefined {
+  if (
+    issues.some(
+      (issue) =>
+        issue.code === 'grant-paths-outside-rule' &&
+        issue.path === `${grant.path}.paths`,
+    )
+  ) {
+    return 'outside-rule-paths';
+  }
   if (grant.filter) {
     return undefined;
   }

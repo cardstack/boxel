@@ -6,6 +6,7 @@ import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
 import SearchIcon from '@cardstack/boxel-icons/search';
 import { htmlSafe } from '@ember/template';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';

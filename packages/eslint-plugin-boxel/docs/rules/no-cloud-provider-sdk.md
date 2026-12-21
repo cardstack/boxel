@@ -1,4 +1,6 @@
-# Disallow loading a cloud provider SDK outside the modules that adapt it, by static import, re-export, dynamic `import()`, or `require()` (`@cardstack/boxel/no-cloud-provider-sdk`)
+# @cardstack/boxel/no-cloud-provider-sdk
+
+📝 Disallow loading a cloud provider SDK outside the modules that adapt it, by static import, re-export, dynamic `import()`, or `require()`.
 
 <!-- end auto-generated rule header -->
 
@@ -8,6 +10,6 @@ A source the rule can't read statically, such as `import(name)`, is not reported
 
 ## Options
 
-- `patterns` — the restricted modules. A pattern ending in `/*` names every module under that scope or path, such as `@aws-sdk/*`. Any other pattern names one module exactly, such as `aws-sdk`.
+- `patterns` — the restricted modules. A pattern ending in `/*` names every module under that scope or path, such as `@aws-sdk/*`. Any other pattern names one module exactly, such as `aws-sdk`. Case is ignored.
 
 The repository configures the patterns, the packages the rule covers, and the adapter modules exempt from it in `eslint/cloud-provider-sdk-imports.cjs`.

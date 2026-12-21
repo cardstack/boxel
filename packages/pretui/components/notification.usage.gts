@@ -2,6 +2,7 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
+import { Button } from './button';
 import { FreestyleUsage } from './freestyle-usage';
 import { Notification } from './notification';
 import type { ToastTone } from './toaster';
@@ -14,6 +15,7 @@ export class NotificationUsage extends Component {
   @tracked message = 'Roasted 12 kg on Tuesday. Labels are printed.';
   @tracked tone = 'success';
   @tracked busy = false;
+  @tracked icon = true;
   @tracked live = false;
   @tracked actionLabel = 'View lot';
   @tracked dismissed = false;
@@ -22,6 +24,7 @@ export class NotificationUsage extends Component {
   setMessage = (v: string) => (this.message = v);
   setTone = (v: string) => (this.tone = v);
   setBusy = (v: boolean) => (this.busy = v);
+  setIcon = (v: boolean) => (this.icon = v);
   setLive = (v: boolean) => (this.live = v);
   setActionLabel = (v: string) => (this.actionLabel = v);
   onAction = () => this.actions++;
@@ -34,6 +37,7 @@ export class NotificationUsage extends Component {
     let bits = [`@title='${this.title}'`];
     if (this.message) bits.push(`@message='${this.message}'`);
     if (this.tone !== 'neutral') bits.push(`@tone='${this.tone}'`);
+    if (!this.icon) bits.push('@icon={{false}}');
     if (this.busy) bits.push('@busy={{true}}');
     if (this.live) bits.push('@live={{true}}');
     if (this.actionLabel) bits.push(`@actionLabel='${this.actionLabel}' @onAction={{this.view}}`);
@@ -43,17 +47,18 @@ export class NotificationUsage extends Component {
   <template>
     <FreestyleUsage
       @name='Notification'
-      @description='A persistent notification item: title, message, tone stripe, one inline action and a dismiss button. It wears the Toaster face but has no clock, so it stays until dismissed. Toast is the slimmer transient card; Toaster stacks items and ages them out.'
+      @description='A persistent notification item: a header row with the tone glyph, the title and the dismiss button, the message below, and one inline action as an outline pill. It wears the Toaster face but has no clock, so it stays until dismissed. Toast is the slimmer transient card; Toaster stacks items and ages them out.'
       @source={{this.usage}}
     >
       <:example>
         {{#if this.dismissed}}
-          <button type='button' class='nt-demo-restore' {{on 'click' this.restore}}>Show it again</button>
+          <Button @tone='neutral' @appearance='outlined' @size='s' {{on 'click' this.restore}}>Show it again</Button>
         {{else}}
           <Notification
             @title={{this.title}}
             @message={{this.message}}
             @tone={{this.toneArg}}
+            @icon={{this.icon}}
             @busy={{this.busy}}
             @live={{this.live}}
             @actionLabel={{this.actionLabel}}
@@ -76,8 +81,15 @@ export class NotificationUsage extends Component {
           @value={{this.tone}}
           @options={{this.toneOptions}}
           @defaultValue='neutral'
-          @description='Paints the stripe. Kit tone spellings resolve.'
+          @description="Picks the leading glyph and the action's tone. Kit tone spellings resolve."
           @onInput={{this.setTone}}
+        />
+        <Args.Bool
+          @name='icon'
+          @defaultValue={{true}}
+          @value={{this.icon}}
+          @description="The tone's glyph, shown for every tone but neutral. False drops it."
+          @onInput={{this.setIcon}}
         />
         <Args.Bool
           @name='busy'
@@ -102,18 +114,15 @@ export class NotificationUsage extends Component {
         <Args.Action @name='onAction' @description='Fired by the inline action.' />
         <Args.Action @name='onDismiss' @description='Shows the dismiss button and fires when it is pressed.' />
         <Args.String @name='dismissLabel' @defaultValue='Dismiss' @description="The dismiss button's accessible name." />
-        <Args.Yield @name='icon' @description='A leading icon, tinted with the tone.' />
+        <Args.Yield @name='icon' @description="A leading icon in place of the tone's glyph, in the tone's ink." />
         <Args.Yield @name='default' @description='The message, when it needs markup.' />
         <Args.Yield @name='action' @description='Replaces the inline action.' />
       </:api>
     </FreestyleUsage>
     <style scoped>
-      .nt-demo-restore {
-        font: inherit;
-      }
       .nt-demo-count {
-        margin: var(--space-2, 0.375rem) 0 0;
-        font-size: var(--text-ui-sm, 0.72rem);
+        margin: var(--boxel-sp-2xs) 0 0;
+        font-size: var(--boxel-font-size-xs);
         color: var(--muted-foreground);
       }
     </style>

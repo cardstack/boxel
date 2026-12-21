@@ -1,11 +1,28 @@
-import { click, triggerEvent, waitFor, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  find,
+  findAll,
+  focus,
+  settled,
+  triggerEvent,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
+import { isOffScreen } from '@cardstack/host/lib/workspace-list';
+import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 
 import { visitOperatorMode } from '../helpers';
-import { setupDashboardTest } from '../helpers/dashboard';
+import {
+  assertList,
+  clickScopeOption,
+  operatorModeState,
+  pressKey,
+  setupDashboardTest,
+} from '../helpers/dashboard';
 
 import {
   getRealmServerRoute,
@@ -35,8 +52,8 @@ const cardsGridIndex = {
   },
 };
 
-async function archiveOwnedWorkspace() {
-  await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
+async function archiveOwnedWorkspace(realmURL = ownedRealmURL) {
+  await click(`[data-test-workspace-menu-trigger="${realmURL}"]`);
   await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
   await click('[data-test-confirm-archive-button]');
 }
@@ -141,6 +158,18 @@ module('Acceptance | dashboard archive', function (hooks) {
     assert.dom(ARCHIVED_FOLD).hasAttribute('data-state', 'closed');
   });
 
+  test('the archived workspaces are a list, with an item for each', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+
+    await archiveOwnedWorkspace();
+    await expandArchived();
+
+    let [item] = assertList(assert, '[data-test-archived-list]', 1);
+    assert
+      .dom('[data-test-archived-workspace="Workspace A"]', item)
+      .exists('the archived workspace is the item');
+  });
+
   test('hovering an archived workspace icon shows its realm URL', async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
 
@@ -240,5 +269,290 @@ module('Acceptance | dashboard archive', function (hooks) {
     assert
       .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
       .exists('the rest of the menu still renders for readers');
+  });
+
+  test('the Hosted scope hides the Archived section, and All shows it again', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveOwnedWorkspace();
+    await expandArchived();
+
+    await clickScopeOption('hosted');
+
+    assert
+      .dom('[data-test-archived-section]')
+      .isNotVisible('Hosted hides the Archived section');
+
+    await clickScopeOption('all');
+
+    assert.dom(ARCHIVED_FOLD).hasAttribute('data-state', 'open');
+    assert
+      .dom(
+        '[data-test-archived-list] [data-test-archived-workspace="Workspace A"]',
+      )
+      .isVisible('All shows the section again, still expanded');
+  });
+
+  test('a restore that fails while Hosted is selected shows its error back under All', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveOwnedWorkspace();
+    await expandArchived();
+
+    // Holds the restore until the scope has changed.
+    let realmServer = this.owner.lookup(
+      'service:realm-server',
+    ) as RealmServerService;
+    let fail!: () => void;
+    realmServer.unarchiveRealm = () =>
+      new Promise((_resolve, reject) => {
+        fail = () =>
+          reject(new Error("Could not restore realm 'Workspace A': 403"));
+      });
+
+    await click(`[data-test-restore-workspace-btn="${ownedRealmURL}"]`);
+    await clickScopeOption('hosted');
+    fail();
+    await settled();
+    await clickScopeOption('all');
+
+    assert
+      .dom('[data-test-restore-workspace-error]')
+      .hasText(
+        "Could not restore realm 'Workspace A': 403",
+        'the restore failure is shown on the archived workspace',
+      );
+    assert
+      .dom(
+        '[data-test-archived-list] [data-test-archived-workspace="Workspace A"]',
+      )
+      .isVisible('the workspace stays in the Archived section');
+  });
+});
+
+// Two owned workspaces, so the Archived section can hold two, and two more
+// that stay, so the keyboard cursor can rest off the first tile.
+module('Acceptance | dashboard archive | restore focus', function (hooks) {
+  const secondOwnedRealmURL = 'http://test-realm/testuser/workspace-b/';
+  const keptRealmURL = 'http://test-realm/testuser/workspace-d/';
+
+  setupDashboardTest(hooks, {
+    matrix: {
+      loggedInAs: '@testuser:localhost',
+      activeRealms: [
+        ownedRealmURL,
+        secondOwnedRealmURL,
+        readOnlyRealmURL,
+        keptRealmURL,
+      ],
+    },
+    authEndpoints: false,
+    realms: [
+      {
+        url: ownedRealmURL,
+        name: 'Workspace A',
+        contents: { 'index.json': cardsGridIndex },
+      },
+      {
+        url: secondOwnedRealmURL,
+        name: 'Workspace B',
+        contents: { 'index.json': cardsGridIndex },
+      },
+      {
+        url: readOnlyRealmURL,
+        name: 'Workspace C',
+        permissions: { '@testuser:localhost': ['read'] },
+        contents: { 'index.json': cardsGridIndex },
+      },
+      {
+        url: keptRealmURL,
+        name: 'Workspace D',
+        contents: { 'index.json': cardsGridIndex },
+      },
+    ],
+  });
+
+  const RESTORE = '[data-test-archived-list] [data-test-restore-workspace-btn]';
+
+  // Archives both owned workspaces, then reopens the dashboard, so its
+  // keyboard cursor starts where it rests before the user moves it.
+  async function archiveBothAndExpand() {
+    await archiveOwnedWorkspace(ownedRealmURL);
+    await archiveOwnedWorkspace(secondOwnedRealmURL);
+    operatorModeState().workspaceChooserOpened = false;
+    await settled();
+    operatorModeState().workspaceChooserOpened = true;
+    await waitFor('[data-test-dashboard]');
+    await click(ARCHIVED_TOGGLE);
+    await waitUntil(() => findAll(RESTORE).length === 2);
+  }
+
+  function restoreURLs() {
+    return findAll(RESTORE).map((button) =>
+      button.getAttribute('data-test-restore-workspace-btn'),
+    );
+  }
+
+  const NAMES: Record<string, string> = {
+    [ownedRealmURL]: 'Workspace A',
+    [secondOwnedRealmURL]: 'Workspace B',
+  };
+
+  // The name of the workspace whose tile or row holds focus.
+  function focusedWorkspace() {
+    return document.activeElement
+      ?.closest('[data-test-workspace]')
+      ?.getAttribute('data-test-workspace');
+  }
+
+  // Restores each archived workspace in turn, checking that focus moves to it
+  // among the workspaces.
+  async function restoreBoth(assert: Assert) {
+    for (let url of restoreURLs()) {
+      let name = NAMES[url!];
+      await click(`[data-test-restore-workspace-btn="${url}"]`);
+      await waitUntil(() => focusedWorkspace() === name, {
+        timeoutMessage: `focus never reached ${name}`,
+      });
+      await settled();
+      assert.strictEqual(
+        focusedWorkspace(),
+        name,
+        `focus moves to ${name} once it is restored`,
+      );
+    }
+  }
+
+  test('with the keyboard cursor never moved, restoring moves focus to the restored workspace', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveBothAndExpand();
+
+    await restoreBoth(assert);
+  });
+
+  test('with the keyboard cursor never moved, restoring a workspace scrolled out of view moves focus to it', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveBothAndExpand();
+    let scroller = find('[data-test-dashboard-scroller]') as HTMLElement;
+    scroller.scrollTop = scroller.scrollHeight;
+    await settled();
+    assert.true(
+      isOffScreen(find('[data-test-workspace="Workspace C"]') as HTMLElement),
+      'the workspaces are scrolled out of view',
+    );
+    let [first] = restoreURLs();
+    let name = NAMES[first!];
+
+    await click(`[data-test-restore-workspace-btn="${first}"]`);
+    await waitUntil(() => focusedWorkspace() === name, {
+      timeoutMessage: `focus never reached ${name}`,
+    });
+    await settled();
+
+    assert.strictEqual(
+      focusedWorkspace(),
+      name,
+      'focus moves to the workspace',
+    );
+    assert.false(
+      isOffScreen(document.activeElement as HTMLElement),
+      'the workspace is scrolled into view',
+    );
+  });
+
+  test('with the keyboard cursor moved, restoring moves focus to the restored workspace', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveBothAndExpand();
+    let start = find('[data-test-workspace-button="Workspace C"]')!;
+    await focus(start);
+    // The first arrow key only shows the cursor's ring; the second moves it.
+    await pressKey('ArrowLeft');
+    await pressKey('ArrowLeft');
+    assert.notStrictEqual(
+      document.activeElement,
+      start,
+      'the keyboard cursor has moved off its starting item',
+    );
+
+    await restoreBoth(assert);
+  });
+
+  test('focus the user moves during a restore stays where they put it', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveBothAndExpand();
+    let [first] = restoreURLs();
+
+    // Holds the restore back until the user has moved on.
+    let realmServer = this.owner.lookup(
+      'service:realm-server',
+    ) as RealmServerService;
+    let unarchive = realmServer.unarchiveRealm.bind(realmServer);
+    let release!: () => void;
+    let held = new Promise<void>((resolve) => (release = resolve));
+    realmServer.unarchiveRealm = async (url: string) => {
+      await held;
+      return unarchive(url);
+    };
+
+    await click(`[data-test-restore-workspace-btn="${first}"]`);
+    await focus(ARCHIVED_TOGGLE);
+    release();
+    await waitUntil(() => !restoreURLs().includes(first!));
+    await settled();
+
+    assert
+      .dom(`[data-test-workspace-menu-trigger="${first}"]`)
+      .exists('the workspace is restored');
+    assert.dom(ARCHIVED_TOGGLE).isFocused('focus stays on Archived');
+  });
+
+  test('after two quick restores, focus goes to the workspace restored last', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveBothAndExpand();
+    // Moves the keyboard cursor off the first tile, where each restored
+    // workspace is added, so the cursor never focuses a restored workspace
+    // itself, and focus stays on the page until a restore moves it.
+    await focus('[data-test-workspace-button="Workspace D"]');
+    let [first, second] = restoreURLs();
+
+    // Holds each restored workspace's load until released, so the first
+    // finishes loading after the second's row has left.
+    let realm = this.owner.lookup('service:realm') as RealmService;
+    let ensureRealmMeta = realm.ensureRealmMeta.bind(realm);
+    let releases = new Map<string, () => void>();
+    let loads = new Map(
+      [first!, second!].map((url) => [
+        url,
+        new Promise<void>((resolve) => releases.set(url, resolve)),
+      ]),
+    );
+    realm.ensureRealmMeta = async (url: string) => {
+      await loads.get(url);
+      return ensureRealmMeta(url);
+    };
+
+    try {
+      await click(`[data-test-restore-workspace-btn="${first}"]`);
+      await waitUntil(() => !restoreURLs().includes(first!));
+      await click(`[data-test-restore-workspace-btn="${second}"]`);
+      await waitUntil(() => !restoreURLs().includes(second!));
+      releases.get(first!)!();
+      await settled();
+      releases.get(second!)!();
+      await waitUntil(() => focusedWorkspace() === NAMES[second!], {
+        timeoutMessage: 'focus never reached the workspace restored last',
+      });
+    } finally {
+      // Released however the steps above end, so a failure among them
+      // doesn't leave teardown waiting on a held load.
+      for (let release of releases.values()) {
+        release();
+      }
+    }
+    await settled();
+
+    assert.strictEqual(
+      focusedWorkspace(),
+      NAMES[second!],
+      'focus is on the workspace restored last',
+    );
   });
 });

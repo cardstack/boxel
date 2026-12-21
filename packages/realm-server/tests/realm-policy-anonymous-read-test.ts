@@ -16,6 +16,8 @@ import type {
   QueueRunner,
   Realm,
 } from '@cardstack/runtime-common';
+import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import { isRefused } from '@cardstack/runtime-common/realm';
 import { grantExpressionPreparations } from '@cardstack/runtime-common/card-operations/grant-expressions';
 import {
   setAnonymousRequestSink,
@@ -349,6 +351,38 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(draft.text, missing.text, 'byte-identical bodies');
     assert.strictEqual(draft.text, library.text);
     assert.strictEqual(draftSource.text, missingSource.text);
+  });
+
+  // An automation card's view, its editor and the realm config ask these
+  // routes while they render, and the host takes a 401 as an auth failure of
+  // whatever else it is loading. So where the policy opens `read` to a caller
+  // who isn't signed in, the routes tell them they aren't a direct writer.
+  test("the automation routes tell a caller who isn't signed in that they aren't a direct writer where the policy opens read to them, and ask them to authenticate where it doesn't", async function (assert) {
+    let ask = (realmURL: string, path: string) =>
+      request
+        .get(`${new URL(realmURL).pathname}${path}`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('X-Forwarded-For', VISITOR);
+    let automation = encodeURIComponent(`${NEWSROOM}automations/nightly`);
+    let paths = [
+      `_automation-status?automation=${automation}`,
+      '_automation-status',
+      `_automation-runs?automation=${automation}`,
+      '_automations',
+      '_automations-reading',
+      '_automation-webhooks',
+    ];
+    for (let path of paths) {
+      let response = await ask(NEWSROOM, path);
+      assert.deepEqual(
+        [response.status, response.body.meta],
+        [200, { directWriter: false }],
+        `newsroom ${path}: not a direct writer`,
+      );
+    }
+    for (let path of paths) {
+      unauthenticated(await ask(LIBRARY, path), `library ${path}`, assert);
+    }
   });
 
   test("a grant that reads the caller admits nobody who isn't signed in, and is not a fault", async function (assert) {
@@ -913,6 +947,35 @@ module(basename(import.meta.filename), function (hooks) {
       newsroom.__testOnlyPolicyGateStats().predicateEvaluations,
       before,
       'no grant was evaluated for any of them',
+    );
+  });
+
+  test('Clear refuses an address over its limit as unauthenticated, for want of budget, without a response', async function (assert) {
+    await setNewsroomConfig({
+      ...limitOf(1),
+    });
+    assert.strictEqual((await readCard(PUBLISHED)).status, 200);
+    let cleared = await newsroom.clearRequest(
+      new Request(PUBLISHED, {
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          [CLIENT_IP_HEADER]: VISITOR,
+        },
+      }),
+      { isLocal: false },
+    );
+    if (!isRefused(cleared)) {
+      throw new Error('expected Clear to turn the address away');
+    }
+    let { kind, reason } = cleared.outcome;
+    assert.strictEqual(kind, 'unauthenticated');
+    if (reason.code !== 'rate-limited') {
+      throw new Error(`expected rate-limited, got ${reason.code}`);
+    }
+    assert.true(reason.retryAfterSeconds > 0, 'it names when to try again');
+    assert.false(
+      'response' in reason,
+      'the refusal is a value the mapper words',
     );
   });
 

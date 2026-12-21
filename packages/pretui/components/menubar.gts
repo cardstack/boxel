@@ -50,6 +50,7 @@ import { guidFor } from '@ember/object/internals';
 // type-only gap: 'ember-modifier' resolves at realm runtime; glint can't see
 // it here (accepted parse baseline, same as menu.gts / focus.gts)
 import { modifier } from 'ember-modifier';
+import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import { MenuPanel } from './menu-panel';
 import { buildMenuLevel, detectShortcutPlatform } from '../internal/menu';
@@ -410,8 +411,8 @@ export class Menubar extends Component<MenubarSignature> {
   @tracked private openPath: string[] = [];
   /** the focused row's key, or undefined when focus is on the bar itself */
   @tracked private focusKey: string | undefined;
-  /** true only while the keyboard or a hover is driving — `focusWhen` never
-   * steals focus on a plain re-render */
+  /** true while the keyboard or a hover is driving — `focusWhen` runs again
+   * on each redraw while it's set */
   @tracked private navigating = false;
   @tracked private altHeld = false;
 
@@ -585,6 +586,21 @@ export class Menubar extends Component<MenubarSignature> {
     this.typeahead.reset();
     this.lastTypeLevel = -1;
   }
+
+  /** Closes when the open title leaves view, or when a list moves the bar
+   * and the browser hides its panel. Focus goes back to the title without
+   * scrolling the page back to it. */
+  closeAway = () => {
+    if (!this.isOpen) {
+      return;
+    }
+    let refocus = holdsFocus(this.hostEl);
+    this.navigating = false;
+    this.closeAll();
+    if (refocus) {
+      this.barElements.get(this.index)?.focus({ preventScroll: true });
+    }
+  };
 
   private openRowSubmenu(row: MenuRow, focusFirst: boolean) {
     if (!row.hasSubmenu || row.disabled) {
@@ -1046,6 +1062,7 @@ export class Menubar extends Component<MenubarSignature> {
             {{rovingTabindex (this.barIsTabStop i)}}
             {{focusWhen (this.barIsFocusTarget i)}}
             {{this.captureBarItem i}}
+            data-test-pretui-menubar-title={{i}}
           >
             {{#if row.icon}}
               <row.icon class='pretui-menubar-icon' role='presentation' />
@@ -1071,6 +1088,7 @@ export class Menubar extends Component<MenubarSignature> {
           {{listenDocument 'pointerdown' this.onDocumentPointerDown true}}
           {{listenDocument 'keydown' this.onAltDown false}}
           {{listenDocument 'keyup' this.onAltUp false}}
+          {{whenOutOfView (this.anchorFor 1) this.closeAway}}
         ></span>
 
         {{#each this.levels key='depth' as |level|}}
@@ -1085,6 +1103,7 @@ export class Menubar extends Component<MenubarSignature> {
             @onItemElement={{this.onItemElement}}
             @parentItem={{this.itemFor level.parentKey}}
             @onEdge={{this.onEdge}}
+            @onHidden={{this.closeAway}}
             data-test-pretui-menubar-panel={{level.depth}}
           />
         {{/each}}

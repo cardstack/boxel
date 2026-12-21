@@ -1,5 +1,6 @@
 // Pretui — SplitPanes: drag-resizable panes, a thin wrap of boxel-ui ResizablePanelGroup.
 import Component from '@glimmer/component';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { ResizablePanelGroup as BoxelResizablePanelGroup } from '@cardstack/boxel-ui/components';
 
 // ── SplitPanes — WRAPS boxel-ui ──────────────────────────────────────────

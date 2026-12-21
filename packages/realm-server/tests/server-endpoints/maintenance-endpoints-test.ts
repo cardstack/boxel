@@ -1,12 +1,21 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { basename, join } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import sinon from 'sinon';
 import { PgAdapter, PgQueueRunner } from '@cardstack/postgres';
 import { FULL_REINDEX_JOB_TIMEOUT_SEC } from '@cardstack/runtime-common/tasks/full-reindex';
 import { sumUpCreditsLedger } from '@cardstack/billing/billing-queries';
 import { boxelUIChecker } from '../../lib/boxel-ui-change-checker.ts';
+import { reindexRequestPaths } from '../../lib/reindex-requests.ts';
 import {
   ensureTrailingSlash,
   fetchRealmEventRoom,
@@ -46,6 +55,68 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function (hooks) {
       let context = setupServerEndpointsTest(hooks);
       hooks.before(ensureMatrixAdminUser);
+
+      // The post-deployment hook reads reindex requests from a directory and
+      // records the ones it has seen in a file. Each test gets its own pair,
+      // set up as an environment that has seen no requests yet.
+      let originalReindexRequestPaths = { ...reindexRequestPaths };
+      let reindexRequestsTmpDir: string;
+      hooks.beforeEach(function () {
+        reindexRequestsTmpDir = mkdtempSync(
+          join(tmpdir(), 'reindex-requests-'),
+        );
+        reindexRequestPaths.requestsDir = join(
+          reindexRequestsTmpDir,
+          'requests',
+        );
+        reindexRequestPaths.seenFile = join(reindexRequestsTmpDir, 'seen.json');
+        mkdirSync(reindexRequestPaths.requestsDir);
+        writeFileSync(
+          join(reindexRequestPaths.requestsDir, 'README.md'),
+          'How to request a full reindex.\n',
+        );
+        writeFileSync(reindexRequestPaths.seenFile, '[]');
+      });
+      hooks.afterEach(function () {
+        Object.assign(reindexRequestPaths, originalReindexRequestPaths);
+        rmSync(reindexRequestsTmpDir, { recursive: true, force: true });
+      });
+
+      function addReindexRequests(...names: string[]) {
+        for (let name of names) {
+          writeFileSync(
+            join(reindexRequestPaths.requestsDir, name),
+            'Request a full reindex.\n',
+          );
+        }
+      }
+
+      function seenReindexRequests(): string[] {
+        return JSON.parse(readFileSync(reindexRequestPaths.seenFile, 'utf8'));
+      }
+
+      async function fullReindexJobCount() {
+        let jobs = await context.dbAdapter.execute(
+          `select * from jobs where job_type = 'full-reindex'`,
+        );
+        return jobs.length;
+      }
+
+      function stubBoxelUIChecksum(previous: string, current: string) {
+        return {
+          compare: sinon
+            .stub(boxelUIChecker, 'compareCurrentBoxelUIChecksum')
+            .resolves({ previousChecksum: previous, currentChecksum: current }),
+          write: sinon.stub(boxelUIChecker, 'writeCurrentBoxelUIChecksum'),
+        };
+      }
+
+      async function postDeployment() {
+        return await context.request
+          .post('/_post-deployment')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', "mum's the word");
+      }
 
       test('can force job completion by job_id via grafana endpoint', async function (assert) {
         let [{ id }] = (await context.dbAdapter.execute(`INSERT INTO jobs
@@ -966,6 +1037,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             {
               previousChecksum: 'old-checksum-123',
               currentChecksum: 'new-checksum-456',
+              newReindexRequests: [],
             },
             'response body contains checksum comparison result',
           );
@@ -1077,6 +1149,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             {
               previousChecksum: 'same-checksum-789',
               currentChecksum: 'same-checksum-789',
+              newReindexRequests: [],
             },
             'response body contains checksum comparison result',
           );
@@ -1104,6 +1177,230 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         } finally {
           compareCurrentBoxelUIChecksumStub.restore();
           writeCurrentBoxelUIChecksumStub.restore();
+        }
+      });
+
+      test('post-deployment endpoint queues one full reindex for the reindex requests it has not seen', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('same', 'same');
+        try {
+          writeFileSync(
+            reindexRequestPaths.seenFile,
+            JSON.stringify(['2026-01-01-earlier.md', '2025-12-01-removed.md']),
+          );
+          addReindexRequests(
+            '2026-01-01-earlier.md',
+            '2026-02-01-first.md',
+            '2026-02-02-second.md',
+          );
+          let jobsBefore = await fullReindexJobCount();
+
+          let response = await postDeployment();
+
+          assert.strictEqual(response.status, 200, 'HTTP 200 status');
+          assert.deepEqual(
+            response.body.newReindexRequests,
+            ['2026-02-01-first.md', '2026-02-02-second.md'],
+            'the response names the new requests',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            'one full reindex covers both new requests',
+          );
+          assert.deepEqual(
+            seenReindexRequests(),
+            [
+              '2025-12-01-removed.md',
+              '2026-01-01-earlier.md',
+              '2026-02-01-first.md',
+              '2026-02-02-second.md',
+            ],
+            'the new requests are recorded, and a removed request stays recorded',
+          );
+          assert.ok(
+            checksum.write.notCalled,
+            'an unchanged checksum is not rewritten',
+          );
+
+          let secondResponse = await postDeployment();
+          assert.deepEqual(
+            secondResponse.body.newReindexRequests,
+            [],
+            'the next deploy finds no new requests',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            'the next deploy queues nothing',
+          );
+        } finally {
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint queues one full reindex when the checksum and a reindex request both ask for one', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('old-checksum', 'new-checksum');
+        try {
+          addReindexRequests('2026-02-01-request.md');
+          let jobsBefore = await fullReindexJobCount();
+
+          let response = await postDeployment();
+
+          assert.strictEqual(response.status, 200, 'HTTP 200 status');
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            'one full reindex covers both triggers',
+          );
+          assert.ok(
+            checksum.write.calledOnceWith('new-checksum'),
+            'the new checksum is recorded',
+          );
+          assert.deepEqual(
+            seenReindexRequests(),
+            ['2026-02-01-request.md'],
+            'the request is recorded',
+          );
+        } finally {
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint treats every reindex request as new in an environment with no record of seen requests', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('same', 'same');
+        try {
+          rmSync(reindexRequestPaths.seenFile);
+          addReindexRequests('2026-01-01-existing.md');
+          let jobsBefore = await fullReindexJobCount();
+
+          let response = await postDeployment();
+
+          assert.strictEqual(response.status, 200, 'HTTP 200 status');
+          assert.deepEqual(
+            response.body.newReindexRequests,
+            ['2026-01-01-existing.md'],
+            'the existing request counts as new',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            'one full reindex is queued',
+          );
+          assert.deepEqual(
+            seenReindexRequests(),
+            ['2026-01-01-existing.md'],
+            'the request is recorded as seen',
+          );
+        } finally {
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint queues nothing for a folder holding only its README', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('same', 'same');
+        try {
+          rmSync(reindexRequestPaths.seenFile);
+          let jobsBefore = await fullReindexJobCount();
+
+          let response = await postDeployment();
+
+          assert.strictEqual(response.status, 200, 'HTTP 200 status');
+          assert.deepEqual(
+            response.body.newReindexRequests,
+            [],
+            'the README is not a request',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore,
+            'no full reindex is queued',
+          );
+        } finally {
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint still queues the checksum reindex when the record of seen requests is unreadable', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('old-checksum', 'new-checksum');
+        try {
+          writeFileSync(reindexRequestPaths.seenFile, '{"not": "a list"}');
+          addReindexRequests('2026-02-01-request.md');
+          let jobsBefore = await fullReindexJobCount();
+
+          let response = await postDeployment();
+
+          assert.strictEqual(
+            response.status,
+            200,
+            'HTTP 200 status, so the release goes on',
+          );
+          assert.ok(
+            response.body.reindexRequestsError,
+            'the response reports the unreadable record',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            "the checksum's full reindex is queued",
+          );
+          assert.ok(
+            checksum.write.calledOnceWith('new-checksum'),
+            'the new checksum is recorded',
+          );
+          assert.strictEqual(
+            readFileSync(reindexRequestPaths.seenFile, 'utf8'),
+            '{"not": "a list"}',
+            'the record is left for someone to fix',
+          );
+        } finally {
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint leaves reindex requests pending when the queue refuses the job', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('old-checksum', 'new-checksum');
+        let publish = sinon
+          .stub(context.publisher, 'publish')
+          .rejects(new Error('queue unavailable'));
+        try {
+          addReindexRequests('2026-02-01-request.md');
+
+          let response = await postDeployment();
+
+          assert.strictEqual(response.status, 500, 'HTTP 500 status');
+          assert.deepEqual(
+            seenReindexRequests(),
+            [],
+            'the request is not recorded as seen',
+          );
+          assert.ok(
+            checksum.write.notCalled,
+            'the new checksum is not recorded',
+          );
+
+          publish.restore();
+          let jobsBefore = await fullReindexJobCount();
+          let retryResponse = await postDeployment();
+
+          assert.deepEqual(
+            retryResponse.body.newReindexRequests,
+            ['2026-02-01-request.md'],
+            'the next deploy still finds the request new',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            'the next deploy queues the full reindex',
+          );
+        } finally {
+          publish.restore();
+          checksum.compare.restore();
+          checksum.write.restore();
         }
       });
 

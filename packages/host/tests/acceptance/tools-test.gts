@@ -38,6 +38,7 @@ import {
   skillCardRef,
 } from '@cardstack/runtime-common';
 
+import { RUN_CHANNEL_GLOBAL } from '@cardstack/runtime-common/command-request-storage';
 import {
   APP_BOXEL_TOOL_REQUESTS_KEY,
   APP_BOXEL_MESSAGE_MSGTYPE,
@@ -48,6 +49,7 @@ import {
   APP_BOXEL_LLM_MODE,
 } from '@cardstack/runtime-common/matrix-constants';
 
+import { reportRunEnd } from '@cardstack/host/lib/run-channel';
 import CreateAiAssistantRoomTool from '@cardstack/host/tools/create-ai-assistant-room';
 import OpenAiAssistantRoomTool from '@cardstack/host/tools/open-ai-assistant-room';
 import SaveCardTool from '@cardstack/host/tools/save-card';
@@ -344,6 +346,19 @@ module('Acceptance | Tools tests', function (hooks) {
       }
     }
 
+    // Reports through the run channel that its run's script finished, as the
+    // automation tool does for a complete outcome.
+    class ReportingCommand extends Command<undefined, typeof GreetingCard> {
+      static displayName = 'ReportingCommand';
+      async getInputType() {
+        return undefined;
+      }
+      protected async run(): Promise<GreetingCard> {
+        reportRunEnd(this, 'complete');
+        return new GreetingCard({ message: 'Hello from command runner' });
+      }
+    }
+
     class Person extends CardDef {
       static displayName = 'Person';
       @field firstName = contains(StringField);
@@ -539,6 +554,10 @@ module('Acceptance | Tools tests', function (hooks) {
         'command-runner-hello-command.ts': {
           GreetingCard,
           default: HelloCommand,
+        },
+        'command-runner-reporting-command.ts': {
+          GreetingCard,
+          default: ReportingCommand,
         },
         'link-echo-command.ts': {
           LinkEchoInput,
@@ -810,6 +829,58 @@ module('Acceptance | Tools tests', function (hooks) {
       assert
         .dom('[data-test-command-runner-greeting]')
         .includesText('Hello from command runner');
+    });
+
+    test('a request delivered through the run channel runs, and the tool the route constructed reports how its run ended', async function (assert) {
+      let channel = (
+        globalThis as unknown as Record<
+          string,
+          {
+            deliver(requestId: string, nonce: string, request: unknown): void;
+            ended(requestId: string): string | null;
+          }
+        >
+      )[RUN_CHANNEL_GLOBAL];
+      let requestId = 'command-runner-test-delivered';
+      let nonce = '11';
+      channel.deliver(requestId, nonce, {
+        command: `${testRealmURL}command-runner-reporting-command/default`,
+        input: null,
+        nonce,
+        createdAt: Date.now(),
+      });
+      await visit(`/command-runner/${requestId}/${nonce}`);
+
+      await waitFor('[data-prerender][data-prerender-status="ready"]');
+      assert
+        .dom('[data-test-command-runner-greeting]')
+        .includesText('Hello from command runner');
+      assert.strictEqual(
+        channel.ended(requestId),
+        'complete',
+        "the route armed the tool it ran, so the tool's report counts",
+      );
+    });
+
+    test("a stored request's tool is never armed, so its report says nothing", async function (assert) {
+      let channel = (
+        globalThis as unknown as Record<
+          string,
+          { ended(requestId: string): string | null }
+        >
+      )[RUN_CHANNEL_GLOBAL];
+      let requestId = 'command-runner-test-stored-reporting';
+      let nonce = '12';
+      setCommandRunnerRequest(
+        requestId,
+        nonce,
+        `${testRealmURL}command-runner-reporting-command/default`,
+        null,
+      );
+      await visit(`/command-runner/${requestId}/${nonce}`);
+
+      await waitFor('[data-prerender][data-prerender-status="ready"]');
+      assert.strictEqual(channel.ended(requestId), null);
     });
 
     test('route captures command runtime error', async function (assert) {

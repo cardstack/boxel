@@ -551,7 +551,7 @@ export class TrimBar extends Component<TrimBarSignature> {
           border-radius: var(--radius);
         }
         .pretui-trim-veil--bad {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-trim-bar {
           display: flex;
@@ -592,7 +592,7 @@ export class TrimBar extends Component<TrimBarSignature> {
           color: var(--muted-foreground);
         }
         .pretui-trim-status[data-phase='error'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .dark .pretui-trim-rail {
           background: color-mix(

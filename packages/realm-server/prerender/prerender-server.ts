@@ -7,6 +7,14 @@ import yargs from 'yargs';
 import type { Server } from 'http';
 import { createPrerenderHttpServer } from './prerender-app.ts';
 import { checkPricingAtStartup } from '../lib/pricing.ts';
+import { keepMethodAndPathOnlyForEveryRequest } from '../lib/request-telemetry.ts';
+import * as Sentry from '@sentry/node';
+
+// Every request here comes from the realm server, the workers or the manager,
+// and a render request's body carries the sessions for the realms it renders.
+// So a Sentry event keeps only the method and path of the request in flight.
+keepMethodAndPathOnlyForEveryRequest();
+Sentry.setTag('process', 'prerender');
 
 // FD-level synchronous stderr write — `writeSync(2, ...)` calls the
 // write(2) syscall directly, bypassing Node's stream layer.
@@ -23,7 +31,7 @@ writeSync(
 let log = logger('prerender-server');
 checkPricingAtStartup('prerender');
 
-let { port, count } = yargs(process.argv.slice(2))
+let { port, count, taskMemoryMb } = yargs(process.argv.slice(2))
   .usage('Start prerender server')
   .options({
     port: {
@@ -36,6 +44,11 @@ let { port, count } = yargs(process.argv.slice(2))
       type: 'number',
       default: 1,
     },
+    taskMemoryMb: {
+      description:
+        "The memory of the task this server runs in, in MiB. The renderer memory guard measures the container's memory against it. Omit it where the container's own cgroup limit or the machine's memory is the limit.",
+      type: 'number',
+    },
   })
   .parseSync();
 
@@ -46,6 +59,7 @@ for (let i = 0; i < count; i++) {
   let instancePort = count > 1 ? 0 : port;
   let server = createPrerenderHttpServer({
     port: instancePort,
+    taskMemoryMB: taskMemoryMb,
   }).listen(instancePort);
   servers.push(server);
   server.on('listening', () => {

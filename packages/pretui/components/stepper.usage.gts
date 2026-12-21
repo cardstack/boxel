@@ -21,6 +21,7 @@ class StepperUsage extends Component {
   setDisabled = (v: boolean) => (this.disabled = v);
   get usage() {
     let bits = [
+      "@label='Quantity'",
       `@value={{${this.value}}}`,
       `@min={{${this.min}}}`,
       `@max={{${this.max}}}`,
@@ -38,6 +39,7 @@ class StepperUsage extends Component {
     >
       <:example>
         <Stepper
+          @label='Quantity'
           @value={{this.value}}
           @min={{this.min}}
           @max={{this.max}}
@@ -86,8 +88,20 @@ class StepperUsage extends Component {
           @description='Uncontrolled seed for the internal value.'
         />
         <Args.String
+          @name='label'
+          @description='The field name. Names the input through a visually-hidden label when there is no controlId; the buttons read Decrease <label> and Increase <label>.'
+        />
+        <Args.String
+          @name='decrementLabel'
+          @description="Replaces the − button's whole accessible name."
+        />
+        <Args.String
+          @name='incrementLabel'
+          @description="Replaces the + button's whole accessible name."
+        />
+        <Args.String
           @name='controlId'
-          @description="The input's id for label wiring — supplied by a wrapping Field's yielded controlId."
+          @description="The input's id for label wiring — supplied by a wrapping Field's yielded controlId. When set, the wrapper's label names the input and @label names only the buttons."
         />
         <Args.Action
           @name='onValueChange'

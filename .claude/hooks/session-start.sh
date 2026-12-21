@@ -28,7 +28,9 @@
 # in place.
 set -euo pipefail
 
-PLUGINS_DIR="${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$HOME/.claude/plugins}"
+# Claude Code keeps installed_plugins.json under its config directory, which
+# CLAUDE_CONFIG_DIR moves away from ~/.claude.
+PLUGINS_DIR="${CLAUDE_CODE_PLUGIN_CACHE_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins}"
 INSTALLED="$PLUGINS_DIR/installed_plugins.json"
 missing=()
 for plugin in interfaces@interfaces boxel-skills@cardstack-boxel; do

@@ -24,6 +24,9 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=realm_history_path_state \
   --exclude-table-and-children=realm_historian_leases \
   --exclude-table-and-children=realm_host_urls \
+  --exclude-table-and-children=realm_connections \
+  --exclude-table-and-children=realm_connect_codes \
+  --exclude-table-and-children=realm_connect_consents \
   --exclude-table-and-children=queues \
   --exclude-table-and-children=job_reservations \
   --exclude-table-and-children=job_progress \
@@ -52,17 +55,24 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=key_bindings \
   --exclude-table-and-children=key_binding_approvals \
   --exclude-table-and-children=key_binding_notices \
+  --exclude-table-and-children=automation_key_approvals \
+  --exclude-table-and-children=automation_key_approval_notices \
   --exclude-table-and-children=user_key_grant_notices \
   --exclude-table-and-children=key_limit_notices \
   --exclude-table-and-children=key_uses \
   --exclude-table-and-children=automation_runs \
   --exclude-table-and-children=run_overlay_files \
   --exclude-table-and-children=automation_preview_files \
+  --exclude-table-and-children=automation_run_realm_commits \
   --exclude-table-and-children=automation_run_log \
   --exclude-table-and-children=automation_run_milestones \
+  --exclude-table-and-children=automation_run_tasks \
+  --exclude-table-and-children=automation_run_journals \
   --exclude-table-and-children=automations \
+  --exclude-table-and-children=automation_changes \
   --exclude-table-and-children=ai_batches \
-  --exclude-table-and-children=unrecorded_ai_batches \
+  --exclude-table-and-children=ai_batch_requests \
+  --exclude-table-and-children=ai_batch_submits \
   --exclude-table-and-children=automation_files \
   --exclude-table-and-children=automation_storage_days \
   --exclude-table-and-children=key_policy_notices \
@@ -75,6 +85,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=oauth_provider_grants \
   --exclude-table-and-children=oauth_provider_tokens \
   --exclude-table-and-children=secure_sessions \
+  --exclude-table-and-children=handoff_tokens \
   --exclude-table-and-children=password_change_device_sweeps \
   --exclude-table-and-children=proxy_endpoint_history \
   --exclude-table-and-children=platform_oauth_client_history \
@@ -85,7 +96,9 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=session_rooms \
   --exclude-table-and-children=realm_event_rooms \
   --exclude-table-and-children=retired_realm_event_rooms \
+  --exclude-table-and-children=realm_event_watchers \
   --exclude-table-and-children=host_shell_generation \
+  --exclude-table-and-children=crash_recovery_sentinels \
   --no-tablespaces \
   --no-table-access-method \
   --no-owner \

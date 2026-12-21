@@ -14,8 +14,12 @@ import {
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  pauseAutomation,
   removeAutomation,
+  setAutomationWaitingForCredits,
   switchOnAutomation,
+  syncAutomationWithCard,
+  waitForKeyApproval,
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
@@ -69,6 +73,7 @@ function declaration(): AutomationDeclaration {
       },
     ],
     operations: [],
+    realms: [],
     caps: {
       callApiCalls: 20,
       responseBytes: 1_000_000,
@@ -136,6 +141,27 @@ module(basename(import.meta.filename), function (hooks) {
       `UPDATE automations SET switched_on_at = $1::timestamptz WHERE automation_id = $2`,
       { bind: [`${day}T08:00:00Z`, AUTOMATION] },
     );
+  }
+
+  async function pause() {
+    let paused = await pauseAutomation(
+      dbAdapter,
+      { automationId: AUTOMATION, user: PAYER },
+      options,
+    );
+    if (!paused.ok) {
+      throw new Error(`expected a pause, got ${paused.reason}`);
+    }
+  }
+
+  async function measuredDays() {
+    return (
+      (await dbAdapter.execute(
+        `SELECT to_char(day, 'YYYY-MM-DD') AS day FROM automation_storage_days
+         WHERE automation_id = $1 ORDER BY day`,
+        { bind: [AUTOMATION] },
+      )) as { day: string }[]
+    ).map(({ day }) => day);
   }
 
   // A file of `bytes` the automation's run created.
@@ -335,6 +361,53 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  // Both ways an automation is removed: a realm administrator removes it, or
+  // its card is deleted.
+  let removals: [string, () => Promise<boolean>][] = [
+    [
+      'removing an automation',
+      async () =>
+        (
+          await removeAutomation(
+            dbAdapter,
+            { automationId: AUTOMATION, user: PAYER },
+            options,
+          )
+        ).ok,
+    ],
+    [
+      'deleting an automation’s card',
+      async () =>
+        (
+          await syncAutomationWithCard(
+            dbAdapter,
+            AUTOMATION,
+            async () => undefined,
+            // The card is gone, so the sync never reads its type.
+            { automationTypeKey: '', virtualNetwork: options.virtualNetwork },
+          )
+        )?.kind === 'removed',
+    ],
+  ];
+  for (let [removal, remove] of removals) {
+    test(`${removal} deletes the days measured since its last charge, and keeps the charged ones`, async function (assert) {
+      await switchOn('2026-11-10');
+      await createdFile('logs/sync.jsonl', BYTES_PER_GB);
+      await charge('2026-11-10');
+      // Days measured but not charged yet, as days under a credit are.
+      for (let day of ['2026-11-11', '2026-11-12']) {
+        await dbAdapter.execute(
+          `INSERT INTO automation_storage_days (automation_id, day, realm, file_bytes, index_bytes)
+           VALUES ($1, $2::date, $3, 10, 0)`,
+          { bind: [AUTOMATION, day, REALM] },
+        );
+      }
+
+      assert.true(await remove(), 'the automation is removed');
+      assert.deepEqual(await measuredDays(), ['2026-11-10']);
+    });
+  }
+
   test('an automation switched on again starts a new span on that day', async function (assert) {
     await switchOn('2026-11-10');
     await createdFile('logs/sync.jsonl', BYTES_PER_GB);
@@ -359,6 +432,108 @@ module(basename(import.meta.filename), function (hooks) {
     await switchOn('2026-11-11');
     await createdFile('logs/sync.jsonl', BYTES_PER_GB);
     assert.deepEqual(await charge('2026-11-10'), []);
+  });
+
+  test('a paused automation is still charged for every day it spends paused', async function (assert) {
+    await switchOn('2026-11-10');
+    await createdFile('logs/sync.jsonl', BYTES_PER_GB);
+    await pause();
+
+    for (let day of ['2026-11-10', '2026-11-11', '2026-11-12']) {
+      let [result] = await charge(day);
+      assert.strictEqual(result.outcome, 'charged', `${day} is charged`);
+    }
+
+    assert.deepEqual(await measuredDays(), [
+      '2026-11-10',
+      '2026-11-11',
+      '2026-11-12',
+    ]);
+    assert.deepEqual(
+      (await storageCharges()).map(({ day, credits }) => [day, credits]),
+      [
+        ['2026-11-10', 20],
+        ['2026-11-11', 20],
+        ['2026-11-12', 20],
+      ],
+    );
+  });
+
+  // Switches the automation on, charges its first day, runs `stop` late
+  // that day, and charges the next day.
+  async function chargeAfterStop(stop: () => Promise<void>) {
+    await switchOn('2026-11-10');
+    await createdFile('logs/sync.jsonl', BYTES_PER_GB);
+    await charge('2026-11-10');
+    await stop();
+    let [result] = await charge('2026-11-11');
+    return {
+      outcome: result.outcome,
+      measured: await measuredDays(),
+      charged: (await storageCharges()).map(({ day }) => day),
+    };
+  }
+
+  const STILL_CHARGED = {
+    outcome: 'charged',
+    measured: ['2026-11-10', '2026-11-11'],
+    charged: ['2026-11-10', '2026-11-11'],
+  };
+
+  test('an automation waiting for credits is still charged', async function (assert) {
+    let result = await chargeAfterStop(async () => {
+      let row = await setAutomationWaitingForCredits(dbAdapter, AUTOMATION, {
+        payer: PAYER,
+        waiting: true,
+      });
+      assert.strictEqual(row?.state, 'waiting-for-credits');
+    });
+    assert.deepEqual(result, STILL_CHARGED);
+  });
+
+  test('an automation waiting for key approval is still charged', async function (assert) {
+    let result = await chargeAfterStop(async () => {
+      let row = await waitForKeyApproval(dbAdapter, AUTOMATION, {
+        payer: PAYER,
+      });
+      assert.strictEqual(row?.state, 'waiting-for-key-approval');
+    });
+    assert.deepEqual(result, STILL_CHARGED);
+  });
+
+  test('a done automation is still charged', async function (assert) {
+    let result = await chargeAfterStop(async () => {
+      await dbAdapter.execute(
+        `UPDATE automations SET state = 'done', next_run = NULL WHERE automation_id = $1`,
+        { bind: [AUTOMATION] },
+      );
+    });
+    assert.deepEqual(result, STILL_CHARGED);
+  });
+
+  test('an automation switched on waiting for key approval is charged from the switch-on day', async function (assert) {
+    let result = await switchOnAutomation(
+      dbAdapter,
+      {
+        automationId: AUTOMATION,
+        realm: REALM,
+        user: PAYER,
+        declaration: declaration(),
+        keyApproved: false,
+      },
+      options,
+    );
+    assert.true(result.ok);
+    await dbAdapter.execute(
+      `UPDATE automations SET switched_on_at = '2026-11-10T08:00:00Z' WHERE automation_id = $1`,
+      { bind: [AUTOMATION] },
+    );
+    await createdFile('logs/sync.jsonl', BYTES_PER_GB);
+
+    let [result10] = await charge('2026-11-10');
+
+    assert.strictEqual(result10.outcome, 'charged');
+    assert.strictEqual(result10.firstDay, '2026-11-10');
   });
 
   test('a file that no longer exists is not charged', async function (assert) {

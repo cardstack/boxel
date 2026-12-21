@@ -1,12 +1,15 @@
 // Dynamic client registration (RFC 7591), checked by Boxel before the library
 // sees it (ADR 021 §1.4). Boxel counts the attempt against the new-client
-// limit, reads the request, refuses what its rules don't allow, and hands the
-// library a registration rewritten to hold only what Boxel allows. The library
-// then validates and stores the client as usual.
+// limit, refuses it while the provider holds as many never-connected clients
+// as it keeps (`unconnected-client-cap.ts`), reads the request, refuses what
+// its rules don't allow, and hands the library a registration rewritten to
+// hold only what Boxel allows. The library then validates and stores the
+// client as usual.
 
 import type Koa from 'koa';
 import {
   CLIENT_IP_HEADER,
+  type DBAdapter,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
 import {
@@ -19,6 +22,11 @@ import {
   redirectURIsRefusal,
   type BoxelHosts,
 } from './redirect-uris.ts';
+import {
+  UnconnectedClientAlert,
+  UnconnectedClientCap,
+  UNCONNECTED_CLIENT_RETRY_AFTER_SECONDS,
+} from './unconnected-client-cap.ts';
 
 // A registration is a few hundred bytes. Every stored client counts against
 // the overall new-client limit, which is sized from what storing them costs,
@@ -49,6 +57,11 @@ const ALLOWED_FIELDS = [
   'response_types',
   'scope',
 ] as const;
+
+const REGISTRABLE_GRANT_TYPES: ReadonlySet<unknown> = new Set([
+  'authorization_code',
+  'refresh_token',
+]);
 
 export type RegistrationCheck =
   | { allowed: true; registration: Record<string, unknown> }
@@ -100,6 +113,38 @@ export function checkRegistration(
   let refusal = redirectURIsRefusal(redirectURIs, hosts);
   if (refusal) {
     return refuse('invalid_redirect_uri', refusal);
+  }
+  // Only the code flow is served. The library would accept an empty list,
+  // and then refuse every authorization request from the client with an
+  // error it sends to the redirect URI (ADR 021 §1.8).
+  let responseTypes = body.response_types;
+  if (
+    responseTypes !== undefined &&
+    !(
+      Array.isArray(responseTypes) &&
+      responseTypes.length === 1 &&
+      responseTypes[0] === 'code'
+    )
+  ) {
+    return refuse(
+      'invalid_client_metadata',
+      'response_types must be ["code"]: this provider serves only the authorization code flow',
+    );
+  }
+  // Only Boxel's own apps may use device sign-in (ADR 021 §1.4), and no
+  // other grant is served, so a registration may ask only for these.
+  let grantTypes = body.grant_types;
+  if (
+    grantTypes !== undefined &&
+    !(
+      Array.isArray(grantTypes) &&
+      grantTypes.every((grantType) => REGISTRABLE_GRANT_TYPES.has(grantType))
+    )
+  ) {
+    return refuse(
+      'invalid_client_metadata',
+      'grant_types may list only authorization_code and refresh_token',
+    );
   }
   if (body.scope !== undefined && typeof body.scope !== 'string') {
     return refuse('invalid_client_metadata', 'scope must be a string');
@@ -153,15 +198,21 @@ export function checkRegistration(
 export function registrationHandler({
   hosts,
   scopes,
+  dbAdapter,
   rateLimitStore,
   newClientLimit,
+  unconnectedClientCap,
 }: {
   hosts: BoxelHosts;
   scopes: readonly string[];
+  dbAdapter: DBAdapter;
   rateLimitStore: RateLimitStore;
   newClientLimit: NewClientLimit;
+  unconnectedClientCap: number;
 }) {
   let alert = new NewClientAlert(newClientLimit);
+  let cap = new UnconnectedClientCap(dbAdapter, unconnectedClientCap);
+  let capAlert = new UnconnectedClientAlert(unconnectedClientCap);
   return async function handleRegistration(ctxt: Koa.Context, next: Koa.Next) {
     let address = ctxt.req.headers[CLIENT_IP_HEADER];
     let admitted = await takeNewClient(
@@ -189,6 +240,18 @@ export function registrationHandler({
             error_description: 'registration is refused from this address',
           });
       }
+    }
+
+    let room = await cap.check();
+    capAlert.note(room);
+    if (!room.admitted) {
+      if (room.reason === 'full') {
+        ctxt.set('Retry-After', String(UNCONNECTED_CLIENT_RETRY_AFTER_SECONDS));
+      }
+      return respond(ctxt, 503, {
+        error: 'temporarily_unavailable',
+        error_description: 'registration is unavailable; try again later',
+      });
     }
 
     if (!ctxt.is('application/json')) {

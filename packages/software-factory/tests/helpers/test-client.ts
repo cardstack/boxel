@@ -57,7 +57,10 @@ export function buildTestClient(options: TestClientOptions): {
       [profileId]: {
         matrixUrl,
         realmServerUrl: options.realmServerUrl,
-        password: 'unused',
+        matrixUserId: profileId,
+        // A password profile: the cached tokens below serve the tests, so it
+        // never signs in to Matrix.
+        passwordFromEnv: true,
         realmTokens: {
           [options.realmUrl]: options.realmToken,
         },

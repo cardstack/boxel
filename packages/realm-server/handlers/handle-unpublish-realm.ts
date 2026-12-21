@@ -20,15 +20,16 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForSystemError,
   setContextResponse,
+  requestUser,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import type { Realm } from '@cardstack/runtime-common';
 import {
   collectAllFilePaths,
   removeRealmFiles,
 } from './realm-destruction-utils.ts';
 import { deleteRegistryRowByUrl } from '../lib/realm-registry-writes.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('handle-unpublish');
 
@@ -40,8 +41,8 @@ export default function handleUnpublishRealm({
   serverURL,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let token = ctxt.state.token as RealmServerTokenClaim;
-    if (!token) {
+    let user = requestUser(ctxt);
+    if (!user) {
       await sendResponseForSystemError(
         ctxt,
         'token is required to unpublish realm',
@@ -93,7 +94,7 @@ export default function handleUnpublishRealm({
 
       let publishedRealmInfo = publishedRealmData[0];
 
-      let { user: ownerUserId } = token;
+      let ownerUserId = user;
       let parsedSourceRealmURL = new URL(publishedRealmInfo.source_url);
       let permissions = await fetchRealmPermissions(
         dbAdapter,
@@ -223,10 +224,10 @@ export default function handleUnpublishRealm({
             'content-type': SupportedMimeType.JSONAPI,
           },
         },
-        requestContext: {
+        requestContext: withDisclosure({
           realm: realmForResponse as Realm,
           permissions: {},
-        },
+        }),
       });
       await setContextResponse(ctxt, response);
       return;

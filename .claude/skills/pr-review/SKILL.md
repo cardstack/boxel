@@ -32,7 +32,7 @@ Expect most of the work to stay invisible. A review that traced six paths and fo
 
 Load these companion skills before writing a single comment; each applies in **both directions** — to the diff under review and to the review's own output:
 
-- **pr-comment-attribution** — every comment the review posts — inline comments, thread replies, and the review body — begins with the `[Claude Code 🤖]` prefix.
+- **pr-comment-attribution** — put the reviewing agent's prefix at the start of each inline comment, thread reply, and review body.
 - **pr-privacy** — scan the diff for user data the author is about to publish (fixtures, code comments, captures, PR text), and scan the review's own comments before posting: quoting a log line or DB row into a review comment publishes it.
 - **evergreen-comments** — the review's own prose is evergreen (no ticket IDs, no PR numbers, no journey narration), and the diff's new or edited comments, docs, and skill files are checked for temporal wording, tracker references, and journey narration as a standing review dimension.
 
@@ -80,6 +80,7 @@ Work through the diff as if inheriting the code, not skimming it.
 
   Check it the same way every other claim here gets checked: you already have the branch, so revert the fix hunk, run the test, and restore. A test that stays green is then a verified finding, and the comment carries the two words that make it undeniable — reverted, still passed. Only when the check is genuinely not runnable — the discriminating condition needs infrastructure the review cannot stand up — does this become a question for the author rather than a finding, and it is then asked as one. Either way the remedy worth suggesting is the same: a test pinned at the narrower unit, plus a plain statement of what is _not_ covered, beats an end-to-end test that cannot fail.
 
+- **Test setup is paid once, by the tests that need it.** A host or realm-server test change that adds fixtures to a shared `beforeEach` whose other tests don't read them, or that adds a module indexing a fixed realm before every test, gets a comment. Ask for the fixture to move into the nested module that uses it, or for the module to index once (`withCachedRealmSetup` in host, a template database in realm-server). The `host-test-setup` and `realm-server-test-setup` skills give the pattern and the exceptions to it. Non-blocking unless the PR's own CI shows the slowdown.
 - **Docs move with contracts.** If the diff changes documented behavior, the docs are part of the diff — and doc claims get verified like code claims (a key documented as "present on both row kinds" is checked against the code that stamps it).
 - **Migrations**: paired schema regeneration, `down()` fidelity against the exact names/opclasses the original migration created, and the concurrency pattern established in the migrations directory.
 - **Decisions hold, or are superseded on purpose.** Load the `adr` skill when any of the following applies:
@@ -164,7 +165,7 @@ Post as **one pending review** so it lands atomically:
 
 Pre-submit self-check over every comment and the body:
 
-- Starts with `[Claude Code 🤖]`.
+- Starts with the reviewing agent's prefix from `pr-comment-attribution`.
 - No user data (pr-privacy pass over your own text, including pasted command output).
 - Evergreen: no ticket IDs, no PR numbers, no journey narration in your prose.
 - Every claim either carries its evidence or states that it was verified and how.

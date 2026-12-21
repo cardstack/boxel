@@ -117,7 +117,7 @@ When you bring up or repair any machine-wide piece (synapse, registered users, t
 
 ## Never do these to a peer
 
-- **Never commit to, reuse the worktree of, or force-push another session's PR branch.** Check `git worktree list` first. Put your fix in a separate PR off `main` and leave a `[Claude Code 🤖]`-prefixed comment on theirs with your findings and SHAs so the owner reconciles.
+- **Never commit to, reuse the worktree of, or force-push another session's PR branch.** Check `git worktree list` first. Put your fix in a separate PR off `main` and leave a comment on theirs with your findings and SHAs so the owner reconciles. Prefix the comment according to `pr-comment-attribution`.
 - **Never pattern-kill processes** (`pkill -f`, `ps | grep | xargs kill`, `pkill chrome`, killing every `puppeteer_dev_chrome_profile`). Chrome and node processes are machine-wide, so a pattern matches every session's processes — peers' test runs, the user's own browser, and their desktop session. Kill only a pid you launched, or ask. The one sanctioned sweep is `mise run kill-all`, and only under the teardown rule above.
 - **Never sweep worktrees on PR state or apparent staleness.** Check for a live process with its cwd inside (it may be the stack everyone rides) and for unpushed work (`git -C <path> log --oneline HEAD --not --remotes`, `git -C <path> status --short`). Don't use `@{u}..`: it errors on a detached HEAD or a branch with no upstream, which is exactly what agent worktrees often are.
 - **Never `git fetch --depth` / `--shallow-*` in the shared checkout.** `.git/shallow` lives in the common git dir and grafts history for every worktree on the machine. Fetch unbounded, or use `gh api` for ancestry and merge-ref parents.

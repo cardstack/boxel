@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { and, not } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { modifier } from 'ember-modifier';
 import { trackedFunction } from 'reactiveweb/function';
@@ -17,7 +18,7 @@ import {
   Menu,
   RealmIcon,
 } from '@cardstack/boxel-ui/components';
-import { MenuItem, and, not } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown } from '@cardstack/boxel-ui/icons';
 
 import { RealmPaths, ri } from '@cardstack/runtime-common';
@@ -41,6 +42,9 @@ interface Signature {
     contentClass?: string;
     selectedRealmPrefix?: string;
     displayReadOnlyTag?: boolean;
+    // Lists a realm this session may not write when this answers true, such
+    // as one whose policy lets it create the card being created
+    includeRealm?: (url: string) => boolean;
     // Shows a text input above the realm list that filters it by name
     searchable?: boolean;
   };
@@ -96,41 +100,51 @@ export default class RealmDropdown extends Component<Signature> {
         </Button>
       </:trigger>
       <:content as |dd|>
-        {{#if @searchable}}
-          <div class='realm-dropdown-search'>
-            <BoxelInput
-              class='realm-dropdown-search-input'
-              @type='search'
-              @value={{this.searchTerm}}
-              @onInput={{this.updateSearchTerm}}
-              @placeholder='Search workspaces'
-              @autocomplete='off'
-              aria-label='Search workspaces'
-              data-test-realm-dropdown-search
-              {{focusAfterDropdownOpens}}
-              {{on 'keydown' (fn this.selectFirstMatchOnEnter dd.close)}}
-              {{ignoredByPasswordManagers}}
+        {{! Keys pressed anywhere in the open dropdown (search or menu) belong to it, not to a host dialog's global shortcuts. }}
+        {{! template-lint-disable no-invalid-interactive }}
+        <div
+          class='realm-dropdown-keys'
+          {{on 'keydown' (fn this.handleDropdownKeydown dd.close)}}
+        >
+          {{#if @searchable}}
+            <div class='realm-dropdown-search'>
+              <BoxelInput
+                class='realm-dropdown-search-input'
+                @type='search'
+                @value={{this.searchTerm}}
+                @onInput={{this.updateSearchTerm}}
+                @placeholder='Search workspaces'
+                @autocomplete='off'
+                aria-label='Search workspaces'
+                data-test-realm-dropdown-search
+                {{focusAfterDropdownOpens}}
+                {{on 'keydown' (fn this.handleSearchKeydown dd.close)}}
+                {{ignoredByPasswordManagers}}
+              />
+            </div>
+          {{/if}}
+          {{#if this.hasNoSearchMatches}}
+            <p
+              class='realm-dropdown-no-results'
+              data-test-realm-dropdown-no-results
+            >
+              No workspaces match “{{this.searchTerm}}”
+            </p>
+          {{else}}
+            <Menu
+              class='realm-dropdown-menu'
+              @items={{this.menuItems}}
+              @closeMenu={{dd.close}}
+              data-test-realm-dropdown-menu
             />
-          </div>
-        {{/if}}
-        {{#if this.hasNoSearchMatches}}
-          <p
-            class='realm-dropdown-no-results'
-            data-test-realm-dropdown-no-results
-          >
-            No workspaces match “{{this.searchTerm}}”
-          </p>
-        {{else}}
-          <Menu
-            class='realm-dropdown-menu'
-            @items={{this.menuItems}}
-            @closeMenu={{dd.close}}
-            data-test-realm-dropdown-menu
-          />
-        {{/if}}
+          {{/if}}
+        </div>
       </:content>
     </BoxelDropdown>
     <style scoped>
+      .realm-dropdown-keys {
+        display: contents;
+      }
       .realm-dropdown-trigger {
         height: 37px;
         width: 100%;
@@ -225,13 +239,26 @@ export default class RealmDropdown extends Component<Signature> {
     this.searchTerm = '';
   }
 
-  @action selectFirstMatchOnEnter(close: () => void, event: KeyboardEvent) {
+  @action handleDropdownKeydown(close: () => void, event: KeyboardEvent) {
+    // Escape closes just the dropdown, and Enter stays with the focused item;
+    // neither reaches a host dialog's global shortcuts (e.g. the file chooser's
+    // Cancel and Add buttons).
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+    } else if (event.key === 'Enter') {
+      event.stopPropagation();
+    }
+  }
+
+  @action handleSearchKeydown(close: () => void, event: KeyboardEvent) {
     if (event.key !== 'Enter') {
       return;
     }
+    // Enter in the search picks the first match, whether or not there is one.
+    event.preventDefault();
     let [firstMatch] = this.filteredRealms;
     if (firstMatch) {
-      event.preventDefault();
       this.args.onSelect(firstMatch);
       close();
     }
@@ -260,15 +287,17 @@ export default class RealmDropdown extends Component<Signature> {
     }
     let items: RealmDropdownItem[] | [] = [];
     for (let [url, realmMeta] of Object.entries(this.allRealmsInfo.value)) {
-      // Skip read-only realms unless explicitly displaying read-only tags
-      if (!realmMeta.canWrite && !this.args.displayReadOnlyTag) {
+      // Skip read-only realms unless explicitly displaying read-only tags,
+      // or the caller includes this one
+      let included = !realmMeta.canWrite && this.args.includeRealm?.(url);
+      if (!realmMeta.canWrite && !included && !this.args.displayReadOnlyTag) {
         continue;
       }
       let item: RealmDropdownItem = {
         path: url,
         ...realmMeta.info,
         iconURL: realmMeta.info.iconURL ?? this.defaultRealmIcon,
-        canWrite: realmMeta.canWrite,
+        canWrite: realmMeta.canWrite || Boolean(included),
       };
       items = [item, ...items];
     }

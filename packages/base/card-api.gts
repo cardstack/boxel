@@ -474,6 +474,9 @@ export interface CardContext<T extends CardDef = CardDef> {
   // Optional runtime mode/submode hints used by cards that render differently per context.
   mode?: 'host' | 'operator';
   submode?: 'interact' | 'code' | 'host';
+  // Whether the host build has Host Mode v2, which serves a workspace at a
+  // host URL. Cards hide what only works there, such as a site's status pages.
+  hostModeV2?: boolean;
 }
 
 export interface FieldConstructor<T> {
@@ -6472,7 +6475,6 @@ class FallbackCardStore implements CardStore {
   }
   async loaded() {
     let observedGeneration = this.#loadGeneration;
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       if (this.#inFlight.size === 0) {
         await Promise.resolve();

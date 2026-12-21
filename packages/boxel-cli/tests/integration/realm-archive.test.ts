@@ -106,6 +106,7 @@ describe('realm archive (integration)', () => {
 
       let res = await runBoxel(['realm', 'archive', realmUrl, '--yes'], {
         home: userBHome.home,
+        env: { BOXEL_PASSWORD: userBPassword },
       });
 
       expect(res.exitCode).toBe(1);
@@ -182,6 +183,7 @@ describe('realm restore (integration)', () => {
 
       let res = await runBoxel(['realm', 'restore', realmUrl], {
         home: userBHome.home,
+        env: { BOXEL_PASSWORD: userBPassword },
       });
 
       expect(res.exitCode).toBe(1);

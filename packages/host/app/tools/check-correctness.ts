@@ -2,12 +2,15 @@ import { service } from '@ember/service';
 
 import {
   hasExecutableExtension,
+  hostRoutesReadURL,
   isCardDocumentString,
   isCardErrorJSONAPI,
+  realmConfigCardURL,
   rri,
   SupportedMimeType,
   X_BOXEL_LINK_SHAPE_HEADER,
   type CardErrorJSONAPI,
+  type HostRouteWarning,
   type RenderErrorSummary,
   type RenderResponse,
 } from '@cardstack/runtime-common';
@@ -56,13 +59,16 @@ function mayNameInstance(href: string): boolean {
 }
 
 // What reading a file as a card instance found: no card instance at that URL,
-// an error the instance carries, or a clean document and the index generation
-// it was written at. A read that fails without a card error says nothing
-// about the file.
+// an error the instance carries, a clean document and the index generation it
+// was written at, or a read the realm turned away for now (a 503 with
+// `Retry-After`, its answer while it is still rendering the card's type
+// definition). A read that fails without a card error says nothing about the
+// file.
 type InstanceRead =
   | { kind: 'not-an-instance' }
   | { kind: 'error'; error: string }
   | { kind: 'clean'; generation?: number }
+  | { kind: 'not-ready' }
   | { kind: 'unknown' };
 
 // How many targets are checked at once. A module check is a prerender on the
@@ -291,6 +297,14 @@ export default class CheckCorrectnessTool extends HostBaseTool<
             plan.cardId,
             plan.cardSource,
           ));
+          // A realm config card with an error keeps the routes of the last
+          // pass that rendered it, so their warnings are not about this
+          // write.
+          if (errors.length === 0) {
+            warnings = warnings.concat(
+              await this.collectHostRouteWarnings(plan.cardId),
+            );
+          }
         }
       } catch (error) {
         errors = [checkFailure(target, error)];
@@ -441,6 +455,69 @@ export default class CheckCorrectnessTool extends HostBaseTool<
     }
   }
 
+  // A realm's config card (its realm.json) holds the realm's routing rules.
+  // The realm validates them when it indexes the card, and drops a rule it
+  // can't serve without failing the write, so the card loads cleanly while
+  // an address the rule was meant to give does not exist. For that card the
+  // check reads the validation's warnings from the realm's routes endpoint.
+  // It asks with `noCache`, so the realm answers from its index with the
+  // tree the write's index pass stored, never with a tree it kept from
+  // before the write. They are
+  // warnings, not errors: a rule can be dropped for a reason the edit didn't
+  // cause, such as a type whose definition couldn't be read. A read that
+  // fails says nothing about the rules.
+  private async collectHostRouteWarnings(cardId: string): Promise<string[]> {
+    let url: string;
+    try {
+      let { virtualNetwork } = this.network;
+      let cardURL = virtualNetwork.toURL(cardId);
+      let realm = this.realm.realmOf(cardURL);
+      if (!realm) {
+        return [];
+      }
+      let realmURL = virtualNetwork.toURL(realm);
+      if (realmConfigCardURL(realmURL).href !== cardURL.href) {
+        return [];
+      }
+      url = `${hostRoutesReadURL(realmURL)}?noCache`;
+    } catch {
+      return [];
+    }
+    try {
+      let response = await this.network.authedFetch(url, {
+        headers: { Accept: SupportedMimeType.JSON },
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        console.warn(
+          `CheckCorrectnessTool: reading the route warnings of ${cardId} failed (${response.status})`,
+        );
+        return [];
+      }
+      let body = (await response.json()) as { warnings?: unknown };
+      let warnings = Array.isArray(body?.warnings)
+        ? (body.warnings as HostRouteWarning[])
+        : [];
+      return warnings.map(({ code, path, message, dropped }) => {
+        let rule = `${cardId}: routing rule ${JSON.stringify(path)}`;
+        if (code === 'type-unavailable') {
+          // The rule may be right: the realm reads the type again when it
+          // is next indexed.
+          return `${rule} is not served yet (${code}): ${message}. The definition of its type could not be read when the realm was indexed; check that the module exists and loads`;
+        }
+        return `${rule} ${
+          dropped ? 'was dropped, so the realm does not serve it' : 'is kept'
+        } (${code}): ${message}`;
+      });
+    } catch (error) {
+      console.warn(
+        `CheckCorrectnessTool: reading the route warnings of ${cardId} threw`,
+        error,
+      );
+      return [];
+    }
+  }
+
   private async refreshCard(
     cardId: string,
   ): Promise<{ error?: CardErrorJSONAPI; instance?: CardDef }> {
@@ -566,6 +643,10 @@ export default class CheckCorrectnessTool extends HostBaseTool<
       let cardId = this.network.virtualNetwork.unresolveURL(href);
       if (read.kind === 'error') {
         errors.push(`${read.error} (${instanceErrorNote})`);
+      } else if (read.kind === 'not-ready' && !render) {
+        warnings.push(
+          `${cardId}: not checked, because the realm was still rendering its type's definition`,
+        );
       } else if (render?.kind === 'error') {
         errors.push(`${render.error} (${instanceErrorNote})`);
       } else if (render?.kind === 'unknown') {
@@ -642,8 +723,11 @@ export default class CheckCorrectnessTool extends HostBaseTool<
   // An error is what the instance's index visit recorded, which the realm
   // answers with in place of the document, or what its current render
   // recorded, which the document carries as `meta.renderError`; otherwise
-  // the read gives the index generation the document was written at. A read
-  // that fails without a card error is logged.
+  // the read gives the index generation the document was written at. A 503
+  // with `Retry-After` is the realm asking to be read again later, which says
+  // nothing about the instance — right after a module edit, it is usually the
+  // edited module's definition still being rendered. A read that fails
+  // without a card error is logged.
   private async readInstance(cardHref: string): Promise<InstanceRead> {
     let cardId = this.network.virtualNetwork.unresolveURL(cardHref);
     try {
@@ -656,6 +740,10 @@ export default class CheckCorrectnessTool extends HostBaseTool<
       if (response.status === 404) {
         await response.body?.cancel().catch(() => undefined);
         return { kind: 'not-an-instance' };
+      }
+      if (response.status === 503 && response.headers.has('Retry-After')) {
+        await response.body?.cancel().catch(() => undefined);
+        return { kind: 'not-ready' };
       }
       let body = await response.json().catch(() => undefined);
       if (!response.ok) {

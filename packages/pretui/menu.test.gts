@@ -14,7 +14,8 @@
 //     and close by keyboard, Escape closing exactly one level, and the
 //     palette's filter/scope behaviour.
 import { module, test } from 'qunit';
-import { render, click, settled, triggerKeyEvent, fillIn } from '@ember/test-helpers';
+import { render, click, settled, triggerEvent, triggerKeyEvent, fillIn, waitUntil } from '@ember/test-helpers';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
@@ -26,10 +27,12 @@ import {
   safeEdgeFor,
   typeaheadIndex,
 } from './focus';
-import { CommandPalette, fuzzyMatch, matchSegments } from './components/command-palette';
+import { CommandPalette, fuzzyMatch, matchSegments, matchText } from './components/command-palette';
 import { Menu } from './components/menu';
+import { eq } from './helpers';
 import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/menu';
 import type { MenuEntry } from './internal/menu';
+import { visibilityReported } from './test-support/visibility-reported';
 
 // ── 1. The safe triangle ─────────────────────────────────────────────────
 //
@@ -296,6 +299,16 @@ class MenuState {
 function norm(el: Element | null | undefined): string {
   return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
+/** Rows a keyed list draws in this order; a new order moves their elements. */
+class Rows {
+  @tracked order = ['first', 'second', 'third'];
+}
+/** A controlled menu's open state, starting open. */
+class Opened {
+  @tracked open = true;
+  set = (open: boolean) => (this.open = open);
+}
+
 function root(): HTMLElement {
   return document.querySelector('#ember-testing') as HTMLElement;
 }
@@ -311,6 +324,58 @@ function panels(): HTMLElement[] {
 }
 function byLabel(label: string): HTMLElement {
   return items().find((el) => norm(el).startsWith(label)) as HTMLElement;
+}
+function scroller(): HTMLElement {
+  return root().querySelector('[data-test-scroller]') as HTMLElement;
+}
+
+/** A menu at the top of a short scroller, so its lower rows sit below the
+ * fold and a plain focus() on one scrolls the scroller. This harness applies
+ * no component styles, so the panel sits in flow. With them it is
+ * position: fixed, and the transform keeps the scroller in its scroll chain. */
+const MenuInShortScroller: TemplateOnlyComponent<{ Args: { items: MenuEntry[] } }> = <template>
+  {{! template-lint-disable no-inline-styles }}
+  <div style='height: 3rem; overflow: auto' data-test-scroller>
+    <div style='transform: translateZ(0)'>
+      <Menu @items={{@items}}>
+        <:trigger as |_open toggle|>
+          <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+        </:trigger>
+      </Menu>
+      <div style='height: 40rem'></div>
+    </div>
+  </div>
+</template>;
+
+/** Opens a menu whose panel scrolls its own rows. The panel's stylesheet caps
+ * its height, and this harness applies no component styles, so the cap is set
+ * here, along with any transform the panel is caught under. */
+async function openScrollingPanel(
+  state: MenuState,
+  transform = '',
+): Promise<HTMLElement> {
+  await render(
+    <template>
+      <Menu @items={{state.items}}>
+        <:trigger as |_open toggle|>
+          <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+        </:trigger>
+      </Menu>
+    </template>,
+  );
+  await click('[data-test-trigger]');
+  let panel = panels()[0];
+  panel.style.maxHeight = '3rem';
+  panel.style.overflowY = 'auto';
+  panel.style.transform = transform;
+  return panel;
+}
+/** Whether `row` lies inside `list`'s box, give or take a pixel of scroll
+ * rounding. */
+function shows(list: HTMLElement, row: HTMLElement): boolean {
+  let box = list.getBoundingClientRect();
+  let rect = row.getBoundingClientRect();
+  return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
 }
 
 module('Pretui | menu | render', function (hooks) {
@@ -549,6 +614,194 @@ module('Pretui | menu | render', function (hooks) {
     assert.strictEqual(state.lastRun, '', 'nothing ran');
   });
 
+  test('the open panel draws above a layer stacked over its container', async function (assert) {
+    let state = new MenuState();
+    // The container takes z-index 1 and a sibling at z-index 2 covers it, the
+    // way the dashboard's section rail covers a workspace's site menu. No
+    // z-index inside the container can lift the panel past the cover.
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='position: relative; height: 20rem'>
+          <div style='position: relative; z-index: 1'>
+            <Menu @items={{state.items}}>
+              <:trigger as |_open toggle|>
+                <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+              </:trigger>
+            </Menu>
+          </div>
+          <div style='position: absolute; inset: 0; z-index: 2' data-test-cover></div>
+        </div>
+      </template>,
+    );
+    let centerOf = (el: Element) => {
+      let box = el.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    };
+    let topmostAtCenter = (el: Element) => {
+      let { x, y } = centerOf(el);
+      return document.elementFromPoint(x, y);
+    };
+    let cover = root().querySelector('[data-test-cover]') as HTMLElement;
+    let trigger = root().querySelector('[data-test-trigger]') as HTMLElement;
+    assert.strictEqual(topmostAtCenter(trigger), cover, 'the cover draws over the container');
+
+    await click(trigger);
+    let item = byLabel('Duplicate');
+    let { x, y } = centerOf(item);
+    let covered = cover.getBoundingClientRect();
+    assert.true(
+      x >= covered.left && x <= covered.right && y >= covered.top && y <= covered.bottom,
+      'the row opens inside the area the cover spans',
+    );
+    assert.true(item.contains(topmostAtCenter(item)), 'the open panel draws over the cover');
+  });
+
+  test('a menu opened by keyboard near the end of a short scroller scrolls nothing, and stays open', async function (assert) {
+    let state = new MenuState();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='height: 6rem; overflow: auto' data-test-scroller>
+          <div style='height: 4rem'></div>
+          <Menu @items={{state.items}}>
+            <:trigger as |_open toggle|>
+              <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+            </:trigger>
+          </Menu>
+          <div style='height: 40rem'></div>
+        </div>
+      </template>,
+    );
+    let scroller = root().querySelector('[data-test-scroller]') as HTMLElement;
+    let trigger = root().querySelector('[data-test-trigger]') as HTMLElement;
+    await triggerKeyEvent(trigger, 'keydown', 'ArrowDown');
+    await visibilityReported(trigger);
+
+    assert.strictEqual(scroller.scrollTop, 0, 'focus moving into the menu scrolled nothing');
+    assert.strictEqual(panels().length, 1, 'the menu is still open');
+    assert.strictEqual(document.activeElement, byLabel('Duplicate'), 'its first row has focus');
+  });
+
+  test('an open menu closes when its trigger scrolls out of view, and focus goes back to the trigger without scrolling to it', async function (assert) {
+    let state = new MenuState();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='height: 6rem; overflow: auto' data-test-scroller>
+          <Menu @items={{state.items}}>
+            <:trigger as |_open toggle|>
+              <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+            </:trigger>
+          </Menu>
+          <div style='height: 40rem'></div>
+        </div>
+      </template>,
+    );
+    let scroller = root().querySelector('[data-test-scroller]') as HTMLElement;
+    let trigger = root().querySelector('[data-test-trigger]') as HTMLElement;
+    await click(trigger);
+    assert.strictEqual(panels().length, 1, 'the menu is open');
+    // The menu counts its trigger as in view once that's been reported.
+    await visibilityReported(trigger);
+
+    scroller.scrollTop = 320;
+    await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
+
+    assert.strictEqual(document.activeElement, trigger, 'focus went back to the trigger');
+    assert.strictEqual(scroller.scrollTop, 320, 'without scrolling the trigger back into view');
+  });
+
+  test('a menu whose trigger is already out of view when it opens stays open', async function (assert) {
+    let state = new MenuState();
+    let menu = new Opened();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='height: 6rem; overflow: auto'>
+          <div style='height: 40rem'></div>
+          <Menu @items={{state.items}} @open={{menu.open}} @onOpenChange={{menu.set}}>
+            <:trigger as |_open toggle|>
+              <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+            </:trigger>
+          </Menu>
+        </div>
+      </template>,
+    );
+    await visibilityReported(root().querySelector('[data-test-trigger]') as HTMLElement);
+
+    assert.true(menu.open, 'the menu did not ask to close');
+    assert.strictEqual(panels().length, 1, 'the menu is open');
+  });
+
+  test('an open menu closes when a keyed list moves its row, and focus goes back to its trigger', async function (assert) {
+    let state = new MenuState();
+    let rows = new Rows();
+    await render(
+      <template>
+        {{#each rows.order key='@identity' as |row|}}
+          <div>
+            <Menu @items={{state.items}}>
+              <:trigger as |_open toggle|>
+                <button type='button' {{on 'click' toggle}} data-test-trigger={{row}}>{{row}}</button>
+              </:trigger>
+            </Menu>
+          </div>
+        {{/each}}
+      </template>,
+    );
+    let trigger = root().querySelector('[data-test-trigger="third"]') as HTMLElement;
+    await click(trigger);
+    assert.strictEqual(panels().length, 1, 'the menu is open');
+
+    // The browser hides a moved popover with no event, and drops the focus
+    // inside it.
+    rows.order = ['third', 'first', 'second'];
+    await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
+
+    assert.strictEqual(document.activeElement, trigger, 'focus went back to the trigger');
+  });
+
+  test('a menu its owner keeps open is shown again beside its trigger when a keyed list moves its row', async function (assert) {
+    let state = new MenuState();
+    let rows = new Rows();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        {{! The start padding keeps an end-aligned panel clear of the window's edge. }}
+        <div style='display: flex; gap: 2rem; padding-inline-start: 24rem'>
+          {{#each rows.order key='@identity' as |row|}}
+            <div style='width: 8rem'>
+              <Menu @items={{state.items}} @open={{eq row 'third'}} @align='end'>
+                <:trigger as |_open toggle|>
+                  <button type='button' {{on 'click' toggle}} data-test-trigger={{row}}>{{row}}</button>
+                </:trigger>
+              </Menu>
+            </div>
+          {{/each}}
+        </div>
+      </template>,
+    );
+    let trigger = root().querySelector('[data-test-trigger="third"]') as HTMLElement;
+    // `@align='end'` lines the panel's end up with the trigger's.
+    let endOffset = () =>
+      parseFloat(panels()[0].style.left) +
+      panels()[0].getBoundingClientRect().width -
+      trigger.getBoundingClientRect().right;
+    assert.true(Math.abs(endOffset()) < 1, 'the open panel ends where its trigger ends');
+    let before = trigger.getBoundingClientRect().left;
+
+    // The browser hides a moved popover with no event.
+    rows.order = ['third', 'first', 'second'];
+    await waitUntil(() => panels()[0]?.matches(':popover-open'), {
+      timeoutMessage: 'the panel stayed hidden',
+    });
+
+    assert.notStrictEqual(trigger.getBoundingClientRect().left, before, 'the move took the trigger sideways');
+    assert.true(byLabel('Duplicate').getBoundingClientRect().height > 0, 'its rows take up space');
+    assert.true(Math.abs(endOffset()) < 1, 'the panel shown again ends where its trigger now ends');
+  });
+
   test('shortcuts are hidden from the name and mirrored into aria-keyshortcuts', async function (assert) {
     let state = new MenuState();
     await render(
@@ -566,6 +819,92 @@ module('Pretui | menu | render', function (hooks) {
     let kbd = duplicate.querySelector('.pretui-menukbd') as HTMLElement;
     assert.strictEqual(kbd.textContent, '⌘D', 'the eye gets the glyph');
     assert.strictEqual(kbd.getAttribute('aria-hidden'), 'true', 'assistive tech does not');
+  });
+
+  test('hovering a row never scrolls the page around the menu', async function (assert) {
+    let state = new MenuState();
+    await render(<template><MenuInShortScroller @items={{state.items}} /></template>);
+    await click('[data-test-trigger]');
+    let last = byLabel('Delete');
+    await triggerEvent(last, 'pointerover');
+    assert.strictEqual(document.activeElement, last, 'hovering moved focus to the row');
+    assert.strictEqual(scroller().scrollTop, 0, 'the page around the menu did not scroll');
+  });
+
+  test('arrowing to a row never scrolls the page around the menu', async function (assert) {
+    let state = new MenuState();
+    await render(<template><MenuInShortScroller @items={{state.items}} /></template>);
+    await click('[data-test-trigger]');
+    await triggerKeyEvent(panels()[0], 'keydown', 'End');
+    assert.strictEqual(document.activeElement, byLabel('Delete'), 'End moved focus to the last row');
+    assert.strictEqual(scroller().scrollTop, 0, 'the page around the menu did not scroll');
+  });
+
+  test('a long menu keeps the focused row in view inside its own list', async function (assert) {
+    let panel = await openScrollingPanel(new MenuState());
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    assert.true(panel.scrollTop > 0, 'the list scrolled');
+    assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
+  });
+
+  for (let property of ['transform', 'scale']) {
+    test(`a menu that scales in through its ${property} property is placed for the size it settles at`, async function (assert) {
+      // A panel's stylesheet may scale it in through either property as it
+      // opens; this harness applies no component styles, so a scale-in is
+      // added here.
+      let value = property === 'transform' ? 'scale(0.5)' : '0.5';
+      let scaleIn = document.createElement('style');
+      scaleIn.textContent =
+        `[data-menu-panel] { width: 10rem; transition: ${property} 40ms; } ` +
+        `@starting-style { [data-menu-panel] { ${property}: ${value}; } }`;
+      document.head.append(scaleIn);
+      try {
+        let state = new MenuState();
+        await render(
+          <template>
+            {{! template-lint-disable no-inline-styles }}
+            <div style='padding-inline-start: 40rem'>
+              <Menu @items={{state.items}} @align='end'>
+                <:trigger as |_open toggle|>
+                  <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+                </:trigger>
+              </Menu>
+            </div>
+          </template>,
+        );
+        await click('[data-test-trigger]');
+        let panel = panels()[0];
+        let opened = panel.style.left;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        // A resize measures the panel again, now that it has settled.
+        window.dispatchEvent(new Event('resize'));
+        assert.strictEqual(panel.style.left, opened, 'measuring it again leaves it where it opened');
+      } finally {
+        scaleIn.remove();
+      }
+    });
+  }
+
+  test('a scaled menu scrolls its list far enough to show the focused row', async function (assert) {
+    // A panel scales in as it opens, so its rows measure smaller than the
+    // distance its list has to scroll.
+    let panel = await openScrollingPanel(new MenuState(), 'scale(0.5)');
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
+  });
+
+  test('redrawing the rows leaves a scrolled list where it is', async function (assert) {
+    let state = new MenuState();
+    let panel = await openScrollingPanel(state);
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    let row = byLabel('Delete');
+    panel.scrollTop = 0;
+    // New items redraw the rows, which runs the focused row's modifier again
+    // while it still has focus.
+    state.bold = true;
+    await settled();
+    assert.strictEqual(document.activeElement, row, 'the row kept focus');
+    assert.strictEqual(panel.scrollTop, 0, 'the list stayed where it was scrolled');
   });
 });
 
@@ -690,5 +1029,108 @@ module('Pretui | command palette | render', function (hooks) {
     await triggerKeyEvent(input, 'keydown', 'Enter');
     assert.strictEqual(state.lastRun, 'copy-link', 'Enter ran the active command');
     assert.strictEqual(closed, 1, 'and the palette closed once');
+  });
+});
+
+module('Pretui | command palette | noun, match, trigger', function (hooks) {
+  setupCardTest(hooks);
+  hooks.beforeEach(function (assert) {
+    assert.timeout(8000);
+  });
+
+  test('matchText: words and prefix drop the weak matches fuzzy keeps', function (assert) {
+    assert.ok(matchText('fuzzy', 'ar', 'Share'), 'fuzzy keeps it');
+    assert.strictEqual(matchText('words', 'ar', 'Share'), null);
+    assert.strictEqual(matchText('prefix', 'ar', 'Share'), null);
+    assert.ok(matchText('prefix', 'ar', 'Arrival date'), 'a prefix hit stays');
+    assert.deepEqual(matchText('words', 'na ro', 'Room name')?.ranges, [
+      [0, 2],
+      [5, 7],
+    ]);
+  });
+
+  test('matchText: words ignores surrounding punctuation', function (assert) {
+    assert.ok(matchText('words', 'advanced', 'Open (advanced)'));
+    assert.deepEqual(matchText('words', 'advanced', 'Open (advanced)')?.ranges, [[6, 14]]);
+    assert.ok(matchText('words', 'rock', 'Rock & roll'));
+    assert.deepEqual(matchText('words', 'c++', 'C++')?.ranges, [[0, 1]]);
+    assert.deepEqual(matchText('words', '(adv', 'Advanced')?.ranges, [[0, 3]]);
+    assert.ok(matchText('words', 'open (', 'Open'), 'a trailing ( keeps a one-word label');
+  });
+
+  test('@match prefix still finds a keyword or description by its own start', async function (assert) {
+    let items = [
+      { label: 'Copy link', keywords: 'url permalink', onSelect: () => {} },
+      { label: 'Delete', onSelect: () => {} },
+    ];
+    let noop = () => {};
+    await render(
+      <template>
+        <CommandPalette
+          @items={{items}}
+          @open={{true}}
+          @onClose={{noop}}
+          @match='prefix'
+        />
+      </template>,
+    );
+    let input = root().querySelector(
+      '[data-test-pretui-palette-input]',
+    ) as HTMLInputElement;
+    await fillIn(input, 'url');
+    assert.strictEqual(paletteRows().length, 1);
+    assert.true(norm(paletteRows()[0]).includes('Copy link'));
+    await fillIn(input, 'link');
+    assert.strictEqual(paletteRows().length, 0, 'a label match is not mid-text');
+  });
+
+  test('@resultNoun words the announced count and the empty message', async function (assert) {
+    let items = [
+      { label: 'Restroom sign', onSelect: () => {} },
+      { label: 'Room name', onSelect: () => {} },
+    ];
+    let noop = () => {};
+    await render(
+      <template>
+        <CommandPalette
+          @items={{items}}
+          @open={{true}}
+          @onClose={{noop}}
+          @resultNoun='sign'
+          @match='words'
+        />
+      </template>,
+    );
+    let input = root().querySelector(
+      '[data-test-pretui-palette-input]',
+    ) as HTMLInputElement;
+    let status = () => norm(root().querySelector('[role="status"]') as HTMLElement);
+    await fillIn(input, 'rest');
+    assert.strictEqual(status(), '1 sign');
+    await fillIn(input, 'zzzz');
+    assert.strictEqual(status(), 'No signs');
+    assert.strictEqual(
+      norm(root().querySelector('[data-test-pretui-palette-empty]') as HTMLElement),
+      'No matching signs',
+    );
+  });
+
+  test('@triggerLabel renders a button that opens the palette', async function (assert) {
+    let opened = 0;
+    let none: never[] = [];
+    let open = () => opened++;
+    let noop = () => {};
+    await render(
+      <template>
+        <CommandPalette
+          @items={{none}}
+          @onOpen={{open}}
+          @onClose={{noop}}
+          @triggerLabel='Search signs…'
+        />
+      </template>,
+    );
+    await click('[data-test-pretui-palette-trigger]');
+    assert.strictEqual(opened, 1);
   });
 });

@@ -8,6 +8,24 @@
 // of importing isEnvironmentMode() (which would trigger a logger import).
 
 import { createRequire } from 'module';
+import dns from 'dns';
+
+// Resolves *.localhost to 127.0.0.1 and every other name through the system
+// resolver. Any undici agent that environment mode's requests go through
+// connects with this lookup.
+export function localhostLookup(
+  hostname: string,
+  options: any,
+  cb: (...args: any[]) => void,
+) {
+  if (hostname?.endsWith('.localhost')) {
+    if (options.all) {
+      return cb(null, [{ address: '127.0.0.1', family: 4 }]);
+    }
+    return cb(null, '127.0.0.1', 4);
+  }
+  return dns.lookup(hostname, options, cb);
+}
 
 if (process.env.BOXEL_ENVIRONMENT) {
   try {
@@ -15,20 +33,9 @@ if (process.env.BOXEL_ENVIRONMENT) {
     // optional load (the catch below tolerates it being absent).
     const require = createRequire(import.meta.url);
     const undici = require('undici') as typeof import('undici');
-    const dns = require('dns');
 
     const agent = new undici.Agent({
-      connect: {
-        lookup(hostname: string, options: any, cb: (...args: any[]) => void) {
-          if (hostname?.endsWith('.localhost')) {
-            if (options.all) {
-              return cb(null, [{ address: '127.0.0.1', family: 4 }]);
-            }
-            return cb(null, '127.0.0.1', 4);
-          }
-          return dns.lookup(hostname, options, cb);
-        },
-      },
+      connect: { lookup: localhostLookup },
     });
 
     undici.setGlobalDispatcher(agent);
