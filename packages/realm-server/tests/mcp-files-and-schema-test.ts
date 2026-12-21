@@ -147,6 +147,8 @@ const FILES = {
   'notes/2026/walks.md': '# Walks\n',
   'notes/2026/drafts/plan.md': '# Plan\n',
   'notes/readme.md': '# Notes\n',
+  // A folder the realm serves and the connector never lists or enters.
+  '.history/secret-draft.md': '# Draft\n',
   'policies/realm.json': POLICY,
 };
 
@@ -283,6 +285,52 @@ module(basename(import.meta.filename), function (hooks) {
       entries.some((entry) => entry.path.replace(/\/$/, '').includes('/')),
       'a folder is not listed recursively',
     );
+    assert.notOk(
+      entries.some((entry) => entry.name === '.history'),
+      'the .history folder the realm holds is not listed',
+    );
+  });
+
+  test('boxel_list_files: never enters the .history folder the realm serves, however it is spelled', async function (assert) {
+    let served = await context().realmAccess.listDirectory(
+      { url: `${REALM}.history/` },
+      callerOf(READER),
+    );
+    assert.deepEqual(
+      Object.keys(
+        (served as { data: { relationships: Record<string, unknown> } }).data
+          .relationships,
+      ),
+      ['secret-draft.md'],
+      'the realm itself lists the folder for this reader',
+    );
+
+    // Each spelling names `.history/` once the realm has read it: decoded and
+    // parsed again, as many times as a listing does on its way to the folder.
+    for (let args of [
+      { workspace: REALM, folder: '.history' },
+      { workspace: REALM, folder: 'notes\\..\\.history' },
+      { workspace: REALM, folder: '.his\ttory' },
+      { workspace: REALM, folder: '.his%09tory' },
+      { workspace: REALM, folder: '%2Ehistory' },
+      { workspace: REALM, folder: '%252Ehistory' },
+      { workspace: REALM, folder: 'notes%5C..%5C.history' },
+      { workspace: REALM, folder: 'x%255C..%255C.history' },
+      { workspace: `${REALM}.history/` },
+      { workspace: `${REALM}%252Ehistory/` },
+      { workspace: `${REALM}notes/%255C..%255C.history/` },
+    ]) {
+      let answer = await call<RealmRefusal & { entries?: unknown }>(
+        listFilesTool,
+        args,
+      );
+      assert.true(answer.isError, JSON.stringify(args));
+      assert.strictEqual(
+        answer.structuredContent?.refused,
+        'invalid-input',
+        JSON.stringify(args),
+      );
+    }
   });
 
   test('boxel_list_files: lists a nested folder, whose folder paths list again', async function (assert) {

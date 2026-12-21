@@ -94,6 +94,18 @@ export const listFilesTool: McpTool = {
     }
     let { data } = outcome;
     let listed = data && !Array.isArray(data) ? data : undefined;
+    // The folder the realm says it listed is checked too, so no reading of
+    // the URL the realm makes that the check above missed lists one.
+    if (
+      typeof listed?.id === 'string' &&
+      URL.canParse(listed.id) &&
+      namesHiddenFolder(new URL(listed.id))
+    ) {
+      return refusedResult(
+        hiddenRefusal('the folder `workspace` and `folder` name'),
+        report,
+      );
+    }
     let entries = entriesOf(listed?.relationships, target.path);
     let start = target.page * LIST_FILES_PAGE_SIZE;
     return boundedResult<'entries', FileEntry>(
@@ -159,25 +171,39 @@ function folderOf(
     `./${segments.map((segment) => `${encodePathSegment(segment)}/`).join('')}`,
     root,
   );
-  // The realm reads a URL's path by decoding it and parsing it again, which
-  // turns `\` into `/`, drops tabs and newlines, and resolves the dot
-  // segments that decoding exposes (`RealmPaths.local`). So a spelling such
-  // as `notes\..\.history` names `.history/` only once read that way: check
-  // the path the realm will read, not the one the caller wrote.
-  if (hasHiddenSegment(decodedSegments(asRealmReads(url).pathname))) {
+  if (namesHiddenFolder(url)) {
     return hiddenRefusal('the folder `workspace` and `folder` name');
   }
   return { url: url.href, path, page };
 }
 
-// The URL as the realm reads it (`RealmPaths.local`), or the URL itself when
-// its path can't be decoded, which the realm then refuses.
-function asRealmReads(url: URL): URL {
-  try {
-    return new URL(url.origin + decodeURI(url.pathname));
-  } catch {
-    return url;
+// Whether the realm could read the URL as a path with a hidden folder in it.
+// The realm reads a URL's path by decoding it and parsing it again, which
+// turns `\` into `/`, drops tabs and newlines, and resolves the dot segments
+// that decoding exposes (`RealmPaths.local`), and a listing does that more
+// than once on its way to the folder. So `notes\..\.history`, `.his%09tory`
+// and `%252Ehistory` all name `.history/` once read. The URL is read that way
+// until a reading changes nothing, and every reading is checked.
+function namesHiddenFolder(url: URL): boolean {
+  let reading = url;
+  for (let readings = 0; readings < 8; readings++) {
+    if (hasHiddenSegment(decodedSegments(reading.pathname))) {
+      return true;
+    }
+    let next: URL;
+    try {
+      next = new URL(reading.origin + decodeURI(reading.pathname));
+    } catch {
+      return false;
+    }
+    if (next.href === reading.href) {
+      return false;
+    }
+    reading = next;
   }
+  // A path that still decodes after this many readings is refused: no
+  // folder the tool lists is spelled that way.
+  return true;
 }
 
 // The folder's entries as the listing names them, each keyed by its name, a

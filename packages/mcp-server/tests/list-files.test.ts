@@ -225,6 +225,18 @@ test('never lists .history, whatever the realm answers, and leaves .git to the r
   );
 });
 
+test('refuses a listing the realm says is of a .history folder, whatever was asked', async () => {
+  let result = await call(
+    { workspace: WORKSPACE, folder: 'drafts' },
+    answering(listing(`${WORKSPACE}.history/`, [['secret.md', 'file']])),
+  );
+  assert.equal(result.isError, true);
+  assert.equal(
+    (result.structuredContent as unknown as RealmRefusal).refused,
+    'invalid-input',
+  );
+});
+
 test('asks the realm for a .git folder, and passes its answer on', async () => {
   let seen: { input?: ListDirectoryInput } = {};
   let refusal: RealmRefusal = {
@@ -317,6 +329,11 @@ test('refuses a folder it never enters, a dot segment, a URL and a workspace tha
     [{ workspace: WORKSPACE, folder: '.his\ttory/' }, /\.history\//],
     [{ workspace: WORKSPACE, folder: '.his\ntory' }, /\.history\//],
     [{ workspace: WORKSPACE, folder: '%2Ehistory' }, /\.history\//],
+    [{ workspace: WORKSPACE, folder: '%252Ehistory' }, /\.history\//],
+    [{ workspace: WORKSPACE, folder: '.his%09tory' }, /\.history\//],
+    [{ workspace: WORKSPACE, folder: 'notes%5C..%5C.history' }, /\.history\//],
+    [{ workspace: WORKSPACE, folder: 'x%255C..%255C.history' }, /\.history\//],
+    [{ workspace: WORKSPACE, folder: '%25252525252525252E' }, /\.history\//],
     [{ workspace: `${WORKSPACE}notes/%5C..%5C.history/` }, /\.history\//],
     [{ workspace: WORKSPACE, folder: '../other' }, /`\.` or `\.\.`/],
     [{ workspace: WORKSPACE, folder: 'a/./b' }, /`\.` or `\.\.`/],
