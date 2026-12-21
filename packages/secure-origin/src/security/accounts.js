@@ -18,6 +18,7 @@
 // All of it is on only while the realm server turns the account switcher on
 // (`boxel-account-switcher` in the page's markup).
 
+import { checkedUser } from './app-handoff.js';
 import {
   endSession,
   forgetSession,
@@ -37,6 +38,10 @@ const SWITCH_KEY = 'boxel-secure-switch';
 const SWITCH_FROM_KEY = 'boxel-secure-switch-from';
 // Set once an add signs in an account the browser already had.
 const ALREADY_HERE_KEY = 'boxel-secure-switch-already-here';
+// The account the app was on when it sent this tab to add another (`current`
+// in the fragment). The window may hold no session of its own, so it can't
+// tell otherwise that an add signed in as the account the app already uses.
+const APP_ACCOUNT_KEY = 'boxel-secure-switch-app-account';
 // The account a Google sign-in mid-switch signed in as when it wasn't the one
 // asked for, so the sign-in page can say so and offer Cancel.
 const OTHER_ACCOUNT_KEY = 'boxel-secure-switch-other-account';
@@ -329,6 +334,19 @@ export function rememberSwitchRequest(hash = window.location.hash) {
   if (request === '1' || request === 'add') {
     sessionStorage.setItem(SWITCH_KEY, request);
   }
+  let appAccount = request === 'add' && checkedUser(params.get('current'));
+  if (appAccount) {
+    sessionStorage.setItem(APP_ACCOUNT_KEY, appAccount);
+  }
+}
+
+// The account the app was on when it asked to add another, if it said.
+export function appAccount() {
+  try {
+    return sessionStorage.getItem(APP_ACCOUNT_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // `'switch'`, `'add'`, or undefined when this tab isn't switching.
@@ -359,6 +377,10 @@ export function noteAlreadyHere() {
   sessionStorage.setItem(ALREADY_HERE_KEY, '1');
 }
 
+export function forgetAlreadyHere() {
+  sessionStorage.removeItem(ALREADY_HERE_KEY);
+}
+
 export function wasAlreadyHere() {
   try {
     return sessionStorage.getItem(ALREADY_HERE_KEY) === '1';
@@ -387,4 +409,5 @@ export function forgetSwitchRequest() {
   sessionStorage.removeItem(SWITCH_KEY);
   sessionStorage.removeItem(SWITCH_FROM_KEY);
   sessionStorage.removeItem(ALREADY_HERE_KEY);
+  sessionStorage.removeItem(APP_ACCOUNT_KEY);
 }

@@ -416,20 +416,84 @@ module('Integration | account switch', function (hooks) {
     );
   });
 
-  test('adding the account the app is already on goes back without a switch', async function (assert) {
+  test('adding the account the app is already on says so, and Go back returns without a switch', async function (assert) {
     keep([], ALICE);
-    serve({ live: new Set([`token-of-${ALICE}`]), signsInAs: ALICE });
+    let { seen } = serve({
+      live: new Set([`token-of-${ALICE}`]),
+      signsInAs: ALICE,
+    });
     visit({ switch: 'add' });
     await render(SignInPage);
     await waitFor('[data-test-secure-switch-add]');
     await fillIn('[data-test-secure-username]', 'alice');
     await fillIn('[data-test-secure-password]', 'a-password');
     await click('[data-test-secure-password-submit]');
-    await settled();
+    await waitFor('[data-test-secure-switch-already-using]');
 
-    assert.strictEqual(navigations.at(-1), RETURN);
+    assert.dom('[data-test-secure-switch-already-using]').includesText(ALICE);
+    assert.deepEqual(navigations, [], 'still here');
+    await click('[data-test-secure-switch-cancel]');
+
+    assert.strictEqual(navigations.at(-1), RETURN, 'back with no token');
+    assert.false(
+      seen.some(({ path }) => path === '_secure-session/handoff-token'),
+      'no hand-off token is minted',
+    );
     assert.strictEqual(storedSession()?.user, ALICE);
     assert.deepEqual(otherAccounts(), []);
+  });
+
+  test('back from a Google sign-in as the account the app named, an add with no window session says so', async function (assert) {
+    // The window held no session when the add began, so only the app's
+    // `current` tells it apart from a new account. As the Google callback
+    // leaves this tab: Alice's session the window's own, the sign-in page
+    // opened with no fragment.
+    keep([], ALICE);
+    let { seen } = serve({
+      live: new Set([`token-of-${ALICE}`]),
+      signsInAs: CAROL,
+    });
+    sessionStorage.setItem('boxel-secure-return', RETURN);
+    sessionStorage.setItem('boxel-secure-switch', 'add');
+    sessionStorage.setItem('boxel-secure-switch-from', '');
+    sessionStorage.setItem('boxel-secure-switch-app-account', ALICE);
+    history.replaceState(null, '', '/secure/sign-in');
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-already-using]');
+
+    assert.dom('[data-test-secure-switch-already-using]').includesText(ALICE);
+    assert.false(
+      seen.some(({ path }) => path === '_secure-session/handoff-token'),
+      'no hand-off token is minted',
+    );
+
+    await click('[data-test-secure-switch-add-different]');
+    await waitFor('[data-test-secure-switch-add]');
+    await fillIn('[data-test-secure-username]', 'carol');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await settled();
+
+    assert.strictEqual(handOff().fragment['userId'], CAROL);
+    assert.deepEqual(
+      otherAccounts().map((a) => a.user),
+      [ALICE],
+      'Alice is kept to switch back to',
+    );
+  });
+
+  test('an add from a window with no session knows the app’s account from `current`', async function (assert) {
+    serve({ live: new Set(), signsInAs: ALICE });
+    visit({ switch: 'add', current: ALICE });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-add]');
+    await fillIn('[data-test-secure-username]', 'alice');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await waitFor('[data-test-secure-switch-already-using]');
+
+    assert.dom('[data-test-secure-switch-already-using]').includesText(ALICE);
+    assert.deepEqual(navigations, [], 'no hand-off');
   });
 
   test('cancelling an add gives the window back to the account it had', async function (assert) {
