@@ -6,9 +6,9 @@ import type {
 
 export const datetimeFormat = `yyyy-MM-dd'T'HH:mm`;
 
-// The search doc's `yyyy-MM-ddTHH:mm` (datetimeFormat), in UTC: a query
-// reads a zoneless date-time as UTC, and the host matcher runs in the
-// browser's zone, so the wall time must not depend on the process's.
+// The search doc's `yyyy-MM-ddTHH:mm` (datetimeFormat), in UTC, so the Node
+// indexer and the host's matcher in a browser in any zone produce the same
+// value (ADR 065 §1.1). A query compares a date-time as that UTC string.
 export function queryableValue(date: Date | undefined) {
   if (date) {
     return date.toISOString().slice(0, 16);
