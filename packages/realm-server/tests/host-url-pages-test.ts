@@ -678,6 +678,75 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("a visitor's search leaves out the linked cards they may not read or load, on the realm and across realms, and a signed-in reader's keeps them", async function (assert) {
+    // The Front page and the Outer page, which links to the Front page.
+    let query = {
+      filter: { 'item.on': { module: `${GOVERNED}front`, name: 'Front' } },
+      fields: { entry: ['item'] },
+    };
+    let realmSearch = () =>
+      request
+        .post(`${new URL(GOVERNED).pathname}_search`)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY');
+    let federatedSearch = request
+      .post('/_federated-search')
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send({ ...query, realms: [GOVERNED] });
+    let names = (body: { included?: { id: string }[] }) =>
+      (body.included ?? []).map((r) => r.id.replace(/^.*\//, '')).sort();
+    let frontLinks = (body: {
+      included?: { id: string; relationships?: Record<string, unknown> }[];
+    }) =>
+      Object.keys(
+        body.included?.find((r) => r.id === `${GOVERNED}front`)
+          ?.relationships ?? {},
+      ).sort();
+
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch().set('X-Forwarded-For', '203.0.113.9').send(query),
+      ],
+      ['across realms', await federatedSearch],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.deepEqual(
+        names(visitor.body),
+        ['about', 'front', 'outer'],
+        `searching ${route}, both rows stay, the Front page though it is also a linked card, and only the linked card they may read is side-loaded`,
+      );
+      assert.deepEqual(
+        frontLinks(visitor.body),
+        ['kept'],
+        `searching ${route}, only its relationship stays, so each other link reads as empty`,
+      );
+    }
+
+    let owner = await realmSearch()
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(query);
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.deepEqual(
+      names(owner.body),
+      ['about', 'front', 'memo', 'outer', 'secret', 'vault-item'],
+      'the owner is sent each',
+    );
+    assert.deepEqual(frontLinks(owner.body), [
+      'elsewhere',
+      'kept',
+      'pick',
+      'vaulted',
+    ]);
+  });
+
   test("a visitor's card+json read answers its query fields with what their own search finds, count included", async function (assert) {
     let path = `${new URL(GOVERNED).pathname}shelf`;
     let field = (

@@ -24550,27 +24550,83 @@ export class Realm {
     }
   }
 
-  // A card+json document as a caller who isn't signed in is sent it: each card
-  // in this realm it side-loads that they may not read, or whose code they may
-  // not load, is left out, and so is every relationship naming one, so a field
-  // that links to it reads as empty (ADR 062 §1.5). A linked card in another
-  // realm is read from that realm as the reader, so it is not judged here,
-  // but a relationship naming one that realm withheld from them
-  // (`withheldLinks`) is left out too, so its field reads as empty rather
-  // than as a card they are refused. Undefined where nothing is left out, so
+  // A card+json document as a caller who isn't signed in is sent it (see
+  // `#withoutLinksVisitorCannotRead`). Undefined where nothing is left out, so
   // the document is sent as assembled.
   async #withoutLinksAnonymousCannotRead(
     body: string,
     requestContext: RequestContext,
     withheldLinks: string[],
   ): Promise<string | undefined> {
-    let doc = JSON.parse(body) as {
-      data?: { id?: unknown; relationships?: Record<string, unknown> };
-      included?: { type?: unknown; id?: unknown; relationships?: unknown }[];
-    };
+    let doc = JSON.parse(body) as LinkedDocument;
+    let visitor = requestContext.anonymousCaller;
+    let changed = await this.#withoutLinksVisitorCannotRead(doc, {
+      ...(visitor ? { visitor: { reader: visitor } } : {}),
+      withheldLinks,
+    });
+    return changed ? JSON.stringify(doc, null, 2) : undefined;
+  }
+
+  // A search's results as a caller who isn't signed in, admitted to this realm
+  // by its policy as `visitor`, is sent them (see
+  // `#withoutLinksVisitorCannotRead`). Their search was admitted to the grants
+  // that open `query`, so whether they may read a linked card is asked of the
+  // grants that open `read`, as their own read of it would be. Where none
+  // does, they may read none of this realm's linked cards. The rows
+  // themselves are what their query grants found, so they stay.
+  async #searchWithoutLinksVisitorCannotRead(
+    doc: EntryCollectionDocument,
+    visitor: AnonymousCaller | undefined,
+    withheldLinks: string[],
+  ): Promise<void> {
+    let reader = visitor
+      ? await this.#anonymous.callerFor(
+          {
+            authorization: false,
+            clientIP: visitor.clientIP,
+            infra: visitor.infra,
+            loggedRoute: 'QUERY (linked cards of a search result)',
+            correlationId: null,
+          },
+          { operations: ['read'], counted: 'never' },
+        )
+      : undefined;
+    await this.#withoutLinksVisitorCannotRead(doc as LinkedDocument, {
+      ...(visitor ? { visitor: reader ? { reader } : {} } : {}),
+      withheldLinks,
+      kept: doc.data
+        .map((entry) => this.#servedHref(entry.relationships.item?.data.id))
+        .filter((href): href is string => href !== undefined),
+    });
+  }
+
+  // A document as a caller who isn't signed in is sent it, edited in place:
+  // each card in this realm it side-loads that they may not read, or whose
+  // code they may not load, is left out, and so is every relationship naming
+  // one, so a field that links to it reads as empty (ADR 062 §1.5). `visitor`
+  // is that caller, where this realm's policy admitted them: `reader` is them
+  // as admitted to `read`, absent where no grant opens it to them. The cards
+  // `kept` names stay whatever they may read. A linked card in another realm
+  // is read from that realm as the reader, so it is not judged here, but a
+  // relationship naming one that realm withheld from them (`withheldLinks`)
+  // is left out too, so its field reads as empty rather than as a card they
+  // are refused. True where anything was left out.
+  async #withoutLinksVisitorCannotRead(
+    doc: LinkedDocument,
+    {
+      visitor,
+      withheldLinks,
+      kept = [],
+    }: {
+      visitor?: { reader?: AnonymousCaller };
+      withheldLinks: string[];
+      kept?: string[];
+    },
+  ): Promise<boolean> {
     let included = Array.isArray(doc.included) ? doc.included : [];
     let unreadable = new Set(withheldLinks);
-    let linked = requestContext.anonymousCaller
+    let keep = new Set(kept);
+    let linked = visitor
       ? [
           ...new Set(
             included
@@ -24578,16 +24634,21 @@ export class Realm {
               .map((resource) => this.#servedHref(resource.id))
               .filter(
                 (href): href is string =>
-                  href !== undefined && this.paths.inRealm(new URL(href)),
+                  href !== undefined &&
+                  !keep.has(href) &&
+                  this.paths.inRealm(new URL(href)),
               ),
           ),
         ]
       : [];
-    if (linked.length > 0) {
+    let reader = visitor?.reader;
+    if (linked.length > 0 && !reader) {
+      linked.forEach((href) => unreadable.add(href));
+    } else if (linked.length > 0 && reader) {
       let { admitted } = await checkCapabilities(
         this.operationCore,
         linked.map((target) => ({ target, operation: 'read' })),
-        this.#anonymousCapabilityCaller(requestContext),
+        this.#anonymousCapabilityCaller(reader),
       );
       linked.forEach((href, index) => {
         if (!admitted[index]) {
@@ -24596,13 +24657,13 @@ export class Realm {
       });
       for (let href of await this.#cardsWithCodeAnonymousCannotLoad(
         linked.filter((href) => !unreadable.has(href)),
-        requestContext,
+        reader,
       )) {
         unreadable.add(href);
       }
     }
     if (unreadable.size === 0) {
-      return undefined;
+      return false;
     }
     let isUnreadable = (target: unknown) => {
       let href = this.#servedHref((target as { id?: unknown } | null)?.id);
@@ -24661,21 +24722,25 @@ export class Realm {
       });
       changed ||= doc.included.length !== included.length;
     }
-    withoutUnreadable(doc.data?.relationships, doc.data?.id);
+    // A search's `data` is its entries, which name their rows rather than
+    // link to cards.
+    if (!Array.isArray(doc.data)) {
+      withoutUnreadable(doc.data?.relationships, doc.data?.id);
+    }
     for (let resource of doc.included ?? []) {
       withoutUnreadable(resource?.relationships, resource?.id);
     }
-    return changed ? JSON.stringify(doc, null, 2) : undefined;
+    return changed;
   }
 
-  // Of `cardHrefs`, cards in this realm, the ones whose code a caller who
-  // isn't signed in, admitted by this request, may not load: the module of the
-  // card's class, or of a class it descends from, is one in this realm whose
-  // stored bytes the realm's policy doesn't open to them (ADR 062 §1.5). Code
-  // in another realm is that realm's to decide.
+  // Of `cardHrefs`, cards in this realm, the ones whose code `visitor`, a
+  // caller who isn't signed in, may not load: the module of the card's class,
+  // or of a class it descends from, is one in this realm whose stored bytes
+  // the realm's policy doesn't open to them (ADR 062 §1.5). Code in another
+  // realm is that realm's to decide.
   async #cardsWithCodeAnonymousCannotLoad(
     cardHrefs: string[],
-    requestContext: RequestContext,
+    visitor: AnonymousCaller,
   ): Promise<Set<string>> {
     let modulesOf = new Map<string, string[]>();
     let moduleFiles = new Map<string, string | undefined>();
@@ -24705,19 +24770,16 @@ export class Realm {
     // on its own, to a grant that opens `readSource`, where this one was
     // admitted only to the grants that open the card's read. Nothing is
     // counted for it here: their browser's request is.
-    let visitor = requestContext.anonymousCaller;
-    let sourceReadCaller = visitor
-      ? await this.#anonymous.callerFor(
-          {
-            authorization: false,
-            clientIP: visitor.clientIP,
-            infra: visitor.infra,
-            loggedRoute: 'GET (code of a linked card)',
-            correlationId: null,
-          },
-          { operations: ['readSource'], counted: 'never' },
-        )
-      : undefined;
+    let sourceReadCaller = await this.#anonymous.callerFor(
+      {
+        authorization: false,
+        clientIP: visitor.clientIP,
+        infra: visitor.infra,
+        loggedRoute: 'GET (code of a linked card)',
+        correlationId: null,
+      },
+      { operations: ['readSource'], counted: 'never' },
+    );
     let refused = new Set<string>();
     await Promise.all(
       files.map(async (file) => {
@@ -24792,15 +24854,11 @@ export class Realm {
   // describe cards the realm doesn't let them read (ADR 062 §1.5).
   async #visitorQueryFieldScope(
     query: Query,
-    requestContext: RequestContext,
+    visitor: AnonymousCaller,
   ): Promise<Query | undefined> {
-    let visitor = requestContext.anonymousCaller;
-    if (!visitor) {
-      return undefined;
-    }
-    // Admitted on its own, to the grants that open `query`, where the read was
-    // admitted only to those that open the card's `read`. Nothing is counted
-    // for it: the read is.
+    // Admitted on its own, to the grants that open `query`, where a card read
+    // was admitted only to those that open the card's `read`. Nothing is
+    // counted for it: the read or search it is part of is.
     let searchCaller = await this.#anonymous.callerFor(
       {
         authorization: false,
@@ -24834,13 +24892,13 @@ export class Realm {
     };
   }
 
-  // Who a capability check run for a caller who isn't signed in, admitted by
-  // this request, is asked for.
-  #anonymousCapabilityCaller(requestContext: RequestContext): CapabilityCaller {
+  // Who a capability check run for `visitor`, a caller who isn't signed in
+  // whom this realm's policy admitted, is asked for.
+  #anonymousCapabilityCaller(visitor: AnonymousCaller): CapabilityCaller {
     return {
       caller: { kind: 'anonymous' },
-      anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
-      searchPrincipal: this.#searchPrincipal(requestContext),
+      anonymousRequest: visitor.request,
+      searchPrincipal: { kind: 'anonymous', request: visitor.request },
       coarseDeclined: 'all',
       writesRefused: 'actor-required',
     };
@@ -25866,7 +25924,8 @@ export class Realm {
         ) {
           return undefined;
         }
-        return (query) => this.#visitorQueryFieldScope(query, context);
+        let visitor = context.anonymousCaller;
+        return (query) => this.#visitorQueryFieldScope(query, visitor);
       },
       createCard: async (clearance, write) =>
         await this.#createCard(
@@ -26148,6 +26207,11 @@ export class Realm {
     searchEntryQuery: SearchEntryQuery,
     opts?: SearchOpts,
   ): Promise<EntryCollectionDocument> {
+    let visitor = opts?.anonymousVisitor;
+    let readsAsNobody =
+      opts?.crossRealmReader !== undefined &&
+      'anonymous' in opts.crossRealmReader;
+    let withheldLinks: string[] = [];
     let engineOpts = {
       loadLinks: true as const,
       ...(opts?.cacheOnlyDefinitions ? { cacheOnlyDefinitions: true } : {}),
@@ -26191,11 +26255,36 @@ export class Realm {
       ...(opts?.onCrossRealmRead
         ? { onCrossRealmRead: opts.onCrossRealmRead }
         : {}),
+      ...(readsAsNobody
+        ? {
+            onCrossRealmLinkWithheld: (url: string) => {
+              withheldLinks.push(url);
+            },
+          }
+        : {}),
+      ...(visitor
+        ? {
+            scopeQueryField: (query: Query) =>
+              this.#visitorQueryFieldScope(query, visitor),
+          }
+        : {}),
     };
-    return await this.#realmIndexQueryEngine.searchEntries(
+    let doc = await this.#realmIndexQueryEngine.searchEntries(
       searchEntryQuery,
       engineOpts,
     );
+    // A caller who isn't signed in, admitted by the realm's policy, is sent
+    // only the linked cards they may read, and any caller reading other realms
+    // as nobody gets no link to a card another realm withheld from them, as
+    // their card read is (ADR 062 §1.5).
+    if ((visitor && doc.included?.length) || withheldLinks.length > 0) {
+      await this.#searchWithoutLinksVisitorCannotRead(
+        doc,
+        visitor,
+        withheldLinks,
+      );
+    }
+    return doc;
   }
 
   // Whether a search would answer with at least one row, asked of the index
@@ -26510,6 +26599,11 @@ export class Realm {
           ...(requestContext.authenticatedUser
             ? {}
             : { publiclyReadablePrerender: true }),
+          // One whom only the realm's policy admits is sent only the linked
+          // cards they may read (ADR 062 §1.5).
+          ...(policyScope && requestContext.anonymousCaller
+            ? { anonymousVisitor: requestContext.anonymousCaller }
+            : {}),
           ...(signal ? { signal } : {}),
           // What a caller in this process asked of the search (see
           // `InProcessRequestOptions`).
@@ -29826,6 +29920,14 @@ type CardWriteAnswer =
       meta?: Record<string, unknown>;
     }
   | { as: 'refused'; error: CardWriteError };
+
+// A document a caller who isn't signed in is sent, as the linked cards they may
+// not read are left out of it: a card read's, whose `data` is the card, or a
+// search's, whose `data` is its entries.
+type LinkedDocument = {
+  data?: { id?: unknown; relationships?: unknown } | unknown[];
+  included?: { type?: unknown; id?: unknown; relationships?: unknown }[];
+};
 
 // The linked card a batch refusal names, when the card it is about is one the
 // request side-loaded rather than the one it writes.

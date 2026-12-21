@@ -59,6 +59,7 @@ import {
   type PrerenderedHtmlFormat,
   type Query,
   type SearchEntryQuery,
+  type SearchOpts,
   type SearchShapeDescriptor,
 } from '@cardstack/runtime-common';
 import {
@@ -288,6 +289,10 @@ interface SearchReach {
   scoped: Map<string, Filter[]>;
   // The realms whose policy could not be judged.
   failed: Set<string>;
+  // Of the realms reached through their policy, the ones that admitted a
+  // caller who isn't signed in, with the caller each admitted. Each sends
+  // that caller only the linked cards they may read (ADR 062 §1.5).
+  visitors?: Map<string, AnonymousCaller>;
 }
 
 // What a named query whose refusal is hidden from the caller is cached under:
@@ -765,6 +770,9 @@ async function policyAccess(
           return;
         }
         access.scoped.set(url, scope.filters);
+        if (caller) {
+          (access.visitors ??= new Map()).set(url, caller);
+        }
       } catch (e) {
         // Not a policy that could not be judged but a principal no policy
         // may be asked about, which only broken wiring gets here with. It
@@ -1198,8 +1206,17 @@ function realmInstancesFor(
   let byURL = new Map<string, FederatedRealm | null | undefined>();
   working.forEach((url, index) => byURL.set(url, workingInstances[index]));
   return realmURLs.map((url) => {
+    let realm = byURL.get(url);
+    let visitor = access.visitors?.get(url);
+    if (realm && visitor) {
+      return {
+        url: realm.url,
+        searchEntries: (query: SearchEntryQuery, opts?: SearchOpts) =>
+          realm.searchEntries(query, { ...opts, anonymousVisitor: visitor }),
+      };
+    }
     if (access.readable.has(url) || access.scoped.has(url)) {
-      return byURL.get(url);
+      return realm;
     }
     if (access.failed.has(url)) {
       return undefined;
