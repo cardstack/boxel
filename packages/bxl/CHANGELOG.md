@@ -12,6 +12,16 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
+  or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
+  `bxl` tag or `bxl(fx/jq, { as })` call with those helpers in scope:
+  ``bxl.with({ netOf })`netOf(Subtotal; 10)` ``. Only the keys passed are in
+  scope, and a call to any other non-builtin name throws when the compute
+  function is built; each key must equal its helper's `def` name; a helper
+  cycle across modules is refused as `derive-def-recursive`. `bxl.with` takes
+  `Record<string, BxlHelper>`, so a non-helper value is a type error. The
+  compute function's `.bxl.helpers` holds each helper's source by key.
+
 - **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
   `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
   interpolations are typed `never[]`, so a JavaScript `${…}` fails type

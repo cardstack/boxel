@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -390,6 +390,47 @@ entries a name has — `atan2/2` (jq/POSIX `(y; x)`) and `ATAN2/2` (Excel
 `(x, y)`) are two separate live entries that differ in argument order and in
 what they do with `(0, 0)`, and the readable compiler routes between them by the
 name that was written. Update the audit in the same change that moves the code.
+
+### Imported helpers are joined into one program, callee first
+
+`bxl.with({ … })` (`src/index.ts`) has no runtime notion of a helper scope.
+`parseWithHelpers` compiles each helper literal and the formula to jq
+separately, because a helper and the formula calling it may be written in
+different modes, then joins them into one program, every helper ahead of the
+helpers and formula that call it. From there the formula is an ordinary
+program with `def`s in it: the `derive` check, the recursion check and
+preparation see it exactly as if the author had written the defs inline. Four
+things hold that together:
+
+- **Order is load-bearing.** jq resolves a call only to a def that comes
+  before it, so a helper placed after its caller fails as `'name/n' is not
+defined`. The order comes from each helper's body calls, not the key order.
+  A cycle has no order; it is placed arbitrarily and left for
+  `derive-def-recursive` to refuse, so the cycle check must keep running on
+  the joined tree before preparation.
+- **Zero-arity helpers are bound in the formula's compiler.** A bare name
+  that matches a field label compiles as a read of that field.
+  `compileReadableSyntax`'s `boundHelpers` binds each zero-arity helper the
+  way an inline `def` binds its name. Drop it and `fee` reads the card's Fee
+  field on any card that has one, and stays a helper call everywhere else.
+- **The scope check knows every builtin, lazy ones included.**
+  `assertCallsInScope` refuses a call that names neither a def or parameter
+  in the joined program nor a builtin, so an out-of-scope helper fails when
+  the field is built, not when a card reads it. Its builtin set is the
+  resolved registry plus every lazy family's manifest (`LAZY_BUILTIN_FILTERS`),
+  because the sync `bxl.with` runs before the host loads those chunks. A lazy
+  family added to the roster but not to that list makes every `bxl.with`
+  formula that calls it throw. The check runs only under `bxl.with`, so a
+  plain `bxl` keeps failing such a call at evaluation as it always has.
+- **A filter parameter shadows a builtin in the def's body.**
+  `annotateBuiltinFilters` adds a def's filter parameters to its local names
+  before annotating the body. Without that, a parameter named like a builtin
+  (`floor`, `length`) is stamped with the builtin, and the body calls
+  `floor/0` on its input instead of reading the argument. A `$x` parameter
+  binds only the variable, so it never needed this.
+
+The joined program is what `.bxl.compiledSource` reports; `.bxl.source` stays
+the formula as written and `.bxl.helpers` holds each helper's source by key.
 
 ## Cards reaching jq
 

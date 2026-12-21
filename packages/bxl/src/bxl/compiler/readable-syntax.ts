@@ -32,6 +32,12 @@ export interface ReadableField {
 export interface ReadableSyntaxOptions {
   schema?: ReadableSchema;
   mode?: 'schema-free' | 'schema-aware';
+  /**
+   * Zero-arity helpers defined outside the source, such as those
+   * `bxl.with` passes in. Each is bound like a `def` in the source, so its
+   * bare name calls the helper instead of reading a field spelled like it.
+   */
+  boundHelpers?: readonly string[];
 }
 
 export interface ReadableSyntaxWarning {
@@ -4023,7 +4029,10 @@ export function compileReadableSyntax(
   const pre = preprocessReadableSource(source);
   const respelled = respellKeywordFields(pre.source);
   const tokens = tokenize(respelled);
-  const compiler = new Compiler(tokens, { schema: options.schema });
+  const compiler = new Compiler(tokens, {
+    schema: options.schema,
+    bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
+  });
   const compiled = compiler.compile(options.schema);
   const compiledSource = compiled.needsRootBinding
     ? `. as $root | ${compiled.source}`

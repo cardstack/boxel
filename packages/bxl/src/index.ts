@@ -58,7 +58,15 @@ import type {
   BxlLintSeverity,
 } from './bxl/linter/index.ts';
 import type { BuiltinLibraryName } from './bxl/registry/index.ts';
-import { DEFAULT_BUILTIN_LIBRARIES } from './bxl/registry/index.ts';
+import {
+  DEFAULT_BUILTIN_LIBRARIES,
+  resolveBuiltinRegistry,
+} from './bxl/registry/index.ts';
+import { FORMULA_BESSEL_FILTERS } from './bxl/bridge/formula-bessel-manifest.ts';
+import { FORMULA_ENGINEERING_FILTERS } from './bxl/bridge/formula-engineering-manifest.ts';
+import { FORMULA_FINANCIAL_FILTERS } from './bxl/bridge/formula-financial-manifest.ts';
+import { FORMULA_STATISTICAL_FILTERS } from './bxl/bridge/formula-statistical-manifest.ts';
+import { VALIDATION_FILTERS } from './bxl/bridge/validation-manifest.ts';
 import {
   assertValidBxlProfile,
   bxlAstProgramFromNativeParsed,
@@ -495,6 +503,8 @@ export interface BxlComputeMetadata {
   warnings: ReadableSyntaxWarning[];
   deps: string[];
   memoize: BxlComputeMemoizationMode;
+  /** The helpers `bxl.with` passed, by key, as their authored source. */
+  helpers?: Readonly<Record<string, string>>;
 }
 
 export interface BxlComputeFunction {
@@ -1063,14 +1073,25 @@ export function bxl(
   ...rest: unknown[]
 ): BxlComputeFunction {
   if (isTemplateStrings(input)) {
-    if (rest.length > 0) {
-      throw new Error(
-        "bxl`…` does not accept JavaScript ${…} interpolation; write the value into the formula, or use BXL's own \\(…) interpolation",
-      );
-    }
+    assertNoTagInterpolation(rest);
     return bxl(makeTagged('fx', input, []));
   }
-  const options = (rest[0] as BxlOptions | undefined) ?? {};
+  return computeViaFor(input, (rest[0] as BxlOptions | undefined) ?? {});
+}
+
+function assertNoTagInterpolation(values: unknown[]) {
+  if (values.length > 0) {
+    throw new Error(
+      "bxl`…` does not accept JavaScript ${…} interpolation; write the value into the formula, or use BXL's own \\(…) interpolation",
+    );
+  }
+}
+
+function computeViaFor(
+  input: string | BxlTaggedSource,
+  options: BxlOptions,
+  helpers?: Record<string, BxlHelper>,
+): BxlComputeFunction {
   const tagged = isTaggedSource(input) ? input : null;
   const source = tagged ? tagged.source : (input as string);
   // Default readable-syntax mode is determined by the tag:
@@ -1089,7 +1110,9 @@ export function bxl(
     libraries: merged.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
     runtimeLimits: merged.runtimeLimits,
   };
-  const parsedNative = parseNativeJqForRuntime(source, nativeOptions);
+  const parsedNative = helpers
+    ? parseWithHelpers(source, helpers, merged)
+    : parseNativeJqForRuntime(source, nativeOptions);
   assertComputeViaDeriveProfile(parsedNative, merged);
   const preparedNative = prepareParsedNativeJq(parsedNative, nativeOptions);
   const prepared = preparedBxlFromNative(preparedNative, merged);
@@ -1164,11 +1187,265 @@ export function bxl(
       warnings: prepared.warnings,
       deps: prepared.deps,
       memoize,
+      ...(helpers
+        ? {
+            helpers: Object.freeze(
+              Object.fromEntries(
+                Object.entries(helpers).map(([key, helper]) => [
+                  key,
+                  helper.source,
+                ]),
+              ),
+            ),
+          }
+        : {}),
     } satisfies BxlComputeMetadata),
     enumerable: false,
   });
 
   return computeViaBxl;
+}
+
+/**
+ * A BXL helper: an `fx` or `jq` literal that holds exactly one `def`,
+ * exported under the def's name so other modules can import it and pass
+ * it to {@link bxl.with}.
+ *
+ * ```ts
+ * export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+ * ```
+ */
+export type BxlHelper = BxlTaggedSource;
+
+/** What {@link bxl.with} returns: the `bxl` tag or call, with helpers in scope. */
+export interface BxlWithHelpers {
+  (strings: TemplateStringsArray, ...values: never[]): BxlComputeFunction;
+  (input: BxlTaggedSource, options?: BxlOptions): BxlComputeFunction;
+}
+
+/**
+ * `bxl.with({ netOf })` returns the `bxl` tag, or the `bxl(fx/jq, { as })`
+ * call, with the named helpers in scope:
+ *
+ * ```ts
+ * computeVia: bxl.with({ netOf })`netOf(Subtotal; "Discount Percent")`,
+ * computeVia: bxl.with({ netOf })(jq`netOf(.subtotal; 10)`, { as: Money }),
+ * ```
+ *
+ * Only the helpers passed here are in scope: a call to any other name that
+ * isn't a builtin fails when the compute function is built. Each key must
+ * equal its helper's `def` name. A helper that calls another helper reaches
+ * it only when the formula passes both, and the calls between them must not
+ * form a cycle. Every helper is checked against the `derive` profile with
+ * the formula.
+ */
+bxl.with = function bxlWith(
+  helpers: Record<string, BxlHelper>,
+): BxlWithHelpers {
+  return function bxlWithHelpers(
+    input: BxlTaggedSource | TemplateStringsArray,
+    ...rest: unknown[]
+  ): BxlComputeFunction {
+    if (isTemplateStrings(input)) {
+      assertNoTagInterpolation(rest);
+      return computeViaFor(makeTagged('fx', input, []), {}, helpers);
+    }
+    if (!isTaggedSource(input)) {
+      throw new Error(
+        'bxl.with({ … }) takes a bxl tag or an fx or jq literal, not a plain string',
+      );
+    }
+    return computeViaFor(
+      input,
+      (rest[0] as BxlOptions | undefined) ?? {},
+      helpers,
+    );
+  } as BxlWithHelpers;
+};
+
+const HELPER_HEAD = /^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\()?/;
+
+interface PreparedHelper {
+  key: string;
+  jq: string;
+  defines: string;
+  calls: Set<string>;
+  warnings: ReadableSyntaxWarning[];
+}
+
+// Compiles each helper and the formula to jq separately, since a helper and
+// the formula that calls it may use different modes, then joins them into
+// one program with every helper defined ahead of the helpers and the formula
+// that call it. The derive check then runs on that program as it does on a
+// `def` written in the formula, which refuses a cycle among the helpers.
+function parseWithHelpers(
+  source: string,
+  helpers: Record<string, BxlHelper>,
+  options: BxlOptions,
+): ParsedNativeProgram {
+  const heads = Object.entries(helpers).map(([key, helper]) => {
+    if (!isTaggedSource(helper)) {
+      throw new Error(
+        `bxl.with: ${key} is not a BXL helper; pass an fx or jq literal that holds one def`,
+      );
+    }
+    const head = HELPER_HEAD.exec(helper.source);
+    if (!head) {
+      throw new Error(
+        `bxl.with: helper ${key} must hold one def, as in fx\`def ${key}(x): …;\``,
+      );
+    }
+    if (head[1] !== key) {
+      throw new Error(
+        `bxl.with: key ${key} must equal its helper's def name, ${head[1]}; write bxl.with({ ${head[1]}: ${key} }) or export the helper as ${head[1]}`,
+      );
+    }
+    return { key, helper, zeroArity: !head[2] };
+  });
+  const boundHelpers = heads
+    .filter((head) => head.zeroArity)
+    .map((head) => head.key);
+
+  const prepared = new Map<string, PreparedHelper>();
+  for (const { key, helper } of heads) {
+    const compiled =
+      helper[BXL_MODE] === 'fx'
+        ? compileReadableSyntax(helper.source, {
+            schema: options.schema,
+            boundHelpers,
+          })
+        : { source: helper.source, warnings: [] };
+    const body = bxlAstProgramFromNativeParsed(
+      parseNativeJqForRuntime(`${compiled.source} .`, {
+        readableSyntax: false,
+      }),
+    ).body;
+    const next = body?.type === 'def' ? body.next : undefined;
+    if (
+      body?.type !== 'def' ||
+      next?.type !== 'path' ||
+      next.root !== 'current' ||
+      next.parts.length > 0
+    ) {
+      throw new Error(
+        `bxl.with: helper ${key} must hold exactly one def and nothing else`,
+      );
+    }
+    const calls = new Set<string>();
+    visitBxlAst(body.body, (node) => {
+      if (node.type === 'call') {
+        calls.add(`${node.name}/${node.arity}`);
+      }
+    });
+    prepared.set(key, {
+      key,
+      jq: compiled.source,
+      defines: body.name,
+      calls,
+      warnings: compiled.warnings,
+    });
+  }
+
+  // jq resolves a call only to a def that comes before it, so each helper
+  // goes after the helpers it calls. A back edge is a cycle; the derive
+  // check reports it, so the order there doesn't matter.
+  const ordered: PreparedHelper[] = [];
+  const placed = new Set<string>();
+  const visiting = new Set<string>();
+  const place = (helper: PreparedHelper) => {
+    if (placed.has(helper.key) || visiting.has(helper.key)) {
+      return;
+    }
+    visiting.add(helper.key);
+    for (const callee of prepared.values()) {
+      if (callee !== helper && helper.calls.has(callee.defines)) {
+        place(callee);
+      }
+    }
+    visiting.delete(helper.key);
+    placed.add(helper.key);
+    ordered.push(helper);
+  };
+  for (const helper of prepared.values()) {
+    place(helper);
+  }
+
+  const formula = options.readableSyntax
+    ? compileReadableSyntax(source, { schema: options.schema, boundHelpers })
+    : { source, warnings: [] };
+  const program = [...ordered.map((helper) => helper.jq), formula.source].join(
+    ' ',
+  );
+  const parsed = parseNativeJqForRuntime(program, { readableSyntax: false });
+  assertCallsInScope(parsed, options);
+  return {
+    ...parsed,
+    source,
+    readableWarnings: [
+      ...ordered.flatMap((helper) => helper.warnings),
+      ...formula.warnings,
+    ],
+  };
+}
+
+const LAZY_BUILTIN_FILTERS = [
+  FORMULA_STATISTICAL_FILTERS,
+  FORMULA_BESSEL_FILTERS,
+  FORMULA_ENGINEERING_FILTERS,
+  FORMULA_FINANCIAL_FILTERS,
+  VALIDATION_FILTERS,
+];
+
+// Only the helpers passed to `bxl.with` are in scope, so a call that names
+// neither a builtin, a lazily loaded builtin, nor a def or parameter in the
+// program fails here, when the compute function is built, rather than when a
+// card first reads the field. A def anywhere in the program counts wherever
+// the call sits, which over-approximates jq's scoping the way the derive
+// recursion check does; evaluation still refuses a call out of its scope.
+function assertCallsInScope(parsed: ParsedNativeProgram, options: BxlOptions) {
+  const registry = resolveBuiltinRegistry(
+    options.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
+  );
+  const defined = new Set<string>();
+  const called = new Set<string>();
+  const body = bxlAstProgramFromNativeParsed(parsed).body;
+  if (!body) {
+    return;
+  }
+  visitBxlAst(body, (node) => {
+    if (node.type === 'def') {
+      defined.add(node.name);
+      for (const arg of node.args) {
+        if (arg.type === 'filter') {
+          defined.add(arg.name);
+        }
+      }
+    } else if (node.type === 'call') {
+      called.add(`${node.name}/${node.arity}`);
+    }
+  });
+  const unknown = [...called].filter(
+    (name) =>
+      !defined.has(name) &&
+      !(name in registry.jq) &&
+      !(name in registry.native) &&
+      !LAZY_BUILTIN_FILTERS.some((filters) => filters.has(name)),
+  );
+  if (unknown.length > 0) {
+    throw new Error(
+      unknown
+        .map((name) => {
+          const helper = name.slice(0, name.lastIndexOf('/'));
+          const arities = [...defined]
+            .filter((def) => def.startsWith(`${helper}/`))
+            .map((def) => def.slice(helper.length + 1));
+          return arities.length > 0
+            ? `bxl.with: ${helper} takes ${arities.join(' or ')} arguments, but a call passes ${name.slice(helper.length + 1)}; separate a helper's arguments with ";"`
+            : `bxl.with: ${name} is not a builtin or a helper in scope; only the helpers passed to bxl.with are, as in bxl.with({ ${helper} })`;
+        })
+        .join('\n'),
+    );
+  }
 }
 
 const EXCEL_ERROR_SENTINELS = new Set([
