@@ -12,7 +12,9 @@
 // §1.6 says. The realm hides `.git/` itself, so the tool leaves that to it.
 //
 // The realm's listing answers a whole folder, so each page lists the folder
-// again and answers its own slice.
+// again and answers its own slice. That listing reads two dates for every
+// file in it, which the tool doesn't answer, so a page of a folder of N files
+// costs about 2N reads, and paging through all of it about N²/50.
 
 import type { McpTool } from '../types.ts';
 import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
