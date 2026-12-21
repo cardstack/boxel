@@ -1,7 +1,7 @@
 name: Sync to Boxel workspace (reusable)
 
-# Reusable workflow that consumer repos (boxel-home, boxel-skills,
-# boxel-catalog) call to sync their content to a Boxel workspace. The
+# Reusable workflow that consumer repos (boxel-home, boxel-skills)
+# call to sync their content to a Boxel workspace. The
 # caller's `on:` block decides which events fire; this workflow maps
 # events to actions:
 #   pull_request (open/sync, not closed) -> dry-run against staging
@@ -176,9 +176,11 @@ jobs:
           set -e
           echo "$OUTPUT"
 
+          # Reports get the end of the output: a GitHub comment holds 65,536
+          # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            echo "$OUTPUT"
+            tail -c 60000 <<< "$OUTPUT"
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -226,9 +228,11 @@ jobs:
           set -e
           echo "$OUTPUT"
 
+          # Reports get the end of the output: a GitHub comment holds 65,536
+          # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            echo "$OUTPUT"
+            tail -c 60000 <<< "$OUTPUT"
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -277,9 +281,11 @@ jobs:
           set -e
           echo "$OUTPUT"
 
+          # Reports get the end of the output: a GitHub comment holds 65,536
+          # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            echo "$OUTPUT"
+            tail -c 60000 <<< "$OUTPUT"
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -307,9 +313,12 @@ jobs:
             echo "short_sha=${GITHUB_SHA::7}"
           } >> "$GITHUB_OUTPUT"
 
+      # A sync that succeeded stays successful when its report can't be posted,
+      # so the failure steps below only report failed syncs.
       - name: Find merged PR for push event
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push'
         id: merged_pr
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -324,6 +333,7 @@ jobs:
 
       - name: Sticky comment - dry-run success
         if: success() && inputs.report-method == 'comment' && github.event_name == 'pull_request' && github.event.action != 'closed' && inputs.enable-pr-dry-run
+        continue-on-error: true
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}
@@ -345,6 +355,7 @@ jobs:
 
       - name: Sticky comment - staging success on PR
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push' && steps.merged_pr.outputs.result != ''
+        continue-on-error: true
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}
@@ -364,6 +375,7 @@ jobs:
 
       - name: Commit comment - staging success without PR
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push' && steps.merged_pr.outputs.result == ''
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SYNC_OUTPUT: ${{ steps.sync_staging.outputs.SYNC_OUTPUT }}
@@ -381,6 +393,7 @@ jobs:
 
       - name: Commit comment - production success
         if: success() && inputs.report-method == 'comment' && github.event_name == 'release' && inputs.enable-release-sync
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SYNC_OUTPUT: ${{ steps.sync_production.outputs.SYNC_OUTPUT }}
