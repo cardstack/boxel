@@ -738,6 +738,80 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the notice ends once the automation runs again');
     });
 
+    test('a notice’s Show on a later page turns to the page that holds the automation in the order the reader is paging through', async function (assert) {
+      let a = automationAt;
+      let notice = {
+        reason: 'repeated-failures',
+        audience: 'payer',
+        forViewer: true,
+        run: null,
+        operation: null,
+        shareId: null,
+        credential: null,
+      };
+      let list = (runningA0: boolean) =>
+        twelveAutomations().map((automation) => {
+          let id = automation.id as string;
+          let attributes = automation.attributes as Record<string, unknown>;
+          if (id === a(2)) {
+            return summary(id, { ...attributes, notice });
+          }
+          if (id === a(0) && runningA0) {
+            return summary(id, {
+              ...attributes,
+              currentRun: {
+                runId: 'run-a0',
+                startedAt: '2031-01-01T00:00:00.000Z',
+                milestone: null,
+                task: null,
+              },
+            });
+          }
+          return automation;
+        });
+      answer = { status: 200, data: list(false) };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-notices]');
+      await click(
+        '[data-test-realm-automations-pagination] [aria-label="Page 2"]',
+      );
+      assert.deepEqual(listedIds(), [a(1), a(0)]);
+
+      // A run that starts while the reader is on the second page: sorted
+      // afresh, the noticed automation would move to the second page, but
+      // in the order the reader is paging through it ends the first.
+      answer = { status: 200, data: list(true) };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: 'run-a0',
+        automation: a(0),
+        state: 'running',
+        step: 'script',
+      });
+      await waitFor(
+        `[data-test-realm-automation="${a(0)}"] [data-test-realm-automation-state="Running"]`,
+      );
+      assert.deepEqual(listedIds(), [a(1), a(0)]);
+
+      await click(
+        `[data-test-realm-automations-notices] [data-test-automation-notice-show="${a(2)}"]`,
+      );
+      await waitFor('[data-test-automation-slot-focused="true"]');
+      // The reveal has ended once the row is focused, so this is the page
+      // that stays.
+      assert.deepEqual(
+        listedIds(),
+        [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a),
+        'Show turns to the page that holds the automation, and it stays',
+      );
+      assert
+        .dom('[data-test-realm-automations-range]')
+        .hasText('1–10 of 12, most recently run first');
+      assert
+        .dom(`[data-test-automation-slot="${a(2)}"]`)
+        .hasAttribute('aria-current', 'true', 'Show marks the automation');
+    });
+
     test('automations waiting for the viewer’s key approval are one approval, whose button opens the popup once for all of them', async function (assert) {
       let waitingNotice = {
         reason: 'waiting-for-key-approval',
