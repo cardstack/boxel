@@ -283,6 +283,7 @@ export { loadAllFormulaExtensions } from './bxl/bridge/lazy-formulas.ts';
 export { createLinkedEvaluationPass } from './bxl/bridge/linked-cards.ts';
 export type {
   LinkedCard,
+  LinkedCardMeta,
   LinkedCardRead,
   LinkedCardReader,
   LinkedCardType,

@@ -12,6 +12,23 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **Card-input builtins.** A computed field can now read what a JavaScript
+  `computeVia` reached for outside the card's fields: `cardDisplayName()`
+  (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
+  the card last changed, the one metadata key whose indexed value matches a
+  live read), `resolveURL(ref)` /
+  `resolveURL(ref, base)` (a URL resolved against the card's id or a field
+  value's location, keeping a prefix-form id inside its realm),
+  `formatNumber(n)` / `formatNumber(n, decimals)`
+  (`toLocaleString('en-US')`, whatever the host's locale) and
+  `markdownText(s)` (the plain text of a Markdown body). They read the card
+  the formula runs on, or whatever card or field value a path reached, and
+  are allowed in `derive`. They live in a new eager `card-input` library
+  that `DEFAULT_BUILTIN_LIBRARIES` includes. `createLinkedEvaluationPass`
+  answers them too: a `LinkedCardType` and a compound `LinkedFieldDefinition`
+  take a `displayName`, and a `LinkedCard` and a found `LinkedCardRead` take
+  `meta`.
+
 - **Evaluating formulas that read through links, without card-api.**
   `createLinkedEvaluationPass(reader, options)` evaluates a computed field
   over cards held as stored data, reading each linked card through a
