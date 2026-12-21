@@ -280,24 +280,54 @@ test('a card its workspace reshaped is answered as the workspace gave it, though
   assert.equal(report.refused, undefined);
 });
 
-test('a reshaped card keeps every member the workspace gave it, and says what may be done to it', async () => {
+test('a reshaped card keeps every member the workspace gave it, and what may be done to it is asked where the card was read', async () => {
   let data = {
     id: CARD,
     type: 'card',
     attributes: { firstName: 'Mango' },
     summary: 'a person',
-    meta: { realmURL: REALM },
+    meta: { realmURL: 'https://elsewhere.example/other/' },
   };
+  let seen: { realm?: string } = {};
   let result = await call(
     { url: CARD },
-    answering({ document: { data }, projected: true }),
+    answering(
+      { document: { data }, projected: true, url: CARD, realm: REALM },
+      { seen },
+    ),
     {},
   );
   let value = result.structuredContent as Record<string, unknown>;
   assert.deepEqual(value.card, data);
   assert.equal(value.projected, true);
   assert.deepEqual(value.can, ['update']);
+  assert.equal(seen.realm, REALM, 'not the realm the document names');
   assert.equal('attributes' in value, false);
+});
+
+test('a reshaped or broken card is named by the URL the realm resolved, not the spelling the call sent', async () => {
+  let asSent = CARD.replace(/^https:/, 'http:');
+  let reshaped = await call(
+    { url: asSent },
+    answering({
+      document: { data: { type: 'card', id: CARD } },
+      projected: true,
+      url: CARD,
+      realm: REALM,
+    }),
+    {},
+  );
+  assert.equal((reshaped.structuredContent as { id: string }).id, CARD);
+  let broken = await call(
+    { url: `${asSent}.json` },
+    answering({
+      cardError: { status: 500, message: 'broken' },
+      url: `${CARD}.json`,
+      realm: REALM,
+    }),
+    {},
+  );
+  assert.equal((broken.structuredContent as { id: string }).id, CARD);
 });
 
 test('a URL that holds a file is not a card, and the model is pointed at fetch', async () => {

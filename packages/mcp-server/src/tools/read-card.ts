@@ -16,7 +16,6 @@ import type {
 import {
   isCardError,
   isRealmRefusal,
-  type JsonApiResource,
   type RealmAccess,
 } from '../realm-access.ts';
 import { cardOf } from '../card-results.ts';
@@ -121,8 +120,7 @@ async function readCard<C extends McpCaller>(
   if (isCardError(read)) {
     return boundedCardAnswer(
       {
-        // The card's URL, as a read that indexed answers it: no `.json`.
-        id: url.replace(/\.json$/, ''),
+        id: cardURLOf(read, url),
         error: read.cardError,
         next:
           'This card failed to index. Read its stored file with `fetch`, ' +
@@ -152,10 +150,10 @@ async function readCard<C extends McpCaller>(
     // A card the workspace's `read` operation reshaped, which may lack any
     // member an ordinary card has: answered as the realm gave it (ADR 057
     // §1.2), and named by its URL.
-    let id = url.replace(/\.json$/, '');
-    let can = resource
-      ? await canOf(realmAccess, caller, resource, id)
-      : undefined;
+    let id = cardURLOf(read, url);
+    // Asked in the realm that answered, never one the reshaped document
+    // names.
+    let can = await canOf(realmAccess, caller, read.realm, id);
     return boundedCardAnswer(
       {
         id,
@@ -170,7 +168,13 @@ async function readCard<C extends McpCaller>(
     );
   }
   let contentVersion = resource.meta?.version;
-  let can = await canOf(realmAccess, caller, resource, card.id);
+  let realm = resource.meta?.realmURL;
+  let can = await canOf(
+    realmAccess,
+    caller,
+    read.realm ?? (typeof realm === 'string' ? realm : undefined),
+    card.id,
+  );
   return boundedCardAnswer(
     {
       ...card,
@@ -245,17 +249,23 @@ function boundedCardAnswer(
   return result;
 }
 
+// The card's URL, as the realm that answered names it and as a read that
+// indexed answers it, with no `.json`: the resolved URL the access gives,
+// else the one the call sent.
+function cardURLOf(read: { url?: string }, url: string): string {
+  return (read.url ?? url).replace(/\.json$/, '');
+}
+
 // What the caller may do to the card, from one capability check in its
 // workspace. Advisory: left out where the check is refused or not served, so
 // the read is never lost to it.
 async function canOf<C extends McpCaller>(
   realmAccess: RealmAccess<C>,
   caller: C,
-  resource: JsonApiResource,
+  realm: string | undefined,
   target: string,
 ): Promise<string[] | undefined> {
-  let realm = resource.meta?.realmURL;
-  if (typeof realm !== 'string') {
+  if (realm === undefined) {
     return undefined;
   }
   let answer = await realmAccess.checkCapabilities(

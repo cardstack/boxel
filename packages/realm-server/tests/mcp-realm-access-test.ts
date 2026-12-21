@@ -610,6 +610,11 @@ module(basename(import.meta.filename), function (hooks) {
       'string',
       'the card still has its validator',
     );
+    assert.deepEqual(
+      value.can,
+      [],
+      'asked in the realm that answered, though the reshaped card has no meta',
+    );
   });
 
   test("boxel_read_card answers a card with its computed fields, the route's validator, its stored file's version, and what the token may do", async function (assert) {

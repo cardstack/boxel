@@ -254,8 +254,10 @@ export function inProcessRealmAccess(
           }),
           // The run card route sends no validator, so the read carries no
           // `etag`.
-          answer: (document) => ({
+          answer: (document, url, realm) => ({
             document: document as unknown as JsonApiDocument,
+            url,
+            realm: realm.url,
           }),
           failure: {
             answer: 'The card could not be read. Try again.',
@@ -968,7 +970,9 @@ const MODULE_CHECK_UNAVAILABLE =
 function cardDocumentOf(
   read: ProcedureCardRead,
   url: string,
+  realm: Realm,
 ): CardRead | RealmRefusal {
+  let where = { url, realm: realm.url };
   let notThere = {
     refused: 'not-found',
     message: `there is no card at ${url}`,
@@ -983,9 +987,10 @@ function cardDocumentOf(
         document: JSON.parse(read.runBody ?? assembly.body),
         ...(assembly.etag !== undefined ? { etag: assembly.etag } : {}),
         ...(assembly.projected ? { projected: true } : {}),
+        ...where,
       };
     case 'file-meta':
-      return { document: JSON.parse(assembly.body), file: true };
+      return { document: JSON.parse(assembly.body), file: true, ...where };
     case 'not-found':
     case 'redirect':
       return notThere;
@@ -1010,6 +1015,7 @@ function cardDocumentOf(
             ...(error.title !== undefined ? { title: error.title } : {}),
             message: error.message,
           },
+          ...where,
         };
       }
       // A refusal of the read, as the route mirrors its status, but for a

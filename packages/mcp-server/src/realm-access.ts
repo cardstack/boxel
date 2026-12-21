@@ -153,11 +153,21 @@ export interface ReadCardInput {
 // `projected` a card document a `read` operation's `output` reshaped, which
 // is held only to a `data` object and may lack a card's `id`, `type` or
 // members. A projected read still carries the card's validator.
-export interface CardDocument {
+export interface CardDocument extends ReadWhere {
   document: JsonApiDocument;
   etag?: string;
   file?: true;
   projected?: true;
+}
+
+// Where a card read was answered: the card's URL as the realm that holds it
+// names it (the URL the call gave, in that realm's scheme), and that realm's
+// URL. A reader names the card and asks what it may do to it by these,
+// rather than by the spelling the call sent or by what the document claims
+// (ADR 057 §1.6), which a reshaped document may leave out or change.
+export interface ReadWhere {
+  url?: string;
+  realm?: string;
 }
 
 // A card whose own index row records an error, because it failed to index:
@@ -165,7 +175,7 @@ export interface CardDocument {
 // than the card. It is a result, not a refusal, since it says what is wrong
 // with the card, which a fix to its source changes. A read refused with no
 // row behind it is a refusal.
-export interface CardError {
+export interface CardError extends ReadWhere {
   cardError: {
     status: number;
     title?: string;
