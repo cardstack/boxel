@@ -18,9 +18,8 @@ import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import Router from '@koa/router';
 import handleCreateSessionRequest from './handlers/handle-create-session.ts';
-import handleCreateRealmRequest, {
-  type CreateRealmDeps,
-} from './handlers/create-realm.ts';
+import type { CreateRealmDeps } from './handlers/create-realm.ts';
+import handleCreateRealmRequest from './handlers/handle-create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
   handleFetchDisplayName,
@@ -530,7 +529,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_create-realm',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateRealmRequest(createRealmDeps, args.sendEvent, args),
+    handleCreateRealmRequest(server),
   );
   router.delete(
     '/_delete-realm',
