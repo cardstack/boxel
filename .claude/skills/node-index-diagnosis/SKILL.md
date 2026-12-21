@@ -5,8 +5,9 @@ description: >-
   of the Indexing Speed Up rollout (shadow): the browser indexer is the
   indexer of record, and the Node indexer runs beside it as the `shadow_index`
   queue job, off the indexing critical path. Covers the job (an index pass
-  enqueues it for its invalidation set; it waits for the pass's commit on the
-  `realm_index_commits` ledger; pending jobs coalesce per realm; it never
+  enqueues it after it commits, for the URLs it indexed; it confirms the
+  pass's commit on the `realm_index_commits` ledger; pending jobs coalesce
+  per realm, capped in size; it never
   writes `boxel_index` and never blocks or fails a pass), its worker lane (the
   shadow tier, priority -1, below every other lane's floor, claimed only by
   shadow-index workers started with `--shadowIndexCount`), the per-environment
@@ -35,15 +36,15 @@ For staging and production, read `aws-access` first (the AWS session, the SSM po
 
 ## How the shadow runs
 
-- **Trigger.** When an index pass's invalidation set is fixed (the same `onInvalidationsReady` signal that spawns its `prerender_html` job), the pass publishes a `shadow_index` job carrying the set's updated URLs and the pass's `{ jobId, passId }`. Deleted URLs are left out. The publish is fire-and-forget: a pass never waits on it, and a publish that throws is logged (`failed to enqueue shadow_index job`) and dropped.
-- **Ledger wait.** The job waits until each spawning pass's `pass_id` is on `realm_index_commits`, or until that pass's job stops running without committing (a handed-off or failed pass), then proceeds against what is committed. It heartbeats while it waits. This is the same wait the `prerender_html` job uses (`awaitSpawningPasses`).
-- **Coalescing.** Shadow jobs run in the per-realm group `shadow-index:<realmURL>`, one at a time. A publish joins the realm's pending job, merging URLs and spawning passes (`coalescedPublishes` counts the joins). It never joins a running job; it queues behind it.
+- **Trigger.** Once an index pass (from-scratch or incremental) has committed, it publishes a `shadow_index` job carrying the URLs it indexed and the pass's `{ jobId, passId }`. Render-only dependents, whose index rows the pass leaves alone, are not sent. A pass that never commits (handed off or failed) publishes nothing, and a pass publishes once however many validation rounds it runs before committing. The publish is fire-and-forget: a pass never waits on it, and a publish that throws is logged (`failed to enqueue shadow_index job`) and dropped.
+- **Ledger check.** Before checking, the job confirms each spawning pass's `pass_id` is on `realm_index_commits`. Since the publish follows the commit, this returns at once in practice. It still waits (heartbeating) if a pass isn't there yet, or stops waiting when that pass's job stops running without committing, and then proceeds against what is committed. This is the same wait the `prerender_html` job uses (`awaitSpawningPasses`).
+- **Coalescing.** Shadow jobs run in the per-realm group `shadow-index:<realmURL>`, one at a time. A publish joins the realm's pending job, merging URLs and spawning passes (`coalescedPublishes` counts the joins). It never joins a running job; it queues behind it. The pending job is capped at 100,000 URLs and 100 spawning passes, so a realm whose shadow jobs go unclaimed doesn't grow one job without bound: URLs past the cap are dropped and counted in `droppedUrls`, and only the newest 100 passes are kept.
 - **Lane.** Jobs publish at `shadowIndexPriority` = -1. Every other lane floors at 0 or above, and regular workers don't register the job type, so only a shadow-index worker (`--shadowIndexCount` on the worker manager, `--shadowIndexOnly` on the worker) ever runs one, and that worker runs nothing else. With no shadow-index workers, shadow jobs queue unclaimed and indexing is unaffected.
 - **Flag.** `SHADOW_INDEX=true` in the worker's environment turns the enqueue on. Unset or anything else, no pass enqueues a shadow job. It is read when the worker boots, so changing it takes a worker restart (a deploy). The worker manager passes its environment to its workers.
 - **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index`. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
-- **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. Deleting a realm deletes its shadow rows and cancels its shadow jobs.
+- **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. Deleting a realm deletes its shadow rows and cancels its shadow jobs. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
 
-Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker (`--shadowIndexCount=1`). Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
+Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker. The staging and production start scripts pass `--shadowIndexCount` from `WORKER_SHADOW_INDEX_COUNT` (default 0), so set that in the task definition beside `SHADOW_INDEX`. The worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
 
 ## The `shadow_index` table
 
@@ -84,7 +85,7 @@ SELECT status, count(*), min(created_at), max(finished_at)
 
 ### Why has a card no shadow rows?
 
-Work through, in order: the flag (above); whether a pass invalidated the URL since the shadow was turned on (only invalidated URLs are checked, and deletions never are); whether that pass's shadow job is still pending (`args->'urls'` holds the URL); and whether the URL had a live committed row when the job ran (a URL a later pass deleted is skipped).
+Work through, in order: the flag (above); whether a committed pass indexed the URL since the shadow was turned on (only indexed URLs are checked; render-only dependents and deletions never are); whether that pass's shadow job is still pending (`args->'urls'` holds the URL); and whether the URL had a live committed row when the job ran (a URL a later pass deleted is skipped).
 
 ```sql
 SELECT id, status, created_at, finished_at, args->'coalescedPublishes' AS joined,
@@ -139,18 +140,19 @@ SELECT DISTINCT ON (url) url, verdict, reason, checked_at
 
 ## The `boxel:node-index` log channel
 
-Each shadow job emits one JSON line when it finishes, on the worker (`service="worker"`):
+Each shadow job that succeeds emits one JSON line, on the worker (`service="worker"`). A failed job emits none; find it in `jobs` with `status = 'rejected'`.
 
-| Field                                 | Meaning                                                                            |
-| ------------------------------------- | ---------------------------------------------------------------------------------- |
-| `event`                               | `shadow-job`                                                                       |
-| `realmURL`, `jobId`                   | The realm and the job                                                              |
-| `urls`, `recorded`                    | URLs given, verdicts recorded                                                      |
-| `rejected`, `reason`                  | Verdicts recorded as `rejected`, and why                                           |
-| `spawningPasses`, `uncommittedPasses` | Passes waited on, and those the wait stopped on without seeing a commit            |
-| `coalescedPublishes`                  | Publishes merged into the job while it was pending                                 |
-| `spawnGateMs`                         | Time waiting for the spawning passes to commit                                     |
-| `lagMs`                               | From the latest spawning pass's commit to the verdicts; absent when none committed |
+| Field                                 | Meaning                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------- |
+| `event`                               | `shadow-job`                                                                          |
+| `realmURL`, `jobId`                   | The realm and the job                                                                 |
+| `urls`, `recorded`                    | URLs given, verdicts recorded                                                         |
+| `rejected`, `reason`                  | Verdicts recorded as `rejected`, and why                                              |
+| `spawningPasses`, `uncommittedPasses` | Passes waited on, and those the wait stopped on without seeing a commit               |
+| `coalescedPublishes`                  | Publishes merged into the job while it was pending                                    |
+| `droppedUrls`                         | URLs dropped by the pending job's 100,000-URL cap; nonzero means the lane fell behind |
+| `spawnGateMs`                         | Time waiting for the spawning passes to commit                                        |
+| `lagMs`                               | From the latest spawning pass's commit to the verdicts; absent when none committed    |
 
 ```bash
 packages/observability/scripts/tail-logs.sh --env staging --service worker \
@@ -165,7 +167,7 @@ In Grafana Explore, keep the line filter ahead of the JSON parse, and unwrap the
   | channel="boxel:node-index" | event="shadow-job"
 ```
 
-A job whose wait stopped on a pass also logs a warning naming the pass: `shadow_index for <realm>: spawning index job <id> stopped running without committing pass <passId>`. That is expected after a handed-off pass, whose work the receiving pass's own shadow job covers.
+A job whose wait stopped on a pass also logs a warning naming the pass: `shadow_index for <realm>: spawning index job <id> stopped running without committing pass <passId>`. Since a pass publishes only after it commits, this should be rare; seeing it means the ledger row for a committed pass went missing, for example because the realm was being deleted.
 
 ## Hand-offs
 

@@ -4,7 +4,8 @@
 // LogQL can `unwrap` (the convention `boxel:capture-perf` follows). Lines
 // carry URLs, counts, reason codes and timings, never field values.
 //
-// Stage 1 emits one event per `shadow_index` job (`shadow-job`). The
+// Stage 1 emits one event per `shadow_index` job that succeeds
+// (`shadow-job`). The
 // `node-index-diagnosis` skill reads this channel.
 import { logger } from './log.ts';
 
@@ -25,6 +26,8 @@ export interface ShadowJobEvent {
   spawningPasses: number;
   uncommittedPasses: number;
   coalescedPublishes: number;
+  // URLs merges left out once the job carried its maximum.
+  droppedUrls: number;
   // How long the job waited for its spawning passes to commit.
   spawnGateMs: number;
   // Shadow lag: from the latest spawning pass's commit to the job recording

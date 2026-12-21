@@ -35,7 +35,6 @@ import {
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
 import { enqueueShadowIndexJob } from '../jobs/shadow-index.ts';
-import type { PrerenderedHtmlChange } from '../index.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
@@ -735,10 +734,13 @@ function spawningIndexPassFor(
   return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
 }
 
-// Enqueue the stage 1 shadow check of the URLs a pass invalidated, beside its
-// prerender_html job and on the same signal. Fire-and-forget: the enqueue
-// never throws, the pass never waits on it, and with the shadow off it does
-// nothing (see jobs/shadow-index.ts).
+// Enqueue the shadow check of the URLs a pass indexed, once its commit has
+// published them. Enqueued only after the commit, so a shadow worker never
+// claims a job whose pass is still running and holds the lane waiting on it.
+// The pass's indexed URLs only: render-only dependents, whose index rows the
+// pass leaves alone, are not checked, and a deleted URL has no live row to
+// check. Fire-and-forget: the enqueue never throws, the pass never waits on
+// it, and with the shadow off it does nothing (see jobs/shadow-index.ts).
 function spawnShadowIndex(
   queuePublisher: TaskArgs['queuePublisher'],
   log: TaskArgs['log'],
@@ -746,22 +748,24 @@ function spawnShadowIndex(
     realmURL,
     realmUsername,
     jobInfo,
-    changes,
-    passId,
+    run,
+    invalidations,
   }: {
     realmURL: string;
     realmUsername: string;
     jobInfo: JobInfo | undefined;
-    changes: PrerenderedHtmlChange[];
-    passId: string;
+    run: IndexRunner;
+    invalidations: string[];
   },
 ): void {
+  let { passId } = run;
+  if (run.committedAt === undefined || passId === undefined) {
+    return;
+  }
   void enqueueShadowIndexJob(queuePublisher, {
     realmURL,
     realmUsername,
-    urls: changes
-      .filter(({ operation }) => operation === 'update')
-      .map(({ url }) => url),
+    urls: invalidations,
     spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
     jobInfo,
     log,
@@ -866,13 +870,6 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
         passId,
         provisionalGeneration,
       }) => {
-        spawnShadowIndex(queuePublisher, log, {
-          realmURL,
-          realmUsername,
-          jobInfo,
-          changes,
-          passId,
-        });
         if (skipsPrerenderHtml(realmURL, skipPrerenderHtmlRealms)) {
           // Configured off for this realm. Says so out loud: a realm whose
           // HTML never renders reads, from every other vantage point, exactly
@@ -929,6 +926,13 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     let fromScratch = await IndexRunner.fromScratch(currentRun);
     let { stats, ignoreData, invalidations, generation, baseGeneration } =
       fromScratch;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      realmUsername,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
     let phaseTimings = withEnqueueToCommit(fromScratch.phaseTimings, {
       jobInfo,
       startedAt,
@@ -1136,13 +1140,6 @@ const incrementalIndex: Task<
         passId,
         provisionalGeneration,
       }) => {
-        spawnShadowIndex(queuePublisher, log, {
-          realmURL,
-          realmUsername,
-          jobInfo,
-          changes: htmlChanges,
-          passId,
-        });
         let changes = htmlChanges.map(({ url, operation }) => ({
           url,
           operation,
@@ -1228,6 +1225,13 @@ const incrementalIndex: Task<
       generation,
       baseGeneration,
     } = pass;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      realmUsername,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
     let phaseTimings = withEnqueueToCommit(pass.phaseTimings, {
       jobInfo,
       startedAt,

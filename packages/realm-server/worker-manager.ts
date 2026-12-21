@@ -287,6 +287,7 @@ if (port != null) {
         automationWorkers: automationCount,
         systemIndexWorkers: systemIndexCount,
         allPriorityWorkers: allPriorityCount,
+        shadowIndexWorkers: shadowIndexCount,
       };
     }
     ctxt.set('Content-Type', 'application/json');
@@ -720,9 +721,12 @@ let secretsKeyringMessage: string | undefined;
     )}, ${systemIndexCount} system-index ${pluralize(
       'worker',
       systemIndexCount,
-    )} and ${allPriorityCount} all-priority ${pluralize(
+    )}, ${allPriorityCount} all-priority ${pluralize(
       'worker',
       allPriorityCount,
+    )} and ${shadowIndexCount} shadow-index ${pluralize(
+      'worker',
+      shadowIndexCount,
     )}`,
   );
   let urlMappings = fromUrls.map((fromUrl, i) => {

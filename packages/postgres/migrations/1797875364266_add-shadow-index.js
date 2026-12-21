@@ -16,9 +16,9 @@ exports.shorthands = undefined;
 //   (`diagnostics.indexVisitClientMs.indexVisit`) and `node_cost_ms` the Node
 //   indexer's time from reading the file to having the row ready.
 // - `browser_generation` is the committed row's generation the check read.
-// - `pass_id` is the spawning index pass whose commit the check ran after,
-//   and `pass_committed_at` that commit's ledger time, so `checked_at -
-//   pass_committed_at` is the shadow lag.
+// - `pass_id` is the index pass that wrote the committed row the check read
+//   (its `diagnostics.passId`), and `pass_committed_at` that pass's ledger
+//   commit time, so `checked_at - pass_committed_at` is the shadow lag.
 // - `indexer_version` is the Node indexer's build hash, null until it exists.
 //
 // Times are epoch milliseconds. Each job deletes its own realm's rows older

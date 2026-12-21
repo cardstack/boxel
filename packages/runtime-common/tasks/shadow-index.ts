@@ -27,8 +27,8 @@ import { emitNodeIndex } from '../node-index-log.ts';
 export { shadowIndex };
 
 export interface ShadowIndexArgs extends WorkerArgs {
-  // The URLs the spawning passes invalidated and kept: every update, never a
-  // deletion. Merged across coalesced publishes.
+  // The URLs the spawning passes indexed, never a render-only dependent.
+  // Merged across coalesced publishes.
   urls: string[];
   // The index passes whose commits the job checks after. It waits until each
   // is on the `realm_index_commits` ledger, or its job has stopped running
@@ -39,6 +39,10 @@ export interface ShadowIndexArgs extends WorkerArgs {
   // How many publishes were merged into this job while it sat pending, or
   // null for none. Log correlation only.
   coalescedPublishes: number | null;
+  // URLs a merge left out because the job already carried
+  // `MAX_SHADOW_INDEX_URLS`, or null for none (see
+  // `chooseShadowIndexCoalesceDecision`).
+  droppedUrls: number | null;
 }
 
 export interface ShadowIndexResult extends JSONTypes.Object {
@@ -64,6 +68,14 @@ export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 // URLs recorded per statement, which bounds the statement's bind parameters.
 const RECORD_CHUNK_SIZE = 500;
 
+// The most URLs, and spawning passes, a merge leaves on one pending job. A
+// realm whose shadow jobs aren't being claimed (the flag on with no
+// shadow-index worker running) otherwise grows one job row without bound.
+// A pass is enqueued only after it commits, so a dropped pass costs the job
+// nothing it waits on; the oldest go first.
+export const MAX_SHADOW_INDEX_URLS = 100_000;
+export const MAX_SHADOW_INDEX_PASSES = 100;
+
 function parseShadowIndexArgs(args: unknown): ShadowIndexArgs | undefined {
   if (!isObjectLike(args)) {
     return undefined;
@@ -74,6 +86,7 @@ function parseShadowIndexArgs(args: unknown): ShadowIndexArgs | undefined {
     urls,
     spawningIndexPasses,
     coalescedPublishes,
+    droppedUrls,
   } = args;
   if (
     typeof realmURL !== 'string' ||
@@ -89,6 +102,7 @@ function parseShadowIndexArgs(args: unknown): ShadowIndexArgs | undefined {
     spawningIndexPasses: parseSpawningIndexPasses(spawningIndexPasses) ?? [],
     coalescedPublishes:
       typeof coalescedPublishes === 'number' ? coalescedPublishes : null,
+    droppedUrls: typeof droppedUrls === 'number' ? droppedUrls : null,
   };
 }
 
@@ -123,15 +137,18 @@ export function chooseShadowIndexCoalesceDecision(
     if (!existing || existing.realmURL !== incoming.realmURL) {
       continue;
     }
+    let urls = mergeShadowIndexUrls(existing.urls, incoming.urls);
+    let dropped = Math.max(0, urls.length - MAX_SHADOW_INDEX_URLS);
     let merged: ShadowIndexArgs = {
       realmURL: existing.realmURL,
       realmUsername: incoming.realmUsername,
-      urls: mergeShadowIndexUrls(existing.urls, incoming.urls),
+      urls: urls.slice(0, MAX_SHADOW_INDEX_URLS),
       spawningIndexPasses: unionPasses(
         existing.spawningIndexPasses,
         incoming.spawningIndexPasses,
-      ),
+      ).slice(-MAX_SHADOW_INDEX_PASSES),
       coalescedPublishes: (existing.coalescedPublishes ?? 0) + 1,
+      droppedUrls: (existing.droppedUrls ?? 0) + dropped || null,
     };
     return {
       type: 'join',
@@ -211,6 +228,7 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
       spawningPasses: spawningIndexPasses.length,
       uncommittedPasses: gate.uncommitted.length,
       coalescedPublishes: args.coalescedPublishes ?? 0,
+      droppedUrls: args.droppedUrls ?? 0,
       spawnGateMs: gate.waitMs,
       ...('lastCommittedAt' in gate && gate.lastCommittedAt !== undefined
         ? { lagMs: Date.now() - gate.lastCommittedAt }
@@ -262,7 +280,7 @@ async function recordRejected({
     `AND i.url IN`,
     ...addExplicitParens(separatedByCommas(urls.map((url) => [param(url)]))),
     `AND i.is_deleted IS NOT TRUE
-     ORDER BY i.url, (i.type = 'instance') DESC
+     ORDER BY i.url, (i.type = 'instance') DESC, i.type
      RETURNING id`,
   ] as Expression)) as { id: number }[];
   return rows.length;

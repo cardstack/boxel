@@ -176,7 +176,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await shadowJobs(), [], 'no shadow_index job');
   });
 
-  test('with the shadow on, an index pass enqueues a shadow_index job for its invalidation set on the shadow lane, and completes without it', async function (assert) {
+  test('with the shadow on, a committed index pass enqueues a shadow_index job for the URLs it indexed on the shadow lane, and completes without it', async function (assert) {
     enableShadowIndex(true);
     await writeCard('mango.json', 'Mango On');
     // No worker in this test claims the shadow tier, so the pass completed
@@ -196,7 +196,7 @@ module(basename(import.meta.filename), function (hooks) {
       shadowIndexConcurrencyGroup(realm.url),
       'in the realm’s own shadow group',
     );
-    assert.deepEqual(job.args.urls, [mango], 'for the invalidated URL');
+    assert.deepEqual(job.args.urls, [mango], 'for the indexed URL');
     assert.strictEqual(job.args.spawningIndexPasses.length, 1);
     let [pass] = job.args.spawningIndexPasses;
     let commits = (await dbAdapter.execute(
@@ -258,6 +258,7 @@ module(basename(import.meta.filename), function (hooks) {
         urls: [mango, vangogh, `${testRealm}missing.json`],
         spawningIndexPasses: [{ jobId: spawner.id, passId }],
         coalescedPublishes: null,
+        droppedUrls: null,
       },
     });
     let before = await boxelIndexFingerprint();
@@ -367,6 +368,12 @@ module(basename(import.meta.filename), function (hooks) {
           for each row execute function refuse_shadow_index_job();
       `);
       await writeCard('vangogh.json', 'Van Gogh Refused Shadow');
+      // The enqueue is fire-and-forget; give the refused one time to land.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.notOk(
+        (await shadowJobs()).some((j) => j.args.urls.includes(vangogh)),
+        'the refused enqueue left no shadow_index job',
+      );
 
       let rows = (await dbAdapter.execute(
         `select url, pristine_doc->'attributes'->>'firstName' as first_name

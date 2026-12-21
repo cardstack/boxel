@@ -6,9 +6,10 @@ import { jobIdentity } from '../utils.ts';
 
 // The shadow indexer runs the Node indexer as its own queue job, beside the
 // browser indexer, which stays the indexer of record, and off its critical
-// path. An index pass enqueues a `shadow_index` job for its invalidation
-// set; the job waits until the pass's commit is on the `realm_index_commits`
-// ledger, then checks each URL and records a verdict in `shadow_index`. The
+// path. Once an index pass commits, it enqueues a `shadow_index` job for the
+// URLs it indexed; the job confirms the pass's commit is on the
+// `realm_index_commits` ledger, then checks each URL and records a verdict in
+// `shadow_index`. The
 // job never writes `boxel_index`, and nothing a pass does waits on it or fails
 // with it.
 //
@@ -56,11 +57,11 @@ export function mergeShadowIndexUrls(
   return [...new Set([...existing, ...incoming])];
 }
 
-// Enqueue a `shadow_index` job for the URLs an index pass invalidated, or do
-// nothing when the shadow is off. Never throws and never makes the pass wait
-// on the publish: the returned promise settles once the publish has, but a
-// caller ignores it. Deletions carry no URL here, since a deleted card has no
-// row for the shadow to check.
+// Enqueue a `shadow_index` job for the URLs a committed index pass indexed,
+// or do nothing when the shadow is off. Never throws and never makes the pass
+// wait on the publish: the returned promise settles once the publish has, but
+// a caller ignores it. A URL with no live row, such as a deleted card, is
+// skipped when the job records verdicts.
 export function enqueueShadowIndexJob(
   queuePublisher: QueuePublisher,
   {
@@ -88,6 +89,7 @@ export function enqueueShadowIndexJob(
     urls,
     spawningIndexPasses: spawningIndexPass ? [spawningIndexPass] : [],
     coalescedPublishes: null,
+    droppedUrls: null,
   };
   let publish: Promise<unknown>;
   try {
