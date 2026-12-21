@@ -2,6 +2,7 @@ import {
   click,
   find,
   findAll,
+  focus,
   settled,
   triggerEvent,
   waitFor,
@@ -2154,6 +2155,15 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     assert
       .dom('[data-test-realm-picker] [data-test-boxel-picker-trigger]')
       .doesNotExist('the fixed realm offers no dropdown');
+
+    // The label is a tab stop that only reveals the URL, for keyboard users;
+    // `focus` throws on an element that can't take focus.
+    await focus(
+      '[data-test-realm-picker-fixed] [data-test-realm-url-tooltip-trigger]',
+    );
+    assert
+      .dom('[data-test-tooltip-content] [data-test-realm-url-tooltip]')
+      .hasAnyText('keyboard focus on the fixed realm shows its URL');
 
     await click('[data-test-type-picker] [data-test-boxel-picker-trigger]');
     await waitFor('[data-test-boxel-picker-option-row]');

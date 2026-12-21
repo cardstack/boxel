@@ -132,8 +132,11 @@ export default class RealmPicker extends Component<Signature> {
               data-test-realm-picker-fixed-name={{realm.id}}
             >{{realm.shortLabel}}</span>
           {{else}}
+            {{! A tab stop that does nothing but reveal the URL, so keyboard
+                users can read it too; the tooltip opens on keyboard focus. }}
             <RealmURLTooltip
               class='fixed-realm'
+              tabindex='0'
               @realmURL={{realm.id}}
               @label={{realm.label}}
               @announce={{true}}
@@ -207,6 +210,13 @@ export default class RealmPicker extends Component<Signature> {
         gap: var(--boxel-sp-4xs);
         min-width: 0;
         max-width: 100%;
+        border-radius: var(--boxel-border-radius-xs);
+      }
+      /* The search bar is always dark, so the ring uses the fixed highlight
+         that its own focus border uses, not a themed token. */
+      .fixed-realm:focus-visible {
+        outline: 2px solid var(--boxel-highlight);
+        outline-offset: 2px;
       }
       .fixed-name {
         overflow: hidden;
