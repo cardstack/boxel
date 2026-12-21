@@ -3,11 +3,24 @@ const { module, test } = QUnit;
 
 import { basename } from 'path';
 import {
+  fromScratchIndex,
+  incrementalIndex,
+  IndexWriter,
+  logger,
   presentsAsRenderSession,
+  RENDER_SESSION_RENEWAL_MS,
   renewedRenderSessions,
   renderSessionSecret,
   VirtualNetwork,
+  type DefinitionLookup,
+  type Prerenderer,
+  type QueuePublisher,
+  type Reader,
+  type RenderVisitResponse,
 } from '@cardstack/runtime-common';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks/index';
+import { prerenderHtml } from '@cardstack/runtime-common/tasks/prerender-html';
+import type { PgAdapter } from '@cardstack/postgres';
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { renderActorFor } from '../prerender/render-runner.ts';
 import { verifyJWT } from '../jwt.ts';
@@ -16,6 +29,12 @@ import {
   retrieveRenderSessionClaim,
   retrieveTokenClaim,
 } from '../utils/jwt.ts';
+import {
+  closeTestPgAdapter,
+  createTestPgAdapter,
+  prepareTestDB,
+  testRealm,
+} from './helpers/index.ts';
 
 const secretSeed = 'prerender-auth-test-seed';
 const userId = '@user:localhost';
@@ -227,6 +246,161 @@ module(basename(import.meta.filename), function (hooks) {
       () => retrieveRenderSessionClaim(plainUnderRenderKey, secretSeed),
       'a session that is not a render session is refused under the render key',
     );
+  });
+
+  module('a job that visits many files', function (hooks) {
+    let adapter: PgAdapter;
+    let jobId = 4_000_000;
+    let files = ['a.txt', 'b.txt'].map((name) => `${testRealm}${name}`);
+    let changes = files.map((url) => ({ url, operation: 'update' as const }));
+
+    hooks.beforeEach(async function () {
+      prepareTestDB();
+      adapter = await createTestPgAdapter();
+    });
+
+    hooks.afterEach(async function () {
+      Date.now = realNow;
+      await closeTestPgAdapter(adapter);
+    });
+
+    // The sessions each visit of a job got, when every visit takes as long as
+    // a set of sessions is used for. A job starts at most one visit ahead.
+    async function sessionsOfEachVisit(
+      runJob: (
+        args: TaskArgs,
+        shared: {
+          realmURL: string;
+          realmUsername: string;
+          jobInfo: {
+            jobId: number;
+            reservationId: number;
+            priority: number;
+            queueWaitMs: null;
+            concurrencyGroup: null;
+            laneFamily: null;
+          };
+        },
+      ) => Promise<unknown>,
+    ): Promise<string[]> {
+      let mints = 0;
+      let used: string[] = [];
+      let elapsed = 0;
+      Date.now = () => realNow() + elapsed;
+      let reader: Reader = {
+        readFile: async (url: URL) =>
+          files.includes(url.href)
+            ? { content: 'text', lastModified: 1, path: url.href }
+            : undefined,
+        readStream: async () => undefined,
+        mtimes: async () => Object.fromEntries(files.map((url) => [url, 1])),
+      };
+      let args: TaskArgs = {
+        dbAdapter: adapter,
+        queuePublisher: {
+          publish: async () => {
+            throw new Error('this job enqueues nothing the test needs');
+          },
+          destroy: async () => {},
+        } as unknown as QueuePublisher,
+        indexWriter: new IndexWriter(adapter),
+        prerenderer: {
+          async prerenderVisit({ auth }: { auth: string }) {
+            used.push(auth);
+            elapsed += RENDER_SESSION_RENEWAL_MS;
+            return {
+              fileExtract: {
+                id: 'extract',
+                nonce: 'nonce',
+                status: 'ready',
+                searchDoc: {},
+                resource: null,
+                deps: [],
+                types: ['https://cardstack.com/base/card-api/FileDef'],
+              },
+            } as unknown as RenderVisitResponse;
+          },
+          async releaseBatch() {},
+        } as unknown as Prerenderer,
+        definitionLookup: {} as DefinitionLookup,
+        virtualNetwork: new VirtualNetwork(),
+        log: logger('prerender-auth-test'),
+        matrixURL: 'http://localhost:8008',
+        matrixServerName: 'localhost',
+        skipPrerenderHtmlRealms: [testRealm],
+        getReader: () => reader,
+        getAuthedFetch: async () =>
+          (async () => {
+            throw new Error('this job fetches nothing the test needs');
+          }) as unknown as typeof globalThis.fetch,
+        createPrerenderAuth: () => `sessions-${++mints}`,
+        reportStatus: () => {},
+      };
+      await runJob(args, {
+        realmURL: testRealm,
+        realmUsername: 'test_realm',
+        jobInfo: {
+          jobId: jobId++,
+          reservationId: 1,
+          priority: 0,
+          queueWaitMs: null,
+          concurrencyGroup: null,
+          laneFamily: null,
+        },
+      });
+      return used;
+    }
+
+    test('a from-scratch index renews its render sessions between visits', async function (assert) {
+      assert.deepEqual(
+        await sessionsOfEachVisit((args, shared) =>
+          fromScratchIndex(args)({ ...shared, clearLastModified: false }),
+        ),
+        ['sessions-1', 'sessions-2'],
+      );
+    });
+
+    test('an incremental index renews its render sessions between visits', async function (assert) {
+      assert.deepEqual(
+        await sessionsOfEachVisit((args, shared) =>
+          incrementalIndex(args)({
+            ...shared,
+            changes,
+            dependents: [],
+            ignoreData: {},
+            coalescedCallers: [],
+            deferPrerenderHtml: false,
+            carriedPrerenderHtmlChanges: [],
+            readsOwnWrite: false,
+            announcesOwnWrite: false,
+            receivedHandOff: false,
+            realmEvents: false,
+            runIndexing: null,
+          }),
+        ),
+        ['sessions-1', 'sessions-2'],
+      );
+    });
+
+    test('an HTML render job renews its render sessions between visits', async function (assert) {
+      assert.deepEqual(
+        await sessionsOfEachVisit((args, shared) =>
+          prerenderHtml(args)({
+            ...shared,
+            changes,
+            spawningIndexPasses: [],
+            generation: 0,
+            loaderEpoch: 'epoch',
+            spawningJobId: null,
+            coalescedPublishes: null,
+            preWarm: false,
+            announce: false,
+            runIndexing: null,
+          }),
+        ),
+        ['sessions-1', 'sessions-2'],
+      );
+    });
   });
 
   module('the actor a render runs as', function () {

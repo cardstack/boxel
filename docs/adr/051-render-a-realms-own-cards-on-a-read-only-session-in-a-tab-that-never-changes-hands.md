@@ -4,12 +4,18 @@ date: 2026-11-27
 scope:
   - packages/realm-server/realm-procedures/authorize-realms.ts
   - packages/runtime-common/render-session.ts
+  - packages/runtime-common/error.ts
+  - packages/runtime-common/tasks/indexer.ts
+  - packages/runtime-common/tasks/prerender-html.ts
   - packages/runtime-common/realm.ts
   - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
   - packages/realm-server/prerender/affinity.ts
   - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/realm-server/utils/jwt.ts
+  - packages/host/app/services/realm-server.ts
+  - packages/host/app/utils/file-def-attributes-extractor.ts
+  - packages/host/app/utils/file-extract-runner.ts
   - packages/realm-server/tests/render-session-test.ts
 ---
 

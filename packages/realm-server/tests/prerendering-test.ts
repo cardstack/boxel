@@ -14,6 +14,7 @@ import type {
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
 import { param, query, VirtualNetwork } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
+import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
 import { RenderRunner } from '../prerender/render-runner.ts';
@@ -5189,6 +5190,41 @@ module(basename(import.meta.filename), function () {
         result.pool.evicted,
         'auth failure should not evict prerender page',
       );
+    });
+
+    test('a file visit whose session has expired says so on the extract and the rendering', async function (assert) {
+      // The HTML job keeps a file's last good rendering over a failure of the
+      // render's own session, and reads that from the rendering's error.
+      let createExpiredAuth = buildCreatePrerenderAuth(
+        realmSecretSeed,
+        undefined,
+        undefined,
+        { renderSessionLifetimeSeconds: () => -60 },
+      );
+      let { response } = await prerenderer.prerenderVisit({
+        affinityType: 'realm',
+        affinityValue: providerRealmURL,
+        realm: providerRealmURL,
+        url: `${providerRealmURL}secret.txt`,
+        auth: createExpiredAuth(
+          testUserId,
+          { [providerRealmURL]: ['read', 'realm-owner'] },
+          { realmAuthority: true },
+        ),
+        visitType: 'prerender-html',
+        renderOptions: {
+          fileExtract: true,
+          fileRender: true,
+          fileDefCodeRef: FILEDEF_CODE_REF_BY_EXTENSION['.txt'],
+          fileContentHash: 'content-hash',
+          fileContentSize: 15,
+        },
+      });
+
+      assert.strictEqual(response.fileExtract?.status, 'error');
+      assert.true(response.fileExtract?.error?.error.sessionExpired);
+      assert.strictEqual(response.fileRender?.error?.error.status, 401);
+      assert.true(response.fileRender?.error?.error.sessionExpired);
     });
 
     test('card prerender surfaces auth error without timing out', async function (assert) {
