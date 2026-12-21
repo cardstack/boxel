@@ -52,6 +52,7 @@ export type Category = (typeof CATEGORIES)[number];
 export const NOT_REJECTING: ReadonlySet<Category> = new Set([
   'realm-primitive',
   'icon-render-job',
+  'unexported-enum-field',
 ]);
 
 export const IR_CODE: Record<Category, string> = {
@@ -63,8 +64,7 @@ export const IR_CODE: Record<Category, string> = {
   'icon-render-job': 'none: resolves through the definition_icon job',
   'class-factory': 'class-factory',
   'catalog-factory': 'class-factory',
-  'unexported-enum-field':
-    'class-factory (spec 3.2.1 reads enumField only as an export)',
+  'unexported-enum-field': 'none: read (decision 50)',
   mixin: 'non-literal-extends',
   'non-literal-extends': 'non-literal-extends',
   'field-initializer': 'field-initializer',
@@ -352,8 +352,8 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
           .filter((r): r is Ref => !!r);
         if (platformName(parent.expression) === 'enum#default') {
           facts.findings.push({
-            category: 'unexported-enum-field',
-            detail: 'enumField in extends',
+            category: 'non-literal-extends',
+            detail: 'enumField call',
           });
         } else {
           facts.parentCall = {
