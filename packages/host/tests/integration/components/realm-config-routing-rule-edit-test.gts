@@ -599,9 +599,10 @@ module(
       assert
         .dom('[data-test-routing-rule-edit]')
         .doesNotContainText(
-          '301',
+          'Redirect type',
           'a redirect always answers 302, so no status code is offered',
         );
+      assert.dom('[data-test-routing-rule-edit]').doesNotContainText('301');
       assert
         .dom('[data-test-add-new="instance"]')
         .doesNotExist('the card chooser is not shown for a redirect rule');

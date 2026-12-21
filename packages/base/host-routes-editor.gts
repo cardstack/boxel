@@ -1098,7 +1098,7 @@ class HostRoutesEditorState {
           if (route.statusCode !== undefined) {
             add(
               key,
-              "Alias: it answers 302 with the card's address, and serves the card only when the card has no other address.",
+              "Old address: it redirects to the card's address, and serves the card only when the card has no other address.",
             );
           } else {
             let rivals = earlier.filter((other) => sameFamily(other, route));
