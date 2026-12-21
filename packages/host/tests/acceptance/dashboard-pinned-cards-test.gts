@@ -1,5 +1,6 @@
 import {
   click,
+  find,
   findAll,
   settled,
   triggerEvent,
@@ -2155,7 +2156,11 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       .doesNotExist('the fixed realm offers no dropdown');
 
     await click('[data-test-type-picker] [data-test-boxel-picker-trigger]');
-    let row = await waitFor('[data-test-boxel-picker-option-row]');
+    await waitFor('[data-test-boxel-picker-option-row]');
+    let row = find('[data-test-boxel-picker-option-row]');
+    if (!row) {
+      throw new Error('the type menu rendered no option rows');
+    }
     // The menu portals outside the modal at the modal's z-index; it has to
     // paint above the modal, or it opens hidden behind it.
     let { left, top, width, height } = row.getBoundingClientRect();

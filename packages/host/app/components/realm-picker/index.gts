@@ -132,7 +132,9 @@ export default class RealmPicker extends Component<Signature> {
               @shape='rounded'
               aria-hidden='true'
             />
-            <span data-test-realm-picker-fixed-name>{{realm.label}}</span>
+            <span
+              data-test-realm-picker-fixed-name={{realm.id}}
+            >{{realm.label}}</span>
           </span>
         {{/each}}
       </div>
