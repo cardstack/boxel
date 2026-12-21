@@ -10,7 +10,8 @@
 # module_transpile_cache. The database password is fetched on each psql
 # invocation that uses it and never stored; rows stream into count.mts
 # through pipes, and nothing read from production is written to disk. The
-# output is counts plus catalog definition names.
+# output is counts, plus names written in realm code (see count.mts's
+# header): read it before posting it anywhere.
 #
 # The tunnel steps follow the aws-access skill.
 

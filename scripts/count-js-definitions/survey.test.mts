@@ -130,6 +130,25 @@ test('each definition carries the forms it uses, and only definitions count', ()
     // a command extending Command and a component aren't definitions
     'non-realm#Holder': { 'non-realm-definition': ['some-npm-package'] },
     'lookalike#Lookalike': {},
+    // ADR 066 §1.6 and §1.7 forms
+    'forms#Options': {
+      'non-literal-display-name': ['Identifier'],
+      'options-not-literal': ['spread', 'Identifier'],
+      'unknown-option': ['size'],
+      'non-literal-option': ['query'],
+      'non-reference-type': ['call to enumField (imported)'],
+    },
+    'forms#Operations': { 'operation-form': ['call to journal', 'spread'] },
+    'forms#Expressed': { 'class-factory': ['class expression'] },
+    'forms#FromAlias': { 'non-literal-extends': ['alias binding'] },
+    'forms#FromDestructured': {
+      'non-literal-extends': ['destructured binding'],
+    },
+    'forms#Passed': { 'platform-name-not-static': ['contains'] },
+    'module-level#Tainted': {
+      'field-initializer': ['Identifier'],
+      'platform-name-not-static': ['contains (module level)'],
+    },
   });
   let copies = definitions
     .filter((d) => d.catalogCopy && !d.module.realm.published)
@@ -220,9 +239,10 @@ test('psql output is read only between the sanity row and the completion marker'
     );
     await assert.rejects(
       read('claude_readonly_user|t\ncount:complete\nhttps://r/\tx\n'),
-      /didn't finish/,
+      /after the completion marker/,
     );
     await assert.rejects(read('someone_else|t\ncount:complete\n'), /sanity/);
+    await assert.rejects(read(''), /did psql fail/);
   } finally {
     rmSync(dir, { recursive: true });
   }

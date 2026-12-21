@@ -1,11 +1,11 @@
 // Reads one module's authored source and records, for every class and every
 // export built by a call, what the survey needs: its parent, its field types,
 // its icon, its serialization hooks, and the forms the Node parser rejects
-// (spec 3.2). It never follows an import; survey.mts resolves references
+// (ADR 066 §1.5–§1.7). It never follows an import; survey.mts resolves references
 // across modules and decides which classes are definitions.
 //
 // Platform names are recognized by their import, never by their spelling
-// (spec 3.2): `field` counts only when it is imported from card-api.
+// (ADR 066 §1.2): `field` counts only when it is imported from card-api.
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import ts from 'typescript';
@@ -44,6 +44,13 @@ export const CATEGORIES = [
   'mixin',
   'non-literal-extends',
   'field-initializer',
+  'non-reference-type',
+  'options-not-literal',
+  'unknown-option',
+  'non-literal-option',
+  'non-literal-display-name',
+  'operation-form',
+  'platform-name-not-static',
   'non-realm-definition',
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -59,15 +66,22 @@ export const IR_CODE: Record<Category, string> = {
   'serializer-override': 'serializer-override',
   'non-literal-serializer': 'non-literal-serializer',
   'unknown-serializer': 'unknown-serializer (resolver)',
-  'realm-primitive': 'none: read (decision 49, ADR 065)',
+  'realm-primitive': 'none: read (ADR 065 §1.2)',
   'non-literal-icon': 'non-literal-icon',
   'icon-render-job': 'none: resolves through the definition_icon job',
   'class-factory': 'class-factory',
   'catalog-factory': 'class-factory',
-  'unexported-enum-field': 'none: read (decision 50)',
+  'unexported-enum-field': 'none: read (ADR 066 §1.5)',
   mixin: 'non-literal-extends',
   'non-literal-extends': 'non-literal-extends',
   'field-initializer': 'field-initializer',
+  'non-reference-type': 'non-reference-type',
+  'options-not-literal': 'options-not-literal',
+  'unknown-option': 'unknown-option',
+  'non-literal-option': 'non-literal-option',
+  'non-literal-display-name': 'non-literal-display-name',
+  'operation-form': 'operation-form',
+  'platform-name-not-static': 'platform-name-not-static',
   'non-realm-definition': 'non-realm-definition (resolver)',
 };
 
@@ -129,6 +143,11 @@ export interface ModuleFacts {
   templates: Set<string>;
   // `const A = B;` at module level
   aliases: Map<string, Ref>;
+  // `const { A: B } = x;` at module level: B, which no static reference reads
+  destructured: Set<string>;
+  // platform functions used outside a static form, outside any class; the
+  // parser marks them in the module, and survey.mts counts the modules
+  nonStaticPlatformNames: number;
   parseError?: string;
 }
 
@@ -166,6 +185,69 @@ function isRuntimeCommon(specifier: string) {
   return /^@cardstack\/runtime-common(\/|$)/.test(specifier);
 }
 
+const PLATFORM_FUNCTIONS = new Set([
+  'card-api#field',
+  'card-api#contains',
+  'card-api#containsMany',
+  'card-api#linksTo',
+  'card-api#linksToMany',
+  'operations#operation',
+  'enum#default',
+  'mark-definition#markDefinition',
+]);
+
+const OPERATION_BUILDERS = new Set(
+  ['params', 'actor', 'instance', 'realmConfig', 'card', 'linkTo'].map(
+    (n) => `operations#${n}`,
+  ),
+);
+
+// A string literal, or a template literal with no substitutions.
+function stringLiteral(node: ts.Node): string | undefined {
+  return ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
+    ? node.text
+    : undefined;
+}
+
+function literalScalar(node: ts.Node): boolean {
+  return (
+    ts.isNumericLiteral(node) ||
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isPrefixUnaryExpression(node) &&
+      node.operator === ts.SyntaxKind.MinusToken &&
+      ts.isNumericLiteral(node.operand))
+  );
+}
+
+// A JSON-like literal, as `query` takes it.
+function jsonLike(node: ts.Node): boolean {
+  node = unwrap(node as ts.Expression);
+  if (stringLiteral(node) !== undefined || literalScalar(node)) {
+    return true;
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.every((e) => !ts.isSpreadElement(e) && jsonLike(e));
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.every(
+      (p) =>
+        ts.isPropertyAssignment(p) &&
+        (staticKey(p.name) !== undefined || ts.isNumericLiteral(p.name)) &&
+        jsonLike(p.initializer),
+    );
+  }
+  return false;
+}
+
+// A property name written as an identifier or a string; undefined if computed.
+function staticKey(name: ts.PropertyName): string | undefined {
+  return ts.isIdentifier(name) || ts.isStringLiteral(name)
+    ? name.text
+    : undefined;
+}
+
 function unwrap(node: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(node) ||
@@ -187,6 +269,8 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
     classes: [],
     templates: new Set(),
     aliases: new Map(),
+    destructured: new Set(),
+    nonStaticPlatformNames: 0,
   };
   let js = source;
   if (/\.g[jt]s$/.test(filename)) {
@@ -322,6 +406,10 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
 
   // --- classes
 
+  // each class read, by its span, so a non-static platform name inside one is
+  // that class's finding
+  let classSpans: { start: number; end: number; cls: ClassFacts }[] = [];
+
   let readClass = (
     local: string,
     node: ts.ClassDeclaration | ts.ClassExpression,
@@ -337,6 +425,7 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       primitive: false,
       findings: [],
     };
+    classSpans.push({ start: node.pos, end: node.end, cls: facts });
     let heritage = node.heritageClauses?.find(
       (h) => h.token === ts.SyntaxKind.ExtendsKeyword,
     );
@@ -402,6 +491,27 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
         }
         continue;
       }
+      let operationDecorator = ts
+        .getDecorators(member as ts.HasDecorators)
+        ?.some((d) => platformName(d.expression) === 'operations#operation');
+      if (operationDecorator) {
+        let readable =
+          ts.isPropertyDeclaration(member) &&
+          isStatic &&
+          member.initializer &&
+          !ts.isComputedPropertyName(member.name) &&
+          operationReadable(member.initializer);
+        if (!readable) {
+          facts.findings.push({
+            category: 'operation-form',
+            detail:
+              ts.isPropertyDeclaration(member) && member.initializer
+                ? operationDetail(member.initializer)
+                : ts.SyntaxKind[member.kind],
+          });
+        }
+        continue;
+      }
       if (!ts.isPropertyDeclaration(member) || !ts.isIdentifier(member.name)) {
         continue;
       }
@@ -417,6 +527,13 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       }
       if (isStatic && name === 'displayName') {
         facts.looksLikeDefinition = true;
+        let init = member.initializer ? unwrap(member.initializer) : undefined;
+        if (!init || !stringLiteral(init)) {
+          facts.findings.push({
+            category: 'non-literal-display-name',
+            detail: init ? ts.SyntaxKind[init.kind] : 'no initializer',
+          });
+        }
       }
       if (isStatic && name === 'icon' && member.initializer) {
         facts.looksLikeDefinition = true;
@@ -465,6 +582,7 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
     let typeArg = expr.arguments[0] ? unwrap(expr.arguments[0]) : undefined;
     // linksTo(() => Customer) for cycles
     if (
+      fn.startsWith('linksTo') &&
       typeArg &&
       ts.isArrowFunction(typeArg) &&
       !ts.isBlock(typeArg.body) &&
@@ -472,7 +590,21 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
     ) {
       typeArg = unwrap(typeArg.body);
     }
+    let type = typeArg ? refOf(typeArg) : undefined;
+    if (!type) {
+      cls.findings.push({
+        category: 'non-reference-type',
+        detail: !typeArg
+          ? 'no type'
+          : ts.isCallExpression(typeArg)
+            ? `call to ${calleeLabel(typeArg.expression)}`
+            : ts.SyntaxKind[typeArg.kind],
+      });
+    }
     let options = expr.arguments[1] ? unwrap(expr.arguments[1]) : undefined;
+    if (options) {
+      readOptions(cls, options);
+    }
     let searchable =
       !!options &&
       ts.isObjectLiteralExpression(options) &&
@@ -485,9 +617,124 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
     cls.fields.push({
       name,
       call: fn as FieldFacts['call'],
-      type: typeArg ? refOf(typeArg) : undefined,
+      type,
       searchable,
     });
+  };
+
+  // ADR 066 §1.7: an object literal with no spread, known keys, and literal
+  // values for searchable, query, description and eager
+  let readOptions = (cls: ClassFacts, options: ts.Expression) => {
+    if (
+      !ts.isObjectLiteralExpression(options) ||
+      options.properties.some((p) => ts.isSpreadAssignment(p))
+    ) {
+      cls.findings.push({
+        category: 'options-not-literal',
+        detail: ts.isObjectLiteralExpression(options)
+          ? 'spread'
+          : ts.SyntaxKind[options.kind],
+      });
+      return;
+    }
+    for (let p of options.properties) {
+      let key = p.name ? staticKey(p.name) : undefined;
+      let value = ts.isPropertyAssignment(p)
+        ? unwrap(p.initializer)
+        : undefined;
+      let ok: boolean;
+      switch (key) {
+        case 'computeVia': // computed fields are the computed-fields survey's
+        case 'configuration':
+          continue;
+        case 'searchable':
+          ok =
+            !!value &&
+            (value.kind === ts.SyntaxKind.TrueKeyword ||
+              !!stringLiteral(value) ||
+              (ts.isArrayLiteralExpression(value) &&
+                value.elements.every((e) => !!stringLiteral(unwrap(e)))));
+          break;
+        case 'query':
+          ok =
+            !!value && ts.isObjectLiteralExpression(value) && jsonLike(value);
+          break;
+        case 'description':
+          ok = !!value && !!stringLiteral(value);
+          break;
+        case 'eager':
+          ok =
+            !!value &&
+            (value.kind === ts.SyntaxKind.TrueKeyword ||
+              value.kind === ts.SyntaxKind.FalseKeyword);
+          break;
+        default:
+          cls.findings.push({
+            category: 'unknown-option',
+            detail: key ?? 'computed key',
+          });
+          continue;
+      }
+      if (!ok) {
+        cls.findings.push({ category: 'non-literal-option', detail: key });
+      }
+    }
+  };
+
+  // `@operation static x = { … }` as data, the way operation lowering reads
+  // it: literals, references, thunks and the builders of
+  // @cardstack/base/operations
+  let operationReadable = (node: ts.Expression): boolean => {
+    node = unwrap(node);
+    if (stringLiteral(node) !== undefined || literalScalar(node)) {
+      return true;
+    }
+    if (ts.isTemplateExpression(node)) {
+      return node.templateSpans.every((s) => operationReadable(s.expression));
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      return node.elements.every(
+        (e) => !ts.isSpreadElement(e) && operationReadable(e),
+      );
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      return node.properties.every(
+        (p) =>
+          (ts.isPropertyAssignment(p) &&
+            staticKey(p.name) !== undefined &&
+            operationReadable(p.initializer)) ||
+          ts.isShorthandPropertyAssignment(p),
+      );
+    }
+    if (ts.isTaggedTemplateExpression(node)) {
+      return platformName(node.tag) === 'operations#bxl';
+    }
+    if (ts.isCallExpression(node)) {
+      let name = platformName(node.expression);
+      return (
+        !!name &&
+        OPERATION_BUILDERS.has(name) &&
+        node.arguments.every((a) => operationReadable(a))
+      );
+    }
+    if (ts.isArrowFunction(node)) {
+      return !ts.isBlock(node.body) && !!refOf(node.body);
+    }
+    return !!refOf(node);
+  };
+
+  let operationDetail = (node: ts.Expression): string => {
+    node = unwrap(node);
+    if (ts.isCallExpression(node)) {
+      return `call to ${calleeLabel(node.expression).replace(/ \((imported|local)\)$/, '')}`;
+    }
+    if (
+      ts.isObjectLiteralExpression(node) &&
+      node.properties.some((p) => ts.isSpreadAssignment(p))
+    ) {
+      return 'spread';
+    }
+    return ts.SyntaxKind[node.kind];
   };
 
   let calleeLabel = (expr: ts.Expression): string => {
@@ -520,7 +767,13 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
   let readBinding = (local: string, init: ts.Expression, exported: boolean) => {
     let { expr, marked } = unmark(init);
     if (ts.isClassExpression(expr)) {
-      facts.classes.push(readClass(local, expr));
+      let cls = readClass(local, expr);
+      // ADR 066 §1.5: a class expression is rejecting, like a factory
+      cls.findings.push({
+        category: 'class-factory',
+        detail: 'class expression',
+      });
+      facts.classes.push(cls);
       return;
     }
     if (isTemplateCall(expr)) {
@@ -576,7 +829,13 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       }
     } else if (ts.isVariableStatement(stmt)) {
       for (let decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.initializer) {
+        if (ts.isObjectBindingPattern(decl.name)) {
+          for (let el of decl.name.elements) {
+            if (ts.isIdentifier(el.name)) {
+              facts.destructured.add(el.name.text);
+            }
+          }
+        } else if (ts.isIdentifier(decl.name) && decl.initializer) {
           readBinding(decl.name.text, decl.initializer, exportedStmt);
           if (exportedStmt) {
             facts.exports.set(decl.name.text, { local: decl.name.text });
@@ -621,6 +880,150 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       }
     }
   }
+  // ADR 066 §1.5: `extends` names an import, a class or an enumField binding
+  // in the module, or ns.Name; `const Base = CardDef` or a destructured
+  // binding is none of those
+  for (let cls of facts.classes) {
+    if (
+      cls.parent?.kind === 'local' &&
+      (facts.aliases.has(cls.parent.name) ||
+        facts.destructured.has(cls.parent.name))
+    ) {
+      cls.findings.push({
+        category: 'non-literal-extends',
+        detail: facts.aliases.has(cls.parent.name)
+          ? 'alias binding'
+          : 'destructured binding',
+      });
+    }
+  }
+
+  // ADR 066 §1.3: a platform function used other than by a direct call,
+  // decorator or tag. One inside a class is that class's finding; one outside
+  // every class is reported on every class in the module, since the parser
+  // can't tell which of them depends on it.
+  let moduleLevel: string[] = [];
+  // names a function's parameters or locals declare, which shadow an import
+  let declaredIn = (fn: ts.Node): Set<string> => {
+    let names = new Set<string>();
+    let addBinding = (name: ts.BindingName) => {
+      if (ts.isIdentifier(name)) {
+        names.add(name.text);
+      } else {
+        for (let el of name.elements) {
+          if (!ts.isOmittedExpression(el)) {
+            addBinding(el.name);
+          }
+        }
+      }
+    };
+    let visit = (n: ts.Node) => {
+      if (ts.isParameter(n) || ts.isVariableDeclaration(n)) {
+        addBinding(n.name);
+      } else if (
+        (ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) &&
+        n.name
+      ) {
+        names.add(n.name.text);
+      }
+      ts.forEachChild(n, visit);
+    };
+    ts.forEachChild(fn, visit);
+    return names;
+  };
+  let shadowed: Set<string>[] = [];
+  let walk = (node: ts.Node, parent: ts.Node | undefined) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      return;
+    }
+    if (ts.isFunctionLike(node)) {
+      shadowed.push(declaredIn(node));
+      ts.forEachChild(node, (child) => walk(child, node));
+      shadowed.pop();
+      return;
+    }
+    if (
+      ts.isIdentifier(node) &&
+      parent &&
+      !shadowed.some((names) => names.has(node.text))
+    ) {
+      let fn = platformFunction(node);
+      if (fn && !staticUse(node, parent, fn)) {
+        let owner = classSpans
+          .filter((c) => c.start <= node.pos && node.end <= c.end)
+          .sort((a, b) => b.start - a.start)[0];
+        if (owner) {
+          owner.cls.findings.push({
+            category: 'platform-name-not-static',
+            detail: fn,
+          });
+        } else {
+          moduleLevel.push(fn);
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => walk(child, node));
+  };
+  // which platform function an identifier refers to, by its import
+  let platformFunction = (id: ts.Identifier): string | undefined => {
+    let imp = facts.imports.get(id.text);
+    if (!imp || imp.imported === '*') {
+      return undefined;
+    }
+    if (imp.specifier === '@cardstack/bxl') {
+      return ['bxl', 'fx', 'jq'].includes(imp.imported)
+        ? imp.imported
+        : undefined;
+    }
+    let name = platformName(id);
+    return name && PLATFORM_FUNCTIONS.has(name)
+      ? name.split('#')[1]
+      : undefined;
+  };
+  let staticUse = (id: ts.Identifier, parent: ts.Node, fn: string) => {
+    if (ts.isCallExpression(parent) && parent.expression === id) {
+      return true;
+    }
+    if (ts.isDecorator(parent)) {
+      return fn === 'field' || fn === 'operation';
+    }
+    if (ts.isTaggedTemplateExpression(parent) && parent.tag === id) {
+      return true;
+    }
+    // bxl.with(…), bxl.with(…)`…`
+    if (
+      ts.isPropertyAccessExpression(parent) &&
+      parent.expression === id &&
+      fn === 'bxl'
+    ) {
+      return true;
+    }
+    // a declaration's own name (a property, parameter or interface member
+    // that only shares the spelling), a type position, or a property name
+    let declared = (parent as { name?: ts.Node }).name === id;
+    return (
+      (declared && !ts.isShorthandPropertyAssignment(parent)) ||
+      ts.isQualifiedName(parent) ||
+      ts.isTypeReferenceNode(parent) ||
+      ts.isTypeQueryNode(parent) ||
+      (ts.isPropertyAccessExpression(parent) && parent.name === id) ||
+      (ts.isPropertyAssignment(parent) && parent.name === id) ||
+      (ts.isMethodDeclaration(parent) && parent.name === id) ||
+      (ts.isPropertyDeclaration(parent) && parent.name === id)
+    );
+  };
+  walk(sf, undefined);
+  if (moduleLevel.length) {
+    for (let cls of facts.classes) {
+      for (let fn of moduleLevel) {
+        cls.findings.push({
+          category: 'platform-name-not-static',
+          detail: `${fn} (module level)`,
+        });
+      }
+    }
+  }
+
   // `const Kind = enumField(…); export { Kind };` is an exported enumField
   for (let cls of facts.classes) {
     if (
