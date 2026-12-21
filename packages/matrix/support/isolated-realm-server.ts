@@ -411,8 +411,6 @@ export async function startPrerenderServer(
 }
 
 export interface RunningRealmHistorian {
-  // Where its health check answers: `${url}/health`.
-  url: string;
   // Stops realm-historian, and throws when it exited on its own during the
   // run or failed to stop cleanly.
   stop(): Promise<void>;
@@ -533,7 +531,6 @@ async function startRealmHistorian({
   console.log(`realm-historian: recording into ${historyRoot}, health ${url}`);
 
   return {
-    url,
     async stop() {
       await terminate();
       if (failure) {

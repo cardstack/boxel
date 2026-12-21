@@ -119,7 +119,8 @@ async function readHistory(
 //
 // The horizon covers the whole Postgres server, so a hold stops recording for
 // every realm, not only the spec's own. The specs in this file run one at a
-// time so that one spec's hold never eats into another's wait for a revision.
+// time, though each still runs whether the other passed, so that one spec's
+// hold never eats into another's wait for a revision.
 async function holdRecording(): Promise<{ release(): Promise<void> }> {
   let sql = new BasicSQLExecutor(getMatrixTestContext().realmServerDb);
   let client: PoolClient = await sql.pool.connect();
@@ -159,7 +160,7 @@ async function holdRecording(): Promise<{ release(): Promise<void> }> {
 
 test.describe('Realm revision history: recording (R1a)', () => {
   // See holdRecording.
-  test.describe.configure({ mode: 'serial' });
+  test.describe.configure({ mode: 'default' });
 
   test('a host save is pending, then a revision authored by the user', async ({
     page,
@@ -298,14 +299,19 @@ test.describe('Realm revision history: recording (R1a)', () => {
       })),
     });
 
+    // Both calls are applied before either result is awaited, so their writes
+    // land well inside one quiet period. Only the change of tool call can then
+    // split them into two revisions.
     for (let { id } of toolCalls) {
       let toolCall = page.locator(`[data-test-tool-call-id="${id}"]`);
       await toolCall.waitFor();
       await toolCall
         .locator('[data-test-pretui-tool-gate-action="apply"]')
         .click();
-      await expect(async () => {
-        let events = await getRoomEvents(username, password, roomId);
+    }
+    await expect(async () => {
+      let events = await getRoomEvents(username, password, roomId);
+      for (let { id } of toolCalls) {
         expect(
           events.find(
             (event: any) =>
@@ -314,8 +320,8 @@ test.describe('Realm revision history: recording (R1a)', () => {
           ),
           `the tool call ${id} reported its result`,
         ).toBeDefined();
-      }).toPass({ timeout: 60_000 });
-    }
+      }
+    }).toPass({ timeout: 60_000 });
 
     let aiRevisions: Revision[] = [];
     await expect
@@ -344,13 +350,15 @@ test.describe('Realm revision history: recording (R1a)', () => {
       expect(revision.trailers['Boxel-Room']).toEqual([roomId]);
       expect(revision.trailers['Boxel-Agent']).toEqual([agent]);
     }
-    // Newest first: the second tool call's revision, then the first's, each
-    // changing only its own card.
-    expect(
-      aiRevisions.map((revision) => revision.changes.map((c) => c.path)),
-    ).toEqual([
-      [`${secondCard.slice(realmURL.length)}.json`],
-      [`${firstCard.slice(realmURL.length)}.json`],
-    ]);
+    // Each tool call's revision changes only its own card. The two calls run
+    // at once, so their writes may land in either order.
+    for (let { id, cardId } of toolCalls) {
+      let revision = aiRevisions.find(
+        (revision) => revision.trailers['Boxel-Correlation-Ids']?.[0] === id,
+      );
+      expect(revision?.changes.map((change) => change.path)).toEqual([
+        `${cardId.slice(realmURL.length)}.json`,
+      ]);
+    }
   });
 });
