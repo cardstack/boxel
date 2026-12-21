@@ -464,7 +464,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'Boxel has paused every run of Nightly import because the payer has no credits left.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(
@@ -678,7 +678,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'Boxel has paused every run of Nightly import because the payer has no credits left.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(

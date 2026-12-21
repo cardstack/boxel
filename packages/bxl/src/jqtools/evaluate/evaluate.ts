@@ -51,7 +51,10 @@ import type { NativeFilter } from './filters/lib/nativeFilter.ts';
 import {
   getBareNativeFilter,
   isNativeFilter,
+  takesFilterArguments,
   type BareNativeFilter,
+  type ClosureNativeFilter,
+  type FilterArgument,
 } from './filters/lib/nativeFilter.ts';
 import {
   cannotSliceError,
@@ -64,9 +67,15 @@ import {
   isBinaryOperatorType,
 } from './utils/binaryOperator.ts';
 import { getPath } from './utils/getPath.ts';
+import { UNCOUNTED_DEF } from './filters/lib/parseBuiltinJqFilters.ts';
 import type { ResolvedBuiltinRegistry } from './filters/registry.ts';
 import { resolveCoreRegistry } from './filters/registry.ts';
-import { checkRuntimeBudget } from './runtimeState.ts';
+import {
+  checkRuntimeBudget,
+  enterCall,
+  exitCall,
+  isRuntimeAbort,
+} from './runtimeState.ts';
 
 interface Var<T = any> {
   scope: Environment | null;
@@ -176,6 +185,34 @@ export function* evaluateItemsWithRegistry(
     expression,
     Array.isArray(input) ? input[Symbol.iterator]() : input,
   );
+}
+
+// A jq function call's outputs, counted against `maxDepth` only while its body
+// runs: each `next()` is one level deeper on the JavaScript stack, and a call
+// suspended between lazy outputs holds no stack, so it doesn't count.
+class CallDepthIterator implements ItemIterator {
+  private readonly inner: ItemIterator;
+
+  constructor(inner: ItemIterator) {
+    this.inner = inner;
+  }
+
+  next(): IteratorResult<Item> {
+    enterCall();
+    try {
+      return this.inner.next();
+    } finally {
+      exitCall();
+    }
+  }
+
+  return(value?: unknown): IteratorResult<Item> {
+    return this.inner.return?.(value) ?? { done: true, value };
+  }
+
+  [Symbol.iterator](): ItemIterator {
+    return this;
+  }
 }
 
 class Environment {
@@ -292,6 +329,18 @@ class Environment {
     arity: number,
     item: Item,
   ): ItemIterator {
+    if (takesFilterArguments(nativeFilter)) {
+      const args: FilterArgument[] = ast.args
+        .slice(0, arity)
+        .map((arg) => (input: Item) => this.evaluate(arg, single(input)));
+      const closureFilter = nativeFilter as unknown as ClosureNativeFilter;
+      for (const nativeItem of closureFilter(item, ...args)) {
+        checkRuntimeBudget();
+        yield nativeItem;
+      }
+      return;
+    }
+
     const bareFilter = getBareNativeFilter(nativeFilter);
     if (bareFilter) {
       yield* this.evaluateBareNativeFilterCall(bareFilter, ast, arity, item);
@@ -407,12 +456,6 @@ class Environment {
         yield createItem(value);
       }
     }
-  }
-
-  evaluateConditions(ast: ExpressionAst, input: ItemIterator) {
-    return Array.from(this.evaluate(ast, input)).map((item) =>
-      isTrue(item.value),
-    );
   }
 
   *evaluateForeach(
@@ -622,11 +665,12 @@ class Environment {
                   );
                   break;
                 case 'filterArg': {
-                  const def: DefAst = {
+                  const def: DefAst & { [UNCOUNTED_DEF]: true } = {
                     type: 'def',
                     name: argDefAst.name,
                     args: [],
                     body: argExprAst,
+                    [UNCOUNTED_DEF]: true,
                   };
                   argSets.push([def]);
                   break;
@@ -641,60 +685,49 @@ class Environment {
                 const argDefAst = def.value.args[i];
                 scope.setVar(argDefAst.name, combination[i], this);
               }
-              yield* scope.evaluate(def.value.body, single(item));
+              const body = scope.evaluate(def.value.body, single(item));
+              yield* (def.value as { [UNCOUNTED_DEF]?: true })[UNCOUNTED_DEF]
+                ? body
+                : new CallDepthIterator(body);
             }
           }
         }
         break;
-      case 'if':
+      case 'if': {
+        // Lazy, as jq is: each output of a condition picks its branch before
+        // the condition produces the next one, and a branch yields each value
+        // as it comes, so `., break $out` emits `.` before it breaks. `elif`
+        // is an `if` nested in the `else`.
+        const branches = [
+          { cond: ast.cond, then: ast.then },
+          ...(ast.elifs ?? []),
+        ];
+        // A missing `else` means `else .`, as in jq 1.7 and later.
+        const otherwise: ExpressionAst = ast.else ?? { type: 'identity' };
+        const evaluateBranch = function* (
+          env: Environment,
+          i: number,
+          item: Item,
+        ): ItemIterator {
+          if (i >= branches.length) {
+            yield* env.evaluate(otherwise, single(item));
+            return;
+          }
+          for (const cond of env.evaluate(branches[i].cond, single(item))) {
+            checkRuntimeBudget();
+            if (isTrue(cond.value)) {
+              yield* env.evaluate(branches[i].then, single(item));
+            } else {
+              yield* evaluateBranch(env, i + 1, item);
+            }
+          }
+        };
         for (const item of input) {
           checkRuntimeBudget();
-          const condResults: boolean[][] = [
-            this.evaluateConditions(ast.cond, single(item)),
-          ];
-          const expressions = [ast.then];
-
-          if (condResults[0].includes(false) && ast.elifs) {
-            for (const elif of ast.elifs) {
-              condResults.push(
-                this.evaluateConditions(elif.cond, single(item)),
-              );
-              expressions.push(elif.then);
-              if (!condResults[condResults.length - 1].includes(false)) break;
-            }
-          }
-          // A missing `else` means `else .`, as in jq 1.7 and later.
-          expressions.push(ast.else ?? { type: 'identity' });
-
-          const exprResults: Item[][] = [];
-          const getExprResult = (i: number) => {
-            if (!expressions[i]) return [];
-            if (!exprResults[i]) {
-              exprResults[i] = Array.from(
-                this.evaluate(expressions[i], single(item)),
-              );
-            }
-            return exprResults[i];
-          };
-
-          const generateBlock = function* (i: number): IterableIterator<any> {
-            if (condResults[i]) {
-              for (const condRes of condResults[i]) {
-                checkRuntimeBudget();
-                if (condRes) {
-                  yield* getExprResult(i);
-                } else {
-                  yield* generateBlock(i + 1);
-                }
-              }
-            } else {
-              yield* getExprResult(i);
-            }
-          };
-
-          yield* generateBlock(0);
+          yield* evaluateBranch(this, 0, item);
         }
         break;
+      }
       case 'try':
         for (const item of input) {
           checkRuntimeBudget();
@@ -704,7 +737,7 @@ class Environment {
               yield val;
             }
           } catch (e: any) {
-            if (e instanceof BreakError) throw e;
+            if (e instanceof BreakError || isRuntimeAbort(e)) throw e;
             if (ast.catch) {
               const caught = e instanceof JqValueError ? e.value : e.message;
               yield* this.evaluate(ast.catch, single(createItem(caught)));
@@ -748,7 +781,7 @@ class Environment {
                 }
                 break;
               } catch (e) {
-                if (i + 1 >= ast.destructuring.length) {
+                if (isRuntimeAbort(e) || i + 1 >= ast.destructuring.length) {
                   throw e;
                 }
               }
