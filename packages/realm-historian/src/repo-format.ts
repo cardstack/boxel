@@ -139,6 +139,8 @@ export async function runGit(
 }
 
 // Creates an empty bare repo at `gitDir`, or leaves an existing one alone.
+// `HEAD` is written after the directories git needs, so a repo with `HEAD`
+// is one git can read (`isMaintained`).
 export async function initRepo(gitDir: string): Promise<void> {
   await mkdir(join(gitDir, 'objects', 'info'), { recursive: true });
   await mkdir(join(gitDir, 'objects', 'pack'), { recursive: true });

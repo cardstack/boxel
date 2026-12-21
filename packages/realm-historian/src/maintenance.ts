@@ -743,8 +743,11 @@ export async function pruneRerunAt(
 
 // Whether the last complete pass saw the repo's current HEAD: true for a
 // repo with no revision, or no repo at all, which have nothing to maintain.
+// A repo is there once its `HEAD` file is, which `initRepo` writes after the
+// directories git needs: a realm's first load runs the check while its
+// recorder creates the repo, and git can't read the directories before then.
 export async function isMaintained(gitDir: string): Promise<boolean> {
-  if ((await ifPresent(stat(gitDir), undefined)) === undefined) {
+  if ((await ifPresent(stat(join(gitDir, 'HEAD')), undefined)) === undefined) {
     return true;
   }
   let head = await readMain(gitDir);

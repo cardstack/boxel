@@ -1794,4 +1794,62 @@ module('maintenance as background work', (hooks) => {
     );
     assert.deepEqual(started, [realm.id], 'only that realm got a recorder');
   });
+
+  test('a realm enabled while the task runs, before its repo exists, fails no pass', async (assert) => {
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    try {
+      let scheduler: BackgroundScheduler;
+      let target = recordedRealm();
+      let recorder = recorderFor(target, (count) =>
+        scheduler.commitsRecorded(realm.id, count),
+      );
+      scheduler = new BackgroundScheduler({
+        kinds: maintenanceKinds({ historyRoot, quietMs: 0 }),
+        recorderFor: () => recorder,
+      });
+      schedulers.push(scheduler);
+      scheduler.setRealms(new Map());
+      scheduler.dispatch();
+
+      // The realm loads while its first recorder creates the repo, which
+      // has made its directories but not yet its HEAD.
+      for (let directory of [
+        ['objects', 'info'],
+        ['objects', 'pack'],
+        ['refs', 'heads'],
+        ['refs', 'tags'],
+      ]) {
+        await mkdir(join(gitDir, ...directory), { recursive: true });
+      }
+      scheduler.setRealms(new Map([[realm.id, target]]));
+      let outcomes = () =>
+        records.flatMap((record) =>
+          record.kind === 'background' && record.job === 'maintain'
+            ? [record.outcome]
+            : [],
+        );
+      await dispatchUntil(
+        scheduler,
+        async () => outcomes().length > 0,
+        'the pass due at load',
+      );
+      assert.deepEqual(
+        outcomes(),
+        ['ran'],
+        'the pass due at load needs nothing',
+      );
+
+      await revision(recorder, '{"v":0}', 0);
+      let head = await readMain(gitDir);
+      await dispatchUntil(
+        scheduler,
+        async () => (await maintainedHead(gitDir)) === head,
+        'the pass after the first revision',
+      );
+      assert.deepEqual(outcomes(), ['ran', 'ran'], 'no pass failed');
+    } finally {
+      setRealmHistorySink(undefined);
+    }
+  });
 });
