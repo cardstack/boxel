@@ -4988,6 +4988,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
           switchedOn,
           monthlyCredits,
           estimatedCredits: estimate.attributes.estimate?.credits,
+          // True when `estimatedCredits` leaves AI out, since no run has
+          // spent on it yet.
+          aiUnmeasured: estimate.attributes.estimate?.aiUnmeasured === true,
           perRunCredits: estimate.attributes.estimate?.perRun?.totalCredits,
           ...(keyApprovals
             ? { keyApprovals: keyApprovalReport(keyApprovals) }
