@@ -7,7 +7,11 @@ import { realmPolicyRef } from '@cardstack/runtime-common';
 
 import { realmConfigCardJSON, testRealmURL } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
-import { LINKED_RULES, type FakeHostURLs } from '../helpers/fake-host-urls';
+import {
+  LINKED_RULES,
+  VIEWABLE,
+  type FakeHostURLs,
+} from '../helpers/fake-host-urls';
 import { openManager, setupHostURLManager } from '../helpers/host-url-manager';
 
 // The Host URLs dialog's choice of what visitors who aren't signed in can see.
@@ -113,6 +117,37 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     );
     assert.true(fake.homePageChecks > checksBefore);
     assert.dom('[data-test-visitor-access-make-private]').exists();
+  });
+
+  test('after the save, Mount is enabled once the realm takes in the new policy', async function (assert) {
+    let notViewable = {
+      ...VIEWABLE,
+      homeCardReadable: false,
+      homeCardStatus: 401,
+      anonymousCanView: false,
+    };
+    // The home page check keeps answering for the old rules for two checks
+    // after the save, as it does while the realm indexes the policy card.
+    let checksAtSave: number | undefined;
+    Object.defineProperty(fake, 'homePage', {
+      configurable: true,
+      get: () =>
+        checksAtSave !== undefined && fake.homePageChecks > checksAtSave + 2
+          ? VIEWABLE
+          : notViewable,
+    });
+
+    await openManager();
+    await waitFor('[data-test-visitor-access-current]');
+    assert.dom('[data-test-home-page-not-viewable]').exists();
+    assert.dom('[data-test-mount="boxel-space"]').isDisabled();
+
+    checksAtSave = fake.homePageChecks;
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-home-page-viewable]');
+
+    assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
+    assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
   });
 
   test('the preview names links a visitor sees only inside a card, and rules it can not judge', async function (assert) {

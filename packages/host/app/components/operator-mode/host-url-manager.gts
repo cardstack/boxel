@@ -15,7 +15,7 @@ import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { ToastStore, Toaster } from '@cardstack/pretui/components/toaster';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { Link } from '@cardstack/pretui/components/typography';
-import { restartableTask, task } from 'ember-concurrency';
+import { restartableTask, task, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import { modifier } from 'ember-modifier';
 
@@ -45,6 +45,11 @@ import {
 import { hostAndPath } from '@cardstack/host/utils/host-urls';
 
 import type * as CardAPI from '@cardstack/base/card-api';
+
+// After a visitor access save, how often and how long the dialog checks the
+// home page again while the realm takes in the new policy: about 10 seconds.
+const HOME_PAGE_RECHECK_INTERVAL_MS = 500;
+const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 
 // Host Mode v2's publish dialog. It lists the addresses a realm is mounted at
 // (its host URLs), mounts it at more, marks one canonical and unmounts them
@@ -504,10 +509,25 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   });
 
   // Runs the home page check again, after the visitor access section changed
-  // what visitors can see.
-  private recheckHomePage = async () => {
+  // what visitors can see. A saved policy takes effect only once the realm
+  // has indexed it, so the first check can still answer for the old rules.
+  // When the section says what the saved choice should do, the check runs
+  // again for a short while until it agrees.
+  private recheckHomePage = async (opensHomePage?: boolean) => {
     try {
-      this.homePage = await this.realmServer.checkHomePage(this.args.realmURL);
+      for (let attempt = 0; ; attempt++) {
+        this.homePage = await this.realmServer.checkHomePage(
+          this.args.realmURL,
+        );
+        if (
+          opensHomePage === undefined ||
+          this.homePage.anonymousCanView === opensHomePage ||
+          attempt >= HOME_PAGE_RECHECK_ATTEMPTS
+        ) {
+          return;
+        }
+        await timeout(HOME_PAGE_RECHECK_INTERVAL_MS);
+      }
     } catch (error) {
       this.loadError = messageOf(error);
     }

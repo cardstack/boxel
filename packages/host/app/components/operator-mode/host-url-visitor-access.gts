@@ -74,7 +74,9 @@ interface Signature {
   Args: {
     realmURL: string;
     // Called after a change, so the dialog can check the home page again.
-    onChange: () => Promise<void> | void;
+    // `opensHomePage` says whether the saved choice lets visitors who aren't
+    // signed in view the home page. It is undefined when the save failed.
+    onChange: (opensHomePage?: boolean) => Promise<void> | void;
     // Closes the dialog, before the policy card opens in code mode.
     onLeave?: () => void;
   };
@@ -290,6 +292,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     this.saveError = undefined;
     let realmURL = this.args.realmURL;
     let policyCard = report.policyCardInRealm ? report.policyCard : undefined;
+    let opensHomePage: boolean | undefined = target !== 'private';
     try {
       if (target === 'everyone') {
         await this.realm.grantPublicRead(realmURL);
@@ -318,9 +321,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       }
     } catch (error) {
       this.saveError = messageOf(error);
+      opensHomePage = undefined;
     }
     await this.loadTask.perform();
-    await this.args.onChange();
+    await this.args.onChange(opensHomePage);
   });
 
   private label = (card: VisitorAccessCard) =>
