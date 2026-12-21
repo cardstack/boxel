@@ -198,8 +198,7 @@ export default class Directory extends Component<Args> {
         background-color: var(--boxel-200);
       }
 
-      /* the icon component renders the svg, outside this template's scope */
-      .directory :deep(.icon) {
+      .directory .icon {
         width: var(--_directory-icon-length);
         height: var(--_directory-icon-length);
         margin-inline-end: var(--_directory-icon-margin);
@@ -207,8 +206,7 @@ export default class Directory extends Component<Args> {
         padding: 0 0.125rem;
       }
 
-      /* the icon component renders the svg, outside this template's scope */
-      .directory :deep(.icon.closed) {
+      .directory .icon.closed {
         transform: rotate(-90deg);
       }
     </style>
