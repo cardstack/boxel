@@ -62,6 +62,8 @@ export function visitorAccessOptions(): VisitorAccessReport['options'] {
         private: [{ id: `${testRealmURL}Drafts/1`, title: 'Draft' }],
         privateCount: 1,
         refusedLinks: [],
+        files: [],
+        fileCount: 0,
         truncated: false,
         unjudgedGrants: 0,
       },

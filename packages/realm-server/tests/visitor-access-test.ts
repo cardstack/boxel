@@ -50,6 +50,8 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 //   route for people, and names no policy.
 // - Routed Opened holds the same, and its policy holds exactly the rules the
 //   dialog proposes for it.
+// - Querying holds the site with a home card whose query-backed field names
+//   the second author, and its policy lets a visitor read the home card.
 //
 // The home card links to two posts, each post links to its author, and a
 // draft post and a second author are linked from nothing.
@@ -57,6 +59,7 @@ const SITE = 'http://127.0.0.1:4444/visitor-site/';
 const OPENED = 'http://127.0.0.1:4444/visitor-opened/';
 const ROUTED = 'http://127.0.0.1:4444/visitor-routed/';
 const ROUTED_OPENED = 'http://127.0.0.1:4444/visitor-routed-opened/';
+const QUERYING = 'http://127.0.0.1:4444/visitor-querying/';
 const OWNER = '@owner:localhost';
 // The address the realm server sets on a visitor's request. The realm refuses
 // a visitor who isn't signed in when the request has no address.
@@ -98,6 +101,27 @@ const HOME_MODULE = `
   export class Home extends CardDef {
     @field headline = contains(StringField);
     @field posts = linksToMany(Post);
+    static isolated = class Isolated extends Component<typeof this> {
+      <template>
+        <h1><@fields.headline /></h1>
+        <@fields.posts />
+      </template>
+    };
+  }
+`;
+
+// A home card whose query-backed field names an author that nothing links to.
+const QUERYING_HOME_MODULE = `
+  import { contains, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { Post } from "./post";
+  import { Author } from "./author";
+  export class Home extends CardDef {
+    @field headline = contains(StringField);
+    @field posts = linksToMany(Post);
+    @field featured = linksToMany(() => Author, {
+      query: { filter: { eq: { name: 'Bob' } } },
+    });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
         <h1><@fields.headline /></h1>
@@ -357,6 +381,26 @@ module(basename(import.meta.filename), function (hooks) {
           },
           permissions: { ...ownerOnly },
         },
+        {
+          realmURL: new URL(QUERYING),
+          fileSystem: {
+            ...siteFiles(
+              realmConfigCardJSON({
+                name: 'Querying',
+                policy: `${QUERYING}policy`,
+              }),
+            ),
+            'home.gts': QUERYING_HOME_MODULE,
+            'policy.json': policyJSON([
+              {
+                targetType: { module: `${QUERYING}home`, name: 'Home' },
+                paths: ['index.json'],
+                grants: [{ operation: 'read', where: ANONYMOUS_VISITOR }],
+              },
+            ]),
+          },
+          permissions: { ...ownerOnly },
+        },
       ],
       dbAdapter,
       publisher,
@@ -544,6 +588,44 @@ module(basename(import.meta.filename), function (hooks) {
       preview.unjudgedGrants,
       1,
       'the grant whose condition the preview does not judge is counted',
+    );
+  });
+
+  test('a card a visitor may read carries the results of its query-backed fields, which the preview counts as seen', async function (assert) {
+    let querying = realm(QUERYING);
+
+    let response = await querying.handle(
+      new Request(`${QUERYING}index`, {
+        headers: { ...VISITOR_HEADERS, Accept: SupportedMimeType.CardJson },
+      }),
+    );
+    assert.strictEqual(response?.status, 200, 'the home card');
+    let doc = JSON.parse(await response!.text()) as {
+      included?: { id: string }[];
+    };
+    let sent = (doc.included ?? []).map(({ id }) => id);
+    assert.true(
+      sent.includes(`${QUERYING}secret/bob`),
+      'the author its query-backed field names comes with it',
+    );
+
+    let linked = (await visitorAccess(querying, db)).options.linked!;
+    let privateIds = linked.preview.private.map(({ id }) => id);
+    assert.deepEqual(
+      sent.filter((id) => privateIds.includes(id)),
+      [],
+      'no card the read sends is listed as private',
+    );
+    assert.true(
+      linked.preview.opened.some(({ id }) => id === `${QUERYING}secret/bob`),
+      'the author is listed as seen',
+    );
+    assert.true(
+      linked.rules.some(
+        ({ targetType, paths }) =>
+          targetType.name === 'Author' && paths.includes('secret/'),
+      ),
+      'the proposed rules open the author where it is stored',
     );
   });
 });

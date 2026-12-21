@@ -73,6 +73,9 @@ const CHOICE_LABELS: Record<Choice, string> = {
 interface Signature {
   Args: {
     realmURL: string;
+    // Whether the workspace is mounted at a host URL, so that making it
+    // private takes its sites offline and asks first.
+    mounted: boolean;
     // Called after a change, so the dialog can check the home page again.
     // `opensHomePage` says whether the saved choice lets visitors who aren't
     // signed in view the home page. It is undefined when the save failed.
@@ -96,6 +99,8 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   @tracked private choice: Choice | undefined;
   @tracked private loadError: string | undefined;
   @tracked private saveError: string | undefined;
+  // Making a mounted workspace private waits for the user to confirm it.
+  @tracked private confirmingPrivate = false;
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
@@ -206,7 +211,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         value: 'linked',
         label: `${CHOICE_LABELS.linked} (recommended)`,
         description:
-          'The home card, the pages the workspace’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder is shown too, so keep drafts in a folder of their own.',
+          'The home card, the pages the workspace’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder, or in a folder inside it, is shown too, so keep drafts in a folder outside the ones this opens.',
         disabled: narrow,
       },
       {
@@ -281,6 +286,21 @@ export default class HostURLVisitorAccess extends Component<Signature> {
 
   @action
   private makePrivate() {
+    if (this.args.mounted) {
+      this.confirmingPrivate = true;
+    } else {
+      this.saveTask.perform('private');
+    }
+  }
+
+  @action
+  private cancelMakePrivate() {
+    this.confirmingPrivate = false;
+  }
+
+  @action
+  private confirmMakePrivate() {
+    this.confirmingPrivate = false;
     this.saveTask.perform('private');
   }
 
@@ -335,10 +355,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       ? id.slice(this.args.realmURL.length)
       : id;
 
-  private listed = (cards: VisitorAccessCard[]) => cards.slice(0, LISTED);
+  private listed = <T,>(items: T[]) => items.slice(0, LISTED);
 
-  private more = (total: number, cards: VisitorAccessCard[]) =>
-    Math.max(0, total - Math.min(cards.length, LISTED));
+  private more = (total: number, items: unknown[]) =>
+    Math.max(0, total - Math.min(items.length, LISTED));
 
   private refusedLinksListed = (preview: VisitorAccessPreview) =>
     preview.refusedLinks.slice(0, LISTED);
@@ -411,6 +431,27 @@ export default class HostURLVisitorAccess extends Component<Signature> {
                 {{/each}}
                 {{#let
                   (this.more this.preview.privateCount this.preview.private)
+                  as |more|
+                }}
+                  {{#if more}}
+                    <li class='muted'>and {{more}} more</li>
+                  {{/if}}
+                {{/let}}
+              </ul>
+            {{/if}}
+            {{#if this.preview.fileCount}}
+              <p data-test-visitor-access-file-count>
+                Visitors will also see
+                {{this.preview.fileCount}}
+                {{if (eq this.preview.fileCount 1) 'file' 'files'}}
+                that these cards show.
+              </p>
+              <ul class='cards' data-test-visitor-access-files>
+                {{#each (this.listed this.preview.files) as |file|}}
+                  <li data-test-visitor-access-file={{file}}>{{file}}</li>
+                {{/each}}
+                {{#let
+                  (this.more this.preview.fileCount this.preview.files)
                   as |more|
                 }}
                   {{#if more}}
@@ -519,6 +560,35 @@ export default class HostURLVisitorAccess extends Component<Signature> {
             >Make private again</Button>
           {{/if}}
         </div>
+        {{#if this.confirmingPrivate}}
+          <Alert
+            @tone='warning'
+            @title='Make this workspace private?'
+            role='group'
+            data-test-visitor-access-confirm-private
+          >
+            <:default>
+              Visitors who aren’t signed in can’t open any page of this
+              workspace’s sites until you choose what they can see again.
+            </:default>
+            <:action>
+              <Button
+                @tone='neutral'
+                @appearance='plain'
+                @size='sm'
+                {{on 'click' this.cancelMakePrivate}}
+                data-test-visitor-access-cancel-private
+              >Cancel</Button>
+              <Button
+                @tone='danger'
+                @appearance='accent'
+                @size='sm'
+                {{on 'click' this.confirmMakePrivate}}
+                data-test-visitor-access-confirm-private-button
+              >Make private</Button>
+            </:action>
+          </Alert>
+        {{/if}}
         {{#if this.saveError}}
           <p class='error' role='alert' data-test-visitor-access-save-error>
             {{this.saveError}}

@@ -189,6 +189,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     return this.hostUrlService.hostURLsFor(this.args.realmURL);
   }
 
+  private get hasHostURLs(): boolean {
+    return this.hostURLs.length > 0;
+  }
+
   // The Boxel Space URL the realm can be mounted at, in its owner's Space.
   private get boxelSpaceURL(): string | undefined {
     return this.hostUrlService.stateFor(this.args.realmURL)?.boxelSpaceURL;
@@ -758,6 +762,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         {{#if this.canChooseVisitorAccess}}
           <HostURLVisitorAccess
             @realmURL={{@realmURL}}
+            @mounted={{this.hasHostURLs}}
             @onChange={{this.recheckHomePage}}
             @onLeave={{@onClose}}
           />

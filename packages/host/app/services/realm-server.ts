@@ -142,6 +142,9 @@ export interface VisitorAccessPreview {
   private: VisitorAccessCard[];
   privateCount: number;
   refusedLinks: { from: string; to: string }[];
+  // The files, such as images, the rules open, by their path in the realm.
+  files: string[];
+  fileCount: number;
   truncated: boolean;
   unjudgedGrants: number;
 }
