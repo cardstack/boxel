@@ -306,7 +306,7 @@ export function setupTransientRenderFixture(
         virtualNetwork,
         reader: stubReader(),
         prerenderer: stubPrerenderer(outcomes),
-        auth: 'test-auth',
+        auth: () => 'test-auth',
         jobInfo: {
           jobId: jobId++,
           reservationId: 1,

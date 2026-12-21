@@ -85,6 +85,11 @@ export interface SerializedError {
   // failure carries this instead of latching the transient failure as the
   // card's verdict.
   gatewayFailure?: true;
+  // Set when a request was refused because the session it carried had expired
+  // (a 401 that says so). It describes the session, not the resource. Stamped
+  // only where the response is read (`CardError.fromFetchResponse`), never
+  // inferred from a 401, which a realm also answers a reader it refuses.
+  sessionExpired?: true;
 }
 
 // What a card's data read reports about its failed render: the error's
@@ -144,8 +149,9 @@ export function isGatewayFailureStatus(status: unknown): boolean {
 // request aborted, met a 5xx from the prerender path or lost its connection
 // before any response existed (`visitRequestFailure`, which the visit loops
 // stamp on a rejection the prerender client marked with
-// `markVisitRequestFailure`), or a fetch that met a gateway or network failure
-// (`gatewayFailure`). The render twin of `isTransientModuleError`
+// `markVisitRequestFailure`), a fetch that met a gateway or network failure
+// (`gatewayFailure`), or one refused because the render's own session had
+// expired (`sessionExpired`). The render twin of `isTransientModuleError`
 // (definition-lookup.ts). Never keyed on a bare status, which a card render
 // can produce for its own reasons. A genuine render error (a template that
 // throws, a 500 from the card) is not transient.
@@ -166,6 +172,7 @@ export function isTransientRenderError(
     error.rendererCrashed === true ||
     error.visitRequestFailure === true ||
     error.gatewayFailure === true ||
+    error.sessionExpired === true ||
     isLegacyRenderTimeout(error)
   );
 }
@@ -284,7 +291,7 @@ export function transientRenderErrorSQL(alias: string): string {
   let doc = `${alias}.error_doc`;
   let flag = (key: string) =>
     `CAST(${doc} ->> '${key}' AS TEXT) IN ('true', '1')`;
-  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${
+  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${flag('sessionExpired')} OR ${
     // LEGACY READER (see `isLegacyRenderTimeout`): delete with it.
     `${doc} ->> 'title' = '${RENDER_TIMEOUT_TITLE}' OR ${doc} ->> 'message' LIKE '${RENDER_TIMEOUT_MESSAGE_PREFIX}%'`
   }), FALSE)`;
@@ -729,6 +736,18 @@ export function formattedError(
   };
 }
 
+// The refusal of an expired session, as a realm words it (plain text) and as
+// the realm server does (`{"errors":["Token expired"]}`).
+// `AuthenticationErrorMessages.TokenExpired`, repeated because router.ts
+// imports this module.
+const TOKEN_EXPIRED = 'Token expired';
+function saysTokenExpired(text: string, json: any): boolean {
+  return (
+    text === TOKEN_EXPIRED ||
+    (Array.isArray(json?.errors) && json.errors[0] === TOKEN_EXPIRED)
+  );
+}
+
 export class CardError extends Error implements SerializedError {
   message: string;
   status: number;
@@ -743,6 +762,7 @@ export class CardError extends Error implements SerializedError {
   deps?: string[];
   awaitingIndex?: true;
   gatewayFailure?: true;
+  sessionExpired?: true;
   // Structured detail about what the error concerns, for a caller that acts on
   // it rather than reading the message.
   meta?: Record<string, unknown>;
@@ -788,6 +808,9 @@ export class CardError extends Error implements SerializedError {
     if (err.gatewayFailure) {
       result.gatewayFailure = true;
     }
+    if (err.sessionExpired) {
+      result.sessionExpired = true;
+    }
     if (err.additionalErrors) {
       result.additionalErrors = err.additionalErrors.map((inner) =>
         CardError.fromSerializableError(inner),
@@ -829,6 +852,16 @@ export class CardError extends Error implements SerializedError {
       // downstream classifier keys on the marker and never re-infers intent
       // from a number a card render can also produce.
       let gatewayFailure = isGatewayFailureStatus(response.status);
+      if (response.status === 401 && saysTokenExpired(text, maybeErrorJSON)) {
+        let error = new CardError(`unable to fetch ${url}: ${TOKEN_EXPIRED}`, {
+          id: url,
+          title: response.statusText,
+          status: response.status,
+          responseText: text,
+        });
+        error.sessionExpired = true;
+        return error;
+      }
       // TODO probably we should refactor this--i don't think our errors follow
       // this shape anymore
       if (

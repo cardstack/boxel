@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import {
+  CardError,
   PRERENDER_HTML_VISIT_FAILURE_RETRY_CAP,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
@@ -93,6 +94,37 @@ module(basename(import.meta.filename), function (hooks) {
         additionalErrors: null,
       }),
       'a bare gateway status is not enough',
+    );
+  });
+
+  test('a fetch refused because its session expired is transient; any other refusal is not', async function (assert) {
+    let refusal = (status: number, body: string) =>
+      CardError.fromFetchResponse(
+        cardURL('n1'),
+        new Response(body, { status }),
+      );
+    assert.true(
+      isTransientRenderError(await refusal(401, 'Token expired')),
+      'as a realm words it',
+    );
+    let fromServer = await refusal(401, '{"errors":["Token expired"]}');
+    assert.true(
+      isTransientRenderError(fromServer),
+      'as the realm server words it',
+    );
+    assert.true(
+      fromServer.message.includes('Token expired'),
+      'and the message says why',
+    );
+    assert.false(
+      isTransientRenderError(
+        await refusal(401, 'Missing Authorization header'),
+      ),
+      'a request that carried no session',
+    );
+    assert.false(
+      isTransientRenderError(await refusal(403, 'Token expired')),
+      'a reader the realm forbids',
     );
   });
 

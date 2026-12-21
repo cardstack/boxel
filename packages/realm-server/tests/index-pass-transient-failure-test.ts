@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import {
+  CardError,
   IndexQueryEngine,
   IndexWriter,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
@@ -22,6 +23,7 @@ import {
   type ResolvedCodeRef,
   type SerializedError,
 } from '@cardstack/runtime-common';
+import { serializableError } from '@cardstack/runtime-common/error';
 import { IndexRunner } from '@cardstack/runtime-common/index-runner';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -81,7 +83,30 @@ const pageCrash: SerializedError = {
 // `aborts` is a prerender request that failed transiently, as the prerender
 // client throws it (marked); `refused` is one the prerender path refused, a
 // 4xx (unmarked).
-type LogOutcome = 'good' | 'times-out' | 'aborts' | 'refused' | 'broken';
+// `session-expired` is a visit whose fetch was refused because the render's own
+// session had expired.
+type LogOutcome =
+  | 'good'
+  | 'times-out'
+  | 'aborts'
+  | 'refused'
+  | 'broken'
+  | 'session-expired';
+
+// The error a render's fetch meets once its session has expired, as the realm
+// refuses it.
+async function sessionExpired(): Promise<SerializedError> {
+  let file = url(logName);
+  return serializableError(
+    await CardError.fromFetchResponse(
+      file,
+      new Response('Token expired', {
+        status: 401,
+        statusText: 'Unauthorized',
+      }),
+    ),
+  );
+}
 
 // The post's visit fuses its file extract into the card render, so a card
 // render that kills the page (a timeout, or a crash that wedges the tab)
@@ -142,9 +167,14 @@ function prerenderer(
   logOutcome: () => LogOutcome,
   postOutcome: () => PostOutcome,
   virtualNetwork: VirtualNetwork,
+  sessionsUsed: string[],
 ): Prerenderer {
   return {
-    async prerenderVisit(args: { url: string }): Promise<RenderVisitResponse> {
+    async prerenderVisit(args: {
+      url: string;
+      auth: string;
+    }): Promise<RenderVisitResponse> {
+      sessionsUsed.push(args.auth);
       if (args.url === url(logName)) {
         let outcome = logOutcome();
         if (outcome === 'aborts') {
@@ -159,7 +189,12 @@ function prerenderer(
             'Prerender request to http://prerender.test/prerender-visit failed with status 400: URL is required',
           );
         }
-        if (outcome === 'times-out' || outcome === 'broken') {
+        if (outcome !== 'good') {
+          let errors = {
+            'times-out': renderTimeout,
+            broken: genuineError,
+            'session-expired': await sessionExpired(),
+          };
           return {
             fileExtract: {
               id: url(logName),
@@ -169,7 +204,7 @@ function prerenderer(
               deps: [],
               error: {
                 type: 'file-error',
-                error: outcome === 'times-out' ? renderTimeout : genuineError,
+                error: errors[outcome],
               },
             },
           } as unknown as RenderVisitResponse;
@@ -273,6 +308,8 @@ module(basename(import.meta.filename), function (hooks) {
   let virtualNetwork: VirtualNetwork;
   let logOutcome: LogOutcome;
   let postOutcome: PostOutcome;
+  let sessionsUsed: string[];
+  let sessionsAsked: number;
   let jobCounter = 3_000_000;
 
   hooks.beforeEach(async function () {
@@ -281,6 +318,8 @@ module(basename(import.meta.filename), function (hooks) {
     virtualNetwork = new VirtualNetwork();
     logOutcome = 'good';
     postOutcome = 'good';
+    sessionsUsed = [];
+    sessionsAsked = 0;
   });
 
   hooks.afterEach(async function () {
@@ -320,8 +359,9 @@ module(basename(import.meta.filename), function (hooks) {
         () => logOutcome,
         () => postOutcome,
         virtualNetwork,
+        sessionsUsed,
       ),
-      auth: 'auth',
+      auth: () => `sessions-${++sessionsAsked}`,
       // Only a card's error path fetches: the realm's info, to read the
       // module cache for the card's dependency errors.
       fetch: (async (input: string) => {
@@ -428,8 +468,19 @@ module(basename(import.meta.filename), function (hooks) {
     await passFinished(name, minutesAgo, 'resolved', { generation: 1 });
   }
 
-  for (let outcome of ['times-out', 'aborts'] as const) {
-    test(`a linked log whose visit ${outcome === 'times-out' ? 'times out' : 'aborts'} keeps its last good row, and the linking card stays searchable`, async function (assert) {
+  test('each visit renders with the sessions current when it starts', async function (assert) {
+    // A pass can outlast one set of sessions, so it can't hold the first.
+    await pass(logName, postName);
+    assert.deepEqual(sessionsUsed, ['sessions-1', 'sessions-2']);
+  });
+
+  const failures = {
+    'times-out': 'times out',
+    aborts: 'aborts',
+    'session-expired': 'meets its own expired session',
+  } as const;
+  for (let outcome of Object.keys(failures) as (keyof typeof failures)[]) {
+    test(`a linked log whose visit ${failures[outcome]} keeps its last good row, and the linking card stays searchable`, async function (assert) {
       await pass(logName, postName);
       assert.false(Boolean((await row(logName, 'file')).has_error));
       assert.deepEqual(await searchPosts(), [url('Post/p1')]);

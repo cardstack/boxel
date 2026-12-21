@@ -4,6 +4,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   presentsAsRenderSession,
+  renewedRenderSessions,
   renderSessionSecret,
   VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -31,7 +32,51 @@ function claimsFor(auth: string, realm: string) {
   );
 }
 
-module(basename(import.meta.filename), function () {
+module(basename(import.meta.filename), function (hooks) {
+  let realNow = Date.now;
+  hooks.afterEach(function () {
+    Date.now = realNow;
+  });
+
+  test('a job that outlasts its first render sessions still renders with good ones', function (assert) {
+    let realm = 'http://realm-server.example/user/realm/';
+    let createPrerenderAuth = buildCreatePrerenderAuth(secretSeed);
+    let mints = 0;
+    let sessions = renewedRenderSessions(() => {
+      mints++;
+      return createPrerenderAuth(
+        userId,
+        { [realm]: ['read'] },
+        { realmAuthority: true },
+      );
+    });
+    let start = realNow();
+    let first = '';
+    let leastSecondsLeft = Infinity;
+    let hours = 5;
+    for (let minute = 0; minute <= hours * 60; minute++) {
+      Date.now = () => start + minute * 60 * 1000;
+      let auth = sessions();
+      first ||= auth;
+      // Throws once the token has expired.
+      let { exp } = claimsFor(auth, realm);
+      leastSecondsLeft = Math.min(leastSecondsLeft, exp - Date.now() / 1000);
+    }
+    assert.throws(
+      () => claimsFor(first, realm),
+      /expired/,
+      'the job outlasted its first sessions',
+    );
+    assert.true(
+      leastSecondsLeft >= 10 * 60,
+      `every visit has at least 10 minutes left (least: ${leastSecondsLeft}s)`,
+    );
+    assert.true(
+      mints <= hours * 12 + 1,
+      `sessions are reused between renewals (${mints} mints)`,
+    );
+  });
+
   test('a given realm server URL is used for every realm', function (assert) {
     let createPrerenderAuth = buildCreatePrerenderAuth(
       secretSeed,
