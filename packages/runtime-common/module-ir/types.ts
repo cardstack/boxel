@@ -4,8 +4,8 @@
 // what it means. Lint, the shadow and the resolver read it; nothing outside the
 // indexer does, so it promises no compatibility beyond one `indexer_version`.
 //
-// These types follow the Module IR format document of the Indexing Speed Up
-// project. Any change to them changes `indexer_version`, so no code ever reads
+// ADR 066 defines the subset of TypeScript these types record, and its §1.9
+// the reason codes below. Any change to them changes `indexer_version`, so no code ever reads
 // an IR written by different code, and there is no version field.
 
 export interface ModuleIR {
@@ -58,7 +58,9 @@ export interface ClassIR {
   extends: Ref | Unread;
   // enumField wrapped in markDefinition.
   marked?: true;
-  displayName?: string;
+  // A literal static displayName, or the `non-literal-display-name` marker in
+  // place of one; absent when the class inherits its name.
+  displayName?: string | Unread;
   // A local name hits `icons`; a Ref is imported and lifted by the resolver.
   icon?: { local: string } | Ref | Unread;
   // Declaration order.

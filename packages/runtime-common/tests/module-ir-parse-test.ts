@@ -516,25 +516,26 @@ export class Variable extends CardDef { static displayName = name; }
 export class Getter extends CardDef { static get displayName() { return 'G'; } }
 `;
     let ir = await parseModuleIR('https://realm/names.gts', source);
+    let variable = unread('non-literal-display-name', {
+      start: source.indexOf('= name;') + 2,
+      end: source.indexOf('= name;') + 6,
+    });
+    let getter = unread(
+      'non-literal-display-name',
+      at(source, "static get displayName() { return 'G'; }"),
+    );
+    // The marker sits in place of the name, so a class whose name can't be
+    // read doesn't look like one that inherits it.
     assert.deepEqual(
       ir.classes.map((c) => [c.local, c.displayName]),
       [
         ['Literal', 'Literal'],
         ['Template', 'Plain'],
-        ['Variable', undefined],
-        ['Getter', undefined],
+        ['Variable', variable],
+        ['Getter', getter],
       ],
     );
-    assert.deepEqual(ir.unread, [
-      unread('non-literal-display-name', {
-        start: source.indexOf('= name;') + 2,
-        end: source.indexOf('= name;') + 6,
-      }),
-      unread(
-        'non-literal-display-name',
-        at(source, "static get displayName() { return 'G'; }"),
-      ),
-    ]);
+    assert.deepEqual(ir.unread, [variable, getter]);
   },
 
   'gives spans in UTF-16 offsets of the authored source': async (assert) => {
@@ -707,21 +708,38 @@ export const Named = enumField(StringField, { ...extra, displayName: 'Named' });
 export const Spread = enumField(StringField, { displayName: 'Lost', ...extra });
 export const Shared = enumField(StringField, config);
 export const Bare = enumField(StringField);
+export const Getter = enumField(StringField, { get displayName() { return 'G'; } });
+export const Method = enumField(StringField, { displayName() {} });
 `;
     let ir = await parseModuleIR('https://realm/enum-config.gts', source);
+    let spread = unread(
+      'non-literal-display-name',
+      at(source, '...extra', 'Spread'),
+    );
+    let shared = unread(
+      'non-literal-display-name',
+      at(source, 'config', 'Shared'),
+    );
+    let getter = unread(
+      'non-literal-display-name',
+      at(source, "get displayName() { return 'G'; }"),
+    );
+    let method = unread(
+      'non-literal-display-name',
+      at(source, 'displayName() {}'),
+    );
     assert.deepEqual(
       ir.classes.map((c) => [c.local, c.displayName]),
       [
         ['Named', 'Named'],
-        ['Spread', undefined],
-        ['Shared', undefined],
+        ['Spread', spread],
+        ['Shared', shared],
         ['Bare', undefined],
+        ['Getter', getter],
+        ['Method', method],
       ],
     );
-    assert.deepEqual(ir.unread, [
-      unread('non-literal-display-name', at(source, '...extra', 'Spread')),
-      unread('non-literal-display-name', at(source, 'config', 'Shared')),
-    ]);
+    assert.deepEqual(ir.unread, [spread, shared, getter, method]);
   },
 
   'passes over TypeScript declarations that have no value': async (assert) => {
@@ -747,6 +765,89 @@ export abstract class Base extends CardDef {
     );
     assert.deepEqual(ir.unread, []);
   },
+
+  'reads a local extends only when it names a class in the module': async (
+    assert,
+  ) => {
+    let source = `import * as api from '@cardstack/base/card-api';
+import { CardDef } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { Mixin } from './mixin';
+
+export class Early extends Later {}
+const Base = Mixin(CardDef);
+export class FromFactory extends Base {}
+const Alias = CardDef;
+export class FromAlias extends Alias {}
+const { CardDef: Destructured } = api;
+export class FromDestructured extends Destructured {}
+export class FromGlobal extends Error {}
+class Later extends CardDef {}
+class Plain {}
+export class FromPlain extends Plain {}
+const Tone = enumField(StringField, {});
+export class FromEnum extends Tone {}
+const Inline = class extends CardDef {};
+export class FromInline extends Inline {}
+`;
+    let ir = await parseModuleIR('https://realm/local-extends.gts', source);
+    let local = (name: string): Ref => ({ kind: 'local', name });
+    let marked = (name: string, from: string) =>
+      unread('non-literal-extends', at(source, name, from));
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.extends]),
+      [
+        // A class declared below still counts: class names are collected first.
+        ['Early', local('Later')],
+        ['FromFactory', marked('Base', 'extends Base')],
+        ['FromAlias', marked('Alias', 'extends Alias')],
+        ['FromDestructured', marked('Destructured', 'extends Destructured')],
+        ['FromGlobal', marked('Error', 'extends Error')],
+        ['Later', { kind: 'import', specifier: CARD_API, imported: 'CardDef' }],
+        // A class with no extends has no ClassIR, but it is still a class.
+        ['FromPlain', local('Plain')],
+        [
+          'Tone',
+          {
+            kind: 'import',
+            specifier: '@cardstack/base/string',
+            imported: 'default',
+          },
+        ],
+        ['FromEnum', local('Tone')],
+        [
+          'Inline',
+          unread(
+            'class-factory',
+            at(source, 'class extends CardDef {}', 'const Inline'),
+          ),
+        ],
+        ['FromInline', local('Inline')],
+      ],
+    );
+  },
+
+  'keeps spans in the authored source when it starts with a byte order mark':
+    async (assert) => {
+      let source = `\uFEFFimport { CardDef } from '@cardstack/base/card-api';
+const Label = <template>label</template>;
+export class Marked extends Mixin(CardDef) {
+  <template>hi</template>
+}
+`;
+      let ir = await parseModuleIR('https://realm/bom.gts', source);
+      assert.strictEqual(ir.parseError, undefined);
+      assert.deepEqual(
+        ir.classes.map((c) => [c.local, c.extends]),
+        [
+          [
+            'Marked',
+            unread('non-literal-extends', at(source, 'Mixin(CardDef)')),
+          ],
+        ],
+      );
+    },
 
   'gives the same bytes the same IR': async (assert) => {
     for (let [url, source] of [

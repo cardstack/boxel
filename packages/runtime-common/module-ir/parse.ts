@@ -96,11 +96,16 @@ export async function parseModuleIR(
 // parse error stay right too. The offset of each expression template is added
 // to `templateStarts`.
 function blankTemplates(source: string, templateStarts: Set<number>): string {
-  let templates = contentTagPreprocessor().parse(source);
+  // content-tag's offsets come out short when the source starts with a byte
+  // order mark, so it parses the source without one and the offsets are
+  // moved back.
+  let bom = source.startsWith('\uFEFF') ? 1 : 0;
+  let templates = contentTagPreprocessor().parse(source.slice(bom));
   let output = '';
   let offset = 0;
   for (let template of templates) {
-    let { startUtf16Codepoint: start, endUtf16Codepoint: end } = template.range;
+    let start = template.range.startUtf16Codepoint + bom;
+    let end = template.range.endUtf16Codepoint + bom;
     let [open, close] =
       template.type === 'class-member' ? ['static{', '}'] : ['void`', '`'];
     if (template.type === 'expression') {
@@ -193,6 +198,9 @@ class ModuleReader {
   classes: ClassIR[] = [];
   unread: Unread[] = [];
   #importsByLocal = new Map<string, ImportBinding>();
+  // Top-level names bound to a class in the module: the only names an
+  // `extends` may name as a local Ref.
+  #classBound = new Set<string>();
   #platform: PlatformNames;
   #templateStarts: Set<number>;
 
@@ -206,8 +214,51 @@ class ModuleReader {
       }
     }
     this.#platform = new PlatformNames(this.imports);
+    // Class declarations are hoisted and a class may extend a binding
+    // declared below it, so every class-bound name is known before any
+    // `extends` is read.
+    for (let statement of program.body) {
+      this.#collectClassBound(statement);
+    }
     for (let statement of program.body) {
       this.#readStatement(statement);
+    }
+  }
+
+  // A class declaration, or a binding whose value is a class expression, an
+  // enumField call or a markDefinition call. A class with no `extends` counts
+  // too: it is a class in the module, though never a definition.
+  #collectClassBound(node: t.Statement) {
+    if (
+      node.type === 'ExportNamedDeclaration' ||
+      node.type === 'ExportDefaultDeclaration'
+    ) {
+      if (node.declaration && node.declaration.type !== 'ClassExpression') {
+        this.#collectClassBound(node.declaration as t.Statement);
+      }
+      return;
+    }
+    if (node.type === 'ClassDeclaration' && node.id && !node.declare) {
+      this.#classBound.add(node.id.name);
+    } else if (node.type === 'VariableDeclaration' && !node.declare) {
+      for (let declarator of node.declarations) {
+        if (declarator.id.type !== 'Identifier' || !declarator.init) {
+          continue;
+        }
+        let init = unwrap(declarator.init);
+        if (
+          init.type === 'ClassExpression' ||
+          (init.type === 'CallExpression' &&
+            (this.#isEnumField(init) ||
+              this.#platform.is(
+                init.callee,
+                'mark-definition',
+                'markDefinition',
+              )))
+        ) {
+          this.#classBound.add(declarator.id.name);
+        }
+      }
     }
   }
 
@@ -454,33 +505,28 @@ class ModuleReader {
     let [base, configArg] = call.arguments;
     let parent = base ? unwrap(base) : undefined;
     let config = configArg ? unwrap(configArg) : undefined;
-    let displayName: string | undefined;
+    // The last property that sets `displayName` decides it. A spread or a
+    // computed key may set it, so it is a marker unless a literal follows.
+    let decidedBy: t.Node | undefined;
     if (config?.type === 'ObjectExpression') {
-      // A spread or computed key may set `displayName` unless a literal one
-      // follows it.
-      let unknown: t.Node | undefined;
       for (let property of config.properties) {
         if (
-          property.type === 'ObjectProperty' &&
-          !property.computed &&
-          keyName(property.key) === 'displayName'
-        ) {
-          unknown = undefined;
-          displayName = this.#displayNameOf(property.value);
-        } else if (
           property.type === 'SpreadElement' ||
-          ('computed' in property && property.computed)
+          ('computed' in property && property.computed) ||
+          ((property.type === 'ObjectProperty' ||
+            property.type === 'ObjectMethod') &&
+            keyName(property.key) === 'displayName')
         ) {
-          unknown = property;
-          displayName = undefined;
+          decidedBy = property;
         }
       }
-      if (unknown) {
-        this.#marker('non-literal-display-name', unknown);
-      }
     } else if (config) {
-      this.#marker('non-literal-display-name', config);
+      decidedBy = config;
     }
+    let displayName =
+      decidedBy?.type === 'ObjectProperty' && !decidedBy.computed
+        ? this.#displayNameOf(decidedBy.value)
+        : decidedBy && this.#marker('non-literal-display-name', decidedBy);
     this.classes.push({
       local,
       form: 'enumField',
@@ -498,9 +544,6 @@ class ModuleReader {
 
   // A class with no `extends` can never reach a base realm card or field
   // class, so it is never a definition, and is left out.
-  // An `extends` naming an unbound identifier, such as the global `Error`, is
-  // recorded as a local Ref: the resolver finds no class by that name, so it
-  // is not a definition.
   #readClass(node: t.ClassDeclaration, local: string) {
     if (!node.superClass) {
       return;
@@ -509,7 +552,7 @@ class ModuleReader {
     let extendsRef =
       this.#refOf(parent) ??
       this.#marker('non-literal-extends', node.superClass);
-    let displayName: string | undefined;
+    let displayName: string | Unread | undefined;
     for (let member of node.body.body) {
       if (
         (member.type === 'ClassProperty' ||
@@ -524,8 +567,7 @@ class ModuleReader {
           displayName = this.#displayNameOf(member.value);
         } else {
           // A getter, or a declaration with no value.
-          this.#marker('non-literal-display-name', member);
-          displayName = undefined;
+          displayName = this.#marker('non-literal-display-name', member);
         }
       }
     }
@@ -542,9 +584,9 @@ class ModuleReader {
   }
 
   // A string literal, or a template literal with no substitutions. Anything
-  // else is a `non-literal-display-name` marker, and the display name is
-  // left to be inherited.
-  #displayNameOf(node: t.Node): string | undefined {
+  // else is a `non-literal-display-name` marker, held in place so the
+  // resolver rejects the definitions that reach it.
+  #displayNameOf(node: t.Node): string | Unread {
     let value = unwrap(node);
     if (value.type === 'StringLiteral') {
       return value.value;
@@ -552,17 +594,20 @@ class ModuleReader {
     if (value.type === 'TemplateLiteral' && value.expressions.length === 0) {
       return value.quasis[0].value.cooked ?? value.quasis[0].value.raw;
     }
-    this.#marker('non-literal-display-name', node);
-    return undefined;
+    return this.#marker('non-literal-display-name', node);
   }
 
-  // An identifier bound to an import or to anything in this module, or
-  // `ns.Name` on a namespace import. Any other expression is not a reference.
+  // An identifier bound to an import or to a class in this module, or
+  // `ns.Name` on a namespace import. Any other expression is not a reference:
+  // an identifier bound to anything else, such as `const Base = Mixin(X)` or
+  // the global `Error`, could hide a class the parser can't read.
   #refOf(node: t.Node): Ref | undefined {
     if (node.type === 'Identifier') {
       let binding = this.#importsByLocal.get(node.name);
       if (!binding) {
-        return { kind: 'local', name: node.name };
+        return this.#classBound.has(node.name)
+          ? { kind: 'local', name: node.name }
+          : undefined;
       }
       if (binding.imported === '*') {
         return undefined;
