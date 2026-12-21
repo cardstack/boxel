@@ -12,7 +12,7 @@ import type {
   CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
-import { param, query, VirtualNetwork } from '@cardstack/runtime-common';
+import { VirtualNetwork } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
@@ -35,6 +35,7 @@ import {
   prerenderFileExtract as prerenderFileExtractProcedure,
 } from '../realm-procedures/procedures/prerender-visit.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 import { createJWT } from '../utils/jwt.ts';
 
 import {
@@ -933,11 +934,7 @@ module(basename(import.meta.filename), function () {
       };
       // The test server mounts the realm without the `realm_registry` row a
       // deployment gives it, which the route finds its target realm by.
-      await query(dbAdapter, [
-        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
-        param(realmURL),
-        `, 'source', 'test/prerender', 'test-owner') ON CONFLICT (url) DO NOTHING`,
-      ]);
+      await registerServedRealm(dbAdapter, realmURL);
       let app = new Koa();
       let router = new Router();
       router.post(
@@ -1053,11 +1050,7 @@ module(basename(import.meta.filename), function () {
       };
       // The test server mounts the realm without the `realm_registry` row a
       // deployment gives it, which the route finds its target realm by.
-      await query(dbAdapter, [
-        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
-        param(realmURL),
-        `, 'source', 'test/prerender', 'test-owner') ON CONFLICT (url) DO NOTHING`,
-      ]);
+      await registerServedRealm(dbAdapter, realmURL);
       let deps = {
         dbAdapter,
         matrixServerName: 'localhost',

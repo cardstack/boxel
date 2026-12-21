@@ -110,21 +110,27 @@ export function prerenderVisitDocument<K extends PrerenderVisitKind>(
 // has a ceiling. The refusal for a caller the realm doesn't let read keeps
 // the routes' wording. No connector tool reaches these, so they name no rate
 // bucket.
-function visitDescriptor(kind: PrerenderVisitKind): ServerDescriptor<'user'> {
-  return {
-    name: VISITS[kind].name,
-    level: 'read',
-    target: 'realm',
-    posture: {
-      callers: 'user',
-      rendersCallersCode: true,
-      messages: {
-        forbidden: (user, realm) =>
-          `${user} does not have permissions in ${realm}`,
-      },
-    },
-  };
-}
+const visitPosture: ServerDescriptor<'user'>['posture'] = {
+  callers: 'user',
+  rendersCallersCode: true,
+  messages: {
+    forbidden: (user, realm) => `${user} does not have permissions in ${realm}`,
+  },
+};
+
+export const prerenderCardDescriptor: ServerDescriptor<'user'> = {
+  name: VISITS.card.name,
+  level: 'read',
+  target: 'realm',
+  posture: visitPosture,
+};
+
+export const prerenderFileExtractDescriptor: ServerDescriptor<'user'> = {
+  name: VISITS['file-extract'].name,
+  level: 'read',
+  target: 'realm',
+  posture: visitPosture,
+};
 
 function visitRun<K extends PrerenderVisitKind>(kind: K) {
   let { name, pass, payload } = VISITS[kind];
@@ -170,11 +176,11 @@ export const prerenderCard: ServerProcedure<
   RenderResponse,
   'user',
   Reads
-> = defineProcedure(visitDescriptor('card'), visitRun('card'));
+> = defineProcedure(prerenderCardDescriptor, visitRun('card'));
 
 export const prerenderFileExtract: ServerProcedure<
   PrerenderVisitInput,
   FileExtractResponse,
   'user',
   Reads
-> = defineProcedure(visitDescriptor('file-extract'), visitRun('file-extract'));
+> = defineProcedure(prerenderFileExtractDescriptor, visitRun('file-extract'));
