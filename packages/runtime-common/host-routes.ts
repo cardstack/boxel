@@ -606,6 +606,28 @@ export function validateHostRoutes(
   return validator.run(rules);
 }
 
+// The routes of a tree an index stored before every redirect answered 302
+// may hold a 301. Their redirects and aliases answer 302, as the routes
+// validated now do.
+export function withHostRouteRedirectStatus(
+  routes: readonly HostRoute[],
+): HostRoute[] {
+  return routes.map((route): HostRoute => {
+    let children = withHostRouteRedirectStatus(route.routes);
+    if (
+      route.kind === 'redirect' ||
+      (route.kind !== 'fixed-card' && route.statusCode !== undefined)
+    ) {
+      return {
+        ...route,
+        statusCode: HOST_ROUTE_REDIRECT_STATUS,
+        routes: children,
+      };
+    }
+    return { ...route, routes: children };
+  });
+}
+
 /**
  * The routing map of fixed paths the server has always served: each
  * top-level fixed card route and fixed redirect, in authored order.

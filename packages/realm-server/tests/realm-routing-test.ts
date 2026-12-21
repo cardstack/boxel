@@ -630,6 +630,35 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a tree stored when routes could answer 301 answers 302', async function (assert) {
+      // What an index stored when a redirect route and an alias could
+      // answer 301.
+      await dbAdapter.execute(
+        `UPDATE realm_meta SET value = jsonb_set(jsonb_set(value, '{hostRoutes,routes,1,statusCode}', '301'::jsonb), '{hostRoutes,routes,2,statusCode}', '301'::jsonb) WHERE realm_url = $1`,
+        { bind: [realmURL.href] },
+      );
+      testRealm.clearRealmIndexCaches();
+
+      let { routes } = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        routes.map((route) => [
+          route.fullPath,
+          route.kind === 'fixed-card' ? undefined : route.statusCode,
+        ]),
+        [
+          ['/', undefined],
+          ['/old', 302],
+          ['/people/:person_id', 302],
+          ['/:person_slug', undefined],
+        ],
+        'the redirect and the alias answer 302',
+      );
+      assert.deepEqual(await testRealm.getHostRoutingMap(), [
+        { path: '/', id: `${realmURL.href}home` },
+        { path: '/old', redirectTo: '/', statusCode: 302 },
+      ]);
+    });
+
     test('an index written before the routes were stored gets them from an index of realm.json', async function (assert) {
       // What an index written before the index stored host routes holds.
       await dbAdapter.execute(
