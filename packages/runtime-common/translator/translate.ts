@@ -18,7 +18,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
 // `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
-// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`.
+// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`, and
+// `js_index` for a numeric index.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -58,14 +59,20 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
   try {
     output = translator.translateFunction(parsed.node);
   } catch (error) {
-    if (!(error instanceof TooLarge)) {
+    // A deeply nested expression exhausts the stack before the output
+    // limit; both are a body too large to translate.
+    if (!(error instanceof TooLarge) && !(error instanceof RangeError)) {
       throw error;
     }
     translator.reject(parsed.node, 'too-large');
     output = '';
   }
   if (translator.reasons.length > 0) {
-    return { status: 'rejected', reasons: translator.reasons };
+    // In source order, outer reasons before the ones inside them.
+    let reasons = [...translator.reasons].sort(
+      (a, b) => a.span.start - b.span.start || b.span.end - a.span.end,
+    );
+    return { status: 'rejected', reasons };
   }
   return { status: 'translated', formula: { mode: 'jq', source: output } };
 }
@@ -190,6 +197,7 @@ const JQ_KEYWORDS = new Set([
 ]);
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const JQ_LITERALS = new Set(['null', 'true', 'false']);
 
 class Translator {
   reasons: TranslatorReason[] = [];
@@ -200,6 +208,8 @@ class Translator {
   // The function body's own statements, the only place a `var` is scoped
   // the way a translated binding is.
   private topLevel = new Set<t.Statement>();
+  // Inside a rejected loop, whose `break` and `continue` are its own.
+  private loopDepth = 0;
 
   constructor(offset: number) {
     this.offset = offset;
@@ -211,6 +221,42 @@ class Translator {
       span: { start: node.start! - this.offset, end: node.end! - this.offset },
     });
     return NULL;
+  }
+
+  // Translates `nodes` only for the reasons they hold, so a rejected node's
+  // children still report theirs. A function's body isn't visited: the
+  // function is already a `callback`.
+  private within(scope: Scope, ...nodes: (t.Node | null | undefined)[]): void {
+    for (let node of nodes) {
+      if (!node) {
+        continue;
+      }
+      if (node.type === 'SpreadElement' || node.type === 'RestElement') {
+        this.within(scope, node.argument);
+      } else if (
+        node.type === 'FunctionDeclaration' ||
+        node.type === 'ClassDeclaration'
+      ) {
+        this.reject(node, 'callback');
+      } else if (
+        node.type.endsWith('Statement') ||
+        node.type === 'VariableDeclaration'
+      ) {
+        this.statements([node as t.Statement], 0, scope, () => 'null');
+      } else if (node.type !== 'ArgumentPlaceholder') {
+        this.expression(node, scope);
+      }
+    }
+  }
+
+  // `scope` with `names` bound, for visiting code whose own bindings don't
+  // translate, such as a loop variable.
+  private bound(scope: Scope, names: string[]): Scope {
+    let inner = new Map(scope);
+    for (let name of names) {
+      inner.set(name, this.fresh(name));
+    }
+    return inner;
   }
 
   translateFunction(node: t.Node): string {
@@ -339,15 +385,30 @@ class Translator {
       case 'ForOfStatement':
       case 'WhileStatement':
       case 'DoWhileStatement':
+        this.reject(statement, 'loop');
+        this.loop(statement, scope);
+        return next();
       case 'BreakStatement':
       case 'ContinueStatement':
-        this.reject(statement, 'loop');
+        if (this.loopDepth === 0) {
+          this.reject(statement, 'loop');
+        }
         return next();
       case 'TryStatement':
         this.reject(statement, 'try-catch');
+        this.within(scope, statement.block, statement.finalizer);
+        if (statement.handler) {
+          this.within(
+            statement.handler.param
+              ? this.bound(scope, bindingNames(statement.handler.param))
+              : scope,
+            statement.handler.body,
+          );
+        }
         return next();
       case 'ThrowStatement':
         this.reject(statement, 'throw');
+        this.within(scope, statement.argument);
         return next();
       case 'FunctionDeclaration':
         this.reject(statement, 'callback');
@@ -355,6 +416,51 @@ class Translator {
       default:
         this.reject(statement, 'unsupported-statement');
         return next();
+    }
+  }
+
+  // A loop's head and body, for the reasons they hold. Its own counter and
+  // the `break`s that end it are part of the loop, so they add none.
+  private loop(
+    statement:
+      | t.ForStatement
+      | t.ForInStatement
+      | t.ForOfStatement
+      | t.WhileStatement
+      | t.DoWhileStatement,
+    scope: Scope,
+  ): void {
+    let head =
+      statement.type === 'ForStatement'
+        ? statement.init
+        : statement.type === 'ForInStatement' ||
+            statement.type === 'ForOfStatement'
+          ? statement.left
+          : undefined;
+    let inner = scope;
+    if (head?.type === 'VariableDeclaration') {
+      for (let declarator of head.declarations) {
+        this.within(scope, declarator.init);
+      }
+      inner = this.bound(
+        scope,
+        head.declarations.flatMap((declarator) => bindingNames(declarator.id)),
+      );
+    } else if (head && statement.type === 'ForStatement') {
+      this.within(scope, head);
+    }
+    this.within(
+      inner,
+      statement.type === 'ForInStatement' || statement.type === 'ForOfStatement'
+        ? statement.right
+        : undefined,
+      'test' in statement ? statement.test : undefined,
+    );
+    this.loopDepth++;
+    try {
+      this.within(inner, statement.body);
+    } finally {
+      this.loopDepth--;
     }
   }
 
@@ -373,6 +479,16 @@ class Translator {
     for (let declarator of statement.declarations) {
       let id = declarator.id;
       if (id.type === 'Identifier') {
+        let existing = inner.get(id.name);
+        if (
+          statement.kind === 'var' &&
+          !declarator.init &&
+          existing &&
+          existing !== UNINITIALIZED
+        ) {
+          // Redeclaring a `var` without a value leaves its value alone.
+          continue;
+        }
         let init = declarator.init
           ? this.expression(declarator.init, inner)
           : NULL;
@@ -400,6 +516,15 @@ class Translator {
               property.key.type !== 'StringLiteral')
           ) {
             this.reject(property, 'destructuring');
+            this.within(
+              inner,
+              property.type === 'ObjectProperty' && property.computed
+                ? property.key
+                : undefined,
+            );
+            for (let name of this.patternNames(property)) {
+              inner.set(name, this.fresh(name));
+            }
             continue;
           }
           let key =
@@ -411,6 +536,7 @@ class Translator {
               property,
               fromCard ? 'this-escape' : 'builtin-property',
             );
+            inner.set(property.value.name, this.fresh(property.value.name));
             continue;
           }
           let name = this.fresh(property.value.name);
@@ -419,6 +545,10 @@ class Translator {
         }
       } else {
         this.reject(id, 'destructuring');
+        this.within(inner, declarator.init);
+        for (let name of this.patternNames(id)) {
+          inner.set(name, this.fresh(name));
+        }
       }
     }
     let body = next(inner);
@@ -545,6 +675,7 @@ class Translator {
         if (node.expressions.length === 0) {
           return literal(stringLiteral(node.quasis[0].value.cooked ?? ''));
         }
+        this.within(scope, ...node.expressions);
         return this.reject(node, 'template-literal');
       case 'Identifier':
         return this.identifier(node, scope);
@@ -565,6 +696,7 @@ class Translator {
         ) {
           return this.reject(node, 'reads-clock');
         }
+        this.within(scope, ...node.arguments);
         return this.reject(node, 'new-expression');
       case 'UnaryExpression':
         return this.unary(node, scope);
@@ -583,16 +715,31 @@ class Translator {
         };
       }
       case 'ArrayExpression':
+        this.within(scope, ...node.elements);
         return this.reject(node, 'array-literal');
       case 'ObjectExpression':
+        for (let property of node.properties) {
+          if (property.type === 'ObjectProperty') {
+            this.within(
+              scope,
+              property.computed ? property.key : undefined,
+              property.value,
+            );
+          } else if (property.type === 'SpreadElement') {
+            this.within(scope, property.argument);
+          }
+        }
         return this.reject(node, 'object-literal');
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
         return this.reject(node, 'callback');
       case 'AssignmentExpression':
+        this.within(scope, node.right);
+        return this.reject(node, 'mutation');
       case 'UpdateExpression':
         return this.reject(node, 'mutation');
       case 'SequenceExpression':
+        this.within(scope, ...node.expressions);
         return this.reject(node, 'unsupported-operator');
       default:
         return this.reject(node, 'unsupported-expression');
@@ -638,9 +785,11 @@ class Translator {
       return memberOf(undefined, key);
     }
     if (key === undefined) {
+      this.within(scope, object, node.property);
       return this.reject(node.property, 'computed-member');
     }
     if (typeof key === 'string' && BUILTIN_PROPERTIES.has(key)) {
+      this.within(scope, object);
       return this.reject(node.property, 'builtin-property');
     }
     return memberOf(this.expression(object, scope), key);
@@ -651,13 +800,19 @@ class Translator {
     scope: Scope,
   ): Out {
     let callee = unwrap(node.callee);
+    // Rejects the call, still visiting its arguments and, for a method, the
+    // value it is called on.
+    let rejectCall = (code: TranslatorReasonCode, receiver?: t.Node) => {
+      this.within(scope, receiver, ...node.arguments);
+      return this.reject(node, code);
+    };
     if (
       node.arguments.some(
         (arg) =>
           arg.type === 'SpreadElement' || arg.type === 'ArgumentPlaceholder',
       )
     ) {
-      return this.reject(node, 'unsupported-expression');
+      return rejectCall('unsupported-expression');
     }
     let args = node.arguments as t.Expression[];
     // The first `count` arguments, translated. JavaScript evaluates any
@@ -676,13 +831,16 @@ class Translator {
           return args.length === 0
             ? literal('""')
             : call('js_string', ...leading(1));
-        case 'Boolean':
-          return args.length === 0
-            ? { code: 'false', kind: 'bool', cheap: true }
-            : { ...call('js_truthy', ...leading(1)), kind: 'bool' };
+        case 'Boolean': {
+          if (args.length === 0) {
+            return { code: 'false', kind: 'bool', cheap: true };
+          }
+          let value = this.expression(args[0], scope);
+          this.within(scope, ...args.slice(1));
+          return { ...call('js_truthy', value), kind: 'bool' };
+        }
       }
-      return this.reject(
-        node,
+      return rejectCall(
         JS_GLOBALS.has(callee.name) ? 'unsupported-builtin' : 'helper-call',
       );
     }
@@ -695,12 +853,12 @@ class Translator {
       let object = unwrap(callee.object);
       let method = propertyKey(callee) as string;
       if (object.type === 'ThisExpression') {
-        return this.reject(node, 'helper-call');
+        return rejectCall('helper-call');
       }
       if (object.type === 'Identifier' && !scope.has(object.name)) {
         if (object.name === 'Math') {
           if (method === 'random') {
-            return this.reject(node, 'reads-random');
+            return rejectCall('reads-random');
           }
           let math = MATH_FUNCTIONS[method];
           if (math && args.length >= math.arity) {
@@ -721,18 +879,18 @@ class Translator {
             }
             return outs.reduce((left, right) => call(builtin, left, right));
           }
-          return this.reject(node, 'unsupported-builtin');
+          return rejectCall('unsupported-builtin');
         }
         if (object.name === 'Date' && method === 'now') {
-          return this.reject(node, 'reads-clock');
+          return rejectCall('reads-clock');
         }
-        return this.reject(
-          node,
+        return rejectCall(
           JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
         );
       }
+      return rejectCall('method-call', object);
     }
-    return this.reject(node, 'method-call');
+    return rejectCall('method-call', callee);
   }
 
   private unary(node: t.UnaryExpression, scope: Scope): Out {
@@ -755,14 +913,20 @@ class Translator {
       case 'delete':
         return this.reject(node, 'mutation');
       default:
+        this.within(scope, node.argument);
         return this.reject(node, 'unsupported-operator');
     }
   }
 
   private binary(node: t.BinaryExpression, scope: Scope): Out {
     if (node.left.type === 'PrivateName') {
+      this.within(scope, node.right);
       return this.reject(node, 'unsupported-operator');
     }
+    let rejectBinary = (code: TranslatorReasonCode) => {
+      this.within(scope, node.left, node.right);
+      return this.reject(node, code);
+    };
     let operands = () => [
       this.expression(node.left, scope),
       this.expression(node.right, scope),
@@ -803,13 +967,13 @@ class Translator {
         // exception: JavaScript tells an omitted field from a stored `null`,
         // and BXL holds both as `null`.
         if (isNullish(node.left, scope) || isNullish(node.right, scope)) {
-          return this.reject(node, 'strict-nullish-equality');
+          return rejectBinary('strict-nullish-equality');
         }
         if (
           !isEqualityLiteral(node.left, scope) &&
           !isEqualityLiteral(node.right, scope)
         ) {
-          return this.reject(node, 'equality-without-literal');
+          return rejectBinary('equality-without-literal');
         }
         let [left, right] = operands();
         let operator = node.operator === '===' ? '==' : '!=';
@@ -829,7 +993,7 @@ class Translator {
             ? node.left
             : undefined;
         if (!other) {
-          return this.reject(node, 'loose-equality');
+          return rejectBinary('loose-equality');
         }
         let operator = node.operator === '==' ? '==' : '!=';
         return {
@@ -839,7 +1003,7 @@ class Translator {
         };
       }
       default:
-        return this.reject(node, 'unsupported-operator');
+        return rejectBinary('unsupported-operator');
     }
   }
 
@@ -881,6 +1045,32 @@ class Translator {
       kind: bothBool(left, right),
       cheap: false,
     };
+  }
+
+  // Every name a destructuring pattern binds, at any depth, so a rejected
+  // pattern's names don't read as free variables after it.
+  private patternNames(node: t.Node | null | undefined): string[] {
+    if (!node) {
+      return [];
+    }
+    switch (node.type) {
+      case 'Identifier':
+        return [node.name];
+      case 'ObjectPattern':
+        return node.properties.flatMap((property) =>
+          this.patternNames(property),
+        );
+      case 'ObjectProperty':
+        return this.patternNames(node.value);
+      case 'ArrayPattern':
+        return node.elements.flatMap((element) => this.patternNames(element));
+      case 'AssignmentPattern':
+        return this.patternNames(node.left);
+      case 'RestElement':
+        return this.patternNames(node.argument);
+      default:
+        return [];
+    }
   }
 
   // A jq variable for a JavaScript binding, unique across the whole body so
@@ -938,14 +1128,18 @@ function propertyKey(
 
 // Reads `key` from `base`, or from the card when `base` is undefined. jq
 // gives `null` for a key of `null`, as optional chaining does. A keyword is
-// a valid key after `.`, so only a name that isn't an identifier is quoted.
+// a valid key after `.`, except the literals `null`, `true` and `false`, so
+// those and names that aren't identifiers are quoted. A numeric key goes
+// through `js_index`, since jq refuses to index a string, where JavaScript
+// gives one of its characters.
 function memberOf(base: Out | undefined, key: string | number): Out {
+  if (typeof key === 'number') {
+    return call('js_index', base ?? literal('.'), literal(String(key)));
+  }
   let suffix =
-    typeof key === 'number'
-      ? `[${key}]`
-      : IDENTIFIER.test(key)
-        ? `.${key}`
-        : `.${stringLiteral(key)}`;
+    IDENTIFIER.test(key) && !JQ_LITERALS.has(key)
+      ? `.${key}`
+      : `.${stringLiteral(key)}`;
   if (!base) {
     return { code: suffix, kind: 'value', cheap: true };
   }

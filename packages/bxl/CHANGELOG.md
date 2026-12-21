@@ -96,7 +96,8 @@ versions may change syntax behavior until `1.0.0`.
   `a * b`, `a / b`, `a % b`, `a < b` and `a <= b` as JavaScript does, and
   `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a, b)`, `js_max(a, b)`
   and `js_min(a, b)`, which give the `Math` functions of those names and
-  refuse a bigint as they do. jq's operators differ there: `null * 2` and
+  refuse a bigint as they do, and `js_index(v, n)`, which gives `v[n]`, a
+  string's character included, where jq refuses to index a string. jq's operators differ there: `null * 2` and
   `null - 1` fail where JavaScript reads `null` as `0`, `"3" * 2` repeats
   the string, `%` truncates to integers, a zero divisor fails where JavaScript gives `Infinity` or `NaN`,
   and `<` orders `null` below every number. Each converts its operands as

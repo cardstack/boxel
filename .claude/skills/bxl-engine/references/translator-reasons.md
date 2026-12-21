@@ -21,6 +21,13 @@ translateComputeVia(source);
 arrow function or a method, TypeScript included. Spans are UTF-16 offsets into
 that text, so a caller holding the module IR's span adds its `start`.
 
+The reasons come in source order, and a rejected node's children are still
+checked, so `` `${formatDate(this.d)}` `` reports `template-literal` and then
+`helper-call`: the backlog sees everything a body needs, not only its
+outermost construct. A loop's own variable and `break` add no reason, and
+neither does the body of a function the body defines, which is already a
+`callback`.
+
 ## What translates
 
 Field reads through `this`, optional chaining and literal indexes; local
@@ -39,7 +46,9 @@ every condition, `js_add`, `js_sub`, `js_mul`, `js_div`, `js_mod` and
 `js_neg` for arithmetic, `js_lt` and `js_le` for comparisons, `js_number`
 and `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
 `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`. `Math.max`
-and `Math.min` with more than two arguments reduce pairwise.
+and `Math.min` with more than two arguments reduce pairwise. A numeric index
+reads through `js_index`, since jq refuses to index a string where
+JavaScript gives a character, so `this.firstName?.[0]` gives an initial.
 
 ## Reason codes
 
@@ -90,11 +99,23 @@ will show them if they matter:
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.
+- **An optional chain on an empty link reads `null`, not `undefined`.** The
+  translator can't tell a guarded `?.` from an unguarded one, so it
+  translates both, and an unguarded one converts differently: with `invoice`
+  empty, `this.invoice?.balance <= 0 ? 'Paid' : 'Due'` gives `'Due'` in
+  JavaScript, since `undefined <= 0` is false, and `'Paid'` in BXL, since
+  `null <= 0` is true. Arithmetic gives a number for JavaScript's `NaN`, and
+  `String()` gives `"null"`. A guard such as `?? 0`, or an `if` that returns
+  first, as most surveyed bodies have, avoids it.
+- **A card already on the path reads as `{ id }`.** The card input clips a
+  cycle where the card reappears, so `this.manager.reports[0].name` reads
+  `null` when that report is the card itself, where JavaScript gives its
+  name.
 - **A property of the wrong kind of value is an error.** Reading `.name` from
-  a string, a number or an array, `[0]` from an object, or `['0']` from an
-  array gives a value or `undefined` in JavaScript and an evaluation error in
-  BXL. A typed field holds the kind its type says, so this takes a field
-  whose value doesn't match its type.
+  a string, a number or an array, or `['0']` from an array, gives a value or
+  `undefined` in JavaScript and an evaluation error in BXL. A typed field
+  holds the kind its type says, so this takes a field whose value doesn't
+  match its type.
 - **The translator doesn't know the card's fields.** `this.anything` reads
   `.anything`; the resolver checks each read against the definition and marks
   a read it can't resolve as tainted.

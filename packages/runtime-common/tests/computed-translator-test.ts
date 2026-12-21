@@ -60,8 +60,34 @@ const translates: Record<string, Translates> = {
     source: `computeVia (this: Product) {
       return this.images?.[0];
     }`,
-    bxl: '.images[0]',
+    bxl: 'js_index(.images; 0)',
     inputs: [{ images: ['a.png', 'b.png'] }, { images: [] }, { images: null }],
+  },
+  'initials from a string': {
+    source: `function(this: Member) {
+      return this.firstName?.[0] ?? '?';
+    }`,
+    bxl: '((js_index(.firstName; 0)) as $value | if $value == null then "?" else $value end)',
+    inputs: [{ firstName: 'Sample' }, { firstName: '' }, { firstName: null }],
+  },
+  'fields named for jq literals': {
+    source: `function() {
+      return this.true || this.null;
+    }`,
+    bxl: 'if js_truthy(."true") then ."true" else ."null" end',
+    inputs: [
+      { true: 'yes', null: 'no' },
+      { true: '', null: 'no' },
+    ],
+  },
+  'a var redeclared without a value': {
+    source: `function() {
+      var label = this.name;
+      var label;
+      return label;
+    }`,
+    bxl: '.name as $v_label | $v_label',
+    inputs: [{ name: 'Sample' }, { name: null }],
   },
   '|| with a fallback': {
     source: `function(this: Member) {
@@ -548,8 +574,8 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     at: "try { return this.name; } catch (e) { return 'Untitled'; }",
   },
   throw: {
-    source: "function() { throw new Error('unset'); }",
-    at: "throw new Error('unset');",
+    source: "function() { throw 'unset'; }",
+    at: "throw 'unset';",
   },
   destructuring: {
     source: 'function() { const { a = 1 } = this; return 1; }',
@@ -683,11 +709,11 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source:
       "function() { switch (this.k) { case 'a': foo(); case 'b': return 2; } }",
     reasons: [
-      ['helper-call', 'foo()'],
       [
         'unsupported-statement',
         "switch (this.k) { case 'a': foo(); case 'b': return 2; }",
       ],
+      ['helper-call', 'foo()'],
     ],
   },
   'a getter': {
@@ -703,6 +729,78 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     reasons: [['unsupported-operator', 'this.a ** 2']],
   },
 };
+
+// A rejected node's children are still translated, so the backlog sees
+// everything a body needs, in source order.
+const reportsEveryReason: Record<
+  string,
+  { source: string; reasons: string[][] }
+> = {
+  'inside a template literal': {
+    source:
+      'function() { return `${formatDate(this.d)} ${this.price.toFixed(2)}`; }',
+    reasons: [
+      ['template-literal', '`${formatDate(this.d)} ${this.price.toFixed(2)}`'],
+      ['helper-call', 'formatDate(this.d)'],
+      ['method-call', 'this.price.toFixed(2)'],
+    ],
+  },
+  'inside a builtin property read': {
+    source: 'function() { return this.items.filter((i) => i.ok).length; }',
+    reasons: [
+      ['method-call', 'this.items.filter((i) => i.ok)'],
+      ['callback', '(i) => i.ok'],
+      ['builtin-property', 'length'],
+    ],
+  },
+  "in a helper's arguments": {
+    source: 'function() { return formatTitle(TAX_RATE, new Date()); }',
+    reasons: [
+      ['helper-call', 'formatTitle(TAX_RATE, new Date())'],
+      ['free-variable', 'TAX_RATE'],
+      ['reads-clock', 'new Date()'],
+    ],
+  },
+  'inside an array literal': {
+    source: 'function() { return [helper(this.a), this.b.trim()]; }',
+    reasons: [
+      ['array-literal', '[helper(this.a), this.b.trim()]'],
+      ['helper-call', 'helper(this.a)'],
+      ['method-call', 'this.b.trim()'],
+    ],
+  },
+  "inside a loop, whose own variable and break aren't reasons": {
+    source:
+      'function() { let t = 0; for (const item of this.items) { if (item.ok) { t += lookup(item); } else { break; } } return t; }',
+    reasons: [
+      [
+        'loop',
+        'for (const item of this.items) { if (item.ok) { t += lookup(item); } else { break; } }',
+      ],
+      ['mutation', 't += lookup(item)'],
+      ['helper-call', 'lookup(item)'],
+    ],
+  },
+  'inside a try': {
+    source:
+      'function() { try { return parse(this.a); } catch (e) { return e.message; } }',
+    reasons: [
+      [
+        'try-catch',
+        'try { return parse(this.a); } catch (e) { return e.message; }',
+      ],
+      ['helper-call', 'parse(this.a)'],
+    ],
+  },
+  'after a rejected destructuring, whose names stay bound': {
+    source: 'function() { const { a = 1 } = this; return a; }',
+    reasons: [['destructuring', 'a = 1']],
+  },
+};
+
+for (let [name, { source, reasons }] of Object.entries(reportsEveryReason)) {
+  mustReject[`a body with reasons ${name}`] = { source, reasons };
+}
 
 for (let [name, { source, reasons }] of Object.entries(mustReject)) {
   tests[`rejects ${name}`] = async (assert) => {
@@ -740,6 +838,17 @@ tests['a rejected body reports every reason it holds'] = async (assert) => {
       'each reason, with a span into the source as given, a method included',
     );
   }
+};
+
+tests['an expression too deep to translate is too-large'] = async (assert) => {
+  let source = `function() { return ${Array(2000).fill('this.a').join(' + ')}; }`;
+  let result = translateComputeVia(source);
+  assert.deepEqual(
+    result.status === 'rejected'
+      ? result.reasons.map((reason) => reason.code)
+      : result,
+    ['too-large'],
+  );
 };
 
 tests["an arrow function's this is not the card"] = async (assert) => {

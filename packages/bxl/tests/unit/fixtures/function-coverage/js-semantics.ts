@@ -288,6 +288,30 @@ export const jsSemanticsCases: CoverageCase[] = [
       ),
     ),
   ),
+  ...[
+    'Sample',
+    '',
+    '\u{1F600}',
+    ['first', 'second'],
+    [],
+    { '0': 'zero', '1': null },
+    {},
+    5,
+    true,
+    null,
+    date,
+  ].flatMap((value) =>
+    [0, 1].map(
+      (index): CoverageCase => ({
+        covers: 'js_index/2',
+        source: `js_index(.value; ${index})`,
+        input: { value },
+        // An index into `null` is `null` here, as BXL reads a property of
+        // `null`, where JavaScript throws.
+        expected: value == null ? null : ((value as any)[index] ?? null),
+      }),
+    ),
+  ),
   {
     covers: 'js_sub/2',
     // Two dates subtract as their epoch milliseconds, as JavaScript does.

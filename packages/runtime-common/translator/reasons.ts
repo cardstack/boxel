@@ -21,7 +21,7 @@ export const TRANSLATOR_REASONS = {
   'helper-call':
     'A function the author wrote is called: a module or imported function, or a method of the card or another class.',
   'unsupported-builtin':
-    'A JavaScript global the translator does not map is used, such as `Math.max`, `parseFloat` or `JSON`.',
+    'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
     'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
   'reads-clock':

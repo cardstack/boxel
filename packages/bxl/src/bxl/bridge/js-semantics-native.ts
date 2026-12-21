@@ -1,7 +1,8 @@
 /**
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
- * `js_mul`, `js_div` and `js_mod`, and the comparisons `js_lt` and `js_le`.
+ * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`, and
+ * `js_index` for a numeric index.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
@@ -45,6 +46,9 @@
  *   `js_max(js_max(a; b); c)`.
  * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
  *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
+ * - `js_index(v; n)`: `v[n]` for a non-negative integer `n`. A string gives
+ *   its `n`th UTF-16 code unit, an array its `n`th element and an object its
+ *   `"n"` key, and anything missing is `null`; jq refuses a string index.
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
  *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
  *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
@@ -207,6 +211,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_min/2'(_input, left, right) {
     yield Math.min(jsNumber(left), jsNumber(right));
+  },
+  *'js_index/2'(_input, value, index) {
+    // A string, an array and an object all index as JavaScript does, so
+    // `name[0]` is the first UTF-16 code unit of a string. A missing
+    // element, or an index into `null`, is `null`.
+    yield value == null ? null : (Object(value)[index] ?? null);
   },
   *'js_lt/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a < b);

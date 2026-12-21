@@ -625,19 +625,20 @@ computed field resolves them. Seven rules hold them together:
 The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
-`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2` and
-`js_min/2`. They reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b`,
-`Math.round(v)`, `Number(v)`, the other arithmetic operators, `<` and `<=`,
-and `Math.floor`, `ceil`, `abs`, `pow`, `max` and `min`, coercions
-included, for the translator that turns JavaScript `computeVia` bodies into
-BXL: a translation must give the value the
-JavaScript did, and BXL's own rules differ in exactly these places. jq
-truthiness makes `0` and `""` true, `tostring` prints an array as JSON, `+`
-refuses a number and a string, Excel's `ROUND` rounds `-2.5` to `-3` where
-`Math.round` gives `-2`, `null * 2` fails where JavaScript gives `0`,
-`"3" * 2` repeats the string, `%` truncates to integers, a zero divisor
-fails, and `<` orders `null` below every number where JavaScript compares it
-as `0`. Hand-written formulas aren't expected to call them.
+`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
+`js_min/2` and `js_index/2`. They reproduce JavaScript's `Boolean(v)`,
+`String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other arithmetic
+operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max` and
+`min`, and `v[n]` on a string, array or object, coercions included, for the
+translator that turns JavaScript `computeVia` bodies into BXL: a translation
+must give the value the JavaScript did, and BXL's own rules differ in
+exactly these places. jq truthiness makes `0` and `""` true, `tostring`
+prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
+rounds `-2.5` to `-3` where `Math.round` gives `-2`, `null * 2` fails where
+JavaScript gives `0`, `"3" * 2` repeats the string, `%` truncates to
+integers, a zero divisor fails, and `<` orders `null` below every number
+where JavaScript compares it as `0`. Hand-written formulas aren't expected
+to call them.
 
 - The operators and comparisons convert each side with ECMAScript
   ToPrimitive (`jsPrimitive`) and then apply JavaScript's own operator, so

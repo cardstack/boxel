@@ -41,6 +41,7 @@ const SINGLE_OUTPUT_BARE_NATIVE_FILTERS = new Set([
   'js_ceil/1',
   'js_div/2',
   'js_floor/1',
+  'js_index/2',
   'js_le/2',
   'js_lt/2',
   'js_max/2',
