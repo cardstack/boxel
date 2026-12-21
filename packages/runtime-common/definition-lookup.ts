@@ -21,6 +21,7 @@ import {
   type DefinitionBuilder,
   type DefinitionBuildResult,
 } from './definition-builder.ts';
+import { describeErrorChain } from './describe-error.ts';
 import { logger } from './log.ts';
 
 // Debug instrumentation for diagnosing pre-warm vs visit-phase cache-key
@@ -1888,13 +1889,16 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       if (origin) {
         this.recordUnreachableOrigin(origin);
       }
+      // The error goes into the message itself: a browser console capture
+      // renders a separate error argument as "[object Object]", and the cause
+      // chain is where a transport failure says what happened (a reset
+      // socket, a refused connection, the probe's own deadline).
       log.warn(
         `Failed to probe remote realm visibility for ${moduleURL} after ${Date.now() - startedAt}ms${
           origin
             ? `; treating ${origin} as unreachable for the next ${REALM_PROBE_UNREACHABLE_TTL_MS}ms`
             : ''
-        }`,
-        err,
+        }: ${describeErrorChain(err)}`,
       );
       return null;
     } finally {
