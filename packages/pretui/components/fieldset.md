@@ -52,9 +52,9 @@ From the host theme, bare: `--foreground` (the legend), `--muted-foreground` (th
 
 Kit tokens: `--space-3` (the default gap), `--text-ui-md` and `--weight-strong` (the legend), `--text-ui-sm` (the description).
 
-Component knob: `--pretui-fieldset-gap` sets the gap between the controls, and three quarters of it sits under a visible legend. It defaults to `var(--space-3, 0.5rem)`. Set it on the fieldset (a `class` reaches its root) to match the forms beside it, e.g. `--pretui-fieldset-gap: var(--boxel-sp-lg)` for base's default field edit template.
+Component knob: `--pretui-fieldset-gap` sets the gap between the parts — the description, the body and each control — and three quarters of it sits under a visible legend. It defaults to `var(--space-3, 0.5rem)`. Set it on the fieldset (a `class` reaches its root) to match the forms beside it, e.g. `--pretui-fieldset-gap: var(--boxel-sp-lg)` for base's default field edit template.
 
-Fixed: the legend is body-size at the strong weight — the **Panel** header voice — with no uppercase treatment, so a stack of fieldsets reads as sections rather than eyebrows. The fieldset itself has no border, padding or background; the surface it sits on supplies those.
+Fixed: the legend is at the kit's UI text size (`--text-ui-md`) and the strong weight — the **Panel** header voice — with no uppercase treatment, so a stack of fieldsets reads as sections rather than eyebrows. The fieldset itself has no border, padding or background; the surface it sits on supplies those.
 
 A theme retunes the legend voice through `--weight-strong` and `--text-ui-md`, and the rhythm through `--space-3`, in step with **FormSection**; one fieldset retunes its rhythm through `--pretui-fieldset-gap`.
 

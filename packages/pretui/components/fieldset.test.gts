@@ -139,7 +139,7 @@ module('Pretui | components/fieldset', function (hooks) {
       </template>,
     );
     assert.strictEqual(root().dataset['orientation'], 'horizontal');
-    assert.strictEqual(root().querySelectorAll('.pretui-fieldset-body > *').length, 2, 'the controls sit in the body');
+    assert.strictEqual(root().querySelectorAll('[data-test-pretui-fieldset-body] > *').length, 2, 'the controls sit in the body');
   });
 
   module('layout', function (hooks) {
@@ -153,7 +153,7 @@ module('Pretui | components/fieldset', function (hooks) {
     hooks.afterEach(function () {
       sheet.remove();
     });
-    const body = () => root().querySelector('.pretui-fieldset-body') as HTMLElement;
+    const body = () => root().querySelector('[data-test-pretui-fieldset-body]') as HTMLElement;
     const px = (el: Element, prop: string) => parseFloat(getComputedStyle(el).getPropertyValue(prop));
 
     test('the body inherits its type size from where the fieldset sits; the legend and description keep theirs', async function (assert) {
@@ -169,7 +169,7 @@ module('Pretui | components/fieldset', function (hooks) {
       let text = document.querySelector('[data-test-body-text]') as HTMLElement;
       assert.strictEqual(px(text, 'font-size'), 20, 'body text is the context size');
       assert.true(px(legend()!, 'font-size') < 20, 'the legend sets its own size');
-      assert.true(px(root().querySelector('.pretui-fieldset-desc')!, 'font-size') < 20, 'so does the description');
+      assert.true(px(root().querySelector('[data-test-pretui-fieldset-desc]')!, 'font-size') < 20, 'so does the description');
     });
 
     test('--pretui-fieldset-gap sets the gap between parts', async function (assert) {
@@ -202,7 +202,7 @@ module('Pretui | components/fieldset', function (hooks) {
           </Fieldset>
         </template>,
       );
-      assert.strictEqual(px(root().querySelector('.pretui-fieldset-desc')!, 'margin-block-start'), 0, 'so does the description');
+      assert.strictEqual(px(root().querySelector('[data-test-pretui-fieldset-desc]')!, 'margin-block-start'), 0, 'so does the description');
     });
   });
 });

@@ -59,9 +59,9 @@ export class Fieldset extends Component<FieldsetSignature> {
         </legend>
       {{/if}}
       {{#if @description}}
-        <p class='pretui-fieldset-desc' id={{this.descId}}>{{@description}}</p>
+        <p class='pretui-fieldset-desc' id={{this.descId}} data-test-pretui-fieldset-desc>{{@description}}</p>
       {{/if}}
-      <div class='pretui-fieldset-body'>{{yield}}</div>
+      <div class='pretui-fieldset-body' data-test-pretui-fieldset-body>{{yield}}</div>
     </fieldset>
     <style scoped>
       @layer PretComponent {

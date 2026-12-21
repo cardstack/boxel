@@ -100,7 +100,7 @@ export class FieldsetUsage extends Component {
         <Css.Basic
           @name='pretui-fieldset-gap'
           @type='dimension'
-          @description='The gap between the controls, and the base of the space under the legend (three quarters of it). Set it to match the forms beside the fieldset.'
+          @description='The gap between the parts (the description, the body and each control); three quarters of it sits under a visible legend. Set it to match the forms beside the fieldset.'
           @defaultValue='var(--space-3, 0.5rem)'
         />
       </:cssVars>
