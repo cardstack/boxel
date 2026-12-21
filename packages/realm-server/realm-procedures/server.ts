@@ -13,7 +13,10 @@ import {
   type LimitsStep,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
-import type { ReportRunChange } from '@cardstack/runtime-common';
+import type {
+  RealmPermissions,
+  ReportRunChange,
+} from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
 import type { FederatedRealms } from './federated-realms.ts';
@@ -34,9 +37,11 @@ export type RealmServerDeps = CreateRoutesArgs & {
   // The paired homeserver's name (`matrixClient.serverName`).
   matrixServerName: string;
   // The OAuth resource the callers it serves present tokens for, where the
-  // provider is on: its scopes, which a ceiling refusal names the step-up
-  // scopes from, and its challenge, which an OAuth refusal is worded with.
+  // provider is on: its identifier, which a capture's tab tokens name; its
+  // scopes, which a ceiling refusal names the step-up scopes from; and its
+  // challenge, which an OAuth refusal is worded with.
   oauthResource?: {
+    id: string;
     scopes: readonly OAuthScope[];
     challenge: ChallengeWording;
   };
@@ -45,6 +50,13 @@ export type RealmServerDeps = CreateRoutesArgs & {
   reportRunChange?: ReportRunChange;
   // The realms the federated reads read, mounted on demand.
   federatedRealms: FederatedRealms;
+  // Mints the sessions a prerender tab reads realms with as a user
+  // (`prerender/auth.ts`): one per realm in `permissions`, claiming exactly
+  // those permissions.
+  createPrerenderAuth: (
+    userId: string,
+    permissions: RealmPermissions,
+  ) => string;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's

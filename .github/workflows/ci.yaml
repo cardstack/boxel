@@ -40,6 +40,7 @@ jobs:
     outputs:
       boxel: ${{ steps.filter.outputs.boxel }}
       claude-hooks: ${{ steps.filter.outputs.claude-hooks }}
+      measure-boxel-ui-usage: ${{ steps.filter.outputs.measure-boxel-ui-usage }}
       ai-bot: ${{ steps.filter.outputs.ai-bot }}
       bot-runner: ${{ steps.filter.outputs.bot-runner }}
       realm-historian: ${{ steps.filter.outputs.realm-historian }}
@@ -92,6 +93,14 @@ jobs:
               - '.github/workflows/test-web-assets.yaml'
             claude-hooks:
               - '.claude/hooks/**'
+            measure-boxel-ui-usage:
+              - 'scripts/measure-boxel-ui-usage/**'
+              # One test reads boxel-ui's source. The compiled-module tests
+              # use runtime-common's transpiler, content-tag resolves
+              # through runtime-common, and the mise task is under mise-tasks/,
+              # all in *shared.
+              - 'packages/boxel-ui/src/**'
+              - *shared
             boxel:
               - *shared
               # The host compiles this package's source as a workspace dependency,
@@ -111,6 +120,11 @@ jobs:
               - 'packages/host/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
+              # The realm server's image clones the boxel-skills release the
+              # marketplace pins, for `/mcp`'s `boxel_docs`, so moving the pin
+              # deploys.
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
               # The realm server, the worker and realm-historian run this
               # package's code, and the deploy migrates its schema.
               - 'packages/postgres/**'
@@ -118,6 +132,9 @@ jobs:
               - 'packages/realm-server/**'
               - 'packages/secure-origin/**'
               - 'packages/test-realm-cards/**'
+              # The realm server's post-deployment hook reads these, so a
+              # request added on its own still deploys to staging.
+              - 'reindex-requests/**'
             ai-bot:
               - *shared
               - '.github/workflows/pr-ai-bot.yml'
@@ -135,11 +152,15 @@ jobs:
               - *shared
               - 'packages/postgres/**'
               - 'packages/realm-historian/**'
-            # The package imports no workspace package. A change that adds an
-            # import updates this list (ADR 053 §1.5).
+            # The package's modules import no workspace package. Its docs
+            # suite reads the boxel-skills release the marketplace pins,
+            # through boxel-cli's script, so moving the pin runs it. A change
+            # that adds an import updates this list (ADR 053 §1.5).
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
             eslint-plugin-boxel:
               - *shared
               - 'packages/eslint-plugin-boxel/**'
@@ -228,6 +249,11 @@ jobs:
               - 'packages/matrix/support/synapse/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
+              # The realm server finds the boxel-skills release `/mcp` serves
+              # through this script, from the pin in the marketplace
+              # (`lib/mcp-docs.ts`).
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
               - 'packages/realm-historian/**'
@@ -416,6 +442,10 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
+      # The docs suite serves the boxel-skills release the marketplace pins.
+      - name: Fetch the pinned boxel-skills release
+        run: pnpm fetch:skills
+        working-directory: packages/boxel-cli
       - name: MCP Server test suite
         run: pnpm test
         working-directory: packages/mcp-server
@@ -483,6 +513,23 @@ jobs:
       # parsing with no dependencies, so Node alone runs it.
       - name: Hook suite
         run: node --test .claude/hooks/require-skill.test.mjs
+
+  measure-boxel-ui-usage-test:
+    name: Measure boxel-ui Usage Tests
+    needs: change-check
+    # The tests read a fixture, not boxel-ui; one checks only that boxel-ui's
+    # entry modules still exist and parse.
+    if: needs.change-check.outputs.measure-boxel-ui-usage == 'true' || github.ref == 'refs/heads/main' || needs.change-check.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: measure-boxel-ui-usage-test-${{ github.head_ref || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/init
+      - name: Measure boxel-ui usage suite
+        run: node --test scripts/measure-boxel-ui-usage/analyze.test.mts scripts/measure-boxel-ui-usage/psql.test.mts scripts/measure-boxel-ui-usage/measure.test.mts
 
   eslint-plugin-boxel-test:
     name: ESLint Plugin Boxel Tests
@@ -1925,7 +1972,7 @@ jobs:
         # Both waits can expire in the same run, so the bound is their sum
         # plus the work around them:
         #   READINESS_TIMEOUT_MS       40m  (realm readiness)
-        # + TEST_READINESS_TIMEOUT_MS  10m  (test-realm readiness)
+        # + TEST_READINESS_TIMEOUT_MS  10m  (test-realm readiness, HTML of the realms whose stylesheets are checked)
         # + service startup             2m
         # + dump, verify, gzip          4m
         # = 56m, so 60 leaves a small margin. Raising either budget in

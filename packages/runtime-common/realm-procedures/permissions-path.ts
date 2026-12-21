@@ -14,9 +14,9 @@ export const PERMISSIONS_PATH_READ: RealmDescriptor = {
   posture: { aclOnly: true },
 };
 
-// The same for a `HEAD` of the path: the realm's catch-all for the path and
-// the card read's and source read's `HEAD` route choice serves there declare
-// this one value.
+// The same for a `HEAD` of the path: the realm's catch-all for the path, and
+// the card read's, the source read's and realm discovery's `HEAD` route choice
+// serves there, declare this one value.
 export const PERMISSIONS_PATH_HEAD: RealmDescriptor = {
   name: 'permissions-path.head',
   level: 'administer',

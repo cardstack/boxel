@@ -411,6 +411,74 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('2. a route that renders the caller’s code', function () {
+    // Code the caller chose may run in a render only under a tab token
+    // (ADR 021 §1.5); a route with no tab-token path refuses every credential
+    // with a ceiling, whatever its scopes, before the ceiling is asked.
+    test('refuses every credential with a ceiling, before the ceiling and the ACL', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read', 'write'] });
+      let d = descriptor('read', 'realm', { rendersCallersCode: true });
+      for (let [label, requester] of [
+        ['a read token', oauth(user, ['boxel:read'], 'read')],
+        ['a write token', oauth(user, ['boxel:read', 'boxel:write'], 'write')],
+        ['a token with no realm scope', oauth(user, ['boxel:spend-credit'])],
+        [
+          'a tab token',
+          {
+            ...(oauth(user, ['boxel:read'], 'read') as UserRequester),
+            via: 'tab',
+          } as Requester,
+        ],
+        [
+          'a connect session',
+          session(user, {
+            via: 'connect',
+            limits: { ceiling: 'write', boundRealm: target.realm },
+          }),
+        ],
+        [
+          'a stranger’s read token',
+          oauth(person('stranger'), ['boxel:read'], 'read'),
+        ],
+      ] as const) {
+        let refusal = await refused(requester, d, target);
+        assert.strictEqual(refusal.kind, 'final', `${label}: final`);
+        assert.deepEqual(
+          refusal.reason,
+          { code: 'render-credential-unavailable' },
+          `${label}: refused for the render`,
+        );
+        assert.strictEqual(
+          refusal.message,
+          'this runs code you chose in a render, and no credential your connection can limit exists for it yet',
+          `${label}: worded`,
+        );
+      }
+    });
+
+    test('admits the user’s own session as the ACL allows', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      let d = descriptor('read', 'realm', { rendersCallersCode: true });
+      let clearance = await cleared_(session(user), d, target);
+      assert.deepEqual(realmSubject(clearance).actions, ['read']);
+      let stranger = await refused(session(person('stranger')), d, target);
+      assert.deepEqual(stranger.reason, { code: 'forbidden' });
+    });
+
+    test('a route that renders no caller’s code admits a token its ceiling reaches', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      await cleared_(
+        oauth(user, ['boxel:read'], 'read'),
+        descriptor('read', 'realm'),
+        target,
+      );
+      assert.ok(true, 'cleared');
+    });
+  });
+
   module('2, for a run: its admission', function () {
     const RUN_REALM = `${SERVER}someone/automations/`;
 
@@ -1385,6 +1453,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         [502, 'Bad Gateway'],
         [503, 'Service Unavailable'],
         [504, 'Gateway Timeout'],
+        [507, 'Insufficient Storage'],
+        [520, 'HTTP 520'],
       ] as const) {
         let response: supertest.Response;
         let lines = await logLinesDuring(['realm-server'], async () => {
@@ -1414,6 +1484,23 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           lines.filter((line) => line.level === 'error'),
           [],
           `${status}: nothing reported`,
+        );
+      }
+    });
+
+    test('a failure is a 5xx: any 5xx, and nothing else', async function (assert) {
+      for (let status of [500, 504, 505, 507, 599]) {
+        assert.strictEqual(
+          new ProcedureFailure(status, 'failed').status,
+          status,
+          `${status} is a failure`,
+        );
+      }
+      for (let status of [404, 499, 600, 500.5]) {
+        assert.throws(
+          () => new ProcedureFailure(status, 'failed'),
+          /a procedure fails only with a 5xx status/,
+          `${status} is no failure`,
         );
       }
     });
@@ -1453,6 +1540,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       for (let code of [
         'forbidden',
         'not-a-direct-writer',
+        'run-write-not-staged',
         'archived',
       ] as const) {
         let response = await answered(refusalWith({ code }));

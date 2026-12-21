@@ -62,6 +62,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           clientId: 'boxel-cli',
           scopes: ['boxel:read'],
           resourceScopes: RESOURCE.scopes,
+          grant: { id: 'grant-id', userId: 'user-row-id' },
         },
         limits: { ceiling: 'read' },
       });

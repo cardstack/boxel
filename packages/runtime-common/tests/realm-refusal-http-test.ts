@@ -81,6 +81,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   forbidden: { code: 'forbidden' },
   archived: { code: 'archived' },
   'not-a-direct-writer': { code: 'not-a-direct-writer' },
+  'run-write-not-staged': { code: 'run-write-not-staged' },
   'token-not-in-header': { code: 'token-not-in-header' },
   'form-body-too-large': { code: 'form-body-too-large' },
   'token-refused': { code: 'token-refused' },
@@ -96,6 +97,15 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   conflict: { code: 'conflict' },
   unprocessable: { code: 'unprocessable' },
   'too-early': { code: 'too-early' },
+  'card-write-refused': {
+    code: 'card-write-refused',
+    error: {
+      status: 412,
+      title: 'Precondition Failed',
+      detail: `PATCH of ${REALM}person-1 requires the card to match If-Match: "x", and it does not`,
+      id: `${REALM}person-1`,
+    },
+  },
   'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
@@ -111,10 +121,21 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
     },
   },
   'invalid-query': { code: 'invalid-query' },
+  'invalid-capability-check': {
+    code: 'invalid-capability-check',
+    error: {
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid capability check',
+      detail: 'the request body is not valid JSON',
+    },
+  },
+  'empty-lint-source': { code: 'empty-lint-source' },
   'connect-session-dead': {
     code: 'connect-session-dead',
     connectStatus: 'sign-in-again',
   },
+  'render-credential-unavailable': { code: 'render-credential-unavailable' },
 };
 
 // No refusal carries a response: no reason, mask or field of a refusal holds
@@ -134,7 +155,9 @@ void noRefusalCarriesAResponse;
 
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
-// the call, worded as the route words its own 409, 422 and 425, a run
+// the call, worded as the route words its own 409, 422 and 425, a card
+// write's own refusal, worded as the card routes word theirs, an empty
+// lint source, worded as the lint route's own 400, a run
 // refused a report for what it staged, worded as the route's own 406, and the
 // index being unavailable, worded as any failure's 500, which the inverse
 // cannot tell from a route's answer.
@@ -144,11 +167,14 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'conflict',
   'unprocessable',
   'too-early',
+  'card-write-refused',
   'run-staged',
   'index-unavailable',
   'overloaded',
   'operation-refused',
   'invalid-query',
+  'invalid-capability-check',
+  'empty-lint-source',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -159,6 +185,8 @@ const CARRIES_MESSAGE = new Set<RefusalReasonCode>([
   'forbidden',
   'archived',
   'not-a-direct-writer',
+  'render-credential-unavailable',
+  'run-write-not-staged',
 ]);
 
 // The reasons the HTTP wording does not tell apart, and which one the
@@ -307,6 +335,34 @@ const tests = Object.freeze({
     });
   },
 
+  "a run's staged-write refusal is a 403 JSON:API error with its code": async (
+    assert,
+  ) => {
+    let response = httpResponseFor(
+      refusal(
+        { code: 'run-write-not-staged' },
+        'an automation run may not remove person-1.json: it may only read this realm',
+      ),
+      { requestContext: context() },
+    );
+    assert.strictEqual(response.status, 403);
+    assert.strictEqual(
+      response.headers.get('content-type'),
+      SupportedMimeType.JSONAPI,
+    );
+    assert.deepEqual(await response.json(), {
+      errors: [
+        {
+          status: '403',
+          code: 'run-write-not-staged',
+          title: 'Forbidden',
+          detail:
+            'an automation run may not remove person-1.json: it may only read this realm',
+        },
+      ],
+    });
+  },
+
   'an OAuth refusal is a JSON error with its challenge, by reason': async (
     assert,
   ) => {
@@ -317,11 +373,13 @@ const tests = Object.freeze({
         | 'forbidden'
         | 'archived'
         | 'not-a-direct-writer'
+        | 'run-write-not-staged'
         | 'invalid-input'
         | 'not-found'
         | 'conflict'
         | 'unprocessable'
         | 'too-early'
+        | 'card-write-refused'
         | 'run-staged'
         | 'index-unavailable'
         | 'rate-limited'
@@ -329,7 +387,10 @@ const tests = Object.freeze({
         | 'overloaded'
         | 'operation-refused'
         | 'invalid-query'
+        | 'invalid-capability-check'
+        | 'empty-lint-source'
         | 'connect-session-dead'
+        | 'render-credential-unavailable'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {
@@ -480,6 +541,91 @@ const tests = Object.freeze({
     );
   },
 
+  'a card write’s own refusal is the CardError the card routes answer': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let id = `${REALM}person-1`;
+    let detail = 'the card changed under the write';
+    let response = httpResponseFor(
+      refusal(
+        {
+          code: 'card-write-refused',
+          error: { status: 412, title: 'Precondition Failed', detail, id },
+        },
+        detail,
+      ),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 412);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        responseWithError(
+          new CardError(detail, {
+            status: 412,
+            title: 'Precondition Failed',
+            id,
+          }),
+          requestContext,
+        ),
+      ),
+    );
+    // A refusal about a side-loaded card names it, and carries its resource.
+    let included = {
+      lid: 'pet-1',
+      adoptsFrom: { module: './pet', name: 'Pet' },
+    };
+    let sideLoaded = new CardError('the linked card conflicts', {
+      status: 409,
+      title: 'Conflict',
+    });
+    sideLoaded.meta = { included };
+    assert.deepEqual(
+      await bytesWithoutStacksOf(
+        httpResponseFor(
+          refusal(
+            {
+              code: 'card-write-refused',
+              error: {
+                status: 409,
+                title: 'Conflict',
+                detail: 'the linked card conflicts',
+                included,
+              },
+            },
+            'the linked card conflicts',
+          ),
+          { requestContext },
+        ),
+      ),
+      await bytesWithoutStacksOf(responseWithError(sideLoaded, requestContext)),
+    );
+  },
+
+  'a malformed request names the card it is about': async (assert) => {
+    let requestContext = context();
+    assert.deepEqual(
+      await bytesWithoutStacksOf(
+        httpResponseFor(
+          refusal(
+            { code: 'invalid-input', id: `${REALM}person-1`, lid: 'x' },
+            'Invalid document',
+          ),
+          { requestContext },
+        ),
+      ),
+      await bytesWithoutStacksOf(
+        badRequest({
+          message: 'Invalid document',
+          requestContext,
+          id: `${REALM}person-1`,
+          lid: 'x',
+        }),
+      ),
+    );
+  },
+
   'the index being unavailable is the realm’s 500 with the message': async (
     assert,
   ) => {
@@ -572,6 +718,49 @@ const tests = Object.freeze({
         },
       ],
     });
+
+    let check = httpResponseFor(refusal(SAMPLES['invalid-capability-check']), {
+      requestContext: context(),
+    });
+    assert.strictEqual(check.status, 400);
+    assert.strictEqual(
+      check.headers.get('content-type'),
+      SupportedMimeType.JSON,
+    );
+    assert.strictEqual(check.headers.get('cache-control'), 'no-store');
+    assert.strictEqual(
+      await check.text(),
+      JSON.stringify(
+        {
+          errors: [
+            {
+              status: 400,
+              code: 'invalid-params',
+              title: 'Invalid capability check',
+              detail: 'the request body is not valid JSON',
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'the error, whole, as the capability check route words its answers',
+    );
+
+    let empty = httpResponseFor(
+      refusal(SAMPLES['empty-lint-source'], 'Empty source code provided'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(empty.status, 400);
+    assert.strictEqual(
+      empty.headers.get('content-type'),
+      SupportedMimeType.JSON,
+    );
+    assert.strictEqual(
+      await empty.text(),
+      JSON.stringify({ error: 'Empty source code provided' }),
+      'the message as the error, as the lint route words its answers',
+    );
   },
 
   'a refusal Disclose masks is worded by its mask, whatever its reason': async (

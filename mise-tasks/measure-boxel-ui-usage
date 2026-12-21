@@ -1,0 +1,4 @@
+#!/bin/sh
+#MISE description="Count which boxel-ui exports, knobs and arguments production realm code uses (needs a claude-prod session)"
+
+exec ./scripts/measure-boxel-ui-usage/run.sh "$@"

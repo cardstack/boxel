@@ -157,7 +157,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.12';
+export const VERSION = '0.7.0-unstable.17';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
@@ -279,6 +279,25 @@ export type {
 };
 
 export { loadAllFormulaExtensions } from './bxl/bridge/lazy-formulas.ts';
+
+export { createLinkedEvaluationPass } from './bxl/bridge/linked-cards.ts';
+export type {
+  LinkedCard,
+  LinkedCardMeta,
+  LinkedCardRead,
+  LinkedCardReader,
+  LinkedCardType,
+  LinkedComputed,
+  LinkedEvaluationPass,
+  LinkedEvaluationPassOptions,
+  LinkedEvaluationStats,
+  LinkedFieldDefinition,
+  LinkedFieldEvaluation,
+  LinkedFieldKind,
+  LinkedFields,
+  LinkedNullReason,
+  LinkedStoredFields,
+} from './bxl/bridge/linked-cards.ts';
 
 export {
   BXL_AUTHORIZATION_IR_SCHEMA,

@@ -46,6 +46,7 @@ import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
+  areSharedSessionsHeld,
   heldOAuthTabTokens,
   readRealmSessions,
 } from '@cardstack/host/utils/realm-sessions';
@@ -1411,7 +1412,10 @@ export default class RealmServerService
     if (hostsOwnAssets) {
       url = new URL(resolvedBaseRealmURL).origin;
     } else {
-      url = globalThis.location.origin;
+      // The realm server that serves this page writes its own URL here. The
+      // page's origin is not always it: on a site-name host URL the realm is
+      // mounted at `/`, so `/_catalog-realms` there names a file in the realm.
+      url = new URL(ENV.realmServerURL).origin;
     }
 
     return new URL(url);
@@ -1453,7 +1457,9 @@ export default class RealmServerService
     } else {
       this.auth = { type: 'anonymous' };
     }
-    window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    if (!areSharedSessionsHeld()) {
+      window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    }
     this.tokenRefresher.perform();
   }
 

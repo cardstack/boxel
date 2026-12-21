@@ -18,6 +18,7 @@ import type { CreateOAuthTabAuth } from '../oauth-tab-token.ts';
 import type { AutomationAdmissionChecks } from '../automation-admission.ts';
 import type { OAuthProviderCleanup } from './oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from '../ai-batches.ts';
+import type { CreateIndexVisitProducer } from '../index-runner/index-visit-producer.ts';
 export type * from './lint.ts';
 export * from '#lint-task';
 export * from './full-reindex.ts';
@@ -66,6 +67,9 @@ export interface TaskArgs {
   queuePublisher: QueuePublisher;
   indexWriter: IndexWriter;
   prerenderer: Prerenderer;
+  // Makes the producer an index pass visits each file with. Optional: index
+  // passes default to the browser visit; a test harness chooses another.
+  createIndexVisitProducer?: CreateIndexVisitProducer;
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
   log: LoggerInstance;

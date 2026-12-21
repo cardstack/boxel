@@ -12,6 +12,7 @@
 // refusal, a malformed query) are answered with the search's error bodies.
 // Nothing here logs: a refusal is logged where it is decided.
 
+import { STATUS_CODES } from 'http';
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import {
@@ -84,7 +85,9 @@ export async function answerRefusal(
       return;
     case 'forbidden':
     case 'not-a-direct-writer':
+    case 'run-write-not-staged':
     case 'archived':
+    case 'render-credential-unavailable':
       await sendResponseForForbiddenRequest(ctxt, message);
       return;
     case 'token-not-in-header':
@@ -155,9 +158,12 @@ export async function answerRefusal(
       await setContextResponse(ctxt, searchShedResponse(message));
       return;
     case 'run-staged':
+    case 'card-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
+    case 'invalid-capability-check':
+    case 'empty-lint-source':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );
@@ -168,13 +174,22 @@ export async function answerRefusal(
   }
 }
 
-// The reason phrase each status a procedure fails with is answered with.
-const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
+// The reason phrase a status a procedure fails with is answered with: the
+// server's own for the statuses its procedures word failures with, and
+// otherwise the standard one, or a generic one for a status that has none.
+const FAILURE_STATUS_TEXT: Partial<Record<ProcedureFailureStatus, string>> = {
   500: 'System Error',
+  501: 'Not Implemented',
   502: 'Bad Gateway',
   503: 'Service Unavailable',
   504: 'Gateway Timeout',
 };
+
+function failureStatusText(status: ProcedureFailureStatus): string {
+  return (
+    FAILURE_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? `HTTP ${status}`
+  );
+}
 
 // The answer for a failure the work threw (ADR 055 §1.3): its status, and
 // its message as the server's usual error body. The work reported it where
@@ -186,7 +201,7 @@ export async function answerFailure(
   await sendResponseForError(
     ctxt,
     failure.status,
-    FAILURE_STATUS_TEXT[failure.status],
+    failureStatusText(failure.status),
     failure.message,
   );
 }
@@ -261,37 +276,64 @@ export function realmTarget(
   extract: (ctxt: Koa.Context) => unknown | Promise<unknown>,
 ): (ctxt: Koa.Context, deps: ClearHost) => Promise<Target | Refusal> {
   return async (ctxt, { dbAdapter }) => {
-    let named = await extract(ctxt);
-    let realmURL =
-      typeof named === 'string' ? normalizeRealmURL(named) : undefined;
-    if (!realmURL) {
-      return targetRefusal(
-        ctxt,
-        { code: 'invalid-input' },
-        `Invalid realm URL supplied: ${String(named)}`,
-      );
+    let found = await registeredRealm(dbAdapter, await extract(ctxt));
+    if ('refused' in found) {
+      return targetRefusal(ctxt, found.refused, found.message);
     }
-    let realm = realmURL.href;
-    let [row] = (await query(dbAdapter, [
-      `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
-      param(realm),
-    ])) as { id: string; disk_id: string; kind: string }[];
-    if (!row) {
-      return targetRefusal(
-        ctxt,
-        { code: 'not-found', id: realm },
-        `Realm not found: ${realm}`,
-      );
-    }
-    return {
-      kind: 'realm',
-      realm,
-      registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
-    };
+    return found;
   };
 }
 
-// A target's refusal, naming the caller the request identified.
+// The realm a call names, as `realm_registry` records it, or why it names
+// none: a value that is no realm URL, or a realm the registry doesn't list.
+// The one lookup a one-realm target named by its caller is read with, over
+// HTTP (`realmTarget`) and from `/mcp` alike.
+export async function registeredRealm(
+  dbAdapter: ClearHost['dbAdapter'],
+  named: unknown,
+): Promise<
+  | Extract<Target, { kind: 'realm' }>
+  | { refused: RefusalReason; message: string }
+> {
+  let realmURL =
+    typeof named === 'string' ? normalizeRealmURL(named) : undefined;
+  if (!realmURL) {
+    return {
+      refused: { code: 'invalid-input' },
+      message: `Invalid realm URL supplied: ${String(named)}`,
+    };
+  }
+  let realm = realmURL.href;
+  return (
+    (await registeredRealmTarget(dbAdapter, realm)) ?? {
+      refused: { code: 'not-found', id: realm },
+      message: `Realm not found: ${realm}`,
+    }
+  );
+}
+
+// The target of a call about `realm`, a realm URL in its registered form, as
+// `realm_registry` records it; undefined where it records no such realm.
+export async function registeredRealmTarget(
+  dbAdapter: ClearHost['dbAdapter'],
+  realm: string,
+): Promise<Extract<Target, { kind: 'realm' }> | undefined> {
+  let [row] = (await query(dbAdapter, [
+    `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
+    param(realm),
+  ])) as { id: string; disk_id: string; kind: string }[];
+  if (!row) {
+    return undefined;
+  }
+  return {
+    kind: 'realm',
+    realm,
+    registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
+  };
+}
+
+// A refusal of the call's target, or of its input, read from the request,
+// naming the caller the request identified.
 export function targetRefusal(
   ctxt: Koa.Context,
   reason: RefusalReason,

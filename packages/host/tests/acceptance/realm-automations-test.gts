@@ -1,4 +1,10 @@
-import { click, settled, waitFor, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  findAll,
+  settled,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -86,6 +92,7 @@ function summary(
       lastResult: null,
       lastFinishedAt: null,
       currentRun: null,
+      lastChangedAt: null,
       notice: null,
       ...attributes,
     },
@@ -122,6 +129,20 @@ const PAUSED = summary(WEEKLY, {
   payer: null,
   monthlyCredits: 80,
 });
+
+// Picks `label` in the console's Sort.
+async function chooseSort(label: string) {
+  await click(
+    '[data-test-realm-automations-sort] [data-test-pretui-select-trigger]',
+  );
+  let option = findAll(
+    "[role='listbox'] [data-test-pretui-select-option]",
+  ).find((el) => el.textContent?.trim() === label);
+  if (!option) {
+    throw new Error(`no sort option ${label}`);
+  }
+  await click(option.closest('[role="option"]') ?? option);
+}
 
 type Answer = {
   status: number;
@@ -303,6 +324,105 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
+    test('the console filters, sorts and pages the automations', async function (assert) {
+      let ids = (selector = '[data-test-realm-automation]') =>
+        [...document.querySelectorAll(selector)].map((el) =>
+          el.getAttribute('data-test-realm-automation'),
+        );
+      // Twelve automations, so the console lists them on two pages. Each one
+      // ran an hour after the one before it, is due an hour before it, and
+      // changed in the name order.
+      let many = Array.from({ length: 12 }, (_, i) =>
+        summary(`${testRealmURL}automations/a${i}`, {
+          title: `Automation ${String(i).padStart(2, '0')}`,
+          switchedOn: true,
+          state: 'active',
+          nextRun: new Date(Date.UTC(2030, 0, 2) - i * 3_600_000).toISOString(),
+          lastResult: 'complete',
+          lastFinishedAt: new Date(
+            Date.UTC(2030, 0, 1) + i * 3_600_000,
+          ).toISOString(),
+          lastChangedAt: new Date(
+            Date.UTC(2029, 0, 1) + ((i * 5) % 12) * 3_600_000,
+          ).toISOString(),
+        }),
+      );
+      let failed = summary(`${testRealmURL}automations/failed`, {
+        title: 'Failed import',
+        switchedOn: true,
+        state: 'active',
+        lastResult: 'error',
+        lastFinishedAt: '2020-01-01T00:00:00.000Z',
+      });
+      answer = { status: 200, data: [...many, failed, PAUSED] };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation]');
+
+      let a = (i: number) => `${testRealmURL}automations/a${i}`;
+      assert
+        .dom('[data-test-realm-automations-range]')
+        .hasText('1–10 of 14, most recently run first');
+      assert.deepEqual(
+        ids(),
+        [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a),
+        'the most recent run leads',
+      );
+      await click(
+        '[data-test-realm-automations-pagination] [aria-label="Page 2"]',
+      );
+      assert.deepEqual(
+        ids(),
+        [a(1), a(0), `${testRealmURL}automations/failed`, WEEKLY],
+        'the automations that never ran go last',
+      );
+
+      await click('[data-test-realm-automations-show] input[value="failed"]');
+      assert.deepEqual(ids(), [`${testRealmURL}automations/failed`]);
+      assert
+        .dom('[data-test-realm-automations-pagination]')
+        .doesNotExist('one page needs no paging');
+      await click('[data-test-realm-automations-show] input[value="paused"]');
+      assert.deepEqual(ids(), [WEEKLY], 'Paused lists the paused automation');
+      await click('[data-test-realm-automations-clear-filter]');
+      assert
+        .dom('[data-test-realm-automations-range]')
+        .hasText('1–10 of 14, most recently run first');
+    });
+
+    test('Soonest next run and Most recently changed order the automations', async function (assert) {
+      // Every row, whether the automation's card loads or not.
+      let ids = () =>
+        [...document.querySelectorAll('[data-test-automation-slot]')].map(
+          (el) => el.getAttribute('data-test-automation-slot'),
+        );
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            nextRun: '2030-01-02T00:00:00.000Z',
+            lastChangedAt: '2029-01-01T00:00:00.000Z',
+          }),
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            title: 'Weekly digest',
+            nextRun: '2030-01-01T00:00:00.000Z',
+            lastChangedAt: '2028-01-01T00:00:00.000Z',
+          }),
+          summary(REPORT, {
+            title: 'Report',
+            lastChangedAt: '2029-06-01T00:00:00.000Z',
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitUntil(() => ids().length === 3);
+      await chooseSort('Soonest next run');
+      assert.deepEqual(ids(), [WEEKLY, NIGHTLY, REPORT]);
+      await chooseSort('Most recently changed');
+      assert.deepEqual(ids(), [REPORT, NIGHTLY, WEEKLY]);
+    });
+
     test('an automation that needs the viewer leads the section with a notice whose Show marks the automation', async function (assert) {
       let notice = (reason: string, forViewer: boolean) => ({
         reason,
@@ -344,7 +464,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'Boxel has paused every run of Nightly import because the payer has no credits left.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(
@@ -357,10 +477,17 @@ module('Acceptance | realm config | Automations', function (hooks) {
         )
         .doesNotExist('an automation with no notice for the viewer is not');
 
+      await click('[data-test-realm-automations-show] input[value="paused"]');
+      assert
+        .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
+        .doesNotExist('the Paused filter hides the automation');
       await click(
         `[data-test-realm-automations-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(`[data-test-automation-slot-focused="true"]`);
+      assert
+        .dom('[data-test-realm-automations-show] input[value="all"]')
+        .isChecked('Show clears the filter that hid the automation');
       assert
         .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
         .hasAttribute('aria-current', 'true', 'Show marks the automation');
@@ -551,7 +678,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'Boxel has paused every run of Nightly import because the payer has no credits left.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(

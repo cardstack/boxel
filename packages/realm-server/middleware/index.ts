@@ -12,7 +12,7 @@ import {
   X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
 } from '@cardstack/runtime-common';
 import type Koa from 'koa';
-import mime from 'mime-types';
+import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
 import { isWriteLockTimeout } from '@cardstack/runtime-common/card-operations';
 import {
   withConnectionOrdering,
@@ -349,14 +349,31 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
     )}${jobTag}${corrTag}`,
   );
 
-  ctxt.res.on('finish', () => {
+  // `finish` fires once the response has ended. A connection that closes
+  // first, for example a client that hangs up as soon as it has the declared
+  // Content-Length while the server still waits to end the stream, gives only
+  // `close`. That request still gets its closing line, marked `aborted`.
+  // When the connection closes before the response's headers were sent, Koa's
+  // status is only its provisional 404, not one the request produced, so the
+  // line gives `000`, which no 4xx or 5xx count reads as an error.
+  let logged = false;
+  let logClosingLine = (aborted: boolean) => {
+    if (logged) {
+      return;
+    }
+    logged = true;
+    let status = ctxt.res.headersSent ? String(ctxt.status) : '000';
     logger.info(
       `--> ${ctxt.method} ${ctxt.req.headers.accept} ${loggableRequestURL(
         ctxt,
-      )}: ${ctxt.status}${jobTag}${corrTag} dur=${Date.now() - startedAt}ms`,
+      )}: ${status}${jobTag}${corrTag} dur=${Date.now() - startedAt}ms${
+        aborted ? ' aborted' : ''
+      }`,
     );
     logger.debug(JSON.stringify(loggableRequestHeaders(ctxt)));
-  });
+  };
+  ctxt.res.on('finish', () => logClosingLine(false));
+  ctxt.res.on('close', () => logClosingLine(!ctxt.res.writableFinished));
   return next();
 }
 
@@ -1378,7 +1395,7 @@ export async function setContextResponse(
   }
   if (!headers.get('content-type')) {
     let fileName = url.split('/').pop()!;
-    ctxt.type = mime.lookup(fileName) || 'application/octet-stream';
+    ctxt.type = inferContentType(fileName);
   }
 
   if (nodeStream) {

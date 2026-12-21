@@ -1,3 +1,8 @@
+// The prerender proxy routes: a card render and a file extract, each checking
+// its caller by hand (ADR 055's remediation lists them), and the module
+// check's codec, the route's half of `prerenderModule`
+// (`realm-procedures/procedures/prerender-module.ts`), which `serve` runs.
+
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 
@@ -7,8 +12,11 @@ import {
   type DBAdapter,
   type RealmAction,
   type RealmPermissions,
+  type ModuleRenderResponse,
   type Prerenderer,
+  type RenderRouteOptions,
 } from '@cardstack/runtime-common';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 
 import {
   fetchRequestFromContext,
@@ -19,6 +27,16 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
+import {
+  realmTarget,
+  targetRefusal,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
+import {
+  PRERENDER_MODULE_FAILURE,
+  prerenderModuleDocument,
+  type PrerenderModuleInput,
+} from '../realm-procedures/procedures/prerender-module.ts';
 
 export default function handlePrerenderProxy({
   kind,
@@ -27,7 +45,7 @@ export default function handlePrerenderProxy({
   matrixServerName,
   createPrerenderAuth,
 }: {
-  kind: 'card' | 'module' | 'file-extract';
+  kind: 'card' | 'file-extract';
   prerenderer?: Prerenderer;
   dbAdapter: DBAdapter;
   // Names the paired homeserver, whose users a realm's `users` grant
@@ -139,9 +157,9 @@ export default function handlePrerenderProxy({
     // the HTTP boundary means no path from user traffic can reach a
     // warm-loader wipe regardless of whether a batch currently owns the
     // affinity. A caller's `loaderEpoch` is scrubbed for the same reason: the
-    // render and module routes reset the warm loader whenever the epoch they
-    // are given differs from the one they hold, so alternating epochs would
-    // wipe it on every request.
+    // render routes reset the warm loader whenever the epoch they are given
+    // differs from the one they hold, so alternating epochs would wipe it on
+    // every request.
     let userRenderOptions: typeof attrs.renderOptions = attrs.renderOptions
       ? {
           ...attrs.renderOptions,
@@ -152,10 +170,10 @@ export default function handlePrerenderProxy({
     // Every kind lands on a warm tab of this realm's affinity under the
     // caller's session, which keeps every module it has already evaluated. The
     // realm's loader epoch changes whenever one of its modules is written or
-    // reindexed, and the module and render routes reset the tab's loader when
-    // the epoch they are given differs from the one they last cleared for.
-    // Without the epoch, a module that was checked or rendered, then
-    // rewritten, keeps its first evaluation for as long as the tab is reused.
+    // reindexed, and the render routes reset the tab's loader when the epoch
+    // they are given differs from the one they last cleared for. Without the
+    // epoch, a module that was rendered, then rewritten, keeps its first
+    // evaluation for as long as the tab is reused.
     // The epoch comes from the database, never from the caller (see the scrub
     // above).
     //
@@ -166,43 +184,32 @@ export default function handlePrerenderProxy({
     // affinity to the other resets at most once, then follows its new series.
     try {
       let loaderEpoch = await readRealmLoaderEpoch(dbAdapter, attrs.realm);
-      if (kind === 'module') {
-        prerenderResponse = await prerenderer.prerenderModule({
-          affinityType: 'realm',
-          affinityValue: attrs.realm,
-          realm: attrs.realm,
-          url: attrs.url,
-          auth,
-          renderOptions: { ...(userRenderOptions ?? {}), loaderEpoch },
-        });
-      } else {
-        let passFlag =
-          kind === 'card'
-            ? { cardRender: true as const }
-            : { fileExtract: true as const };
-        let visitResponse = await prerenderer.prerenderVisit({
-          affinityType: 'realm',
-          affinityValue: attrs.realm,
-          realm: attrs.realm,
-          url: attrs.url,
-          auth,
-          renderOptions: {
-            ...(userRenderOptions ?? {}),
-            ...passFlag,
-            loaderEpoch,
-          },
-        });
-        prerenderResponse =
-          kind === 'card' ? visitResponse.card : visitResponse.fileExtract;
-        if (!prerenderResponse) {
-          throw new Error(
-            `Prerender visit returned no ${kind} payload${
-              visitResponse.pageUnusableError?.error?.message
-                ? `: ${visitResponse.pageUnusableError.error.message}`
-                : ''
-            }`,
-          );
-        }
+      let passFlag =
+        kind === 'card'
+          ? { cardRender: true as const }
+          : { fileExtract: true as const };
+      let visitResponse = await prerenderer.prerenderVisit({
+        affinityType: 'realm',
+        affinityValue: attrs.realm,
+        realm: attrs.realm,
+        url: attrs.url,
+        auth,
+        renderOptions: {
+          ...(userRenderOptions ?? {}),
+          ...passFlag,
+          loaderEpoch,
+        },
+      });
+      prerenderResponse =
+        kind === 'card' ? visitResponse.card : visitResponse.fileExtract;
+      if (!prerenderResponse) {
+        throw new Error(
+          `Prerender visit returned no ${kind} payload${
+            visitResponse.pageUnusableError?.error?.message
+              ? `: ${visitResponse.pageUnusableError.error.message}`
+              : ''
+          }`,
+        );
       }
     } catch (err) {
       await sendResponseForSystemError(
@@ -213,11 +220,7 @@ export default function handlePrerenderProxy({
     }
 
     let type =
-      kind === 'card'
-        ? 'prerender-result'
-        : kind === 'module'
-          ? 'prerender-module-result'
-          : 'prerender-file-extract-result';
+      kind === 'card' ? 'prerender-result' : 'prerender-file-extract-result';
 
     await setContextResponse(
       ctxt,
@@ -237,3 +240,98 @@ export default function handlePrerenderProxy({
     );
   };
 }
+
+// What a prerender request's body names, as the target reader found it, for
+// `input` and `encode` to read once Clear admits the call.
+interface PrerenderAttributes {
+  realm: string;
+  url?: string;
+  renderOptions?: RenderRouteOptions;
+}
+
+const attributesOf = new WeakMap<Koa.Context, PrerenderAttributes>();
+
+function attributesFor(ctxt: Koa.Context): PrerenderAttributes {
+  let attrs = attributesOf.get(ctxt);
+  if (!attrs) {
+    throw new Error('the module check was read before its target');
+  }
+  return attrs;
+}
+
+// The module's URL, which `input` checked before the work ran.
+function answeredURL(ctxt: Koa.Context): string {
+  let { url } = attributesFor(ctxt);
+  if (!url) {
+    throw new Error('the module check was answered without its url');
+  }
+  return url;
+}
+
+// The module check's codec. The realm the call is about is in the JSON:API
+// body, beside the module's URL, so the target reader parses the body and
+// reads the realm from it, refusing a body it can't read in the route's own
+// words and a realm this server doesn't hold as `realmTarget` does. The
+// module's URL is the rest of the input, checked only once Clear admits the
+// call (ADR 055 §1.1).
+export const prerenderModuleCodec: ServeCodec<
+  PrerenderModuleInput,
+  ModuleRenderResponse,
+  UserRequester
+> = {
+  async target(ctxt, deps) {
+    let request = await fetchRequestFromContext(ctxt);
+    let rawBody = await request.text();
+    let json: any;
+    try {
+      json = rawBody ? JSON.parse(rawBody) : undefined;
+    } catch {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Body must be valid JSON',
+      );
+    }
+    let attrs = json?.data?.attributes;
+    if (!attrs) {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Request body must include data.attributes',
+      );
+    }
+    if (!attrs.realm) {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Missing realm in attributes',
+      );
+    }
+    attributesOf.set(ctxt, attrs);
+    return await realmTarget(() => attrs.realm)(ctxt, deps);
+  },
+  async input(ctxt) {
+    let { url, renderOptions } = attributesFor(ctxt);
+    if (!url) {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Missing url in attributes',
+      );
+    }
+    return { url, ...(renderOptions ? { renderOptions } : {}) };
+  },
+  async encode(ctxt, response) {
+    await setContextResponse(
+      ctxt,
+      new Response(
+        JSON.stringify(prerenderModuleDocument(answeredURL(ctxt), response)),
+        {
+          status: 201,
+          headers: { 'content-type': 'application/vnd.api+json' },
+        },
+      ),
+    );
+  },
+  failure: PRERENDER_MODULE_FAILURE,
+};

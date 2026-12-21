@@ -14,6 +14,9 @@ export interface SegmentOption {
   label: string;
   /** shown before the label; @display 'selected-text' and 'icon' need it */
   icon?: ComponentLike<{ Element: SVGSVGElement }>;
+  /** dimmed, skipped by the arrow keys unless the owner selects it, and
+   * never selected by the reader */
+  disabled?: boolean;
 }
 
 export const SEGMENTED_DISPLAYS = ['text', 'selected-text', 'icon'] as const;
@@ -50,14 +53,22 @@ export interface SegmentedControlSignature {
 // panel. Native radios sharing a name give the APG radio contract (one tab
 // stop, arrows move and select, checked state, form participation) with no
 // keyboard code here; each radio is visually hidden and its label is the face.
+//
+// A disabled option's radio is natively disabled, so the browser skips it
+// with the arrows and ignores a click on it. The one exception is a disabled
+// option that is the selection, which only the owner can make: its radio is
+// checked and aria-disabled instead, so a screen reader hears what is
+// selected and Tab still lands on it. Safari keeps Tab out of a group whose
+// checked radio is natively disabled.
 export class SegmentedControl extends Component<SegmentedControlSignature> {
-  @tracked internal =
-    this.args.defaultValue ??
-    (this.args.options ?? this.args.items ?? [])[0]?.value;
   name = `${guidFor(this)}-seg`;
   get options(): SegmentOption[] {
     return firstDefined(this.args.options, this.args.items) ?? [];
   }
+  @tracked internal =
+    this.args.defaultValue ??
+    (this.options.find((option) => !option.disabled) ?? this.options[0])
+      ?.value;
   get value() {
     return this.args.value ?? this.internal;
   }
@@ -66,19 +77,32 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
       this.internal = option.value;
     }
     emit([this.args.onValueChange, this.args.onChange], option.value);
-    // controlled: the browser already moved the radio; move it back unless the
-    // owner took the new value. The radios are found inside this control, so
-    // the lookup holds in a shadow root or another document too.
+    // controlled: move the radio back unless the owner took the new value
     if (this.args.value !== undefined && this.args.value !== option.value) {
-      let group = (event.target as HTMLElement).closest('[data-pretui-seg]');
-      for (let radio of group?.querySelectorAll<HTMLInputElement>(
-        '[data-pretui-seg-radio]',
-      ) ?? []) {
-        radio.checked = radio.value === this.args.value;
-      }
+      this.restore(event);
     }
   };
+  // The browser checks a radio before `change` arrives, so a pick that does
+  // not stand is undone here. The radios are found inside this control, so
+  // the lookup holds in a shadow root or another document too.
+  private restore(event: Event) {
+    let group = (event.target as HTMLElement).closest('[data-pretui-seg]');
+    // forEach, not for…of: a consumer whose TypeScript lib lacks
+    // dom.iterable type-checks this file too, and can't iterate a NodeList.
+    group
+      ?.querySelectorAll<HTMLInputElement>('[data-pretui-seg-radio]')
+      .forEach((radio) => {
+        radio.checked = radio.value === this.value;
+      });
+  }
   isActive = (option: SegmentOption) => this.value === option.value;
+  isDisabled = (option: SegmentOption) =>
+    Boolean(
+      this.args.disabled || (option.disabled && !this.isActive(option)),
+    );
+  // @disabled already disables every radio natively
+  isUnavailable = (option: SegmentOption) =>
+    Boolean(option.disabled) && this.isActive(option) && !this.args.disabled;
   // an option without an icon always shows its label
   hidesText = (option: SegmentOption) => {
     let display = this.args.display;
@@ -111,7 +135,8 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
             name={{this.name}}
             value={{option.value}}
             checked={{this.isActive option}}
-            disabled={{@disabled}}
+            disabled={{this.isDisabled option}}
+            aria-disabled={{if (this.isUnavailable option) 'true'}}
             data-pretui-seg-radio
             {{on 'change' (fn this.pick option)}}
             data-test-pretui-segmented-option={{option.value}}
@@ -156,8 +181,10 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           );
           box-shadow: 0 0 0 1px var(--border);
         }
-        .pretui-seg:has(.pretui-seg-input:disabled) {
-          opacity: 0.5;
+        /* only when no radio can take focus; a focused aria-disabled
+           selection keeps its ring undimmed */
+        .pretui-seg:not(:has(.pretui-seg-input:enabled)) {
+          opacity: var(--boxel-disabled-opacity);
         }
         .pretui-seg-item {
           /* above the pill, which is a sibling, not the label's background;
@@ -188,8 +215,20 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           /* the ink shift keeps the pill's timing, so the two read as one move */
           transition: color 180ms cubic-bezier(0.23, 1, 0.32, 1);
         }
-        .pretui-seg-item:has(.pretui-seg-input:disabled) {
+        .pretui-seg-item:has(
+            .pretui-seg-input:is(:disabled, [aria-disabled='true'])
+          ) {
           cursor: default;
+        }
+        /* only while the rail itself isn't dimmed, so nothing dims twice.
+           The icon and text dim rather than the label, so the focus ring of
+           an aria-disabled selection stays undimmed. */
+        .pretui-seg:has(.pretui-seg-input:enabled)
+          .pretui-seg-item:has(
+            .pretui-seg-input:is(:disabled, [aria-disabled='true'])
+          )
+          > :is(.pretui-seg-icon, .pretui-seg-text) {
+          opacity: var(--boxel-disabled-opacity);
         }
         /* the radio carries the semantics and the keyboard; the label carries
            the look. Kept 1px rather than display:none so it stays focusable

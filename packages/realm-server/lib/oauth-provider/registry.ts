@@ -127,6 +127,9 @@ const TAB_READ_ROUTES: readonly OAuthRoute[] = [
     '/_automations-reading',
     '/_automation-webhooks',
   ].map((path) => realm('GET', path, SupportedMimeType.JSON)),
+  // A run as its read-only card, which the same views open. It answers a
+  // direct writer of the realm alone, as the run list does.
+  realm('GET', '/_automation-runs/[^/]+', SupportedMimeType.CardJson),
   ...[
     SupportedMimeType.CardJson,
     SupportedMimeType.CardHtml,

@@ -30,6 +30,7 @@ import type { MediaCacheAdapter } from './media-cache.ts';
 import type { MeteredCharges } from './metered-charges.ts';
 import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
+import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import * as Tasks from './tasks/index.ts';
 import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
@@ -58,6 +59,18 @@ export interface Stats extends JSONTypes.Object {
 export interface IndexPhaseTimings {
   // Whole-job wall, kickoff to return.
   totalMs?: number;
+  // From the job's enqueue to the commit that made the pass's rows queryable:
+  // the queue wait (`queueClaim.queueWaitMs`) plus the job's run up to its
+  // commit, so unlike `totalMs` it counts the wait and stops at the commit.
+  // On an `incremental-index` job a write published, it is that write's
+  // write-to-queryable latency. A pending job absorbs the writes that arrive
+  // while it waits, and it measures from its own enqueue, so it reports the
+  // earliest of them. On a `from-scratch-index` job it is the realm's
+  // full-reindex time: the realm is searchable on the new index from the
+  // commit, and its HTML follows on the spawned `prerender_html` job (see
+  // its `indexCommitToHtmlMs`). Absent when no queue claimed the job, and on
+  // a pass that handed its work on without committing.
+  enqueueToCommitMs?: number;
   // Batch setup before any phase below: `IndexWriter.createBatch` (generation
   // read + resumable pending-row scan). Non-trivial on a retry job or under DB
   // slowness, so it's bucketed rather than left as residue in `totalMs`.
@@ -72,7 +85,7 @@ export interface IndexPhaseTimings {
   orderMs?: number;
   // The whole serial visit loop wall. Equals Σ server render
   // (`boxel_index.diagnostics.totalElapsedMs`) + Σ per-visit
-  // `indexVisitClientMs` + `writeMs`.
+  // `indexVisitClientMs` `read`, `renderRpc` and `bookkeeping` + `writeMs`.
   visitLoopMs?: number;
   // Aggregate row-write time across the loop — the Σ of every
   // `batch.updateEntry` INSERT. Tracked here rather than per row because a row
@@ -241,6 +254,7 @@ export class Worker {
   #queue: QueueRunner;
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
+  #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -277,6 +291,7 @@ export class Worker {
     reportProgress,
     reportRealmEvent,
     prerenderer,
+    createIndexVisitProducer,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -300,6 +315,8 @@ export class Worker {
     realmServerMatrixUsername: string;
     secretSeed: string;
     prerenderer: Prerenderer;
+    // See `TaskArgs.createIndexVisitProducer`.
+    createIndexVisitProducer?: CreateIndexVisitProducer;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -337,6 +354,7 @@ export class Worker {
     this.#dbAdapter = dbAdapter;
     this.#queuePublisher = queuePublisher;
     this.#prerenderer = prerenderer;
+    this.#createIndexVisitProducer = createIndexVisitProducer;
     this.#createPrerenderAuth = createPrerenderAuth;
     this.#createOAuthTabAuth = createOAuthTabAuth;
     this.#mintRunToken = mintRunToken;
@@ -364,6 +382,7 @@ export class Worker {
       dbAdapter: this.#dbAdapter,
       indexWriter: this.#indexWriter,
       prerenderer: this.#prerenderer,
+      createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,

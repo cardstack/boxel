@@ -337,6 +337,13 @@ export interface RouteOptions {
   // stages the write in the run's overlay, or refuses what it can't stage.
   // A run's write to a route without it is refused before the route runs.
   takesRunWrites?: true;
+  // The route stages an automation run's write in the run's overlay, which
+  // only a run acting as a direct writer of the realm may do (ADR 026 §1.5):
+  // Clear refuses a run whose person the realm ACL declined (`not-a-direct-
+  // writer`). A `removal` route also refuses a run that may only read the
+  // realm, which has no overlay to stage the removal in. Only a route that
+  // takes run writes can take this.
+  stagesRunWrites?: 'write' | 'removal';
   // What the route would run for a caller who isn't signed in, where a grant
   // could admit one: the operations any one of which the realm's policy has to
   // open to such callers (`any` for any at all, `any-write` for any write),
@@ -358,6 +365,13 @@ export interface RouteOptions {
     anonymous: AnonymousRouteOptions;
     skipsRealmInternal?: true;
   };
+  // The route answers questions about writes as well as reads, under a call
+  // judged as a read: the capability check. Clear settles the call's write
+  // lane too, once it admits the call: what the realm ACL would say of a
+  // write, whether the realm's policy judges a write it declines, and
+  // whether it admits a caller who isn't signed in to writes. The clearance
+  // carries the answer (`Clearance.writeLane`).
+  settlesWriteLane?: true;
 }
 
 export interface AnonymousRouteOptions {
@@ -394,8 +408,10 @@ export interface Route {
   operationalEndpoint: boolean;
   aclOnly: boolean;
   takesRunWrites: boolean;
+  stagesRunWrites?: RouteOptions['stagesRunWrites'];
   anonymous?: AnonymousRouteOptions;
   headAsksRead?: RouteOptions['headAsksRead'];
+  settlesWriteLane?: true;
 }
 
 export interface RouteDescription {
@@ -411,8 +427,10 @@ export interface RouteDescription {
   operationalEndpoint: boolean;
   aclOnly: boolean;
   takesRunWrites: boolean;
+  stagesRunWrites?: RouteOptions['stagesRunWrites'];
   anonymous?: AnonymousRouteOptions;
   headAsksRead?: RouteOptions['headAsksRead'];
+  settlesWriteLane?: true;
 }
 
 // The flags a route's posture generates, which a registered route and every
@@ -426,8 +444,12 @@ export function routeFlagsOf(posture: RouteOptions) {
     operationalEndpoint: posture.operationalEndpoint === true,
     aclOnly: posture.aclOnly === true,
     takesRunWrites: posture.takesRunWrites === true,
+    ...(posture.stagesRunWrites
+      ? { stagesRunWrites: posture.stagesRunWrites }
+      : {}),
     ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
     ...(posture.headAsksRead ? { headAsksRead: posture.headAsksRead } : {}),
+    ...(posture.settlesWriteLane ? { settlesWriteLane: true as const } : {}),
   };
 }
 
@@ -614,8 +636,14 @@ export class Router {
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
             takesRunWrites: route.takesRunWrites,
+            ...(route.stagesRunWrites
+              ? { stagesRunWrites: route.stagesRunWrites }
+              : {}),
             ...(route.anonymous ? { anonymous: route.anonymous } : {}),
             ...(route.headAsksRead ? { headAsksRead: route.headAsksRead } : {}),
+            ...(route.settlesWriteLane
+              ? { settlesWriteLane: route.settlesWriteLane }
+              : {}),
           });
         }
       }

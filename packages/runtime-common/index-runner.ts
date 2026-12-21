@@ -80,13 +80,18 @@ import {
   type DiscoverInvalidationsResult,
 } from './index-runner/discover-invalidations.ts';
 import {
+  produceIndexVisit,
   readFileForIndexing,
-  renderFileForIndexing,
   routeIndexVisitResult,
   type IndexVisitDeferredRereads,
   type IndexVisitFileRead,
   type IndexVisitRenderResult,
 } from './index-runner/visit-file.ts';
+import {
+  createBrowserIndexVisitProducer,
+  type CreateIndexVisitProducer,
+  type IndexVisitProducer,
+} from './index-runner/index-visit-producer.ts';
 import { performCardIndexing } from './index-runner/card-indexer.ts';
 import { performFileIndexing } from './index-runner/file-indexer.ts';
 import {
@@ -264,6 +269,9 @@ export class IndexRunner {
   #ignoreData: Record<string, string>;
   #ignoreMap: Map<string, Ignore> | undefined;
   #prerenderer: Prerenderer;
+  // What visits each file: renders it, reads its card, and returns what its
+  // rows hold (see `IndexVisitProducer`).
+  #producer: IndexVisitProducer;
   #auth: string;
   #realmURL: URL;
   #virtualNetwork: VirtualNetwork;
@@ -384,6 +392,7 @@ export class IndexRunner {
     handoff,
     dependentsLane,
     prerenderer,
+    createIndexVisitProducer = createBrowserIndexVisitProducer,
     auth,
     fetch,
     realmOwnerUserId,
@@ -399,6 +408,9 @@ export class IndexRunner {
     virtualNetwork: VirtualNetwork;
     ignoreData?: Record<string, string>;
     prerenderer: Prerenderer;
+    // Makes the producer that visits each file. Defaults to the browser
+    // visit; tests choose another with `indexVisitProducerNamed`.
+    createIndexVisitProducer?: CreateIndexVisitProducer;
     auth: string;
     fetch: typeof globalThis.fetch;
     realmOwnerUserId: string;
@@ -477,6 +489,18 @@ export class IndexRunner {
     this.#dependentsLane = dependentsLane;
     this.#prerenderer = prerenderer;
     this.#auth = auth;
+    this.#producer = createIndexVisitProducer({
+      realmURL: this.#realmURL,
+      batch: () => this.batch,
+      prerenderer: this.#prerenderer,
+      auth: this.#auth,
+      batchId: this.#batchId,
+      renderScopeRound: () => this.#renderScopeRound,
+      consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
+      consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
+      logDebug: (message) => this.#log.debug(message),
+      logWarn: (message) => this.#log.warn(message),
+    });
     this.#fetch = fetch;
     this.#realmOwnerUserId = realmOwnerUserId;
     this.#idleRenderTimeoutAbortAfter = idleRenderTimeoutAbortAfter;
@@ -1312,21 +1336,15 @@ export class IndexRunner {
       if (read.status === 'skipped') {
         return { status: 'skipped' };
       }
-      let result = await renderFileForIndexing({
+      let result = await produceIndexVisit({
+        producer: this.#producer,
         url,
         realmURL: this.#realmURL,
         fileRead: read.read,
         claimedAt,
-        batch: this.batch,
+        definitions: this.#definitionLookup,
         jobInfo: this.#jobInfo,
-        jobPriority: this.#jobPriority,
-        auth: this.#auth,
-        batchId: this.#batchId,
-        renderScopeRound: this.#renderScopeRound,
-        prerenderer: this.#prerenderer,
-        consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
-        consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
-        logDebug: (message) => this.#log.debug(message),
+        priority: this.#jobPriority,
         logWarn: (message) => this.#log.warn(message),
       });
       return { status: 'rendered', result };
@@ -1556,7 +1574,7 @@ export class IndexRunner {
     // A transport-level failure of the visit — its prerender-server request
     // timing out/aborting, or a reader/network error — never reaches
     // performCardIndexing/performFileIndexing's own error-entry construction:
-    // renderFileForIndexing rejects before `#finishVisit` routes it. (HTML
+    // the visit's producer rejects before `#finishVisit` routes it. (HTML
     // prerendering is a separate job; the request here is the index pass's own
     // visit.) Left uncaught, one file's failure propagates out of the
     // fromScratch/incremental visit loop, skips batch.done(), and discards
@@ -1740,6 +1758,12 @@ export class IndexRunner {
 
   get realmURL() {
     return this.#realmURL;
+  }
+
+  // When the pass's commit published its rows (see `Batch.committedAt`), or
+  // undefined before it commits.
+  get committedAt(): number | undefined {
+    return this.#batch?.committedAt;
   }
 
   private async getModuleCacheContext() {

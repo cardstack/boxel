@@ -579,9 +579,7 @@ class RealmResource {
           })}`,
         );
       }
-      throw new Error(
-        `Failed to fetch realm info for ${this.realmURL}: ${response.status}`,
-      );
+      throw new Error(realmInfoFetchFailure(this.realmURL, response.status));
     }
     let json = await waitForPromise(response.json());
     let realmData = Array.isArray(json.data) ? json.data[0] : json.data;
@@ -873,6 +871,21 @@ class RealmResource {
   isUnpublishingRealm = (publishedRealmURL: string): boolean => {
     return this._unPublishingRealms.includes(publishedRealmURL);
   };
+}
+
+// The message a realm resource throws when the realm answers its info request
+// with anything but 200. A card that needs the realm's info reports it as its
+// error, and the refused card reads a refusal from it (`isRealmInfoRefusal`).
+export function realmInfoFetchFailure(realmURL: string, status: number) {
+  return `Failed to fetch realm info for ${realmURL}: ${status}`;
+}
+
+const REALM_INFO_REFUSAL = /Failed to fetch realm info for \S+: (401|403)\b/;
+
+// Whether a message is `realmInfoFetchFailure`'s for a realm that refused the
+// account, with 401 or 403.
+export function isRealmInfoRefusal(text: string) {
+  return REALM_INFO_REFUSAL.test(text);
 }
 
 export default class RealmService extends Service {

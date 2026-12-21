@@ -20,7 +20,6 @@ import type {
   CaptureRequestPerfEvent,
   VirtualNetwork as VirtualNetworkType,
 } from '@cardstack/runtime-common';
-import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   ANONYMOUS_RENDER,
   Deferred,
@@ -60,8 +59,7 @@ import Router from '@koa/router';
 import supertest from 'supertest';
 
 import { enqueueCaptureJob } from '@cardstack/runtime-common/jobs/capture';
-import handleCapture from '../handlers/handle-capture.ts';
-import type { CreateRoutesArgs } from '../routes.ts';
+import { captureRoute, registerServedRealm } from './helpers/capture-route.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
 import { createJWT } from '../utils/jwt.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
@@ -1151,19 +1149,19 @@ module(basename(import.meta.filename), function () {
     // suite's real queue and MediaCache store, so cross-surface tests can
     // prove one capture satisfies both the POST response and its GET
     // `_capture/` URL.
-    function postCapture(attributes: Record<string, unknown>) {
+    async function postCapture(attributes: Record<string, unknown>) {
+      await registerServedRealm(dbAdapter, REALM_URL);
       let app = new Koa();
       let router = new Router();
       router.post(
         '/_capture',
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handleCapture({
+        captureRoute({
           dbAdapter,
           queue: publisher,
-          matrixClient: { serverName: 'localhost' } as unknown as MatrixClient,
           mediaCacheAdapter: adapter,
           captureSyncWaitMs: SYNC_WAIT_MS,
-        } as unknown as CreateRoutesArgs),
+        }),
       );
       app.use(router.routes());
       let token = createJWT(
