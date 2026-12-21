@@ -15,6 +15,8 @@ import { module, test } from 'qunit';
 import {
   baseRealm,
   PermissionsContextName,
+  rri,
+  type LooseSingleCardDocument,
   type Permissions,
 } from '@cardstack/runtime-common';
 
@@ -27,6 +29,7 @@ import {
   setupIntegrationTestRealm,
   setupOperatorModeStateCleanup,
 } from '../../helpers';
+import { setupCatalogTestSubset } from '../../helpers/catalog-test-subset';
 import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderCard, renderComponent } from '../../helpers/render-component';
@@ -94,12 +97,13 @@ module(
       relationships?: Record<string, unknown>,
       // `shop` adds a Category card and a Product card linked to it.
       // `publicRead` lets visitors who are not signed in read the realm.
-      // `policy` is the policy card the realm config names.
+      // `policy` is the policy card the realm config names. A realm with one
+      // judges each request by its permissions and the policy.
       opts: {
         closed?: boolean;
         shop?: boolean;
         publicRead?: boolean;
-        policy?: string;
+        policy?: LooseSingleCardDocument;
       } = {},
     ) {
       let loader = getService('loader-service').loader;
@@ -136,6 +140,7 @@ module(
 
       let { adapter } = await setupIntegrationTestRealm({
         mockMatrixUtils,
+        ...(opts.policy ? { enforcePermissions: true as const } : {}),
         permissions: {
           '@testuser:localhost': ['read', 'write', 'realm-owner'],
           ...(opts.publicRead ? { '*': ['read'] } : {}),
@@ -158,12 +163,15 @@ module(
               })()
             : {}),
           'index.json': new CardsGrid(),
+          ...(opts.policy ? { 'policies/site.json': opts.policy } : {}),
           'realm.json': {
             data: {
               type: 'card',
               attributes: {
                 hostRoutingRules,
-                ...(opts.policy ? { policy: opts.policy } : {}),
+                ...(opts.policy
+                  ? { policy: `${testRealmURL}policies/site` }
+                  : {}),
               },
               ...(relationships ? { relationships } : {}),
               meta: {
@@ -1669,6 +1677,35 @@ module(
 
     module('with Host Mode v2', function (hooks) {
       setupFeatureFlag(hooks, 'hostModeV2');
+      setupCatalogTestSubset(hooks);
+
+      // A policy that lets visitors who are not signed in read a pet when
+      // `anonymousRead`, and otherwise lets only signed-in callers read one.
+      function petPolicy(anonymousRead: boolean): LooseSingleCardDocument {
+        return {
+          data: {
+            type: 'card',
+            attributes: {
+              rules: [
+                {
+                  targetType: { module: `${testRealmURL}pet`, name: 'Pet' },
+                  grants: [
+                    anonymousRead
+                      ? { operation: 'read', where: 'actor() == "anonymous"' }
+                      : { operation: 'read' },
+                  ],
+                },
+              ],
+            },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+                name: 'RealmPolicy',
+              },
+            },
+          },
+        };
+      }
 
       test('the not found page is chosen with the card chooser, and removed', async function (assert) {
         let { adapter } = await renderRealmConfigEdit([
@@ -1950,23 +1987,40 @@ module(
           .doesNotExist('a page with no card has no warning');
       });
 
-      test('a status page says the policy decides when the realm has a policy and no public read', async function (assert) {
+      test('a status page does not warn when the realm policy lets visitors who are not signed in read its card', async function (assert) {
         await renderRealmConfigEdit(
           [{ path: '404', card: './Pet/mango' }],
           undefined,
-          { policy: `${testRealmURL}policies/site` },
+          { policy: petPolicy(true) },
         );
 
         await waitFor(
-          '[data-test-status-page="404"] [data-test-status-page-not-public="unknown"]',
+          '[data-test-status-page="404"] [data-test-status-page-card]',
+        );
+        // The editor asks the realm as such a visitor once the card loads.
+        await settled();
+        assert
+          .dom('[data-test-status-page-not-public]')
+          .doesNotExist('the policy opens the card to visitors');
+      });
+
+      test('a status page warns when the realm policy does not let visitors who are not signed in read its card', async function (assert) {
+        await renderRealmConfigEdit(
+          [{ path: '404', card: './Pet/mango' }],
+          undefined,
+          { policy: petPolicy(false) },
+        );
+
+        await waitFor(
+          '[data-test-status-page="404"] [data-test-status-page-not-public="policy-no"]',
         );
         assert
           .dom(
             '[data-test-status-page="404"] [data-test-status-page-not-public]',
           )
           .containsText(
-            'only if the workspace’s policy lets them read it',
-            'the editor cannot tell what the policy opens, so it says the policy decides',
+            'the workspace’s policy doesn’t let them read it',
+            'the policy opens the card only to signed-in callers',
           );
       });
     });
