@@ -942,6 +942,12 @@ module(basename(import.meta.filename), function () {
               ...replace('isolated_html'),
               ...replace('head_html'),
               ...replaceValues('fitted_html'),
+              // The copy rendered as a visitor who isn't signed in, which a
+              // caller who isn't signed in is served, is rendered against the
+              // same URL.
+              ...replace('publicly_readable_prerender_isolated_html'),
+              ...replace('publicly_readable_prerender_head_html'),
+              ...replaceValues('publicly_readable_prerender_fitted_html'),
             ]
           : []),
         `WHERE realm_url =`,
