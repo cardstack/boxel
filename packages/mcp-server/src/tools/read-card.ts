@@ -174,7 +174,7 @@ type AfterWriteCheck = WriteCheck | { next: string };
 // The check of the write `writeId` names, within the read's budget. The write
 // is looked for in the workspace that holds the card, which the realm finds
 // from the card's URL, so the connector keeps nothing between calls (ADR 057
-// §1.7). A check the realm refuses still leaves the read to answer: the check
+// §1.8). A check the realm refuses still leaves the read to answer: the check
 // says only why it is missing.
 async function checkOf<C extends McpCaller>(
   url: string,

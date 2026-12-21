@@ -53,6 +53,7 @@ import {
 import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspaces';
 import { readCardTool } from '@cardstack/mcp-server/src/tools/read-card';
 import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
+import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import {
@@ -560,6 +561,7 @@ module(basename(import.meta.filename), function (hooks) {
       {},
       {
         realmAccess: inProcessRealmAccess(mcpHost(db, readRealm)),
+        docs: NO_DOCS,
         limits: DEFAULT_LIMITS,
       },
     );

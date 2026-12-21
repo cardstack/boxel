@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { McpCallReport, McpCaller } from '../src/types.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
 import {
   realmAccessWith,
@@ -88,6 +89,7 @@ async function call(
 ) {
   return await fetchTool.call(args, READER, report, {
     realmAccess,
+    docs: NO_DOCS,
     limits: { ...DEFAULT_LIMITS, resultBytes },
   });
 }
