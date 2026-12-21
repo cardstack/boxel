@@ -665,12 +665,13 @@ string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
   `undefined` sentinel to the value model to close the gap: every builtin,
   `==`, `//`, `tojson` and both evaluator routes would have to treat it as
   `null`. Instead the Node producer reports each translated computed field
-  that read an omitted field (`omittedFieldReads`), and row parity
+  whose value an omitted field reached (`omittedFieldReads`), and row parity
   (`compareIndexResults` in `runtime-common/index-runner/`) codes a
-  difference there `omitted-field-read` rather than a mismatch. The
-  translator still rejects `=== null` and `!== undefined`
-  (`strict-nullish-equality`), since BXL can't tell the two apart; `== null`
-  translates.
+  difference there `omitted-field-read` when it has the shape this
+  divergence gives: `null` where BXL has a value, `"undefined"` where BXL
+  printed `"null"`, `false` where BXL's comparison was true, or absent where
+  BXL returned `null`. Any other difference at that field is still a
+  mismatch.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
   compute every expected value, or the error expected, by running the
   JavaScript operator on the same input. The `Date` refusals are the one

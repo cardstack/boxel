@@ -606,10 +606,13 @@ module(basename(import.meta.filename), function () {
 
     test('covers a reported field and its value, not a field whose name extends it', function (assert) {
       let comparison = compare(
-        resultWith({ summary: { label: 'x', count: null }, summaryNote: 'a' }),
+        resultWith({
+          summary: { label: 'undefined units', count: null },
+          summaryNote: 'a',
+        }),
         {
           ...resultWith({
-            summary: { label: 'y', count: 2 },
+            summary: { label: 'null units', count: 2 },
             summaryNote: 'b',
           }),
           omittedFieldReads: ['summary'],
@@ -626,6 +629,115 @@ module(basename(import.meta.filename), function () {
         ],
       );
       assert.strictEqual(comparison.verdict, 'mismatch');
+    });
+
+    test('names a computed in every containsMany element once, without indices', function (assert) {
+      let browser = resultWith({
+        items: [{ total: 7 }, { total: null }],
+        tags: ['red', 'undefined'],
+      });
+      let node = resultWith({
+        items: [{ total: 7 }, { total: 5 }],
+        tags: ['red', 'null'],
+      });
+      assert.deepEqual(
+        compare(browser, {
+          ...node,
+          omittedFieldReads: ['items.total', 'tags'],
+        }),
+        {
+          verdict: 'match',
+          differences: [
+            {
+              column: 'pristine_doc',
+              path: 'data.attributes.items[1].total',
+              code: 'omitted-field-read',
+            },
+            {
+              column: 'pristine_doc',
+              path: 'data.attributes.tags[1]',
+              code: 'omitted-field-read',
+            },
+            {
+              column: 'search_doc',
+              path: 'items[1].total',
+              code: 'omitted-field-read',
+            },
+            {
+              column: 'search_doc',
+              path: 'tags[1]',
+              code: 'omitted-field-read',
+            },
+          ],
+        },
+      );
+    });
+
+    test('allows only the differences undefined and null make', function (assert) {
+      let verdict = (browserValue: unknown, nodeValue: unknown) =>
+        compare(resultWith({ total: browserValue }), {
+          ...resultWith({ total: nodeValue }),
+          omittedFieldReads: ['total'],
+        }).verdict;
+      assert.strictEqual(verdict(null, 12), 'match', 'NaN stored as null');
+      assert.strictEqual(verdict(NaN, 12), 'match', 'NaN before it is stored');
+      assert.strictEqual(
+        verdict('Tax: undefined', 'Tax: null'),
+        'match',
+        '"undefined" printed where BXL printed "null"',
+      );
+      assert.strictEqual(
+        verdict(false, true),
+        'match',
+        'a comparison with undefined is false',
+      );
+      assert.strictEqual(
+        verdict('Tax: undefined', 'Tax: 0'),
+        'mismatch',
+        'text that differs elsewhere',
+      );
+      assert.strictEqual(verdict(3, 5), 'mismatch', 'a different number');
+      assert.strictEqual(
+        verdict(true, false),
+        'mismatch',
+        'a comparison that was true in JavaScript',
+      );
+      assert.strictEqual(
+        verdict('Tax: NaN', 'Tax: 5'),
+        'mismatch',
+        'NaN printed into text, which a wrong number would also give',
+      );
+    });
+
+    test('a reported computed the browser left out and BXL set to null is omitted-field-read', function (assert) {
+      assert.deepEqual(
+        compare(resultWith({}), {
+          ...resultWith({ nickname: null }),
+          omittedFieldReads: ['nickname'],
+        }).differences,
+        [
+          {
+            column: 'pristine_doc',
+            path: 'data.attributes.nickname',
+            nullVersusAbsent: true,
+            code: 'omitted-field-read',
+          },
+          {
+            column: 'search_doc',
+            path: 'nickname',
+            nullVersusAbsent: true,
+            code: 'omitted-field-read',
+          },
+        ],
+      );
+      assert.strictEqual(
+        compare(resultWith({ nickname: null }), {
+          ...resultWith({}),
+          omittedFieldReads: ['nickname'],
+        }).verdict,
+        'mismatch',
+        'null in the browser and absent in BXL is not this divergence',
+      );
     });
   });
 

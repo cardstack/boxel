@@ -132,10 +132,15 @@ export interface NodeIndexResultFacts {
     field: string;
     reason: 'fallback-null' | 'computed-cycle';
   }[];
-  // Computed fields translated from JavaScript whose evaluation read a field
-  // the card's file omits, directly or through another computed field, by
-  // field path as the search doc spells it. Every difference at such a field
-  // or inside its value is `omitted-field-read`.
+  // Computed fields translated from JavaScript whose value an omitted field
+  // reached, by field path as the search doc spells it, with no array
+  // indices: `items.total` for a computed in each `containsMany` element. An
+  // omitted field reaches a value when a `js_*` conversion or operator took
+  // it, which treats `undefined` and `null` differently, or when the body
+  // returned it, directly or through another computed field; a field only
+  // read through `??`, `||` or a truthiness test doesn't. A difference at
+  // such a field, or inside its value, is `omitted-field-read` when its
+  // values differ the way `undefined` and `null` do (`isOmittedReadDivergence`).
   omittedFieldReads?: string[];
   // Cards read from outside the snapshot, such as from another server.
   offSnapshotReads?: string[];
@@ -197,32 +202,20 @@ export function compareIndexResults(
 
   let differences: IndexResultDifference[] = [];
   if (browser.kind === 'card' && node.kind === 'card') {
-    let fallbacks = new Set(
-      (node.nulledFields ?? [])
-        .filter(({ reason }) => reason === 'fallback-null')
-        .flatMap(({ field }) => documentPaths(field)),
-    );
-    let omittedReads = (node.omittedFieldReads ?? []).flatMap(documentPaths);
+    let allowances: FieldAllowances = {
+      fallbacks: new Set(
+        (node.nulledFields ?? [])
+          .filter(({ reason }) => reason === 'fallback-null')
+          .flatMap(({ field }) => documentPaths(field)),
+      ),
+      omittedReads: (node.omittedFieldReads ?? []).flatMap(documentPaths),
+    };
     let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
-      diffJSON(column, '', a, b, fallbacks, differences);
+      diffJSON(column, '', '', a, b, allowances, differences);
     diff('pristine_doc', browser.serialized, node.serialized);
     diff('search_doc', browser.searchDoc, node.searchDoc);
     diff('types', browser.types, node.types);
     diff('display_names', browser.displayNames, node.displayNames);
-    for (let difference of differences) {
-      let at = `${difference.column}:${difference.path}`;
-      if (
-        !difference.code &&
-        omittedReads.some(
-          (field) =>
-            at === field ||
-            at.startsWith(`${field}.`) ||
-            at.startsWith(`${field}[`),
-        )
-      ) {
-        difference.code = 'omitted-field-read';
-      }
-    }
     differences.push(
       ...compareDeps(browser.deps, node, options),
       ...compareRelationshipLinks(browser, node),
@@ -323,15 +316,27 @@ function valueAt(doc: unknown, path: string[]): unknown {
   return value;
 }
 
+// The fields whose differences may be allowed, each as `column:fieldPath`.
+interface FieldAllowances {
+  // Fields the Node producer nulled in place of fallback text.
+  fallbacks: Set<string>;
+  // Computed fields that read a field the card's file omits.
+  omittedReads: string[];
+}
+
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
 // compared in order, and strings, `links.self` included, are compared as
 // spelled. A key whose value is `undefined` is absent, as it is once stored.
+// `path` locates a difference; `fieldPath` is the same path without array
+// indices, which is how the Node producer names a field, so a field inside a
+// `containsMany` element is named once for every element.
 function diffJSON(
   column: IndexResultColumn,
   path: string,
+  fieldPath: string,
   a: unknown,
   b: unknown,
-  fallbacks: Set<string>,
+  allowances: FieldAllowances,
   out: IndexResultDifference[],
 ): void {
   if (Object.is(a, b)) {
@@ -341,17 +346,27 @@ function diffJSON(
     let keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (let key of [...keys].sort()) {
       let keyPath = joinKey(path, key);
+      let keyField = joinKey(fieldPath, key);
       let inA = hasValue(a, key);
       let inB = hasValue(b, key);
       if (inA && inB) {
-        diffJSON(column, keyPath, a[key], b[key], fallbacks, out);
+        diffJSON(column, keyPath, keyField, a[key], b[key], allowances, out);
       } else if (inA || inB) {
         let present = inA ? a[key] : b[key];
-        out.push(
+        let difference: IndexResultDifference =
           present === null
             ? { column, path: keyPath, nullVersusAbsent: true }
-            : { column, path: keyPath },
-        );
+            : { column, path: keyPath };
+        // A JavaScript computed that returned an omitted field gave
+        // `undefined`, which the browser leaves out, where BXL gives `null`.
+        if (
+          inB &&
+          present === null &&
+          readsOmittedField(allowances, `${column}:${keyField}`)
+        ) {
+          difference.code = 'omitted-field-read';
+        }
+        out.push(difference);
       }
     }
     return;
@@ -360,20 +375,58 @@ function diffJSON(
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
       let itemPath = `${path}[${i}]`;
       if (i < a.length && i < b.length) {
-        diffJSON(column, itemPath, a[i], b[i], fallbacks, out);
+        diffJSON(column, itemPath, fieldPath, a[i], b[i], allowances, out);
       } else {
         out.push({ column, path: itemPath });
       }
     }
     return;
   }
+  let field = `${column}:${fieldPath}`;
   // `fallback-null`: the Node producer nulled a field where the browser's
   // JavaScript caught an error and returned fallback text.
-  let isFallback =
-    typeof a === 'string' && b === null && fallbacks.has(`${column}:${path}`);
-  out.push(
-    isFallback ? { column, path, code: 'fallback-null' } : { column, path },
+  if (typeof a === 'string' && b === null && allowances.fallbacks.has(field)) {
+    out.push({ column, path, code: 'fallback-null' });
+  } else if (
+    readsOmittedField(allowances, field) &&
+    isOmittedReadDivergence(a, b)
+  ) {
+    out.push({ column, path, code: 'omitted-field-read' });
+  } else {
+    out.push({ column, path });
+  }
+}
+
+// Whether a field is, or sits inside the value of, a computed field that
+// read an omitted field.
+function readsOmittedField(allowances: FieldAllowances, field: string) {
+  return allowances.omittedReads.some(
+    (computed) =>
+      field === computed ||
+      field.startsWith(`${computed}.`) ||
+      field.startsWith(`${computed}[`),
   );
+}
+
+// Whether two values differ the way reading an omitted field as `null`
+// rather than `undefined` makes them differ, so a wrong translation of a
+// body that reads one still counts as a mismatch:
+//
+// - JavaScript's arithmetic gave `NaN`, stored as `null`, where BXL's gave a
+//   value.
+// - JavaScript's string building printed "undefined" where BXL's printed
+//   "null", and the strings are otherwise equal. A `NaN` printed into text
+//   can't be told from a wrong number, so it stays a mismatch.
+// - JavaScript compared with `undefined`, which is always false, where BXL
+//   compared with `null` as `0`.
+function isOmittedReadDivergence(browser: unknown, node: unknown): boolean {
+  if (browser === null || Number.isNaN(browser)) {
+    return true;
+  }
+  if (typeof browser === 'string' && typeof node === 'string') {
+    return browser.replaceAll('undefined', 'null') === node;
+  }
+  return browser === false && node === true;
 }
 
 function hasValue(object: Record<string, unknown>, key: string): boolean {
