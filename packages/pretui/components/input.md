@@ -30,7 +30,7 @@ Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid`
 
 Honest gaps:
 
-- **Pass `@invalid` and `@errorMessage` together**, or describe the error elsewhere and point at it with `@describedBy`. `@invalid` with neither shows an alert icon at the end of the field, which stays when focus swaps the red edge for the focus ring. A `Field` with `@error` hides the icon, since its error line describes the field; a splatted `aria-describedby` does not, so use `@describedBy`. A valid field hides the error message.
+- **Pass `@invalid` and `@errorMessage` together**, or describe the error elsewhere and point at it with `@describedBy`. `@invalid` with neither shows an alert icon at the end of the field, which stays when focus swaps the red edge for the focus ring. A `Field` with `@error` hides the icon, since its error line describes the field (it sets `--pretui-invalid-icon-display: none`, which any wrapper that shows its own message can set too); a splatted `aria-describedby` does not, so use `@describedBy`. A valid field hides the error message.
 - **No accessible name of its own.** An `<Input>` used outside `Field`/`FormField`/`FormField`'s descendants and without an explicit `aria-label` is unlabeled. A placeholder is not a label.
 - `@required` sets the native attribute, which is correct, and suppresses the "Optional" indicator. `@optional` is a purely visual marker with no ARIA meaning — fine, but do not read it as the inverse of `@required`.
 - `@disabled`, native `disabled` and a disabled fieldset all suppress validation feedback and keep the helper text visible. A disabled field leaves the tab order and isn't submitted; for a read-only but focusable field, pass `@readonly`.

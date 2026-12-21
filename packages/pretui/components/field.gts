@@ -378,11 +378,10 @@ export class Field extends Component<FieldSignature> {
           --border: var(--pretui-invalid-border, var(--destructive-ink));
           --background: var(--pretui-invalid-background, var(--field));
         }
-        /* Field's error line describes the control, so its invalid icon is
-           redundant. :deep() because the icon is Input's markup and Field
-           has no arg to pass it; the hidden icon's end padding remains. */
-        .pretui-fieldw[data-invalid] :deep(.pretui-invalid-icon) {
-          display: none;
+        /* Field's error line describes the control, so Input's invalid
+           icon is redundant. The hidden icon's end padding remains. */
+        .pretui-fieldw[data-invalid] {
+          --pretui-invalid-icon-display: none;
         }
       }
     </style>

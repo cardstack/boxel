@@ -182,7 +182,10 @@ export class TextControl extends Component<TextControlSignature> {
         .pretui-textcontrol[data-has-end] {
           padding-inline-end: 1.875rem;
         }
+        /* --pretui-invalid-icon-display: none hides the icon, for a wrapper
+           whose own message describes the field */
         .pretui-invalid-icon {
+          display: var(--pretui-invalid-icon-display, block);
           position: absolute;
           top: calc(var(--_pretui-field-h) / 2);
           translate: 0 -50%;
