@@ -241,6 +241,10 @@ describe('no-restricted-dynamic-imports options', () => {
     '@example/**/internal',
     '!@example/allowed',
     '@ex?mple/ui',
+    '@example/ui/',
+    '/@example/ui',
+    '\\@example/ui',
+    '#example',
   ]) {
     it(`boxel/no-restricted-dynamic-imports refuses ${pattern}`, () => {
       expect(() =>

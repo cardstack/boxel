@@ -130,9 +130,13 @@ function mayBeRestricted(start, patterns) {
 }
 
 // A module name, optionally ending in `/*`. Core `no-restricted-imports` reads
-// its patterns as gitignore patterns, so any other wildcard or a `!` would mean
-// something different to it than to these rules.
-const PATTERN = { type: 'string', pattern: '^[^!*?\\[\\]]+?(/\\*)?$' };
+// its patterns as gitignore patterns, so any other wildcard, a `!`, a `\`, a
+// leading `/` or `#`, or a trailing `/` would mean something different to it
+// than to these rules.
+const PATTERN = {
+  type: 'string',
+  pattern: '^(?![/#])[^!*?\\[\\]\\\\]*[^!*?\\[\\]\\\\/](/\\*)?$',
+};
 
 // The `patterns` option, in the shapes core `no-restricted-imports` accepts
 // for its own: every item a pattern, or every item a `group` of patterns with
