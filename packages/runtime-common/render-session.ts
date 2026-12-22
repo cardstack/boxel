@@ -15,8 +15,8 @@
  *   for a session at `/_realm-auth` or any other realm-server route that acts
  *   as its user. It is accepted only where a verifier asks for it by name: a
  *   realm's reads, and the federated read endpoints.
- * - It expires when the work it was minted for would be given up on, not a
- *   day later.
+ * - It expires in hours at most, not a day later. A job that renders many
+ *   files renews its sessions as it runs (`renewedRenderSessions`).
  *
  * Its scope is the owner's read set: every realm the user it reads as may read
  * when the session is used, which is what a render may link to. The claim
@@ -42,6 +42,31 @@ export type RenderSessionScope = 'owner-read-set';
  */
 export function renderSessionSecret(realmSecretSeed: string): string {
   return `${realmSecretSeed}:${RENDER_SESSION_SCOPE}`;
+}
+
+/**
+ * How long a job renders with one set of render sessions before it mints the
+ * next. Every session lasts at least 15 minutes (`renderSessionLifetimeSeconds`
+ * in realm-server's prerender/auth.ts), so each visit starts with one that is
+ * good for 10 more.
+ */
+export const RENDER_SESSION_RENEWAL_MS = 5 * 60 * 1000;
+
+/**
+ * The render sessions of a job that visits many files, asked for at each visit
+ * and minted again once they reach `RENDER_SESSION_RENEWAL_MS`. A job runs for
+ * as long as it makes progress, so sessions minted once at its start can expire
+ * while it is still rendering, and every render after that is refused.
+ */
+export function renewedRenderSessions(mint: () => string): () => string {
+  let current: { sessions: string; mintedAt: number } | undefined;
+  return () => {
+    let now = Date.now();
+    if (!current || now - current.mintedAt >= RENDER_SESSION_RENEWAL_MS) {
+      current = { sessions: mint(), mintedAt: now };
+    }
+    return current.sessions;
+  };
 }
 
 /**

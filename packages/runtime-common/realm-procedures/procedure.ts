@@ -62,6 +62,10 @@ import type {
   WriteCall,
 } from './procedures/card-write.ts';
 import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
+import type {
+  BatchResults,
+  RunOperationsInput,
+} from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
@@ -380,6 +384,20 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     write: FileWriteInput,
   ): Promise<FileWritten | Refusal>;
+  // The operations envelope `batch.body` holds, as the call the clearance
+  // was granted to: every entry resolved, judged by the policy gate where
+  // the caller needs it, the reads run, the writes committed (staged in its
+  // overlay for a run), sealed where the realm is archived. A batch cleared
+  // at read refuses an entry that writes. A batch's own refusal is returned
+  // as `operations-refused`; one the server or an upstream failed (a 5xx) is
+  // thrown as an `OperationsFailure`. A sealed realm
+  // returns `archived`, a `callApi` through `/mcp` `forbidden`, and a commit
+  // `/mcp` refused `card-write-refused`. Anything else that fails is
+  // thrown.
+  runOperations(
+    clearance: Clearance,
+    batch: RunOperationsInput,
+  ): Promise<BatchResults | Refusal>;
   // An atomic batch (`POST /_atomic`), its shape already checked, as the call
   // the clearance was granted to, with what the batch reads of that call
   // (`write.call`): judged by the policy gate where the caller needs it,
