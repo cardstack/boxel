@@ -72,6 +72,7 @@ async function call(
     realmAccess: access,
     limits,
     docs: NO_DOCS,
+    deadline: Infinity,
   });
 }
 

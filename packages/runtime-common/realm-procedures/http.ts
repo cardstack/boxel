@@ -2,6 +2,7 @@ import {
   anonymousCountRefusal,
   countRefusalResponse,
 } from '../anonymous-admission.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import { errorsDocument } from '../card-operations/envelope.ts';
 import {
   AUTHENTICATION_REQUIRED,
@@ -196,7 +197,7 @@ export function httpResponseFor(
       return responseWithError(
         new CardError(message, {
           status: 409,
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           id: reason.id,
         }),
         requestContext,

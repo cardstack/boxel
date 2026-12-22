@@ -236,6 +236,13 @@ export interface ReadDefinitionInput {
   name: string;
 }
 
+// Every call that writes takes the write's id, `writeId`, which the
+// connector mints (`write-core.ts`) and the implementation sends as the
+// route's client request id. So the connector knows the id before the write
+// is made, and can name it when the write's answer never comes back; and
+// `indexingErrors` takes it as `touchedBy` to report on what the write's
+// indexing found.
+
 // `POST`/`QUERY /_operations`: one batch of card operations in the realm at
 // `realm`, as the route's body carries them (`boxel:operations`). `mode` is
 // the route's entry mode: `read` is its `QUERY`, which refuses an entry that
@@ -250,6 +257,7 @@ export interface RunOperationsInput {
   realm: string;
   mode: 'read' | 'write';
   body: Record<string, unknown>;
+  writeId: string;
 }
 
 // The route's answer: one result per entry, in the shape the batch was sent
@@ -279,6 +287,7 @@ export interface AtomicWriteOperation {
 export interface AtomicWriteInput {
   realm: string;
   operations: readonly AtomicWriteOperation[];
+  writeId: string;
 }
 
 export interface AtomicResult {
@@ -292,13 +301,13 @@ export interface AtomicResults {
 
 // Source `POST`: the file's new text, which creates the file where there is
 // none. `ifMatch` is the version the caller read, sent as the route's
-// `If-Match`. The realm doesn't check `If-Match` on these writes: a write
-// replaces the file whatever version it is at, so `ifMatch` protects nothing
-// yet, and a tool must not tell the model it does.
+// `If-Match`: the realm refuses the write `version-conflict` when the file is
+// no longer at that version, or is not there at all, and writes nothing.
 export interface WriteSourceInput {
   url: string;
   content: string;
   ifMatch?: string;
+  writeId: string;
 }
 
 // Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
@@ -308,23 +317,22 @@ export interface WriteBinaryInput {
   contentType: string;
   bytes: Uint8Array;
   ifMatch?: string;
+  writeId: string;
 }
 
 // What a write answers: the written file's URL (where the card's type
-// declares its own `create`, where that put the card), its new version, the
-// one a read of the file reports, and the write's id, the one
-// `indexingErrors` takes as `touchedBy` to report on what this write's
-// indexing found.
+// declares its own `create`, where that put the card) and its new version,
+// the one a read of the file reports.
 export interface WriteResult {
   url: string;
   version?: string;
-  writeId?: string;
 }
 
 // Card `DELETE` and source `DELETE`, by URL.
 export interface DeleteInput {
   url: string;
   ifMatch?: string;
+  writeId: string;
 }
 
 // A call that answers nothing beyond having been done.

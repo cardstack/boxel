@@ -5,7 +5,7 @@
 // server. The realm server runs the same suite against its in-process
 // implementation.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -389,7 +389,7 @@ function memoryRealmAccess(
     // batch needs the user's read and refuses a create, a write batch needs
     // the connection's write and then the user's. A read answers the card's
     // document, and a create stores the card at its path.
-    async runOperations({ realm, mode, body }, caller) {
+    async runOperations({ realm, mode, body, writeId }, caller) {
       if (mode === 'write' && !caller.scopes.includes('boxel:write')) {
         if (!URL.canParse(realm)) {
           return { refused: 'invalid-input', message: `${realm} is not a URL` };
@@ -452,7 +452,7 @@ function memoryRealmAccess(
       for (let [path, content] of created) {
         found.files.set(path, content);
       }
-      return { 'atomic:results': results, writeId: randomUUID() };
+      return { 'atomic:results': results, writeId };
     },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
@@ -519,8 +519,7 @@ function memorySearch(
 // one no workspace holds is not found, a connection that may only read is
 // refused at its ceiling before the user's permission is asked, and a user
 // who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, its version is the reference's read version, and
-// each write has an id of its own.
+// or the file created, and its version is the reference's read version.
 function memoryWrite(
   store: Map<string, Stored[]>,
   files: Files,
@@ -554,7 +553,6 @@ function memoryWrite(
   return {
     url,
     version: createHash('md5').update(Buffer.from(content)).digest('hex'),
-    writeId: randomUUID(),
   };
 }
 

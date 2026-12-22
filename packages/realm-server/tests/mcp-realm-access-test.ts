@@ -1,4 +1,5 @@
 import QUnit from 'qunit';
+import { randomUUID } from 'crypto';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
 import type { Dirent } from 'fs';
@@ -485,13 +486,18 @@ module(basename(import.meta.filename), function (hooks) {
       },
     });
     for (let write of [
-      () => access.writeSource({ url, content: policy }, writer),
+      () =>
+        access.writeSource(
+          { url, content: policy, writeId: 'w-policy' },
+          writer,
+        ),
       () =>
         access.writeBinary(
           {
             url,
             contentType: 'application/octet-stream',
             bytes: new TextEncoder().encode(policy),
+            writeId: 'w-policy-binary',
           },
           writer,
         ),
@@ -544,6 +550,7 @@ module(basename(import.meta.filename), function (hooks) {
             {
               realm: READ_REALM,
               mode: 'write',
+              writeId: randomUUID(),
               body: { 'boxel:operations': [entry] },
             },
             writer,
@@ -576,6 +583,7 @@ module(basename(import.meta.filename), function (hooks) {
         {
           realm: READ_REALM,
           mode: 'write',
+          writeId: randomUUID(),
           body: {
             'boxel:operations': [
               {
@@ -607,6 +615,7 @@ module(basename(import.meta.filename), function (hooks) {
         {
           realm: READ_REALM,
           mode: 'write',
+          writeId: randomUUID(),
           body: {
             'boxel:operations': [
               {
@@ -676,6 +685,7 @@ module(basename(import.meta.filename), function (hooks) {
       {
         realm: READ_REALM,
         mode: 'write',
+        writeId: randomUUID(),
         body: {
           'boxel:operations': [
             {
@@ -728,6 +738,7 @@ module(basename(import.meta.filename), function (hooks) {
         {
           url: `${READ_REALM}too-large/source.txt`,
           content: new TextDecoder().decode(tooLarge),
+          writeId: 'w-too-large-source',
         },
         writer,
       ),
@@ -739,6 +750,7 @@ module(basename(import.meta.filename), function (hooks) {
           url: `${READ_REALM}too-large/binary.bin`,
           contentType: 'application/octet-stream',
           bytes: tooLarge,
+          writeId: 'w-too-large-binary',
         },
         writer,
       ),
@@ -750,19 +762,103 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a write naming the version its caller read is refused once the file has moved past it', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let url = `${READ_REALM}if-match/note.md`;
+    let created = await access.writeSource(
+      { url, content: 'read\n', writeId: 'w-if-match-0' },
+      writer,
+    );
+    if (isRealmRefusal(created)) {
+      throw new Error(`the write was refused: ${created.message}`);
+    }
+    let read = await access.readFile({ url }, writer);
+    if (isRealmRefusal(read) || !read.version) {
+      throw new Error('the read reported no version');
+    }
+
+    let first = await access.writeSource(
+      {
+        url,
+        content: 'first\n',
+        ifMatch: read.version,
+        writeId: 'w-if-match-1',
+      },
+      writer,
+    );
+    assert.false(isRealmRefusal(first), 'a write at the version read lands');
+    let second = refusalIn(
+      await access.writeSource(
+        {
+          url,
+          content: 'second\n',
+          ifMatch: read.version,
+          writeId: 'w-if-match-2',
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(second.refused, 'version-conflict', second.message);
+    let after = await access.readFile({ url }, writer);
+    assert.strictEqual(
+      isRealmRefusal(after) ? undefined : after.content,
+      'first\n',
+      'the file holds the write that landed',
+    );
+  });
+
+  test('a binary write naming a version the file has moved past is refused', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let versionOf = (
+      outcome: Awaited<ReturnType<typeof access.writeSource>>,
+    ) => {
+      if (isRealmRefusal(outcome) || !outcome.version) {
+        throw new Error('the write reported no version');
+      }
+      return outcome.version;
+    };
+
+    let binaryUrl = `${READ_REALM}if-match/data.bin`;
+    let writeBytes = (bytes: number[], ifMatch?: string) =>
+      access.writeBinary(
+        {
+          url: binaryUrl,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array(bytes),
+          ...(ifMatch ? { ifMatch } : {}),
+          writeId: `w-if-match-bin-${bytes.join('')}`,
+        },
+        writer,
+      );
+    let staleBinary = versionOf(await writeBytes([1, 2, 3]));
+    let currentBinary = versionOf(await writeBytes([4, 5, 6]));
+    let binary = refusalIn(await writeBytes([7, 8, 9], staleBinary));
+    assert.strictEqual(binary.refused, 'version-conflict', binary.message);
+    assert.false(
+      isRealmRefusal(await writeBytes([7, 8, 9], currentBinary)),
+      'a binary write at the current version lands',
+    );
+  });
+
   test("a file write's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = `w-${Date.now()}`;
     let written = await access.writeSource(
-      { url: `${READ_REALM}write-id/note.md`, content: '# Written\n' },
+      {
+        url: `${READ_REALM}write-id/note.md`,
+        content: '# Written\n',
+        writeId,
+      },
       writer,
     );
     if (isRealmRefusal(written)) {
       throw new Error(`the write was refused: ${written.message}`);
     }
-    assert.strictEqual(typeof written.writeId, 'string');
     let report = await access.indexingErrors(
-      { realm: READ_REALM, touchedBy: written.writeId!, waitMs: 20000 },
+      { realm: READ_REALM, touchedBy: writeId, waitMs: 20000 },
       writer,
     );
     if (isRealmRefusal(report)) {
@@ -771,11 +867,50 @@ module(basename(import.meta.filename), function (hooks) {
     let write = (
       report.meta as { write?: { touchedBy?: string; outcome?: string } }
     ).write;
-    assert.strictEqual(write?.touchedBy, written.writeId);
+    assert.strictEqual(write?.touchedBy, writeId);
     assert.notStrictEqual(
       write?.outcome,
       'no-index-pass',
       "an indexing carries the write's id",
+    );
+  });
+
+  test('the writeId an atomic batch is sent reaches the realm as its client request id, so its indexing can be asked after', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = `w-atomic-${Date.now()}`;
+    let written = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId,
+        operations: [
+          {
+            op: 'add',
+            href: 'write-id/batch-note.md',
+            data: { type: 'source', attributes: { content: '# Batch\n' } },
+          },
+        ],
+      },
+      writer,
+    );
+    if (isRealmRefusal(written)) {
+      throw new Error(`the batch was refused: ${written.message}`);
+    }
+    let report = await access.indexingErrors(
+      { realm: READ_REALM, touchedBy: writeId, waitMs: 20000 },
+      writer,
+    );
+    if (isRealmRefusal(report)) {
+      throw new Error(`the report was refused: ${report.message}`);
+    }
+    let write = (
+      report.meta as { write?: { touchedBy?: string; outcome?: string } }
+    ).write;
+    assert.strictEqual(write?.touchedBy, writeId);
+    assert.notStrictEqual(
+      write?.outcome,
+      'no-index-pass',
+      "an indexing carries the batch's write id",
     );
   });
 
@@ -792,6 +927,7 @@ module(basename(import.meta.filename), function (hooks) {
           url: `${READ_REALM}no-room/blob.bin`,
           contentType: 'application/octet-stream',
           bytes: new Uint8Array([1, 2, 3, 4]),
+          writeId: 'w-no-room',
         },
         writer,
       );
@@ -822,6 +958,7 @@ module(basename(import.meta.filename), function (hooks) {
       {
         realmAccess: inProcessRealmAccess(mcpHost(db, readRealm)),
         docs: NO_DOCS,
+        deadline: Infinity,
         limits: DEFAULT_LIMITS,
       },
     );
@@ -1004,6 +1141,7 @@ module(basename(import.meta.filename), function (hooks) {
     ).atomicWrite(
       {
         realm: READ_REALM,
+        writeId: 'w-atomic-1',
         operations: [
           {
             op: 'add',
@@ -1050,6 +1188,7 @@ module(basename(import.meta.filename), function (hooks) {
     ).atomicWrite(
       {
         realm: READ_REALM,
+        writeId: 'w-atomic-2',
         operations: [
           {
             op: 'add',
@@ -1118,6 +1257,7 @@ module(basename(import.meta.filename), function (hooks) {
     let alone = await access.atomicWrite(
       {
         realm: READ_REALM,
+        writeId: 'w-atomic-alone',
         operations: [
           { op: 'add', href: 'memos/alone.json', data: memo('Alone') },
         ],
@@ -1153,6 +1293,7 @@ module(basename(import.meta.filename), function (hooks) {
     let outcome = await access.atomicWrite(
       {
         realm: READ_REALM,
+        writeId: 'w-atomic-beside',
         operations: [
           { op: 'add', href: 'memos/beside.json', data: memo('Beside') },
           {
@@ -1705,6 +1846,48 @@ module(basename(import.meta.filename), function (hooks) {
       ),
       `the refused entry and its card are named: ${limited.message}`,
     );
+    // A create through `/_operations`, or a card or file write, at a path
+    // that holds a file is `already-exists`, as a retry whose first attempt
+    // landed is refused; any other 409 stays a version conflict.
+    let alreadyThere = {
+      status: 409,
+      title: 'Resource already exists',
+      detail: 'a card is already stored at Person/ada.json',
+    };
+    for (let [reason, refused] of [
+      [
+        {
+          code: 'operation-refused',
+          error: { ...alreadyThere, code: 'invalid-params' },
+        },
+        'already-exists',
+      ],
+      [{ code: 'card-write-refused', error: alreadyThere }, 'already-exists'],
+      [
+        { code: 'file-write-refused', error: { as: 'error', ...alreadyThere } },
+        'already-exists',
+      ],
+      [
+        {
+          code: 'operation-refused',
+          error: operationError(409, 'invalid-params'),
+        },
+        'version-conflict',
+      ],
+      [
+        {
+          code: 'card-write-refused',
+          error: { status: 409, title: 'Conflict', detail: 'the card moved' },
+        },
+        'version-conflict',
+      ],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(refusalWith(reason as RefusalReason)).refused,
+        refused,
+        `${reason.code} titled ${reason.error.title}`,
+      );
+    }
     // An atomic batch's other refusals are named by the status the batch
     // answered with: an `update` of a missing path, a malformed batch, a card
     // error the write raised (an OAuth caller's policy change, say).

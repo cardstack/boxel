@@ -45,7 +45,12 @@ export const INDEXER_VERSION_PACKAGES: readonly {
   { from: 'packages/bxl', names: ['bessel', 'jstat', 'validator'] },
   {
     from: 'packages/runtime-common',
-    names: ['@babel/parser', 'content-tag', 'super-fast-md5'],
+    names: [
+      '@babel/parser',
+      '@babel/traverse',
+      'content-tag',
+      'super-fast-md5',
+    ],
   },
 ];
 
