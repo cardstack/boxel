@@ -599,20 +599,22 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           data-test-pretui-json-redo
           {{on 'click' this.redo}}
         >Redo</Button>
-        <Button
-          @tone='neutral'
-          @appearance='plain'
-          @size='xs'
-          data-test-pretui-json-expand-all
-          {{on 'click' this.expandAll}}
-        >Expand all</Button>
-        <Button
-          @tone='neutral'
-          @appearance='plain'
-          @size='xs'
-          data-test-pretui-json-collapse-all
-          {{on 'click' this.collapseAll}}
-        >Collapse all</Button>
+        {{#if this.showTree}}
+          <Button
+            @tone='neutral'
+            @appearance='plain'
+            @size='xs'
+            data-test-pretui-json-expand-all
+            {{on 'click' this.expandAll}}
+          >Expand all</Button>
+          <Button
+            @tone='neutral'
+            @appearance='plain'
+            @size='xs'
+            data-test-pretui-json-collapse-all
+            {{on 'click' this.collapseAll}}
+          >Collapse all</Button>
+        {{/if}}
       </div>
 
       {{#if this.showTree}}
@@ -803,14 +805,15 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
            label the scale has. Reserves the rows' own minimum height so the
            field does not jump when the first paste lands (Law 8's corollary
            — a value that arrives late reserves its space). */
+        /* Textarea pins its own `font: inherit` inline, so the mono family is
+           set here for it to inherit. */
         .pretui-json-seed {
           display: flex;
           flex-direction: column;
+          font-family: var(--font-mono);
         }
         .pretui-json-seed :is(textarea) {
           min-height: calc(var(--_row-h) * 4);
-          font-family: var(--font-mono);
-          font-size: var(--text-ui-md, 12.5px);
         }
         .pretui-json-bar {
           display: flex;
