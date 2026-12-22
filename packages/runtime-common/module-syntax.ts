@@ -22,6 +22,12 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from './content-tag-loader.ts';
+import { lowerSchemaBlocksForRuntime } from './schema-compiler/lower.ts';
+import {
+  addSchemaFieldToSource,
+  ensureSchemaTypeImport,
+  removeSchemaFieldFromSource,
+} from './schema-compiler/edit.ts';
 
 import {
   baseCardRef,
@@ -65,8 +71,13 @@ export class ModuleSyntax {
   declare possibleCardsOrFields: PossibleCardOrFieldDeclaration[];
   declare declarations: Declaration[];
   declare private ast: t.File;
+  private rawSrc = '';
   private url: URL;
   private virtualNetwork: VirtualNetwork;
+
+  private get isSchemaModule(): boolean {
+    return this.rawSrc.includes('<schema>');
+  }
 
   constructor(
     src: string,
@@ -94,6 +105,7 @@ export class ModuleSyntax {
   }
 
   private analyze(src: string) {
+    this.rawSrc = src;
     let moduleAnalysis: Options = {
       possibleCardsOrFields: [],
       declarations: [],
@@ -170,6 +182,9 @@ export class ModuleSyntax {
   }
 
   code(): string {
+    if (this.isSchemaModule) {
+      return this.rawSrc;
+    }
     let preprocessedSrc: string = print(this.ast).code;
     return placeholderJSToGJS(preprocessedSrc);
   }
@@ -205,6 +220,83 @@ export class ModuleSyntax {
       // upstream caller to perform a field existence check on the card
       // definition to ensure this field does not already exist in the adoption chain
       throw new Error(`the field "${fieldName}" already exists`);
+    }
+
+    if (this.isSchemaModule) {
+      let className = card.localName ?? card.exportName;
+      if (!className) {
+        throw new Error(
+          `Could not determine class name for card being modified in <schema> module`,
+        );
+      }
+      let isSelfRef =
+        (fieldType === 'linksTo' || fieldType === 'linksToMany') &&
+        isEqual(
+          codeRefWithAbsoluteIdentifier(
+            fieldRef,
+            this.url,
+            { trimExecutableExtension: true },
+            this.virtualNetwork,
+          ),
+          codeRefWithAbsoluteIdentifier(
+            cardBeingModified,
+            this.url,
+            { trimExecutableExtension: true },
+            this.virtualNetwork,
+          ),
+        );
+
+      let updatedSrc = this.rawSrc;
+      let typeName = fieldRef.name;
+      if (!isSelfRef) {
+        let canonicalFieldModule = this.virtualNetwork.unresolveURL(
+          fieldRef.module,
+        );
+        let relativeFieldModuleRef: string;
+        if (incomingRelativeTo && outgoingRelativeTo) {
+          let resolved = this.virtualNetwork.resolveURL(
+            canonicalFieldModule,
+            incomingRelativeTo,
+          );
+          let canonical = this.virtualNetwork.unresolveURL(resolved.href);
+          relativeFieldModuleRef = maybeRelativeReference(
+            canonical,
+            outgoingRelativeTo,
+            outgoingRealmURL,
+          );
+        } else {
+          relativeFieldModuleRef = canonicalFieldModule;
+        }
+        let programPath = getProgramPath(card.path);
+        let existingEquivalentSource = findEquivalentImportSource(
+          programPath,
+          relativeFieldModuleRef,
+          incomingRelativeTo,
+          this.virtualNetwork,
+        );
+        if (existingEquivalentSource) {
+          relativeFieldModuleRef = existingEquivalentSource;
+        }
+        let imported = ensureSchemaTypeImport(
+          updatedSrc,
+          relativeFieldModuleRef,
+          fieldRef.name,
+          suggestedCardName(fieldRef, fieldDefinitionType),
+        );
+        updatedSrc = imported.code;
+        typeName = imported.localName;
+      }
+
+      updatedSrc = addSchemaFieldToSource(updatedSrc, {
+        className,
+        fieldName,
+        fieldType,
+        typeName,
+        addFieldAtIndex,
+        computedFieldFunctionSourceCode,
+      });
+      this.analyze(updatedSrc);
+      return;
     }
 
     let newField = makeNewField({
@@ -305,6 +397,21 @@ export class ModuleSyntax {
     let field = card.possibleFields.get(fieldName);
     if (!field) {
       throw new Error(`field "${fieldName}" does not exist`);
+    }
+
+    if (this.isSchemaModule) {
+      let className = card.localName ?? card.exportName;
+      if (!className) {
+        throw new Error(
+          `Could not determine class name for card being modified in <schema> module`,
+        );
+      }
+      let { code: updatedSrc, fieldIndex } = removeSchemaFieldFromSource(
+        this.rawSrc,
+        { className, fieldName },
+      );
+      this.analyze(updatedSrc);
+      return fieldIndex;
     }
 
     let fieldIndex = Array.from(card.possibleFields.entries())
@@ -423,6 +530,7 @@ export function gjsToPlaceholderJS(
   src: string,
   params?: { placeholder?: string },
 ): string {
+  src = lowerSchemaBlocksForRuntime(src);
   let placeholder = params?.placeholder ?? 'templatePlaceholder';
   let output = [];
   let offset = 0;

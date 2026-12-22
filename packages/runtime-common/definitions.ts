@@ -15,11 +15,36 @@ import type { BaseDef } from '@cardstack/base/card-api';
 import type * as CardAPI from '@cardstack/base/card-api';
 import type { Query } from './query.ts';
 
+export interface ComputedFieldIR {
+  expr: string;
+  jq: string;
+  deps: string[];
+  linkDependencies: string[];
+  params?: Array<{ name: string; fieldOrCard: CodeRef }>;
+}
+
+export type FieldDefaultIR =
+  | { kind: 'literal'; value: unknown }
+  | { kind: 'bxl'; expr: string; jq: string; deps: string[] };
+
+export type FieldOnCreateIR =
+  | { kind: 'bxl'; expr: string; jq: string }
+  | { kind: 'query'; query: string };
+
+export interface SchemaFnDefinition {
+  name: string;
+  exported: boolean;
+  params: Array<{ name: string; fieldOrCard: CodeRef }>;
+  returnType: CodeRef;
+  body: string;
+}
+
 export interface FieldDefinition {
-  type: FieldType;
+  type: FieldType | 'containsMap';
   isPrimitive: boolean;
   isComputed: boolean;
   fieldOrCard: CodeRef;
+  keyFieldOrCard?: CodeRef;
   serializerName?: SerializerName;
   query?: Query;
   // Raw `searchable` annotation mirrored from the field descriptor (the source
@@ -27,6 +52,11 @@ export interface FieldDefinition {
   // and definition-build validation — not a pre-resolved plan. Persisted as
   // plain JSON in `modules.definitions`; omitted when the field declares none.
   searchable?: Searchable;
+  // Compiled BXL IR for `<schema>` computed fields and declarative defaults.
+  // Omitted for legacy `@field` definitions.
+  computeVia?: ComputedFieldIR;
+  default?: FieldDefaultIR;
+  onCreate?: FieldOnCreateIR;
 }
 
 // Which of the three `BaseDef` families a definition describes. A card has its
@@ -80,6 +110,13 @@ export interface Definition {
   // Omitted when the type declares no operations, which keeps the entry for
   // every other type unchanged.
   operations?: { [operationName: string]: OperationDefinition };
+  // Static `<schema>` metadata: schema-only content hash (independent of
+  // `<template>`, CSS, and client-only TS), per-field hashes for fine-grained
+  // invalidation, static cross-link dependencies, and explicit superclass ref.
+  schemaHash?: string;
+  fieldHashes?: { [fieldName: string]: string };
+  linkDependencies?: string[];
+  extends?: CodeRef;
 }
 
 export function getFieldDefinitions(

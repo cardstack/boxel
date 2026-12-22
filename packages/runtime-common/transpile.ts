@@ -23,6 +23,7 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from './content-tag-loader.ts';
+import { lowerSchemaBlocksForRuntime } from './schema-compiler/lower.ts';
 
 import { md5 } from 'super-fast-md5';
 
@@ -56,11 +57,12 @@ const compiler = {
 // from before the change outlives it. Version 2 tags exported classes with
 // their identity; version 3 tags the definitions a module marks with
 // `markDefinition`, in place of the results of a fixed list of factories;
-// version 4 keys the tag by `Symbol.for('cardstack-ident')`.
+// `Symbol.for('cardstack-ident')`; version 5 lowers `<schema>...</schema>`
+// blocks into runtime `@field` / `@operation` / `@cardstack/bxl` bindings.
 //
 // This covers the code in this package. A change to an installed package that
 // `transpileJS` runs is covered by `TRANSPILER_PACKAGES` below instead.
-export const TRANSPILE_VERSION = 4;
+export const TRANSPILE_VERSION = 5;
 
 // The installed packages whose code decides what `transpileJS` makes from a
 // given source. The realm server derives a transpiler identity from what is
@@ -107,6 +109,8 @@ export async function transpileJS(
   let contentTagFilename = debugFilename.startsWith('/')
     ? debugFilename.slice(1)
     : debugFilename;
+  // schema-lower v3: BXL // null-coalesce + bare field ref lowering
+  content = lowerSchemaBlocksForRuntime(content);
   content = processor.process(content, {
     filename: contentTagFilename,
     inline_source_map: true,

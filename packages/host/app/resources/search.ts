@@ -199,7 +199,7 @@ export class SearchResource<
   @service declare private loaderService: LoaderService;
   @service declare private realm: RealmService;
   #storeServiceOverride: StoreService | undefined;
-  @tracked private realmsToSearch: RealmIdentifier[] = [];
+  private realmsToSearch: RealmIdentifier[] = [];
   // Resist the urge to expose this property publicly as that may entice
   // consumers of this resource to use it in a non-reactive manner (pluck off
   // the instances and throw away the resource).
@@ -1086,13 +1086,24 @@ export class SearchResource<
   // same-form prefix test with no VirtualNetwork. Recomputed when the realm
   // list changes, not when the network's mappings do: those are registered at
   // boot.
-  @cached
+  #targetRealmsCache:
+    | {
+        source: RealmIdentifier[];
+        value: { realm: RealmIdentifier; paths: RealmPaths }[];
+      }
+    | undefined;
+
   private get targetRealms(): { realm: RealmIdentifier; paths: RealmPaths }[] {
+    if (this.#targetRealmsCache?.source === this.realmsToSearch) {
+      return this.#targetRealmsCache.value;
+    }
     let { virtualNetwork } = this.network;
-    return this.realmsToSearch.map((realm) => ({
+    let value = this.realmsToSearch.map((realm) => ({
       realm,
       paths: new RealmPaths(canonicalRealmIdentifier(virtualNetwork, realm)),
     }));
+    this.#targetRealmsCache = { source: this.realmsToSearch, value };
+    return value;
   }
 
   // The realms the current result set marks policy-scoped. The server marks a

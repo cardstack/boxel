@@ -50,6 +50,7 @@ import {
   type JobObserver,
 } from '@cardstack/postgres';
 import { createRemotePrerenderer } from './prerender/remote-prerenderer.ts';
+import { createSchemaBxlPrerenderer } from './lib/schema-bxl-prerenderer.ts';
 import {
   formatHeapTelemetry,
   heapTelemetry,
@@ -179,7 +180,7 @@ log.info(
 );
 initIndexerVersion();
 
-let prerenderer = createRemotePrerenderer(prerendererUrl);
+let remotePrerenderer = createRemotePrerenderer(prerendererUrl);
 if (fromUrls.length !== toUrls.length) {
   log.error(
     `Mismatched number of URLs, the --fromUrl params must be matched to the --toUrl params`,
@@ -204,6 +205,9 @@ for (let i = 0; i < fromUrls.length; i++) {
     virtualNetwork.addRealmMapping(from, to.href);
   }
 }
+let prerenderer = createSchemaBxlPrerenderer(remotePrerenderer, {
+  virtualNetwork,
+});
 // The worker has no single server URL of its own: each token names the origin
 // its realm is mapped to, and ids in prefix form resolve through the mappings.
 let createPrerenderAuth = buildCreatePrerenderAuth(

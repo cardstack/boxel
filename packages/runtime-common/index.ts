@@ -8,7 +8,7 @@ import type {
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import type { RenderRouteOptions } from './render-route-options.ts';
-import type { Definition } from './definitions.ts';
+import type { Definition, SchemaFnDefinition } from './definitions.ts';
 import type { QueueClaim } from './jobs/queue-claim.ts';
 import type { OperationsTransport } from './card-operations/client.ts';
 import type { OperationLoweringIssue } from './card-operations/types.ts';
@@ -1079,6 +1079,12 @@ export interface ModulePrerenderModel {
   // module themselves. Absent on error responses and on responses from hosts
   // that predate this field.
   exports?: string[];
+  // Module-level `<schema> export fn ... </schema>` BXL expression helpers.
+  functions?: Record<string, SchemaFnDefinition>;
+  // Subset of `deps` referenced inside `<schema>` blocks (excludes UI/icon/template imports).
+  schemaDeps?: string[];
+  // True when compiled statically from `<schema>` in Node without Chromium.
+  isStaticSchema?: boolean;
   error?: ErrorEntry;
 }
 
