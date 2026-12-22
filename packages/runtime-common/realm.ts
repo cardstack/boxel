@@ -165,6 +165,7 @@ import {
   readRawHostRoutingRules,
   realmConfigCardURL,
   validateHostRoutes,
+  withHostRouteRedirectStatus,
   HOST_ROUTES_RETRY_AFTER_SECONDS,
   HostRoutesReadError,
   type HostRoutesValidation,
@@ -27745,7 +27746,7 @@ export class Realm {
         this.#indexRealmConfigForHostRoutes();
       }
       return {
-        routes: stored.routes,
+        routes: withHostRouteRedirectStatus(stored.routes),
         warnings: stored.warnings,
         ...(stored.statusCards ? { statusCards: stored.statusCards } : {}),
       };
