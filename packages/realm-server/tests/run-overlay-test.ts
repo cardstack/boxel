@@ -2271,6 +2271,50 @@ export class Pal extends CardDef {
     return { status: response.status, text: await response.text() };
   }
 
+  test('a source DELETE of a card whose type declares its own delete checks If-Match before carrying it out', async function (assert) {
+    let token = session();
+    let sourceEtag = async (path: string) => {
+      let response = (await realm.handle(
+        new Request(`${realmURL.href}${path}`, {
+          headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+        }),
+      ))!;
+      let etag = response.headers.get('etag');
+      if (!etag) {
+        throw new Error(`a source read of ${path} handed out no ETag`);
+      }
+      return etag;
+    };
+
+    let stale = await sourceEtag('memos/m1.json');
+    let moved = await writeText(
+      token,
+      'memos/m1.json',
+      memo({ body: 'Moved', status: 'posted' }),
+    );
+    assert.strictEqual(moved.status, 204, moved.text);
+
+    let refused = await remove(token, 'memos/m1.json', SOURCE, {
+      'If-Match': stale,
+    });
+    assert.strictEqual(refused.status, 412, refused.text);
+    assert.strictEqual(
+      (await readCard(token, 'memos/m1')).data.attributes.status,
+      'posted',
+      'a stale removal does not carry out the soft delete',
+    );
+
+    let removed = await remove(token, 'memos/m1.json', SOURCE, {
+      'If-Match': await sourceEtag('memos/m1.json'),
+    });
+    assert.strictEqual(removed.status, 204, removed.text);
+    assert.strictEqual(
+      (await readCard(token, 'memos/m1')).data.attributes.status,
+      'withdrawn',
+      'a removal naming the current validator carries out the soft delete',
+    );
+  });
+
   test('a run’s writes carry out the create, update and delete its card’s type declares, on every route', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,

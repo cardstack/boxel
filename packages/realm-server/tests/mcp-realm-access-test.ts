@@ -484,6 +484,39 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a binary write naming a version the file has moved past is refused', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let versionOf = (
+      outcome: Awaited<ReturnType<typeof access.writeSource>>,
+    ) => {
+      if (isRealmRefusal(outcome) || !outcome.version) {
+        throw new Error('the write reported no version');
+      }
+      return outcome.version;
+    };
+
+    let binaryUrl = `${READ_REALM}if-match/data.bin`;
+    let writeBytes = (bytes: number[], ifMatch?: string) =>
+      access.writeBinary(
+        {
+          url: binaryUrl,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array(bytes),
+          ...(ifMatch ? { ifMatch } : {}),
+        },
+        writer,
+      );
+    let staleBinary = versionOf(await writeBytes([1, 2, 3]));
+    let currentBinary = versionOf(await writeBytes([4, 5, 6]));
+    let binary = refusalIn(await writeBytes([7, 8, 9], staleBinary));
+    assert.strictEqual(binary.refused, 'version-conflict', binary.message);
+    assert.false(
+      isRealmRefusal(await writeBytes([7, 8, 9], currentBinary)),
+      'a binary write at the current version lands',
+    );
+  });
+
   test("a file write's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);

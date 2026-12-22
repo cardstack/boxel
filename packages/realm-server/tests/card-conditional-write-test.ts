@@ -919,6 +919,28 @@ module(basename(import.meta.filename), function () {
             '`*` on a file that is there',
           );
         });
+
+        test('a DELETE with If-Match: * removes a file that is there, and answers a missing one 404', async function (assert) {
+          await writeText('/notes/starred.md', 'here\n');
+          let removed = await request
+            .delete('/notes/starred.md')
+            .set('Accept', SOURCE)
+            .set('If-Match', '*');
+          assert.strictEqual(
+            removed.status,
+            204,
+            `\`*\` on a file that is there: ${removed.text}`,
+          );
+          assert.false(existsSync(cardFile('notes/starred.md')));
+
+          // The same DELETE without If-Match answers 404, so the precondition
+          // is not evaluated (RFC 9110 §13.2.1).
+          let missing = await request
+            .delete('/notes/starred.md')
+            .set('Accept', SOURCE)
+            .set('If-Match', '*');
+          assert.strictEqual(missing.status, 404, '`*` on a missing file');
+        });
       });
     });
 
