@@ -246,7 +246,10 @@ and the realm server takes them in each procedure's Limits step, besides the
 call's token (ADR 057 §1.5). A tool that renders or loads a definition names
 its bucket on its procedure's descriptor (`limits.bucket`), as the capture
 `boxel_view` runs names `capture`, or takes it from its work
-(`WorkLimits.take`).
+(`WorkLimits.take`). `create-workspace` holds the workspaces a connection
+makes to 5 at once, then 1 a minute, since each one mounts a realm and
+indexes it, and the connection can't delete it; the realm server's
+`createWorkspace` procedure names it.
 
 A `readFile` through the realm server takes at most
 `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default

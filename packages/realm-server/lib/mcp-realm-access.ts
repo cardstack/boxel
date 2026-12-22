@@ -146,6 +146,10 @@ import {
 } from '../realm-procedures/procedures/create-workspace.ts';
 import { realmCreationAttributesProblem } from '../handlers/create-realm.ts';
 import {
+  getRandomBackgroundURL,
+  iconURLFor,
+} from '@cardstack/runtime-common/realm-display-defaults';
+import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
   prerenderModuleDocument,
@@ -313,7 +317,24 @@ export function inProcessRealmAccess(
               typeof input === 'object' && input !== null
                 ? realmCreationAttributesProblem(input)
                 : 'the workspace is named by an object';
-            return problem ? invalidInput(caller, problem) : input;
+            if (problem) {
+              return invalidInput(caller, problem);
+            }
+            // A workspace the connector makes looks like one the app makes:
+            // an icon from its name and a random wallpaper, unless the call
+            // names either. A retry is still refused by its endpoint.
+            if (
+              input.iconURL === undefined &&
+              input.backgroundURL === undefined
+            ) {
+              let iconURL = iconURLFor(input.name);
+              return {
+                ...input,
+                ...(iconURL ? { iconURL } : {}),
+                backgroundURL: getRandomBackgroundURL(),
+              };
+            }
+            return input;
           },
         },
         {

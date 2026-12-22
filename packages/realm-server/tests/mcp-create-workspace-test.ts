@@ -16,6 +16,7 @@ import {
   CREATE_WORKSPACE_TOOL_NAME,
 } from '@cardstack/mcp-server/src/tools/create-workspace';
 import { LIST_WORKSPACES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-workspaces';
+import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import {
   closeServer,
   ensureMatrixAdminUser,
@@ -145,6 +146,25 @@ module(basename(import.meta.filename), function (hooks) {
         `on its index card, ${workspace}index.`,
     });
     assert.deepEqual(await listed(client), [workspace], 'on the list');
+
+    // It looks like a workspace the app makes: an icon from its name and a
+    // wallpaper.
+    let config = await call(client, FETCH_TOOL_NAME, {
+      id: `${workspace}realm.json`,
+    });
+    assert.strictEqual(config.isError, undefined, JSON.stringify(config));
+    let info = JSON.parse(String(config.structuredContent!.text)).data
+      .attributes;
+    assert.strictEqual(
+      info.iconURL,
+      'https://boxel-images.boxel.ai/icons/Letter-t.png',
+    );
+    assert.true(
+      String(info.backgroundURL).startsWith(
+        'https://boxel-images.boxel.ai/background-images/',
+      ),
+      `a wallpaper: ${info.backgroundURL}`,
+    );
 
     let retried = await call(client, CREATE_WORKSPACE_TOOL_NAME, { name });
     assert.true(retried.isError, JSON.stringify(retried));
