@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -680,19 +680,36 @@ computed field resolves them. Seven rules hold them together:
 ## JavaScript-semantics builtins
 
 The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
-`js_truthy/1`, `js_string/1`, `js_add/2` and `js_round/1`. They reproduce
-JavaScript's `Boolean(v)`, `String(v)`, `a + b` and `Math.round(v)`, coercions
-included, for the translator that turns JavaScript `computeVia` bodies into
-BXL: a translation must give the value the JavaScript did, and
-BXL's own rules differ in exactly these places. jq truthiness makes `0` and
-`""` true, `tostring` prints an array as JSON, `+` refuses a number and a
-string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
-`-2`. Hand-written formulas aren't expected to call them.
+`js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
+`js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
+`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
+`js_min/2` and `js_index/2`. They reproduce JavaScript's `Boolean(v)`,
+`String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other arithmetic
+operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max` and
+`min`, and `v[n]` on a string, array or object, coercions included, for the
+translator that turns JavaScript `computeVia` bodies into BXL: a translation
+must give the value the JavaScript did, and BXL's own rules differ in
+exactly these places. jq truthiness makes `0` and `""` true, `tostring`
+prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
+rounds `-2.5` to `-3` where `Math.round` gives `-2`, `null * 2` fails where
+JavaScript gives `0`, `"3" * 2` repeats the string, `%` truncates to
+integers, a zero divisor fails, and `<` orders `null` below every number
+where JavaScript compares it as `0`. Hand-written formulas aren't expected
+to call them.
+
+- The operators and comparisons convert each side with ECMAScript
+  ToPrimitive (`jsPrimitive`) and then apply JavaScript's own operator, so
+  ToNumeric, the bigint rules and string comparison by UTF-16 code unit hold
+  by construction rather than by reimplementation. Keep new ones that way.
+- `js_number` is `Number()`, which converts a bigint, while the `Math`
+  builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
+  does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
+  so the translator rejects them rather than map them onto these.
 
 - They are in `DEFAULT_BUILTIN_LIBRARIES`, so a translated card formula
   resolves them, and they are classified `boundedScalar`, so `derive` allows
   them explicitly rather than by the unclassified default.
-- Each yields exactly once, so all four are in
+- Each yields exactly once, so all of them are in
   `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body stays on the
   compiled scalar path.
 - `js_string` walks arrays element by element instead of calling `String()`
@@ -723,6 +740,19 @@ string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
   written-down exception. Keep it that way: a case written down from what the helper returned
   would ratify a divergence from JavaScript, which is the one defect these
   helpers exist to prevent.
+
+## The computeVia translator
+
+`packages/runtime-common/translator/translate.ts` turns a JavaScript
+`computeVia` body into plain jq that calls the builtins above, or rejects it
+with stable reason codes. The shadow and the codemod share it, and the
+codemod's comments and the shadow's backlog are made of its codes.
+[`references/translator-reasons.md`](references/translator-reasons.md) lists
+every code, what it means and the path to translating it, and the places a
+translation can still differ from the JavaScript. Its tests
+(`runtime-common/tests/computed-translator-test.ts`) run each fixture body as
+JavaScript for the expected value, so a fixture can't ratify a wrong
+translation.
 
 ## Key files
 
