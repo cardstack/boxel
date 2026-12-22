@@ -16,7 +16,10 @@ import { tracked } from '@glimmer/tracking';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
+import { baseRealm, chooseCard, rri } from '@cardstack/runtime-common';
+
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
+import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TypeSummariesResource } from '@cardstack/host/resources/type-summaries';
 
 import { percySnapshot, testRealmURL } from '../../helpers';
@@ -802,7 +805,7 @@ module('Integration | operator-mode | ui', function (hooks) {
     // Verify the test realm checkbox is checked and select-all is unchecked
     assert
       .dom(
-        `[data-test-boxel-picker-option-row="${testRealmURL}"] .picker-option-row__checkbox--selected`,
+        `[data-test-boxel-picker-option-row="${testRealmURL}"][data-test-boxel-picker-option-selected="true"]`,
       )
       .exists('test realm checkbox is checked after clicking');
     assert
@@ -844,6 +847,152 @@ module('Integration | operator-mode | ui', function (hooks) {
       .doesNotContainText('(current)', 'no other realm is marked as current');
   });
 
+  // The realm rows in the open menu, in order, read by option id.
+  function realmRowIds() {
+    return [
+      ...document.querySelectorAll(
+        '.ember-power-select-options [data-test-boxel-picker-option-row]',
+      ),
+    ].map((row) => row.getAttribute('data-test-boxel-picker-option-row'));
+  }
+
+  test('realm picker shows the selected current realm under one name', async function (assert) {
+    ctx.setCardInOperatorModeState(`${testRealmURL}grid`);
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await waitFor(`[data-test-stack-card="${testRealmURL}grid"]`);
+    await click(`[data-test-open-search-field]`);
+    await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
+    await click(`[data-test-boxel-picker-option-row="${testRealmURL}"]`);
+
+    let rows = document.querySelectorAll(
+      `[data-test-boxel-picker-option-row="${testRealmURL}"]`,
+    );
+    assert.strictEqual(rows.length, 2, 'listed as selected and as an option');
+    for (let row of rows) {
+      assert
+        .dom(row)
+        .containsText(`${ctx.realmName} (current)`, 'both rows carry the mark');
+    }
+    assert
+      .dom(
+        `[data-test-realm-picker] [data-test-boxel-picker-selected-item="${ctx.realmName}"]`,
+      )
+      .exists('the trigger chip shows the plain name');
+  });
+
+  test('realm picker lists the base realm first when a base realm card is open', async function (assert) {
+    // The base realm's prefix spelling, while its option carries the served URL.
+    ctx.setCardInOperatorModeState('@cardstack/base/index');
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await waitFor('[data-test-stack-card]');
+    await click(`[data-test-open-search-field]`);
+    await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
+    await waitFor('[data-test-boxel-picker-option-row]');
+
+    assert.strictEqual(
+      realmRowIds()[1],
+      baseRealm.url,
+      'the base realm is the first realm listed',
+    );
+    assert
+      .dom(`[data-test-boxel-picker-option-row="${baseRealm.url}"]`)
+      .containsText('(current)', 'it is marked as current');
+    assert
+      .dom(`[data-test-boxel-picker-option-row="${testRealmURL}"]`)
+      .doesNotContainText('(current)');
+  });
+
+  test('realm picker keeps the usual order when no realm is open', async function (assert) {
+    ctx.setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await click(`[data-test-open-search-field]`);
+    await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
+    await waitFor('[data-test-boxel-picker-option-row]');
+
+    let vn = getService('network').virtualNetwork;
+    assert.deepEqual(
+      realmRowIds(),
+      [
+        'select-all',
+        ...getService('realm-server').availableRealmIdentifiers.map((realm) =>
+          resolvedRealmURLHref(vn, realm),
+        ),
+      ],
+      'realms are listed in server order',
+    );
+    assert
+      .dom('.ember-power-select-options')
+      .doesNotContainText('(current)', 'no realm is marked as current');
+  });
+
+  test('card chooser marks the realm of the card being edited as current', async function (assert) {
+    ctx.setCardInOperatorModeState(`${testRealmURL}grid`);
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await waitFor(`[data-test-stack-card="${testRealmURL}grid"]`);
+
+    let chosen = chooseCard(
+      {
+        filter: { type: { module: rri('@cardstack/base/spec'), name: 'Spec' } },
+      },
+      {
+        offerToCreate: {
+          ref: { module: rri('@cardstack/base/spec'), name: 'Spec' },
+          relativeTo: undefined,
+          realmURL: new URL(baseRealm.url),
+        },
+      },
+    );
+    // chooseCard is not a test-helper action, so nothing has waited for the
+    // chooser to open yet.
+    await settled();
+    await waitFor('[data-test-search-sheet-section-current]');
+    assert
+      .dom(
+        document
+          .querySelector('[data-test-search-sheet-section-current]')!
+          .closest('[data-section-sid]'),
+      )
+      .containsText(
+        getService('realm').info(baseRealm.url).name,
+        'the results mark the base realm current',
+      );
+
+    await click(
+      '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-trigger]',
+    );
+    await waitFor('[data-test-boxel-picker-option-row]');
+    assert.strictEqual(
+      realmRowIds()[1],
+      baseRealm.url,
+      'the picker lists the same realm first',
+    );
+    assert
+      .dom(`[data-test-boxel-picker-option-row="${baseRealm.url}"]`)
+      .containsText('(current)', 'and marks it as current');
+    assert
+      .dom(`[data-test-boxel-picker-option-row="${testRealmURL}"]`)
+      .doesNotContainText('(current)', 'not the realm operator mode has open');
+
+    await click('[data-test-card-chooser-cancel-button]');
+    await chosen;
+  });
+
   test('clicking outside search sheet preserves the realm filter', async function (assert) {
     ctx.setCardInOperatorModeState(`${testRealmURL}grid`);
     await renderComponent(
@@ -875,7 +1024,7 @@ module('Integration | operator-mode | ui', function (hooks) {
     // Verify the test realm checkbox is checked
     assert
       .dom(
-        `[data-test-boxel-picker-option-row="${testRealmURL}"] .picker-option-row__checkbox--selected`,
+        `[data-test-boxel-picker-option-row="${testRealmURL}"][data-test-boxel-picker-option-selected="true"]`,
       )
       .exists('test realm checkbox is checked after clicking');
 
@@ -900,7 +1049,7 @@ module('Integration | operator-mode | ui', function (hooks) {
     await waitFor('.ember-power-select-option', { timeout: 3000 });
     assert
       .dom(
-        `[data-test-boxel-picker-option-row="${testRealmURL}"] .picker-option-row__checkbox--selected`,
+        `[data-test-boxel-picker-option-row="${testRealmURL}"][data-test-boxel-picker-option-selected="true"]`,
       )
       .exists('realm selection is preserved after clicking outside');
   });
