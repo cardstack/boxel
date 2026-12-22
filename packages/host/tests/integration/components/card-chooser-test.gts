@@ -544,6 +544,25 @@ module('Integration | card-chooser', function (hooks) {
       );
     });
 
+    test('clearing the field drops the selection at once', async function (assert) {
+      await waitFor('[data-test-card-chooser-modal]');
+      await click(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      assert.dom('[data-test-card-chooser-go-button]').isEnabled();
+
+      let field = document.querySelector(
+        '[data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'ornith';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.value = '';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      // rerender, not settled: settled would wait out the typing delay.
+      await rerender();
+      assert
+        .dom('[data-test-card-chooser-go-button]')
+        .isDisabled('the selection is gone without waiting for a pause');
+    });
+
     test('a chooser reopened after closing mid-typing starts empty', async function (assert) {
       await waitFor('[data-test-card-chooser-modal]');
       await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
