@@ -609,6 +609,14 @@ export class Router {
     handler: RouteHandler,
     descriptor: RouteDescriptor,
   ) {
+    let { posture } = descriptor;
+    if (posture.admitsOnlyModuleWriters && !posture.consumesCoarseOutcome) {
+      // Clear reads the flag only where the route consumes the ACL's outcome,
+      // so on any other route it would be silently ignored.
+      throw new Error(
+        `${method} ${path} admits only module writers, which needs a route that consumes the ACL's outcome`,
+      );
+    }
     let routeFamily = this.#routeTable.get(mimeType);
     if (!routeFamily) {
       routeFamily = new Map();

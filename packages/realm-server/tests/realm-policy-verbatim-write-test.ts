@@ -27,7 +27,9 @@ import {
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
 import {
+  setLintAdmissionSink,
   setPolicyDecisionSink,
+  type LintAdmissionEvent,
   type PolicyDecisionEvent,
 } from '@cardstack/runtime-common/card-operations';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -198,6 +200,12 @@ const ASSET_RULES: Rule[] = [
   },
 ];
 
+// Module source's update through `TsFileDef` alone, which reaches a `.gts`
+// module because `GtsFileDef` descends from it.
+const SCRIPT_RULES: Rule[] = [
+  { targetType: TS_FILE_DEF, grants: [{ operation: 'update' }] },
+];
+
 // A bulletin's read alone, which lets a caller write nothing.
 const READ_RULES: Rule[] = [
   { targetType: BULLETIN, grants: [{ operation: 'read' }] },
@@ -351,6 +359,7 @@ module(basename(import.meta.filename), function (hooks) {
             'policies/files.json': policyCard(FILE_RULES),
             'policies/assets.json': policyCard(ASSET_RULES),
             'policies/readers.json': policyCard(READ_RULES),
+            'policies/scripts.json': policyCard(SCRIPT_RULES),
           },
           permissions: {
             [ORG_ADMIN]: ['read', 'write', 'realm-owner'],
@@ -931,6 +940,29 @@ module(basename(import.meta.filename), function (hooks) {
   module('/_lint', function (hooks) {
     warmLintThread(hooks);
 
+    // What the realm logs of each admission the policy decides, without the
+    // time it took.
+    let admissions: Omit<LintAdmissionEvent, 'totalMs'>[];
+    hooks.beforeEach(function () {
+      admissions = [];
+      setLintAdmissionSink(({ totalMs: _t, ...event }) =>
+        admissions.push(event),
+      );
+    });
+    hooks.afterEach(function () {
+      setLintAdmissionSink(undefined);
+    });
+
+    function admission(admitted: boolean) {
+      return {
+        kind: 'lint-admission',
+        realmURL: EDUCATION,
+        actor: TEACHER,
+        admitted,
+        policyUnreadable: false,
+      };
+    }
+
     const UNUSED_IMPORT = `import { CardDef, FieldDef } from '@cardstack/base/card-api';
 
 export class Flyer extends CardDef {}
@@ -963,6 +995,18 @@ export class Flyer extends CardDef {}
         admin.body,
         'the answer a caller the ACL allows gets',
       );
+      assert.deepEqual(
+        admissions,
+        [admission(true)],
+        'the policy’s admission is logged, and a caller the ACL allows never reaches it',
+      );
+    });
+
+    test('a grant on TsFileDef alone admits a lint of a .gts module', async function (assert) {
+      await pointAt('policies/scripts');
+      let response = await lint(AUTH.teacher());
+      assert.strictEqual(response.status, 200, status(response));
+      assert.deepEqual(admissions, [admission(true)]);
     });
 
     test('the connector lints for a caller the policy lets update a module, as the route does', async function (assert) {
@@ -1015,6 +1059,11 @@ export class Flyer extends CardDef {}
         reader.status,
         200,
         `a caller the ACL lets read lints: ${status(reader)}`,
+      );
+      assert.deepEqual(
+        admissions,
+        [admission(false)],
+        'the refusal is logged, and neither a caller who isn’t signed in nor one the ACL allows reaches the policy',
       );
     });
 

@@ -13,7 +13,7 @@ import {
   unarchiveRealm,
 } from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { routeFlagsOf } from '@cardstack/runtime-common/router';
+import { Router, routeFlagsOf } from '@cardstack/runtime-common/router';
 import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import { ATOMIC_WRITE } from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
@@ -807,6 +807,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         { name: chosen.name, level: chosen.level },
         { name: LINT.name, level: LINT.level },
         "the pipeline asks for the procedure's level",
+      );
+      let { consumesCoarseOutcome: _c, ...ignoringOutcome } = LINT.posture;
+      assert.throws(
+        () =>
+          new Router(new URL(testRealm.url)).query(
+            '/_lint',
+            SupportedMimeType.JSON,
+            async () => new globalThis.Response(),
+            { ...LINT, posture: ignoringOutcome },
+          ),
+        /needs a route that consumes the ACL's outcome/,
+        'a route that leaves the outcome to the ACL refuses to register as admitting only module writers',
       );
     });
 

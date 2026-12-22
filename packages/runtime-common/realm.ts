@@ -491,7 +491,10 @@ import {
   type AdmissionSubject,
 } from './card-operations/executors.ts';
 import { checkCapabilities } from './card-operations/capabilities.ts';
-import type { PolicyRoute } from './card-operations/telemetry.ts';
+import {
+  emitLintAdmission,
+  type PolicyRoute,
+} from './card-operations/telemetry.ts';
 import {
   runOutputTransform,
   type TransformContext,
@@ -13368,19 +13371,31 @@ export class Realm {
     if (!actor) {
       return false;
     }
+    let started = Date.now();
+    let admitted = false;
+    let policyUnreadable = false;
     try {
       let granted = await grantedPaths(this.operationCore, {
         operation: 'update',
         type: FILEDEF_CODE_REF_BY_EXTENSION['.gts'],
         actor,
       });
-      return granted.kind !== 'none';
+      admitted = granted.kind !== 'none';
     } catch (e: unknown) {
+      policyUnreadable = true;
       this.#log.warn(
         `could not read which modules the policy of ${this.url} lets ${actor} update, so it admits them to nothing: ${String(e)}`,
       );
-      return false;
     }
+    emitLintAdmission({
+      kind: 'lint-admission',
+      realmURL: this.url,
+      actor,
+      admitted,
+      policyUnreadable,
+      totalMs: Date.now() - started,
+    });
+    return admitted;
   }
 
   // Whether the realm's policy admits a request that authenticated nobody, and
