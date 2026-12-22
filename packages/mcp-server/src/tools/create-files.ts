@@ -10,17 +10,16 @@
 // one that sends what the path already holds changes nothing.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { Limits, McpCallReport, McpTool } from '../types.ts';
-import {
-  isRealmRefusal,
-  type JsonApiResource,
-  type RealmRefusal,
-} from '../realm-access.ts';
-import { boundedResult, resultTextBytes } from '../limits.ts';
-import { refusedResult, toolResult } from '../tool-results.ts';
+import type { McpCallReport, McpTool } from '../types.ts';
+import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
+import { refusedResult } from '../tool-results.ts';
 import { lintBeforeSave, type LintedFile } from '../lint-before-save.ts';
 import { isHttpURL } from '../paths.ts';
-import { saveThenCheck, writeTimedOut } from '../write-core.ts';
+import {
+  checkBeforeSending,
+  saveThenCheck,
+  writeTimedOut,
+} from '../write-core.ts';
 
 export const CREATE_FILES_TOOL_NAME = 'boxel_create_files';
 
@@ -102,9 +101,10 @@ export const createFilesTool: McpTool = {
       readOnlyHint: false,
       // It never replaces or removes what a workspace holds.
       destructiveHint: false,
-      // A retry is refused or changes nothing, but a client told it is
-      // idempotent may send it again freely (ADR 070 §1.7).
-      idempotentHint: false,
+      // The same call again changes nothing: autofix leaves the same text,
+      // and an `add` of what a path holds already succeeds without writing,
+      // while other content there is refused (ADR 070 §1.7).
+      idempotentHint: true,
       openWorldHint: false,
     },
   },
@@ -113,7 +113,16 @@ export const createFilesTool: McpTool = {
     if (isRealmRefusal(input)) {
       return refusedResult(input, report);
     }
-    let { realmAccess, limits } = context;
+    let { realmAccess } = context;
+    // Paths and sizes as sent, so nothing is linted for a write the core
+    // would refuse (ADR 070 §1.6). The core checks them again as linted.
+    let sendable = checkBeforeSending(
+      { workspace: input.workspace, kind: 'source', files: sized(input.files) },
+      context.limits,
+    );
+    if (isRealmRefusal(sendable)) {
+      return refusedResult(sendable, report);
+    }
     let linted = await lintBeforeSave(
       realmAccess,
       caller,
@@ -124,13 +133,11 @@ export const createFilesTool: McpTool = {
       return refusedResult(linted, report);
     }
     let { files, fixed } = linted;
-    let result = await saveThenCheck(context, caller, report, {
+    let changed = files.filter(({ path }) => fixed.includes(path));
+    return await saveThenCheck(context, caller, report, {
       workspace: input.workspace,
       kind: 'source',
-      files: files.map(({ path, content }) => ({
-        path,
-        bytes: Buffer.byteLength(content, 'utf8'),
-      })),
+      files: sized(files),
       async save(writeId, urls) {
         let saved = await realmAccess.atomicWrite(
           {
@@ -151,69 +158,31 @@ export const createFilesTool: McpTool = {
         }
         return files.map(({ path }) => ({ path }));
       },
+      // The files autofix changed, as saved, so the model's next edit starts
+      // from what the workspace holds (W7).
+      ...(changed.length > 0
+        ? {
+            extra: {
+              fields: { fixed: changed },
+              ifTooLarge: {
+                fields: { fixed: changed.map(({ path }) => ({ path })) },
+                next: FIXED_UNSHOWN_NEXT,
+              },
+            },
+          }
+        : {}),
     });
-    return withFixed(
-      result,
-      files.filter(({ path }) => fixed.includes(path)),
-      report,
-      limits,
-    );
   },
   timedOut(report: McpCallReport): CallToolResult {
     return writeTimedOut(report);
   },
 };
 
-// A saved write's answer with the files autofix changed, as saved, so the
-// model's next edit starts from what the workspace holds (W7). The errors
-// the check found matter more than content the model can read back: where
-// the contents and every error don't fit the size limit together, `fixed`
-// names only the paths, and the errors are cut to fit after them.
-function withFixed(
-  result: CallToolResult,
-  fixed: LintedFile[],
-  report: McpCallReport,
-  limits: Limits,
-): CallToolResult {
-  let answer = result.structuredContent;
-  if (fixed.length === 0 || !answer || !Array.isArray(answer.saved)) {
-    return result;
-  }
-  let { errors, truncated, next, ...rest } = answer as Record<
-    string,
-    unknown
-  > & { errors?: JsonApiResource[]; truncated?: boolean; next: string };
-  let withContents = {
-    ...rest,
-    next,
-    fixed,
-    ...(errors ? { errors } : {}),
-    ...(truncated ? { truncated } : {}),
-  };
-  if (resultTextBytes(toolResult(withContents)) <= limits.resultBytes) {
-    return toolResult(withContents);
-  }
-  let pathsOnly = {
-    ...rest,
-    next: next + FIXED_UNSHOWN_NEXT,
-    fixed: fixed.map(({ path }) => ({ path })),
-  };
-  if (!errors) {
-    return toolResult(pathsOnly);
-  }
-  let bounded = boundedResult(
-    { ...pathsOnly, errors },
-    'errors',
-    report,
-    limits,
-  );
-  if (truncated) {
-    // Errors the core already cut stay cut.
-    report.truncated = true;
-    let value = { ...bounded.structuredContent, truncated: true };
-    return toolResult(value);
-  }
-  return bounded;
+function sized(files: readonly LintedFile[]) {
+  return files.map(({ path, content }) => ({
+    path,
+    bytes: Buffer.byteLength(content, 'utf8'),
+  }));
 }
 
 function inputOf(

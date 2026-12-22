@@ -127,7 +127,7 @@ module(basename(import.meta.filename), function (hooks) {
       title: 'Create files',
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     });
   });

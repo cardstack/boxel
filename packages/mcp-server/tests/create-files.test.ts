@@ -101,7 +101,7 @@ test('is listed for boxel:write only, and annotated as a write that never destro
     title: 'Create files',
     readOnlyHint: false,
     destructiveHint: false,
-    idempotentHint: false,
+    idempotentHint: true,
     openWorldHint: false,
   });
   let description = createFilesTool.definition.description ?? '';
@@ -326,6 +326,35 @@ test('refuses a call it would not send before linting anything', async () => {
     assert.equal(answer.refused, 'invalid-input');
     assert.match(answer.message, pattern);
     assert.equal(linted.length, 0);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test('refuses a path or a size the write core would refuse before linting anything', async () => {
+  for (let [file, limits, pattern] of [
+    [
+      { path: '../other/evil.gts', content: PERSON_GTS },
+      DEFAULT_LIMITS,
+      /`\.` or `\.\.` segment/,
+    ],
+    [
+      { path: '.git/hooks/x.js', content: 'x;' },
+      DEFAULT_LIMITS,
+      /not a file the connector writes/,
+    ],
+    [
+      { path: 'big.gts', content: PERSON_GTS },
+      {
+        ...DEFAULT_LIMITS,
+        writeBytes: { ...DEFAULT_LIMITS.writeBytes, file: 10 },
+      },
+      /over the workspace's limit/,
+    ],
+  ] as const) {
+    let { answer, linted, sent } = await create([file], { limits });
+    assert.equal(answer.refused, 'invalid-input');
+    assert.match(answer.message, pattern);
+    assert.equal(linted.length, 0, `${file.path} not linted`);
     assert.equal(sent.length, 0);
   }
 });
