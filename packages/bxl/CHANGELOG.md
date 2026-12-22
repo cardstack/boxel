@@ -12,6 +12,42 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
+  or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
+  `bxl` tag or `bxl(fx/jq, { as })` call with those helpers in scope:
+  ``bxl.with({ netOf })`netOf(Subtotal; 10)` ``. Only the keys passed are in
+  scope, and a call to any other non-builtin name throws when the compute
+  function is built; each key must equal its helper's `def` name, which
+  can't be an Excel function's; a helper cycle across modules is refused as
+  `derive-def-recursive`. `bxl.with` takes
+  `Record<string, BxlHelper>`, so a non-helper value is a type error. The
+  compute function's `.bxl.helpers` holds each helper's source by key.
+
+- **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
+  `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
+  interpolations are typed `never[]`, so a JavaScript `${…}` fails type
+  checking and throws if it reaches the tag; BXL's own `\(…)`
+  interpolation is kept. The call form, its `{ as }` option, and the
+  `expression` / `expr` aliases are unchanged; the aliases keep the
+  call form's type.
+
+- **Card-input builtins.** A computed field can now read what a JavaScript
+  `computeVia` reached for outside the card's fields: `cardDisplayName()`
+  (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
+  the card last changed, the one metadata key whose indexed value matches a
+  live read), `resolveURL(ref)` /
+  `resolveURL(ref, base)` (a URL resolved against the card's id or a field
+  value's location, keeping a prefix-form id inside its realm),
+  `formatNumber(n)` / `formatNumber(n, decimals)`
+  (`toLocaleString('en-US')`, whatever the host's locale) and
+  `markdownText(s)` (the plain text of a Markdown body). They read the card
+  the formula runs on, or whatever card or field value a path reached, and
+  are allowed in `derive`. They live in a new eager `card-input` library
+  that `DEFAULT_BUILTIN_LIBRARIES` includes. `createLinkedEvaluationPass`
+  answers them too: a `LinkedCardType` and a compound `LinkedFieldDefinition`
+  take a `displayName`, and a `LinkedCard` and a found `LinkedCardRead` take
+  `meta`.
+
 - **Evaluating formulas that read through links, without card-api.**
   `createLinkedEvaluationPass(reader, options)` evaluates a computed field
   over cards held as stored data, reading each linked card through a
@@ -50,6 +86,35 @@ versions may change syntax behavior until `1.0.0`.
   is now a prepare followed by one run, so a one-shot call parses once
   instead of twice.
 
+- **JavaScript-semantics helpers for translated computed fields.** A new
+  eager `js-semantics` library, in the set cards resolve against, adds
+  `js_truthy(v)`, `js_string(v)`, `js_add(a, b)` and `js_round(v)`. They
+  reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b` and
+  `Math.round(v)`, coercions included, so a `computeVia` body translated
+  from JavaScript gives the value the JavaScript did where BXL's own rules
+  differ (jq truthiness, `tostring` on arrays, `+` on a number and a string,
+  Excel's half-away-from-zero `ROUND`). A `bigint` throws where JavaScript
+  throws, and a `Date` converts to its epoch milliseconds for `js_round`;
+  `js_string` and `js_add` refuse a `Date`, whose JavaScript string depends on
+  the host time zone. They are allowed in `derive`, run on the scalar fast
+  path, and take `,` or `;` between arguments. Hand-written formulas aren't
+  expected to use them.
+
+- **JavaScript arithmetic and comparisons for translated computed fields.**
+  The `js-semantics` library adds `js_number(v)`, `js_neg(v)`,
+  `js_sub(a, b)`, `js_mul(a, b)`, `js_div(a, b)`, `js_mod(a, b)`,
+  `js_lt(a, b)` and `js_le(a, b)`, which give `Number(v)`, `-v`, `a - b`,
+  `a * b`, `a / b`, `a % b`, `a < b` and `a <= b` as JavaScript does, and
+  `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a, b)`, `js_max(a, b)`
+  and `js_min(a, b)`, which give the `Math` functions of those names and
+  refuse a bigint as they do, and `js_index(v, n)`, which gives `v[n]`, a
+  string's character included, where jq refuses to index a string. jq's operators differ there: `null * 2` and
+  `null - 1` fail where JavaScript reads `null` as `0`, `"3" * 2` repeats
+  the string, `%` truncates to integers, a zero divisor fails where JavaScript gives `Infinity` or `NaN`,
+  and `<` orders `null` below every number. Each converts its operands as
+  JavaScript does and then applies JavaScript's own operator, so bigints,
+  dates and string comparison by UTF-16 code unit follow JavaScript too.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked
@@ -76,6 +141,25 @@ versions may change syntax behavior until `1.0.0`.
   `maxMillis` budget can be measured in CPU time. The default stays `'wall'`.
 
 ### Changed
+
+- **`derive` accepts non-recursive `def` helpers.** `bxl()` / `expression()`
+  and any `derive` profile check accept a helper whose body passes the
+  profile's checks, including one that calls another helper. A helper that
+  calls itself, directly or through other helpers, is refused with
+  `derive-def-recursive`, and `bxl()` now checks the profile before it
+  prepares the program, so a recursive helper is refused instead of
+  overflowing the stack. Volatile calls such as `NOW()` stay refused when they
+  sit inside a helper. `derive-def-banned` is no longer emitted.
+
+- **Profile checks see computed destructuring keys.** The `f` in
+  `. as {(f): $x}` is now checked like the rest of the program, so a banned
+  call written there is refused in every profile, and a helper reached only
+  through one counts towards recursion.
+
+- **Preparation is linear in helper fan-out.** Preparing a program walks each
+  helper's body once per calling scope instead of once per call, so a chain of
+  helpers that each call the previous one twice no longer takes exponential
+  time to prepare.
 
 - **jq 1.7.1 conformance.** Lookups, `has`, `getpath`, `setpath`, `del` and
   object construction use own-property semantics: `.["toString"]` is `null`,
@@ -111,6 +195,38 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- A `def`'s filter parameter shadows a builtin of the same name in its body,
+  as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where
+  it used to call the builtin `floor/0` on the helper's input.
+
+- `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
+  on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run
+  any number of iterations up to the runtime limits. They used to recurse
+  once per iteration and overflow the JavaScript stack after a few hundred,
+  so `0 | until(. >= 200; . + 1)` failed with "Maximum call stack size
+  exceeded" and a loop that never ends did the same instead of stopping at
+  the step limit. Each now stops with the usual step-limit error, and keeps
+  jq's output order and laziness when its condition or update emits several
+  values.
+
+- A recursive `def` stops at a new `maxDepth` runtime limit, 50 nested calls
+  of the program's own `def`s by default (builtins such as `walk` don't
+  count), instead of overflowing the JavaScript stack at a depth that
+  depended on the engine and how warm it was. `IF` and `IFS` are native, so a
+  readable `DEF` that recurses through them uses about as much stack per
+  call as a plain jq `def`, and reaches the limit before the stack too. Recursion the limit
+  doesn't count, such as `..` over deeply nested data, still overflows the
+  stack, and now surfaces as a runtime-limit error too. `try` and `?` no
+  longer catch a runtime-limit error or a stack overflow, so a program can't
+  swallow the limit meant to stop it. A host that needs deeper recursion
+  raises `maxDepth` through `runtimeLimits`.
+
+- `if` is lazy, as in jq: each output of the condition picks its branch
+  before the condition produces the next, and a branch yields each value as
+  it comes. `if . > 2 then ., break $out else . end` used to drop the `.`
+  before the break, and a condition that errored on a later output failed
+  the whole `if` even when a consumer such as `limit` had already stopped.
 
 - Inside a `def`, a parameter takes precedence over a field label of the
   same name. The readable compiler used to compile such a parameter as the

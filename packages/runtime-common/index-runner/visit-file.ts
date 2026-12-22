@@ -501,6 +501,7 @@ export async function renderFileForIndexing({
     // `markVisitRequestFailure` marker, which the error path records.
     throw err;
   }
+  let indexVisitMs = Date.now() - renderStart;
 
   // The prerender-html visit chains off the index visit: the extract's
   // resource becomes the FileDef rendering's fileData, the extract's types
@@ -574,6 +575,7 @@ export async function renderFileForIndexing({
     ),
     {
       read: readMs,
+      indexVisit: indexVisitMs,
       renderRpc: Math.max(0, renderClientMs - serverRenderMs),
     },
     readSteps,

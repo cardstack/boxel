@@ -665,17 +665,14 @@ module('Integration | tools | check-correctness', function (hooks) {
     let toolService = getService('tool-service') as {
       toolContext: CommandContext;
     };
-    let runRealmCodeCommand = new RunRealmCodeTool(toolService.toolContext);
     let command = new CheckCorrectnessTool(toolService.toolContext);
     let roomId = '!room:example.com';
     let emptyFileUrl = `${testRealmURL}empty.gts`;
     let cardService = getService('card-service');
 
-    await runRealmCodeCommand.execute({
-      realm: testRealmURL,
-      roomId,
-      code: writeTextScript('empty.gts', ''),
-    });
+    // Saved directly: lint refuses an empty source, so a script's write of
+    // one never reaches the realm.
+    await cardService.saveSource(new URL(emptyFileUrl), '', 'create-file');
 
     await waitUntil(async () => {
       let { status, content } = await cardService.getSource(

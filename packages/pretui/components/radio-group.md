@@ -36,10 +36,10 @@ Gaps:
 - **The group's name is the caller's.** `@label` names it with `aria-label`; inside a **Field** with `@labelTag='span'`, pass `aria-labelledby={{labelId}}`, the Field's third block param. With neither, it is announced as an unnamed group.
 - **No `aria-orientation`**; the group is visually vertical (`flex-direction: column`) but nothing declares it, so arrow-key expectations are left to the browser's defaults, which is fine but undeclared.
 - **No `@invalid` / `aria-invalid` / `aria-required`.** A required radio group cannot be marked as failing except by the surrounding `Field`'s visual dress, which announces nothing.
-- **`disabled` uses the native attribute**, removing disabled options from the tab order entirely. APG prefers `aria-disabled` so disabled choices remain discoverable — a user should be able to learn that an option exists but is unavailable.
+- **`disabled` uses the native attribute**, removing disabled options from the tab order entirely. APG prefers `aria-disabled` so disabled choices remain discoverable — a user should be able to learn that an option exists but is unavailable. The one exception is a disabled option that `@value` or `@defaultValue` selects: its radio is checked and `aria-disabled` instead, dimmed the same way, until the selection moves. Safari keeps Tab out of a group whose checked radio is natively disabled, and a screen reader then hears the selection as checked and unavailable.
 - **Focus-visible paints its own ring**, `outline: 2px solid var(--ring)` with a 2px offset, since `appearance: none` discards the UA ring.
 - Under forced colors the platform's radio, drawn in the system colors, stands in for the painted face.
-- `opacity: 0.45` for disabled will fail text contrast in most themes.
+- `opacity: var(--boxel-disabled-opacity)` (0.45) for disabled will fail text contrast in most themes.
 - The 15px dot is below WCAG 2.5.8's 24×24 target minimum, but the whole `<label>` row is clickable, which satisfies it in practice.
 
 ## Theming

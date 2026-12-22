@@ -661,6 +661,15 @@ class RealmResource {
   // Lets every visitor, signed in or not, read the realm. Only a direct writer
   // of the realm may change its permissions.
   async grantPublicRead(): Promise<void> {
+    await this.patchEveryoneRead(['read']);
+  }
+
+  // Removes the permission that lets everyone read the realm.
+  async revokePublicRead(): Promise<void> {
+    await this.patchEveryoneRead([]);
+  }
+
+  private async patchEveryoneRead(permissions: 'read'[]): Promise<void> {
     await this.loginTask.perform();
     let response = await this.network.authedFetch(
       `${this.realmURL}_permissions`,
@@ -675,14 +684,16 @@ class RealmResource {
           data: {
             id: this.realmURL,
             type: 'permissions',
-            attributes: { permissions: { '*': ['read'] } },
+            attributes: { permissions: { '*': permissions } },
           },
         }),
       },
     );
     if (!response.ok) {
       throw new Error(
-        `Failed to let every visitor read ${this.realmURL}: ${response.status}`,
+        permissions.length > 0
+          ? `Failed to let every visitor read ${this.realmURL}: ${response.status}`
+          : `Failed to stop every visitor reading ${this.realmURL}: ${response.status}`,
       );
     }
     this.realmPermissions = undefined;
@@ -1409,6 +1420,19 @@ export default class RealmService extends Service {
       throw new Error(`Unknown realm ${url}`);
     }
     await resource.grantPublicRead();
+  }
+
+  async revokePublicRead(url: string): Promise<void> {
+    url = this.toLookupURL(url);
+    let resource = this.knownRealm(url);
+    if (!resource) {
+      await this.identifyRealm.perform(url);
+      resource = this.knownRealm(url);
+    }
+    if (!resource) {
+      throw new Error(`Unknown realm ${url}`);
+    }
+    await resource.revokePublicRead();
   }
 
   removeRealm(url: string) {

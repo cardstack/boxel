@@ -18,6 +18,7 @@ A report is only as good as what it's built on. Before writing a line, pin the f
 
 - **Deployed-env access + logs** → the `aws-access` skill (ALB/ECS/CloudWatch metrics, RDS, EFS) and `tail-logs` (Loki).
 - **Slow/failed indexing or renders** → `indexing-diagnostics`.
+- **How long indexing took around the incident** → the "Indexing speedup" Grafana dashboard: the browser indexer's per-card cost, write-to-queryable latency, full-reindex time and the lag from an index commit to its HTML, at p50 / p95 by realm (`indexing-diagnostics` Mode S explains each panel).
 - **Prerender pool saturation / sizing** → `prerender-sizing`.
 
 Pin, with sources: the exact incident window, per-code error counts (503 vs 504 vs target-5xx — they mean different things), the peak/precursor spikes, target response times, the deploy/task-def timeline, the health-check + rollout config, and any git/PR/ticket that correlates. If a claim can't be backed by a metric, a log line, or config, either verify it or mark it explicitly as inferred. The "ruled out" section (below) is not optional — an incident report that only argues *for* one cause is weaker than one that also says what it isn't.

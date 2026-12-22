@@ -10,7 +10,10 @@
 // 150k characters. Calls finish within Codex's default tool timeout of 60 s,
 // the shortest of the clients'. JSON with URLs runs at about 3 bytes a token,
 // so 60,000 bytes is about 20k tokens, and 55 s leaves room under 60 s for
-// the answer to reach the client.
+// the answer to reach the client. A result's images are held apart from its
+// text: Claude's API refuses an image over 5 MB, and a client sending one
+// breaks the model's turn, so images are kept to 5,000,000 base64 characters,
+// about 3.75 MB of image.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { toolResult } from './tool-results.ts';
@@ -19,13 +22,14 @@ import type { Limits, McpCallReport } from './types.ts';
 // The values a server starts with. The rate buckets are conservative: a
 // model working at its usual pace stays well inside `call`, and the buckets
 // for work that reaches the prerender pool are tighter, since every replica's
-// renders share that pool. Nothing takes from `capture`, `prerender-module`
-// or `definition-miss` yet: no tool renders or loads a definition. A tool
-// that does names its bucket on its procedure's descriptor
-// (`limits.bucket`), or takes it from its work (`WorkLimits.take`) when only
-// the work can tell it needs one.
+// renders share that pool. A tool that renders or loads a definition names
+// its bucket on its procedure's descriptor (`limits.bucket`), as the capture
+// `boxel_view` runs names `capture`, or takes it from its work
+// (`WorkLimits.take`) when only the work can tell it needs one, as a
+// definition read takes `definition-miss` on a cache miss.
 export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
+  imageBytes: 5_000_000,
   callTimeoutMs: 55_000,
   rate: {
     call: { burst: 60, refillPerMinute: 60 },
@@ -60,6 +64,18 @@ export function resultTextBytes(result: CallToolResult): number {
   return bytes;
 }
 
+// The size of a result's images as the image limit counts it: the
+// characters of their base64 data, all its image items together.
+export function resultImageBytes(result: CallToolResult): number {
+  let bytes = 0;
+  for (let item of result.content ?? []) {
+    if (item.type === 'image') {
+      bytes += item.data.length;
+    }
+  }
+  return bytes;
+}
+
 // A tool's result with its list (`value[list]`) cut to as many of its first
 // items as keep the result within the size limit, and `truncated` saying
 // whether any were cut, on the result and on the call's report. With
@@ -86,25 +102,70 @@ export function boundedResult<K extends string, T>(
   });
   let fits = (count: number) =>
     utf8Bytes(JSON.stringify(withItems(count))) <= resultBytes;
-  // The most items that fit, found by halving: every prefix shorter than one
-  // that fits fits too.
-  let count = items.length;
-  if (!fits(count)) {
-    let low = 0;
-    let high = items.length - 1;
-    while (low < high) {
-      let middle = Math.ceil((low + high) / 2);
-      if (fits(middle)) {
-        low = middle;
-      } else {
-        high = middle - 1;
-      }
-    }
-    count = low;
-  }
+  let count = longestFitting(items.length, fits);
   let bounded = withItems(count);
   report.truncated = bounded.truncated;
   return toolResult(bounded);
+}
+
+// A tool's result with its text (`value[text]`) cut to as long a start as
+// keeps the result within the size limit, and `truncated` set where it was
+// cut, on the result's `metadata` and on the call's report. `alreadyCut` says
+// the text is already only the start of its source (a read that stopped at
+// its `maxBytes`), so the result says so even where it fits. The text is cut
+// between characters, never inside one, and escaping is counted: a text of
+// quotes or newlines takes more of the limit than its length. A cut text
+// carries no `metadata.etag`: that is the version of the whole, and a write
+// that sent it back with the cut text would pass its version check and
+// shorten the source, so a cut answers as the realm's own cut read does,
+// with no version.
+export function boundedTextResult<K extends string>(
+  value: Record<string, unknown> &
+    Record<K, string> & { metadata: Record<string, unknown> },
+  text: K,
+  report: McpCallReport,
+  { resultBytes }: Pick<Limits, 'resultBytes'>,
+  alreadyCut = false,
+): CallToolResult {
+  let characters = Array.from(value[text]);
+  let withLength = (count: number) => {
+    let truncated = alreadyCut || count < characters.length;
+    let { etag: _whole, ...cutMetadata } = value.metadata;
+    return {
+      ...value,
+      [text]:
+        count < characters.length
+          ? characters.slice(0, count).join('')
+          : value[text],
+      metadata: truncated ? { ...cutMetadata, truncated } : value.metadata,
+    };
+  };
+  let fits = (count: number) =>
+    utf8Bytes(JSON.stringify(withLength(count))) <= resultBytes;
+  let count = longestFitting(characters.length, fits);
+  let bounded = withLength(count);
+  report.truncated = alreadyCut || count < characters.length;
+  return toolResult(bounded);
+}
+
+// The largest count, up to `total`, that `fits`, found by halving: `fits` holds
+// for every count below one it holds for, as a shorter start of a list or a
+// text takes no more room. 0 when nothing fits.
+function longestFitting(total: number, fits: (count: number) => boolean) {
+  if (fits(total)) {
+    return total;
+  }
+  let low = 0;
+  let high = total - 1;
+  while (low < high) {
+    let middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low;
 }
 
 function utf8Bytes(text: string): number {

@@ -59,14 +59,18 @@ export function readSeenReindexRequests(): Set<string> {
 }
 
 // Names stay recorded after their files are removed, so a removed request's
-// name never triggers again. The record is written to a temporary file and
-// renamed into place, so a write cut short never leaves one that can't parse.
-export function recordSeenReindexRequests(names: Iterable<string>) {
+// name never triggers again. The record is written to a temporary file, and the
+// returned function renames it into place, so a write cut short never leaves
+// one that can't parse. Writing it before the job is queued tells the hook
+// whether it can record the requests at all: the temporary file is removed
+// first, so writing it needs the same access to the directory the rename does.
+export function stageSeenReindexRequests(names: Iterable<string>): () => void {
   let { seenFile } = reindexRequestPaths;
   let tmpFile = `${seenFile}.tmp`;
+  fs.rmSync(tmpFile, { force: true });
   fs.writeFileSync(
     tmpFile,
     JSON.stringify([...new Set(names)].sort(), null, 2) + '\n',
   );
-  fs.renameSync(tmpFile, seenFile);
+  return () => fs.renameSync(tmpFile, seenFile);
 }
