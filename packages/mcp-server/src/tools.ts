@@ -3,9 +3,13 @@
 // `RealmAccess` it is handed (ADR 057 §1.1), or, for `boxel_docs`, reads only
 // the `docs` it is handed.
 
+import { cardSchemaTool } from './tools/card-schema.ts';
 import { docsTool } from './tools/docs.ts';
 import { checkTool } from './tools/check.ts';
+import { listFilesTool } from './tools/list-files.ts';
+import { fetchTool } from './tools/fetch.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
+import { readCardTool } from './tools/read-card.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
 import { viewTool } from './tools/view.ts';
@@ -13,9 +17,13 @@ import type { McpTool } from './types.ts';
 
 export const MCP_TOOLS: readonly McpTool[] = [
   listWorkspacesTool,
+  listFilesTool,
   searchCardsTool,
   searchTool,
+  cardSchemaTool,
   viewTool,
   docsTool,
+  readCardTool,
+  fetchTool,
   checkTool,
 ];

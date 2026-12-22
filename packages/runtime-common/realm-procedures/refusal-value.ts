@@ -30,8 +30,8 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // refusals the realm's permission check makes; the next seven are the OAuth
 // admission's refusals in the order they are checked (lookup, route map,
 // scope, ceiling, assume-user); then a target that is malformed or not there;
-// then the three a procedure's work refuses of what the call asked, and a
-// card write's own refusal; then the three that end a call for want of something the realm needs, not for want
+// then the three a procedure's work refuses of what the call asked, a card
+// write's own refusal, and an atomic batch's; then the three that end a call for want of something the realm needs, not for want
 // of permission: its index, and the anonymous budget; then the two a search
 // makes of the query it was sent, and the one a capability check makes of
 // its questions. A reason is always the decision's own:
@@ -103,6 +103,18 @@ export type RefusalReason =
   // naming the card it is about: the one written, or the side-loaded card
   // (`included`) the refusal is about.
   | { code: 'card-write-refused'; error: CardWriteError }
+  // A file's verbatim write (`writeSource`, `writeBinary`) the realm refused,
+  // as the write decided it: the policy gate's "not permitted", bytes over
+  // the realm's size limit for the file's kind, a policy audit's conflict, an
+  // automation run's write that the run's commit would refuse. `error` is
+  // the refusal at the status the write chose, in the form the route
+  // answers it in.
+  | { code: 'file-write-refused'; error: FileWriteError }
+  // An atomic batch the realm refused, as the batch decided it: a path an
+  // `add` found already holding a file, an `update` of a path holding none, a
+  // reserved path, a malformed batch, the policy gate's refusal, a card the
+  // write couldn't store. Nothing in the batch was written.
+  | { code: 'atomic-write-refused'; refused: AtomicWriteRefusal }
   // An automation run asked for a report on the whole realm from the index
   // after staging files there (ADR 027 §1.3): the index holds only what the
   // realm made from its committed files, so the report would describe files
@@ -165,6 +177,56 @@ export interface CardWriteError {
   included?: Record<string, unknown>;
 }
 
+// A file write's refusal (`file-write-refused`), in one of the three forms
+// the verbatim write routes answer one in:
+// - `error`: the realm's own error at its status, with what it says beside
+//   its message (`meta`), answered and logged as a route's thrown error is.
+// - `run-error`: an automation run's write that the run's commit would
+//   refuse, answered as a JSON:API error naming its `code`, as the commit
+//   names it.
+// - `text`: a run that is no longer running, answered with `detail` alone.
+export type FileWriteError =
+  | {
+      as: 'error';
+      status: number;
+      title?: string;
+      detail: string;
+      meta?: Record<string, unknown>;
+    }
+  | {
+      as: 'run-error';
+      status: number;
+      title: string;
+      detail: string;
+      code?: string;
+    }
+  | { as: 'text'; status: number; detail: string };
+
+// An atomic batch's refusal (`atomic-write-refused`), in the words the
+// `/_atomic` route answers it with:
+// - `errors`: a JSON:API errors document at `status`, each error as the batch
+//   worded it. `alreadyExists` names the paths an `add` found already
+//   holding a file.
+// - `card-error`: a card error the write raised, answered as the realm's
+//   error document for it (`body`), with its status, title and, for a
+//   refusal that says when to come back, `retryAfterSeconds`.
+// - `run-not-running`: an automation run whose row no longer lets it write.
+export type AtomicWriteRefusal =
+  | {
+      as: 'errors';
+      status: number;
+      errors: Record<string, unknown>[];
+      alreadyExists?: string[];
+    }
+  | {
+      as: 'card-error';
+      status: number;
+      title?: string;
+      body: Record<string, unknown>;
+      retryAfterSeconds?: number;
+    }
+  | { as: 'run-not-running' };
+
 export type RefusalReasonCode = RefusalReason['code'];
 
 export const REFUSAL_REASON_CODES = [
@@ -187,6 +249,8 @@ export const REFUSAL_REASON_CODES = [
   'unprocessable',
   'too-early',
   'card-write-refused',
+  'file-write-refused',
+  'atomic-write-refused',
   'run-staged',
   'index-unavailable',
   'rate-limited',
