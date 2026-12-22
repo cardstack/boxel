@@ -1,0 +1,346 @@
+// `boxel_edit_file`: exact-text edits to one file in a workspace (T13). It
+// reads the file, refuses it if its version isn't the one the model read
+// (`etag`), applies the edits in order, all or none, lints a module with
+// autofix (W7, `lint-step.ts`), and saves it through the write core
+// (`saveThenCheck`, ADR 070 §1.1) with `RealmAccess.writeSource`, which then
+// checks the write within its budget.
+//
+// The realm doesn't check `If-Match` on a source write yet, so the save reads
+// the file's version again just before it writes, and refuses it as
+// `version-conflict` if it moved. It sends the version as `ifMatch` too, so
+// the realm refuses a stale write itself once it checks.
+
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type {
+  McpCallReport,
+  McpCaller,
+  McpTool,
+  ToolContext,
+} from '../types.ts';
+import {
+  isRealmRefusal,
+  type RealmRefusal,
+  type SourceFile,
+} from '../realm-access.ts';
+import { readBytesWithin } from '../limits.ts';
+import { toolResult, refusedResult } from '../tool-results.ts';
+import {
+  RETRY_NEXT,
+  saveThenCheck,
+  writeTargets,
+  writeTimedOut,
+} from '../write-core.ts';
+import { lintStep } from '../lint-step.ts';
+
+export const EDIT_FILE_TOOL_NAME = 'boxel_edit_file';
+
+// The most edits one call makes to its file.
+export const MAX_EDITS = 50;
+
+export interface Edit {
+  oldText: string;
+  newText: string;
+}
+
+interface EditInput {
+  workspace: string;
+  path: string;
+  etag: string;
+  edits: Edit[];
+}
+
+export const editFileTool: McpTool = {
+  scope: 'boxel:write',
+  definition: {
+    name: EDIT_FILE_TOOL_NAME,
+    title: 'Edit a file',
+    description: [
+      'Exact-text edits to one file in a workspace, such as a card definition (.gts) or a card (.json).',
+      'Rules:',
+      '- Put every edit to one file in one call. The edits apply in order, each to the text the one before left, and all or none.',
+      '- Each `oldText` must appear exactly once in the file: copy it from a fresh read, with enough lines around it to be unique.',
+      "- `etag` is the version you read (`fetch`'s `metadata.etag`, or `saved[].etag` from this tool's last edit of the file). A file that changed since is refused `version-conflict`: read it again.",
+      "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors` with their lines, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
+      '- The answer says what was `saved`, with its new `etag`, apart from `checks`: how indexing went, including cards that use the file. Follow `next`; fix `errors` at most three rounds, then show the user.',
+      '- Safe to retry: a retry after the edit was saved is refused `version-conflict`. Read the file before editing it again.',
+      'Create a file with another tool; this one edits files that exist. Read `boxel_docs` topic `boxel-mcp` before the first write.',
+    ].join('\n'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The URL of the workspace, as `boxel_list_workspaces` gives it.',
+        },
+        path: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "The file's path in the workspace, such as `person.gts` or `Person/ada.json`.",
+        },
+        etag: {
+          type: 'string',
+          minLength: 1,
+          description: 'The version of the file you read.',
+        },
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_EDITS,
+          items: {
+            type: 'object',
+            properties: {
+              oldText: {
+                type: 'string',
+                minLength: 1,
+                description: 'Text that appears exactly once in the file.',
+              },
+              newText: {
+                type: 'string',
+                description: 'The text to put in its place.',
+              },
+            },
+            required: ['oldText', 'newText'],
+            additionalProperties: false,
+          },
+          description: 'The edits, applied in order.',
+        },
+      },
+      required: ['workspace', 'path', 'etag', 'edits'],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: 'Edit a file',
+      readOnlyHint: false,
+      // It replaces the file's text.
+      destructiveHint: true,
+      // A repeat of a saved edit is refused, so it changes nothing more.
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  async call(args, caller, report, context) {
+    let input = inputOf(args);
+    if (isRealmRefusal(input)) {
+      return refusedResult(input, report);
+    }
+    return await editFile(input, caller, report, context);
+  },
+  timedOut: writeTimedOut,
+};
+
+async function editFile<C extends McpCaller>(
+  { workspace, path, etag, edits }: EditInput,
+  caller: C,
+  report: McpCallReport,
+  context: ToolContext<C>,
+): Promise<CallToolResult> {
+  let { realmAccess, limits } = context;
+  // The path is checked before the file is read, so nothing is sent for a
+  // path no write names.
+  let targets = writeTargets(workspace, [{ path }]);
+  if (isRealmRefusal(targets)) {
+    return refusedResult(targets, report);
+  }
+  let url = targets.urls[0];
+  let read = await readWhole(context, caller, url, path);
+  if (isRealmRefusal(read)) {
+    return refusedResult(read, report);
+  }
+  if (read.version !== etag) {
+    return refusedResult(staleRefusal(path), report);
+  }
+  let edited = applyEdits(read.content, edits);
+  if (isRealmRefusal(edited)) {
+    return refusedResult(edited, report);
+  }
+  let linted = await lintStep(context, caller, {
+    workspace: targets.workspace,
+    path,
+    content: edited,
+  });
+  if ('refused' in linted) {
+    return refusedResult(linted, report);
+  }
+  let { content, fixed } = linted;
+  let result = await saveThenCheck(context, caller, report, {
+    workspace: targets.workspace,
+    kind: 'source',
+    files: [{ path, bytes: Buffer.byteLength(content, 'utf8') }],
+    async save(writeId, [target]) {
+      // Until the realm checks `If-Match` on a source write, the version is
+      // compared here, as close to the write as a read can be.
+      let current = await readWhole(context, caller, target, path);
+      if (isRealmRefusal(current)) {
+        return current;
+      }
+      if (current.version !== etag) {
+        return staleRefusal(path);
+      }
+      let written = await realmAccess.writeSource(
+        { url: target, content, ifMatch: etag, writeId },
+        caller,
+      );
+      if (isRealmRefusal(written)) {
+        return written;
+      }
+      return [
+        {
+          path,
+          ...(written.version !== undefined ? { etag: written.version } : {}),
+        },
+      ];
+    },
+  });
+  return fixed ? withLintFixed(result, content, limits.resultBytes) : result;
+}
+
+// The whole file, as text, with its version: an edit needs both. A binary
+// file, one with no version, and one longer than a read takes (no read takes
+// more of a file than a result can hold, `readBytesWithin`) are refused.
+async function readWhole<C extends McpCaller>(
+  { realmAccess, limits }: ToolContext<C>,
+  caller: C,
+  url: string,
+  path: string,
+): Promise<SourceFile | RealmRefusal> {
+  let maxBytes = readBytesWithin(limits.resultBytes);
+  let read = await realmAccess.readFile({ url, maxBytes }, caller);
+  if (isRealmRefusal(read)) {
+    return read.refused === 'not-found'
+      ? {
+          ...read,
+          next: 'Check the path with `boxel_list_files`. This tool edits only files that exist.',
+        }
+      : read;
+  }
+  if (read.encoding === 'base64') {
+    return {
+      refused: 'invalid-input',
+      message: `${path} is a binary file; this tool edits text.`,
+    };
+  }
+  if (read.truncated) {
+    return {
+      refused: 'invalid-input',
+      message: `${path} is longer than the ${maxBytes} bytes the connector reads of a file, so it can't be edited here.`,
+      next: 'Edit it in the Boxel app, or split it into smaller modules.',
+    };
+  }
+  if (read.version === undefined) {
+    return {
+      refused: 'unavailable',
+      message: `The workspace didn't report ${path}'s version, so it can't be edited safely.`,
+      next: 'Nothing was saved. Call the tool again in a moment.',
+    };
+  }
+  return read;
+}
+
+function staleRefusal(path: string): RealmRefusal {
+  return {
+    refused: 'version-conflict',
+    message: `${path} has changed since the version you read.`,
+    next: RETRY_NEXT['version-conflict'],
+  };
+}
+
+// The edits applied in order, each to the text the one before left, or the
+// refusal of the first whose `oldText` isn't there exactly once. The text is
+// spliced in, so `$` in `newText` is taken as it is.
+export function applyEdits(
+  text: string,
+  edits: readonly Edit[],
+): string | RealmRefusal {
+  for (let [index, { oldText, newText }] of edits.entries()) {
+    let at = text.indexOf(oldText);
+    let matches = 0;
+    for (
+      let found = at;
+      found !== -1;
+      found = text.indexOf(oldText, found + 1)
+    ) {
+      matches++;
+    }
+    if (matches !== 1) {
+      return {
+        refused: 'invalid-input',
+        message:
+          matches === 0
+            ? `edits[${index}].oldText is not in the file${index > 0 ? ' after the edits before it' : ''}.`
+            : `edits[${index}].oldText appears ${matches} times; it must appear exactly once.`,
+        next:
+          matches === 0
+            ? 'Read the file again and copy `oldText` from it exactly. Nothing was saved.'
+            : 'Add lines around `oldText` until it is unique. Nothing was saved.',
+      };
+    }
+    text = text.slice(0, at) + newText + text.slice(at + oldText.length);
+  }
+  return text;
+}
+
+// The answer, with the text autofix saved where it fits in the result's
+// size limit, and otherwise only that autofix changed it.
+function withLintFixed(
+  result: CallToolResult,
+  content: string,
+  resultBytes: number,
+): CallToolResult {
+  let answer = result.structuredContent;
+  if (result.isError || !answer || !('writeId' in answer)) {
+    return result;
+  }
+  let full = { ...answer, lintFixed: { content } };
+  if (Buffer.byteLength(JSON.stringify(full), 'utf8') <= resultBytes) {
+    return toolResult(full);
+  }
+  return toolResult({
+    ...answer,
+    lintFixed: true,
+    next: `${answer.next} Autofix changed your text; read the file to see it.`,
+  });
+}
+
+function inputOf(args: Record<string, unknown>): EditInput | RealmRefusal {
+  let { workspace, path, etag, edits, ...rest } = args;
+  let invalid = (message: string): RealmRefusal => ({
+    refused: 'invalid-input',
+    message,
+  });
+  if (Object.keys(rest).length > 0) {
+    return invalid(`Unknown arguments: ${Object.keys(rest).join(', ')}.`);
+  }
+  if (typeof workspace !== 'string' || workspace === '') {
+    return invalid('workspace must be the URL of the workspace.');
+  }
+  if (typeof path !== 'string' || path === '') {
+    return invalid("path must be the file's path in the workspace.");
+  }
+  if (typeof etag !== 'string' || etag === '') {
+    return invalid('etag must be the version of the file you read.');
+  }
+  if (
+    !Array.isArray(edits) ||
+    edits.length === 0 ||
+    edits.length > MAX_EDITS ||
+    !edits.every(
+      (edit) =>
+        typeof edit === 'object' &&
+        edit !== null &&
+        Object.keys(edit).every(
+          (key) => key === 'oldText' || key === 'newText',
+        ) &&
+        typeof edit.oldText === 'string' &&
+        edit.oldText !== '' &&
+        typeof edit.newText === 'string',
+    )
+  ) {
+    return invalid(
+      `edits must be from 1 to ${MAX_EDITS} edits, each { oldText, newText } with a non-empty oldText.`,
+    );
+  }
+  return { workspace, path, etag, edits: edits as Edit[] };
+}
