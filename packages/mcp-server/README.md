@@ -106,11 +106,14 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   in ChatGPT (`_meta['openai/fileParams']`), through the write core with
   `writeBinary`. It replaces a file already at the path, so it is annotated
   destructive, and the same bytes to the same path leave the same state, so a
-  retry is safe. A URL is fetched through the `downloads` the handler is built
-  with (`Downloads`, `src/types.ts`), only once the path is one the write core
-  takes; with none, a URL is refused `not-implemented`. The realm server's
-  fetches through its outbound client, with no credential, on its
-  `mcp-upload` size path.
+  retry is safe. A URL is downloaded through the `downloads` the handler is
+  built with (`Downloads`, `src/types.ts`), and only by the write itself, once
+  the realm has admitted it (`WriteBinaryInput.open`), so a caller who may not
+  write the file causes no fetch; with none, a URL is refused
+  `not-implemented`. A web page is refused for a path that isn't `.html` or
+  `.htm`. The realm server's downloads go through its outbound client, with
+  no credential, on its `mcp-upload` size path, stream into the write, and
+  are held to 8 at once per process.
 
 ## Writes
 

@@ -40,6 +40,7 @@ import {
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
+  BodyRefused,
   isRealmRefusal,
   realmAccessWith,
   type CardRead,
@@ -488,17 +489,70 @@ export function inProcessRealmAccess(
         answer: writeResultOf,
         failure: FILE_WRITE_FAILURE,
       }),
-    writeBinary: (input, caller) =>
-      runInRealm(host, input.url, writeBinary, caller, {
-        input: ({ url }) =>
-          fileWriteOf(url, SupportedMimeType.OctetStream, {
-            bytes: input.bytes,
-            ifMatch: input.ifMatch,
-            writeId: input.writeId,
-          }),
-        answer: writeResultOf,
-        failure: FILE_WRITE_FAILURE,
-      }),
+    writeBinary: async (input, caller) => {
+      let call = { ifMatch: input.ifMatch, writeId: input.writeId };
+      if ('bytes' in input) {
+        return await runInRealm(host, input.url, writeBinary, caller, {
+          input: ({ url }) =>
+            fileWriteOf(url, SupportedMimeType.OctetStream, {
+              bytes: input.bytes,
+              ...call,
+            }),
+          answer: writeResultOf,
+          failure: FILE_WRITE_FAILURE,
+        });
+      }
+      // The body is opened only here, once Clear has admitted the write
+      // (`executeProcedure` reads a call's input after it). A refusal of the
+      // body, at opening or partway through, is the write's answer, whatever
+      // the realm made of the body ending: a write whose body failed stores
+      // nothing.
+      let refused: RealmRefusal | undefined;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        let written = await runInRealm(host, input.url, writeBinary, caller, {
+          input: async ({ url }) => {
+            let opened = await input.open();
+            if (isRealmRefusal(opened)) {
+              refused = opened;
+              throw new BodyRefused(opened);
+            }
+            let source = opened.getReader();
+            reader = source;
+            return fileWriteOf(url, SupportedMimeType.OctetStream, {
+              stream: new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  try {
+                    let { done, value } = await source.read();
+                    if (done) {
+                      controller.close();
+                    } else {
+                      controller.enqueue(value);
+                    }
+                  } catch (error) {
+                    if (error instanceof BodyRefused) {
+                      refused ??= error.refusal;
+                    }
+                    controller.error(error);
+                  }
+                },
+                async cancel(reason) {
+                  await source.cancel(reason);
+                },
+              }),
+              ...call,
+            });
+          },
+          answer: writeResultOf,
+          failure: FILE_WRITE_FAILURE,
+        });
+        return refused ?? written;
+      } finally {
+        // A body the realm stopped reading before its end, as it does for a
+        // write it refuses, is let go.
+        await reader?.cancel().catch(() => undefined);
+      }
+    },
     // Through the realm's own `execute`, as `/_operations` is served: `mode`
     // picks the entry mode's procedure, so a read batch is cleared at read
     // and refuses an entry that writes, and a write batch is cleared at
@@ -658,7 +712,7 @@ async function runInRealm<I, O, T>(
     answer,
     failure,
   }: {
-    input: (target: RealmTarget) => I;
+    input: (target: RealmTarget) => I | Promise<I>;
     answer: (
       result: O,
       url: string,
@@ -705,6 +759,11 @@ async function runInRealm<I, O, T>(
   } catch (e: unknown) {
     if (e instanceof ProcedureFailure) {
       return failureRefusal(e);
+    }
+    // A body opened for a write that its source refused: the refusal it
+    // carries, which is no failure of the realm's.
+    if (e instanceof BodyRefused) {
+      return e.refusal;
     }
     reportFailure(
       log,
@@ -772,22 +831,28 @@ function fileWriteOf(
   url: string,
   accept: SupportedMimeType,
   {
-    bytes,
     ifMatch,
     writeId,
-  }: { bytes: Uint8Array; ifMatch?: string; writeId: string },
+    ...content
+  }: ({ bytes: Uint8Array } | { stream: ReadableStream<Uint8Array> }) & {
+    ifMatch?: string;
+    writeId: string;
+  },
 ): FileWriteInput {
   return {
     url,
-    body: {
-      stream: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(bytes);
-          controller.close();
-        },
-      }),
-      declaredLength: String(bytes.byteLength),
-    },
+    body:
+      'bytes' in content
+        ? {
+            stream: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(content.bytes);
+                controller.close();
+              },
+            }),
+            declaredLength: String(content.bytes.byteLength),
+          }
+        : { stream: content.stream, declaredLength: null },
     call: mcpWriteCall('POST', url, accept, { writeId, ifMatch }),
   };
 }

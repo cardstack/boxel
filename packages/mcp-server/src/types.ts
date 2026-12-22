@@ -111,13 +111,18 @@ export interface ToolContext<C extends McpCaller = McpCaller> {
 // outbound client, which refuses any address that isn't public, before
 // connecting and after every redirect.
 //
-// A fetch sends no credential, reads at most `maxBytes` of the body and gives
-// up after `timeoutMs`. It answers the bytes, or a refusal: `invalid-input`
-// for a URL it won't fetch (not https, an address that isn't public), a body
-// over `maxBytes` (never read past it) or an answer that isn't a success;
-// `unavailable` for a fetch that timed out or couldn't connect.
+// A download sends no credential, reads at most `maxBytes` of the body and
+// gives up after `timeoutMs`. `open` answers once the response's headers
+// arrive: the body as a stream, with the response's media type, or a
+// refusal: `invalid-input` for a URL it won't fetch (not https, an address
+// that isn't public), a declared length over `maxBytes` or an answer that
+// isn't a success; `unavailable` for a fetch that couldn't connect, or while
+// too many downloads are open. A body that runs past `maxBytes` or
+// `timeoutMs`, or is cut off, errors its stream with a `BodyRefused`
+// carrying the same kind of refusal. Whoever opens a download reads its
+// stream to the end or cancels it.
 export interface Downloads {
-  fetch(input: DownloadInput): Promise<Outcome<Download>>;
+  open(input: DownloadInput): Promise<Outcome<Download>>;
 }
 
 export interface DownloadInput {
@@ -127,7 +132,9 @@ export interface DownloadInput {
 }
 
 export interface Download {
-  bytes: Uint8Array;
+  stream: ReadableStream<Uint8Array>;
+  // The response's `Content-Type`, where it sent one.
+  contentType?: string;
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):

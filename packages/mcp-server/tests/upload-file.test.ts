@@ -15,9 +15,10 @@ import type {
 import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { NO_DOCS } from '../src/docs.ts';
 import {
+  BodyRefused,
+  isRealmRefusal,
   realmAccessWith,
   type RealmRefusal,
-  type WriteBinaryInput,
 } from '../src/realm-access.ts';
 import {
   DOWNLOAD_TIMEOUT_MS,
@@ -33,17 +34,41 @@ const NOTES = 'https://boxel.example/u/notes/';
 const MiB = 1024 * 1024;
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 250]);
 
+function streamOf(...chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    pull(controller) {
+      let chunk = chunks.shift();
+      if (chunk) {
+        controller.enqueue(chunk);
+      } else {
+        controller.close();
+      }
+    },
+  });
+}
+
+// What the fake realm stored: a body it opened is read whole.
+interface Written {
+  url: string;
+  bytes: Uint8Array;
+  writeId: string;
+}
+
+// The tool against a fake realm that admits a write (or, with `admits`
+// false, refuses it before opening its body), and fake downloads.
 async function upload(
   args: Record<string, unknown>,
   {
-    fetched = async () => ({ bytes: PNG }),
+    opened = async () => ({ stream: streamOf(PNG), contentType: 'image/png' }),
     downloads = true,
+    admits = true,
   }: {
-    fetched?: Downloads['fetch'];
+    opened?: Downloads['open'];
     downloads?: boolean;
+    admits?: boolean;
   } = {},
 ) {
-  let writes: WriteBinaryInput[] = [];
+  let writes: Written[] = [];
   let fetches: DownloadInput[] = [];
   let report: McpCallReport = {};
   let result = await uploadFileTool.call(
@@ -53,7 +78,36 @@ async function upload(
     {
       realmAccess: realmAccessWith({
         async writeBinary(input) {
-          writes.push(input);
+          if (!admits) {
+            return { refused: 'forbidden', message: 'you may not write' };
+          }
+          let bytes: Uint8Array;
+          if ('bytes' in input) {
+            bytes = input.bytes;
+          } else {
+            let body = await input.open();
+            if (isRealmRefusal(body)) {
+              return body;
+            }
+            let chunks: Uint8Array[] = [];
+            let reader = body.getReader();
+            try {
+              for (
+                let read = await reader.read();
+                !read.done;
+                read = await reader.read()
+              ) {
+                chunks.push(read.value);
+              }
+            } catch (error) {
+              if (error instanceof BodyRefused) {
+                return error.refusal;
+              }
+              throw error;
+            }
+            bytes = new Uint8Array(Buffer.concat(chunks));
+          }
+          writes.push({ url: input.url, bytes, writeId: input.writeId });
           return { url: input.url, version: 'hash-1' };
         },
         async indexingErrors(input) {
@@ -66,9 +120,9 @@ async function upload(
       ...(downloads
         ? {
             downloads: {
-              fetch(input) {
+              open(input) {
                 fetches.push(input);
-                return fetched(input);
+                return opened(input);
               },
             },
           }
@@ -228,7 +282,7 @@ test('fetches an attached file by its download_url, and never names that URL', a
       file: { download_url: secret, file_id: 'file_1' },
     },
     {
-      fetched: async () => ({
+      opened: async () => ({
         refused: 'invalid-input',
         message: 'files.oaiusercontent.example answered 403',
       }),
@@ -240,22 +294,87 @@ test('fetches an attached file by its download_url, and never names that URL', a
   assert.equal(refused.writes.length, 0);
 });
 
-test('passes on a refused fetch, writing nothing and minting no writeId', async () => {
+test('passes on a download refused at opening or partway through, writing nothing', async () => {
   for (let refusal of [
     { refused: 'invalid-input', message: 'larger than 5242880 bytes' },
     { refused: 'unavailable', message: 'timed out' },
   ] as RealmRefusal[]) {
-    let { result, answer, writes, report } = await upload(
-      { path: 'a.png', url: 'https://files.example/a.png' },
-      { fetched: async () => refusal },
-    );
-    assert.equal(result.isError, true);
-    assert.equal(answer.refused, refusal.refused);
-    assert.equal(answer.message, refusal.message);
-    assert.match(answer.next, /Nothing was written/);
-    assert.equal(writes.length, 0);
-    assert.equal(report.writeId, undefined);
+    for (let at of ['open', 'read']) {
+      let { result, answer, writes } = await upload(
+        { path: 'a.png', url: 'https://files.example/a.png' },
+        {
+          opened: async () =>
+            at === 'open'
+              ? refusal
+              : {
+                  stream: new ReadableStream({
+                    start(controller) {
+                      controller.enqueue(PNG);
+                      controller.error(new BodyRefused(refusal));
+                    },
+                  }),
+                },
+        },
+      );
+      assert.equal(result.isError, true, at);
+      assert.equal(answer.refused, refusal.refused, at);
+      assert.equal(answer.message, refusal.message, at);
+      assert.match(answer.next, /Nothing was written/, at);
+      assert.doesNotMatch(answer.next, /may have landed/, at);
+      assert.equal(writes.length, 0, at);
+    }
   }
+});
+
+test('a write the realm refuses fetches nothing', async () => {
+  let { answer, fetches, writes } = await upload(
+    { path: 'a.png', url: 'https://files.example/a.png' },
+    { admits: false },
+  );
+  assert.equal(answer.refused, 'forbidden');
+  assert.equal(fetches.length + writes.length, 0);
+});
+
+test('refuses a web page for a path that is not one, and stores one that is', async () => {
+  let page = new TextEncoder().encode('<html><body>Shared photo</body></html>');
+  for (let contentType of [
+    'text/html; charset=utf-8',
+    'application/xhtml+xml',
+  ]) {
+    let cancelled = false;
+    let { answer, writes } = await upload(
+      { path: 'photo.png', url: 'https://share.example/p/1' },
+      {
+        opened: async () => ({
+          contentType,
+          stream: new ReadableStream({
+            pull(controller) {
+              controller.enqueue(page);
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        }),
+      },
+    );
+    assert.equal(answer.refused, 'invalid-input', contentType);
+    assert.match(answer.next, /direct link/, contentType);
+    assert.equal(writes.length, 0, contentType);
+    assert.ok(cancelled, `${contentType}: the download was let go`);
+  }
+
+  let html = await upload(
+    { path: 'site/index.HTML', url: 'https://share.example/index' },
+    {
+      opened: async () => ({
+        contentType: 'text/html',
+        stream: streamOf(page),
+      }),
+    },
+  );
+  assert.equal(html.result.isError, undefined);
+  assert.deepEqual([...html.writes[0].bytes], [...page]);
 });
 
 test('refuses a path no write names before fetching anything', async () => {
@@ -280,14 +399,4 @@ test('refuses a URL that is not http(s), and a URL with no downloads given', asy
   );
   assert.equal(none.answer.refused, 'not-implemented');
   assert.match(none.answer.next, /base64/);
-});
-
-test('a fetched file over the limit for its kind is refused by the write core too', async () => {
-  // A downloads that ignored its cap still can't store an oversize image.
-  let { answer, writes } = await upload(
-    { path: 'a.png', url: 'https://files.example/a.png' },
-    { fetched: async () => ({ bytes: new Uint8Array(5 * MiB + 1) }) },
-  );
-  assert.equal(answer.refused, 'invalid-input');
-  assert.equal(writes.length, 0);
 });

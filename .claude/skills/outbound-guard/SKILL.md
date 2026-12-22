@@ -24,7 +24,9 @@ it (`lib/oauth-provider/client-metadata-document.ts`), with no credential:
 The MCP connector's `boxel_upload_file` fetches a file the model names by URL
 through it too (`lib/mcp-downloads.ts`), with no credential: `destinationSetBy:
 'user'` on the `mcp-upload` path, held to the smaller of that path's cap and
-the realm's limit for the file's kind.
+the realm's limit for the file's kind. The realm's write opens the download
+only once it has admitted the caller, so a caller who may not write the file
+causes no request.
 A `callApi` carries no `credential`: its credentials are `substitutions`,
 filled into the request after the destination check and never followed across
 a redirect to another origin. A substitution may not change the URL's origin,
@@ -378,7 +380,7 @@ cap), not a sign the cap is too low.
 | ------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `system-key` | 64 MiB (`67108864`) | The largest responses on this path are OpenRouter image generations, which return each image as a base64 data URL inside the JSON body. From 2026-10-20 to 2026-11-03, staging's largest was 26.5 MiB (a run of 21–26 MiB `chat/completions` responses) and production's was 2.6 MiB. 64 MiB is about 2.4 times the largest seen: room for growth in beta (larger images, more per call) while still stopping an unbounded response. The generation-cost lookup, Firecrawl scrapes and token responses are kilobytes. |
 | `call-api`   | 10 MiB (`10485760`) | `callApi` carries vendor JSON (GitHub, Google and similar REST APIs), and the whole body is held in memory and handed to the card. A single page of such an API is well under a megabyte. 10 MiB lets a large page through and refuses an export or file download, which belongs on a file-transfer path rather than an operation result. Neither environment logged any `callApi` traffic from 2026-10-20 to 2026-11-03, so it is the first value to check against measured sizes.                                   |
-| `mcp-upload` | 10 MiB (`10485760`) | A file the model asks the connector to store, held in memory until it is written. The spec sets 10 MiB for a URL upload; the realm's own limits (5 MB a file, 20 MB audio, 50 MB video) lower it per file, so in practice only audio and video reach it.                                                                                                                                                                                                                                                              |
+| `mcp-upload` | 10 MiB (`10485760`) | A file the model asks the connector to store, opened only once the realm has admitted the write and streamed into it, which stages it to disk (a `.json` file is read whole). At most 8 are open at once per process (`MCP_DOWNLOADS_AT_ONCE`); another is refused `unavailable`. The spec sets 10 MiB for a URL upload; the realm's own limits (5 MB a file, 20 MB audio, 50 MB video) lower it per file, so in practice only audio and video reach it.                                                              |
 
 The measurements, per environment, from 2026-10-20 to 2026-11-03 (all the
 size lines Loki held):

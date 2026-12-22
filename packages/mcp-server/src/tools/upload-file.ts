@@ -2,15 +2,21 @@
 // sends, a public URL, or a file the user attached in ChatGPT
 // (`openai/fileParams`). A thin wrapper over `RealmAccess.writeBinary`
 // through the write core (ADR 070), which refuses a path no write names and a
-// file over the realm's limit, saves, and checks the write. A URL is fetched
-// through the `downloads` the tool is handed, and only once the path is known
-// to be one the write core takes, so nothing is fetched for a write it would
-// refuse.
+// file over the realm's limit, saves, and checks the write. A URL is
+// downloaded through the `downloads` the tool is handed, and only by the write
+// itself, once the realm has admitted it (`WriteBinaryInput.open`): nothing is
+// fetched for a write the write core or the realm would refuse, and the
+// download streams into the realm rather than being held here.
 //
 // A retry is safe: the same bytes to the same path leave the same state (W5).
 
 import type { Downloads, McpTool } from '../types.ts';
-import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
+import {
+  BodyRefused,
+  isRealmRefusal,
+  type Outcome,
+  type RealmRefusal,
+} from '../realm-access.ts';
 import { refusedResult } from '../tool-results.ts';
 import { isHttpURL } from '../paths.ts';
 import {
@@ -32,7 +38,7 @@ export const INLINE_MAX_BYTES = 2 * MiB;
 // the file's kind, which is lower for most files (W9).
 export const URL_MAX_BYTES = 10 * MiB;
 
-// How long a fetch may take, so the save always starts well within the
+// How long a download may take, so the save always ends well within the
 // call's time limit.
 export const DOWNLOAD_TIMEOUT_MS = 20_000;
 
@@ -125,24 +131,49 @@ export const uploadFileTool: McpTool = {
     if (isRealmRefusal(targets)) {
       return refusedResult(targets, report);
     }
-    let bytes: Uint8Array | RealmRefusal;
+    let body:
+      | { bytes: Uint8Array }
+      | { open: () => Promise<Outcome<ReadableStream<Uint8Array>>> };
+    // A download's size isn't known until the realm reads it: its cap holds
+    // it to the path's limit, and the realm counts it as it stores it.
+    let size = 0;
+    // A refusal of the download, which the realm passes on: nothing was
+    // written, so the model isn't told the write may have landed.
+    let refusedBody: RealmRefusal | undefined;
     if ('content' in source) {
-      bytes = decoded(source.content);
+      let bytes = decoded(source.content);
+      if (isRealmRefusal(bytes)) {
+        return refusedResult(bytes, report);
+      }
+      body = { bytes };
+      size = bytes.byteLength;
+    } else if (context.downloads) {
+      body = {
+        open: opener(
+          context.downloads,
+          source,
+          path,
+          Math.min(
+            URL_MAX_BYTES,
+            fileLimitFor(path, context.limits.writeBytes),
+          ),
+          (refusal) => (refusedBody = refusal),
+        ),
+      };
     } else {
-      bytes = await downloaded(
-        context,
-        source,
-        Math.min(URL_MAX_BYTES, fileLimitFor(path, context.limits.writeBytes)),
+      return refusedResult(
+        {
+          refused: 'not-implemented',
+          message: 'This server does not fetch files by URL.',
+          next: "Send the file's bytes as base64 in content instead.",
+        },
+        report,
       );
     }
-    if (isRealmRefusal(bytes)) {
-      return refusedResult(bytes, report);
-    }
-    let body = bytes;
     return saveThenCheck(context, caller, report, {
       workspace,
       kind: 'source',
-      files: [{ path, bytes: body.byteLength }],
+      files: [{ path, bytes: size }],
       async save(writeId, [url]) {
         let written = await context.realmAccess.writeBinary(
           {
@@ -150,13 +181,15 @@ export const uploadFileTool: McpTool = {
             // The realm stores the file under the media type its name
             // implies.
             contentType: 'application/octet-stream',
-            bytes: body,
+            ...body,
             writeId,
           },
           caller,
         );
         if (isRealmRefusal(written)) {
-          return written;
+          return written === refusedBody
+            ? { nothingWritten: written }
+            : written;
         }
         return [
           { path, ...(written.version ? { etag: written.version } : {}) },
@@ -234,35 +267,84 @@ function decoded(content: string): Uint8Array | RealmRefusal {
   return new Uint8Array(Buffer.from(text, 'base64'));
 }
 
-// The bytes at the source's URL, read up to `maxBytes`, or the refusal of
-// the fetch. An attached file's URL is never named in an answer: it lets
-// anyone holding it read the file.
-async function downloaded(
-  { downloads }: { downloads?: Downloads },
+// How the write opens the file at the source's URL: its download, held to
+// `maxBytes`, or the refusal of it, each refusal, at opening or partway
+// through, saying what to do next. A web page is refused for a path that
+// isn't one: a share link that answers its page instead of the file would
+// otherwise be stored as the file. An attached file's URL is never named in
+// an answer: it lets anyone holding it read the file.
+function opener(
+  downloads: Downloads,
   source: { url: string; attached: boolean },
+  path: string,
   maxBytes: number,
-): Promise<Uint8Array | RealmRefusal> {
-  if (!downloads) {
-    return {
-      refused: 'not-implemented',
-      message: 'This server does not fetch files by URL.',
-      next: "Send the file's bytes as base64 in content instead.",
+  refused: (refusal: RealmRefusal) => void,
+): () => Promise<Outcome<ReadableStream<Uint8Array>>> {
+  let explained = (refusal: RealmRefusal): RealmRefusal => {
+    let answer = {
+      ...refusal,
+      next:
+        refusal.next ??
+        (refusal.refused === 'unavailable'
+          ? 'Nothing was written; try again, or send the bytes as base64 in content.'
+          : source.attached
+            ? 'Nothing was written; ask the user to attach the file again.'
+            : `Nothing was written; give a public https URL that serves the file, at most ${maxBytes} bytes.`),
     };
-  }
-  let fetched = await downloads.fetch({
-    url: source.url,
-    maxBytes,
-    timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    refused(answer);
+    return answer;
+  };
+  return async () => {
+    let opened = await downloads.open({
+      url: source.url,
+      maxBytes,
+      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    });
+    if (isRealmRefusal(opened)) {
+      return explained(opened);
+    }
+    if (isWebPage(opened.contentType) && !/\.html?$/i.test(path)) {
+      await opened.stream.cancel().catch(() => undefined);
+      return explained({
+        refused: 'invalid-input',
+        message: 'The URL answered a web page, not the file.',
+        next: 'Nothing was written; give a direct link to the file itself, not a page that shows it.',
+      });
+    }
+    return explainedStream(opened.stream, explained);
+  };
+}
+
+function isWebPage(contentType: string | undefined): boolean {
+  let type = contentType?.split(';')[0].trim().toLowerCase();
+  return type === 'text/html' || type === 'application/xhtml+xml';
+}
+
+// `stream`, with a refusal it errors with partway through explained.
+function explainedStream(
+  stream: ReadableStream<Uint8Array>,
+  explained: (refusal: RealmRefusal) => RealmRefusal,
+): ReadableStream<Uint8Array> {
+  let reader = stream.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        let read = await reader.read();
+        if (read.done) {
+          controller.close();
+        } else {
+          controller.enqueue(read.value);
+        }
+      } catch (error) {
+        controller.error(
+          error instanceof BodyRefused
+            ? new BodyRefused(explained(error.refusal))
+            : error,
+        );
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+    },
   });
-  if (!isRealmRefusal(fetched)) {
-    return fetched.bytes;
-  }
-  let next =
-    fetched.next ??
-    (fetched.refused === 'unavailable'
-      ? 'Nothing was written; try again, or send the bytes as base64 in content.'
-      : source.attached
-        ? 'Nothing was written; ask the user to attach the file again.'
-        : `Nothing was written; give a public https URL that serves the file, at most ${maxBytes} bytes.`);
-  return { ...fetched, next };
 }

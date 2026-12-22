@@ -29,15 +29,19 @@ import {
 } from './helpers/oauth-provider-flow.ts';
 import { registerListUser } from './helpers/workspace-list.ts';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
+import { MCP_DOWNLOADS_AT_ONCE, mcpDownloads } from '../lib/mcp-downloads.ts';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
 
 // ============================================================================
 // `boxel_upload_file` through `/mcp`: a realm server with the provider on, an
 // MCP client with a `boxel:write` token the provider minted, and a file server
 // on loopback the outbound client may reach as `localhost` (its development
 // allowlist), standing in for a public host. A file is stored inline and by
-// URL; a private address and a file over the cap are refused with nothing
-// stored; a `boxel:read` token is refused the tool; and the same upload twice
-// leaves one file.
+// URL; a private address, a file over the cap and a web page are refused with
+// nothing stored; a user who may only read the realm is refused without the
+// URL being fetched; a `boxel:read` token is refused the tool; the same
+// upload twice leaves one file; and downloads past those a process holds at
+// once are refused.
 // ============================================================================
 
 const MiB = 1024 * 1024;
@@ -65,16 +69,29 @@ interface ToolAnswer {
 }
 
 // Serves `/logo.png`, a redirect to it by loopback address at
-// `/redirect-private`, and a body over the 10 MiB cap at `/huge` (declaring
-// its length) and at `/huge-streamed` (not declaring it), counting the bytes
-// it sent.
+// `/redirect-private`, a web page at `/page`, a body that starts and never
+// ends at `/slow`, and a body over the 10 MiB cap at `/huge` (declaring its
+// length) and at `/huge-streamed` (not declaring it), counting the requests
+// it was sent and the bytes it sent.
 function startFileServer(): Promise<{
   server: HttpServer;
   origin: string;
-  sent: { bytes: number };
+  sent: { bytes: number; requests: number };
 }> {
-  let sent = { bytes: 0 };
+  let sent = { bytes: 0, requests: 0 };
   let server = createServer((req, res) => {
+    sent.requests++;
+    if (req.url === '/page') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<html><body>A shared photo</body></html>');
+      return;
+    }
+    if (req.url === '/slow') {
+      res.writeHead(200, { 'Content-Type': 'video/mp4' });
+      res.write(Buffer.alloc(1024, 1));
+      res.on('error', () => undefined);
+      return;
+    }
     if (req.url === '/logo.png') {
       res.writeHead(200, { 'Content-Type': 'image/png' });
       sent.bytes += PNG.length;
@@ -150,6 +167,7 @@ module(basename(import.meta.filename), function (hooks) {
     },
     afterEach: async () => {
       resetOutbound();
+      files.server.closeAllConnections();
       for (let client of clients) {
         await client.close();
       }
@@ -163,14 +181,17 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // A user of the test homeserver with a Boxel account who may write the
-  // realm, and an `/mcp` token for them with `scope`.
-  async function tokenFor(scope: string): Promise<string> {
+  // realm (or only read it), and an `/mcp` token for them with `scope`.
+  async function tokenFor(
+    scope: string,
+    permissions: ('read' | 'write')[] = ['read', 'write'],
+  ): Promise<string> {
     let listUser = await registerListUser('mcp-upload');
     let {
       user: { id: userId },
     } = await getOrCreateUser(dbAdapter, listUser.userId);
     await insertPermissions(dbAdapter, new URL(realm.url), {
-      [listUser.userId]: ['read', 'write'],
+      [listUser.userId]: permissions,
     });
     let { token } = await mintOAuthToken(dbAdapter, {
       userId,
@@ -309,6 +330,73 @@ module(basename(import.meta.filename), function (hooks) {
         files.sent.bytes < 30 * MiB,
         `${source}: the fetch stopped near the cap (${files.sent.bytes} bytes sent)`,
       );
+    }
+  });
+
+  test('a user who may only read the realm is refused, and the URL is never fetched', async function (assert) {
+    let client = await connectMcpClient(
+      server!,
+      await tokenFor('boxel:read boxel:write', ['read']),
+    );
+    clients.push(client);
+    let answer = await upload(client, {
+      path: 'images/reader.png',
+      url: `${files.origin}/logo.png`,
+    });
+    assert.true(answer.isError, JSON.stringify(answer));
+    assert.strictEqual(answer.structuredContent!.refused, 'forbidden');
+    assert.strictEqual(files.sent.requests, 0, 'the file server was not asked');
+    assert.strictEqual(await stored('images/reader.png'), undefined);
+  });
+
+  test('refuses a web page served for a path that is not one, storing nothing', async function (assert) {
+    let answer = await upload(await writerClient(), {
+      path: 'images/shared.png',
+      url: `${files.origin}/page`,
+    });
+    assert.true(answer.isError, JSON.stringify(answer));
+    assert.strictEqual(answer.structuredContent!.refused, 'invalid-input');
+    assert.ok(
+      /direct link/.test(answer.structuredContent!.next),
+      answer.structuredContent!.next,
+    );
+    assert.strictEqual(await stored('images/shared.png'), undefined);
+  });
+
+  test('a download past those the process holds at once is refused, and one let go makes room', async function (assert) {
+    let open = () =>
+      mcpDownloads.open({
+        url: `${files.origin}/slow`,
+        maxBytes: 10 * MiB,
+        timeoutMs: 20_000,
+      });
+    let streams: ReadableStream<Uint8Array>[] = [];
+    try {
+      for (let i = 0; i < MCP_DOWNLOADS_AT_ONCE; i++) {
+        let opened = await open();
+        assert.false(isRealmRefusal(opened), JSON.stringify(opened));
+        if (!isRealmRefusal(opened)) {
+          streams.push(opened.stream);
+        }
+      }
+      let requests = files.sent.requests;
+      let past = await open();
+      assert.deepEqual(past, {
+        refused: 'unavailable',
+        message: 'Too many uploads are in progress; try again shortly.',
+      });
+      assert.strictEqual(files.sent.requests, requests, 'nothing was fetched');
+
+      await streams.shift()!.cancel();
+      let after = await open();
+      assert.false(isRealmRefusal(after), JSON.stringify(after));
+      if (!isRealmRefusal(after)) {
+        streams.push(after.stream);
+      }
+    } finally {
+      for (let stream of streams) {
+        await stream.cancel();
+      }
     }
   });
 
