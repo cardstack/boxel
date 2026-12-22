@@ -8,6 +8,7 @@ scope:
   - packages/runtime-common/index-query-engine.ts
   - packages/runtime-common/realm-index-query-engine.ts
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/realm-procedures/procedures/entry-html.ts
   - packages/runtime-common/prerender-html-reconcile.ts
   - packages/runtime-common/tasks/prerender-html-reconcile.ts
   - packages/runtime-common/tasks/indexer.ts
