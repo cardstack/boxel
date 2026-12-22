@@ -69,6 +69,7 @@ import {
   resolveRRIReference,
   rri,
   SupportedMimeType,
+  waitForPromise,
   typeLookupKey,
   validateHostRoutes,
   validateRedirectTarget,
@@ -1530,16 +1531,47 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
   }
 
   // Whether visitors who aren't signed in can't read the chosen card, which
-  // the server shows only to a visitor who may read it. That is so in a
-  // realm with neither public read nor a policy. A policy can open the card
-  // to them, which the editor can't tell, so it warns only without one. The
-  // realm's info on the loaded card says whether the realm has public read,
-  // as of when the card loaded.
+  // the server shows only to a visitor who may read it. In a realm with
+  // public read they can, and in one with neither public read nor a policy
+  // they can't. A policy may open the card to them, so there the editor asks
+  // the realm for the card with no session, as the server does: the
+  // network's own fetch sends none, where the loader's would send the
+  // editor's. The realm's info on the loaded card says whether the realm has
+  // public read, as of when the card loaded.
   private get visitorCannotRead(): boolean {
     let visibility = this.card?.[realmInfo]?.visibility;
-    return Boolean(
-      visibility && visibility !== 'public' && !this.args.hasPolicy,
-    );
+    let { cardURL } = this;
+    if (!visibility || visibility === 'public' || !cardURL) {
+      return false;
+    }
+    if (!this.args.hasPolicy) {
+      return true;
+    }
+    if (!this.visitorRefused.has(cardURL)) {
+      // After the render, which must not write what it reads.
+      void waitForPromise(Promise.resolve().then(() => this.askRealm(cardURL)));
+    }
+    return this.visitorRefused.get(cardURL) === true;
+  }
+
+  private visitorRefused = new TrackedMap<string, boolean>();
+
+  private async askRealm(cardURL: string) {
+    if (this.visitorRefused.has(cardURL)) {
+      return;
+    }
+    this.visitorRefused.set(cardURL, false);
+    try {
+      let network: VirtualNetwork | undefined =
+        // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+        import.meta.loader.getVirtualNetwork();
+      let response = await network!.fetch(cardURL, {
+        headers: { Accept: SupportedMimeType.CardJson },
+      });
+      this.visitorRefused.set(cardURL, !response.ok);
+    } catch (e) {
+      // The realm couldn't be asked, so there is nothing to warn about.
+    }
   }
 
   @action private choose() {
@@ -1664,10 +1696,9 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 role='status'
                 data-test-status-page-not-public
               >
-                Visitors who aren’t signed in can’t see this card, because this
-                workspace isn’t public. They see the standard page. To show this
-                card, make the workspace public, or add a policy that lets them
-                read it.
+                Visitors who aren’t signed in can’t see this card, so they see
+                the standard page. To show it, make the workspace public, or let
+                them read it in the workspace’s policy.
               </Alert>
             {{/if}}
           {{/each}}
