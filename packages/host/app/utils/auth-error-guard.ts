@@ -14,6 +14,10 @@ export interface AuthErrorGuard {
   unregister(): void;
   race<T>(promiseFactory: () => Promise<T>): Promise<T>;
   isAuthError(err: unknown): err is Error & { status?: number };
+  // The expired session reported since the guard was registered, if one was.
+  // It stays after a `race` has thrown it: whatever else goes wrong in a
+  // render that lost its session may only follow from that.
+  readonly sessionExpiredError: CardError | undefined;
 }
 
 export function createAuthErrorGuard(
@@ -25,12 +29,16 @@ export function createAuthErrorGuard(
   let inFlight = new Set<Deferred<never>>();
   let listening = false;
   let latchedAuthError: CardError | undefined;
+  let sessionExpiredError: CardError | undefined;
   let latch = (event: Event): CardError => {
     let detail =
       'detail' in event ? (event as CustomEvent).detail : (event as any).detail;
     let error = coerceAuthError(detail);
     (error as any)[FLAG] = true;
     latchedAuthError = error;
+    if (error.sessionExpired) {
+      sessionExpiredError ??= error;
+    }
     return error;
   };
 
@@ -55,6 +63,7 @@ export function createAuthErrorGuard(
   }
 
   function unregister() {
+    sessionExpiredError = undefined;
     if (!listening || !target?.removeEventListener) {
       inFlight.clear();
       listening = false;
@@ -115,6 +124,9 @@ export function createAuthErrorGuard(
     unregister,
     race,
     isAuthError,
+    get sessionExpiredError() {
+      return sessionExpiredError;
+    },
   };
 }
 
@@ -144,36 +156,36 @@ export function authErrorEventMiddleware(
   };
 }
 
-// Reports a 401 to the render only when the session behind the request had
-// expired. It is for a request a render can do without, whose other refusals
-// say something about the realms it names and leave the render to carry on. An
+// Reports a request to the render only when the session behind it had expired.
+// It is for a request a render can do without, whose other refusals say
+// something about the realms it names and leave the render to carry on. An
 // expired session says nothing about them, and a render that carried on would
 // record the missing answer as the card's own.
 //
 // `heldSessionExpired` answers for a caller that leaves an expired session off
-// the request: the server then sees no session, and its refusal can't say that
-// one expired.
+// the request. The server then answers for someone who isn't signed in: it may
+// refuse, without saying that a session expired, or send only the rows such a
+// caller may read. So whatever it answers, the answer isn't the session's. It
+// is asked again once the answer is in, because reauthentication may have
+// replaced the session and sent the request again.
 export function expiredSessionEventMiddleware(
   heldSessionExpired: () => boolean,
 ): FetcherMiddlewareHandler {
   return async (req, next) => {
     let expiredBeforeSend = heldSessionExpired();
     let response = await next(req);
-    if (response.status !== 401) {
-      return response;
-    }
-    if (expiredBeforeSend) {
+    if (expiredBeforeSend && heldSessionExpired()) {
       let error = new CardError(
         `unable to fetch ${req.url}: the session for this request has expired`,
-        { id: req.url, title: response.statusText, status: response.status },
+        { id: req.url, title: 'Unauthorized', status: 401 },
       );
       error.sessionExpired = true;
       dispatchAuthError(error);
-      return response;
-    }
-    let error = await CardError.fromFetchResponse(req.url, response.clone());
-    if (isCardError(error) && error.sessionExpired) {
-      dispatchAuthError(error);
+    } else if (response.status === 401) {
+      let error = await CardError.fromFetchResponse(req.url, response.clone());
+      if (isCardError(error) && error.sessionExpired) {
+        dispatchAuthError(error);
+      }
     }
     return response;
   };

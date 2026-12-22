@@ -23,8 +23,8 @@ function sessionToken(secondsUntilExpiry: number): string {
 
 // A render races its work against the auth guard, and a refused federated
 // search reaches it only through the guard's event: the search itself settles
-// on no rows. So what the guard hears decides whether a card indexes with an
-// empty query field or the render fails and the card's last good row stays.
+// on no rows. So what the guard hears decides whether a card's HTML is stored
+// with an empty query field or the render fails and the last good HTML stays.
 module('Integration | federated search | expired session', function (hooks) {
   setupRenderingTest(hooks);
   setupLocalIndexing(hooks);
@@ -145,7 +145,7 @@ module('Integration | federated search | expired session', function (hooks) {
     assert.strictEqual(reported, undefined);
   });
 
-  test('a search a public realm answers despite an expired session reports nothing', async function (assert) {
+  test('a search answered without its expired session reports the expiry', async function (assert) {
     let { reported, authorization } = await search({
       token: sessionToken(-60),
       status: 200,
@@ -153,6 +153,9 @@ module('Integration | federated search | expired session', function (hooks) {
     });
 
     assert.strictEqual(authorization, null);
-    assert.strictEqual(reported, undefined);
+    assert.true(
+      reported?.sessionExpired,
+      'the rows may be only those open to a caller who is not signed in',
+    );
   });
 });

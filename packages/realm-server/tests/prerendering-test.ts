@@ -5530,10 +5530,22 @@ module(basename(import.meta.filename), function () {
       let auth = () => testCreatePrerenderAuth(testUserId, permissions);
 
       hooks.before(async () => {
-        prerenderer = getPrerendererForTesting({
-          maxPages: 2,
-          serverURL: prerenderServerURL,
-        });
+        // A tab that misses its reset budget is retired, and the tests here
+        // that warm a tab need the next visit to get it back.
+        let resetBudget = process.env.PRERENDER_POST_RENDER_RESET_MS;
+        process.env.PRERENDER_POST_RENDER_RESET_MS = '10000';
+        try {
+          prerenderer = getPrerendererForTesting({
+            maxPages: 2,
+            serverURL: prerenderServerURL,
+          });
+        } finally {
+          if (resetBudget === undefined) {
+            delete process.env.PRERENDER_POST_RENDER_RESET_MS;
+          } else {
+            process.env.PRERENDER_POST_RENDER_RESET_MS = resetBudget;
+          }
+        }
       });
 
       hooks.after(async () => {
@@ -5625,29 +5637,29 @@ module(basename(import.meta.filename), function () {
             },
           },
         },
-        'roster.gts': `
+        'lead.gts': `
           import { contains, field, CardDef, linksToMany } from "@cardstack/base/card-api";
           import StringField from "@cardstack/base/string";
           import { Person } from "./person";
 
-          export class Roster extends CardDef {
+          export class Lead extends CardDef {
             @field people = linksToMany(() => Person, {
               query: { filter: { eq: { name: "Beta" } } },
             });
-            @field names = contains(StringField, {
-              computeVia: function (this: Roster) {
-                return (this.people ?? []).map((person) => person.name).join();
+            @field leadName = contains(StringField, {
+              computeVia: function (this: Lead) {
+                return this.people[0].name;
               },
             });
           }
         `,
-        'roster-1.json': {
+        'lead-1.json': {
           data: {
             attributes: {},
             meta: {
               adoptsFrom: {
-                module: rri('./roster'),
-                name: 'Roster',
+                module: rri('./lead'),
+                name: 'Lead',
               },
             },
           },
@@ -5764,41 +5776,60 @@ module(basename(import.meta.filename), function () {
         }
       });
 
-      test('an index visit whose session expires before its query field searches fails as an expired session', async function (assert) {
-        let visit = (path: string, lifetimeSeconds: number) =>
-          prerenderer.prerenderVisit({
-            affinityType: 'realm',
-            affinityValue: privateRealmURL,
-            realm: privateRealmURL,
-            url: `${privateRealmURL}${path}`,
-            auth: buildCreatePrerenderAuth(
-              realmSecretSeed,
-              undefined,
-              undefined,
-              { renderSessionLifetimeSeconds: () => lifetimeSeconds },
-            )(testUserId, permissions, { realmAuthority: true }),
-            visitType: 'index',
-            renderOptions: { cardRender: true },
-          });
-        // Leaves the tab holding everything the next visit reads but the
-        // card itself and its module.
-        let warm = await visit('person-1.json', 600);
+      type VisitType = 'index' | 'prerender-html';
+
+      // The visits of a test name one job, so they share a render scope, in
+      // which a tab keeps the cards it has loaded for the visits that follow.
+      let visitInJob = (
+        visitType: VisitType,
+        path: string,
+        lifetimeSeconds: number,
+      ) =>
+        prerenderer.prerenderVisit({
+          affinityType: 'realm',
+          affinityValue: privateRealmURL,
+          realm: privateRealmURL,
+          url: `${privateRealmURL}${path}`,
+          auth: buildCreatePrerenderAuth(
+            realmSecretSeed,
+            undefined,
+            undefined,
+            { renderSessionLifetimeSeconds: () => lifetimeSeconds },
+          )(testUserId, permissions, { realmAuthority: true }),
+          visitType,
+          jobId: `session-expires-before-search-${visitType}.1`,
+          renderOptions: { cardRender: true },
+        });
+
+      // Visit a card whose session expires just before its query field
+      // searches. The realm accepts the session for the card's module, then
+      // holds the module's body until the session has expired, and the search
+      // is what comes next.
+      async function visitAsSessionExpires(
+        assert: Assert,
+        visitType: VisitType,
+        card: { path: string; module: RegExp },
+      ) {
+        // Leaves the tab holding everything the visit reads but the card
+        // itself and its module. That includes the realm's host routes, which
+        // a job reads once for each tab: a visit that read them itself would
+        // fail on that read, whatever became of its search.
+        let warm = await visitInJob(visitType, 'person-1.json', 600);
         assert.notOk(warm.response.card?.error, 'the tab is warm');
 
-        // The realm accepts the session for the card's module, then holds the
-        // module's body until the session has expired. The query field's
-        // search is what comes next.
         let lifetimeSeconds = 15;
-        let realmServerPatch =
-          installRealmServerAssertOwnRealmServerBypassPatch();
         let searchRequestObserverPatch = installSearchRequestObserverPatch();
         let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
-          matcher: (url) => /\/roster(\.gts)?$/.test(url),
+          matcher: (url) => card.module.test(url),
           until: Date.now() + (lifetimeSeconds + 1) * 1000,
         });
         try {
-          let { response } = await visit('roster-1.json', lifetimeSeconds);
-
+          let { response, pool } = await visitInJob(
+            visitType,
+            card.path,
+            lifetimeSeconds,
+          );
+          assert.true(pool.reused, 'the visit got the warm tab');
           assert.deepEqual(
             searchRequestObserverPatch
               .getRequests()
@@ -5807,11 +5838,63 @@ module(basename(import.meta.filename), function () {
             [false],
             'the search went out without the expired session',
           );
-          assert.strictEqual(response.card?.error?.error.status, 401);
-          assert.true(response.card?.error?.error.sessionExpired);
+          return response;
         } finally {
           holdPatch.restore();
           searchRequestObserverPatch.restore();
+        }
+      }
+
+      test('an HTML visit whose session expires before its query field searches fails as an expired session', async function (assert) {
+        let realmServerPatch =
+          installRealmServerAssertOwnRealmServerBypassPatch();
+        try {
+          let response = await visitAsSessionExpires(assert, 'prerender-html', {
+            path: 'query-directory-1.json',
+            module: /\/query-directory(\.gts)?$/,
+          });
+          assert.strictEqual(response.card?.error?.error.status, 401);
+          assert.true(response.card?.error?.error.sessionExpired);
+
+          let later = await visitInJob(
+            'prerender-html',
+            'query-directory-proxy-1.json',
+            600,
+          );
+          assert.true(later.pool.reused, 'the next visit gets the same tab');
+          assert.notOk(later.response.card?.error, 'the next visit succeeds');
+          let isolatedHTML = cleanWhiteSpace(
+            later.response.card?.isolatedHTML ?? '',
+          );
+          assert.ok(
+            /data-test-directory-person-name[^>]*>\s*Beta\s*</.test(
+              isolatedHTML,
+            ),
+            `a card that links to the failed one renders its rows: ${isolatedHTML}`,
+          );
+        } finally {
+          await realmServerPatch.restore();
+        }
+      });
+
+      test('an index visit of a card that throws without the rows its expired session kept from it fails as an expired session', async function (assert) {
+        let realmServerPatch =
+          installRealmServerAssertOwnRealmServerBypassPatch();
+        try {
+          let response = await visitAsSessionExpires(assert, 'index', {
+            path: 'lead-1.json',
+            module: /\/lead(\.gts)?$/,
+          });
+          assert.strictEqual(response.card?.error?.error.status, 401);
+          assert.true(
+            response.card?.error?.error.sessionExpired,
+            `the error is the expiry: ${response.card?.error?.error.message}`,
+          );
+
+          let later = await visitInJob('index', 'lead-1.json', 600);
+          assert.true(later.pool.reused, 'the retry gets the same tab');
+          assert.notOk(later.response.card?.error, 'the retry succeeds');
+        } finally {
           await realmServerPatch.restore();
         }
       });

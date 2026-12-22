@@ -1641,9 +1641,10 @@ export default class RealmServerService
   // to fail fast; a federated search answers 401 for the whole request when any
   // one of its realms is unreadable, so routing that through the event would
   // abort a whole render over a single query field the card can render without.
-  // `expiredSessionEventMiddleware` reports the one refusal that is about the
-  // render rather than the realms: its session expired, so the field would
-  // index as empty (ADR 051 §1.1).
+  // `expiredSessionEventMiddleware` reports the one case that is about the
+  // render rather than the realms: its session expired, so the search is
+  // refused, or answered with only the rows open to a caller who isn't signed
+  // in, and the card would be stored with rows missing (ADR 051 §1.1).
   private fetcherForRealms(realms: string[]): typeof globalThis.fetch {
     return fetcher(
       this.network.fetch,
