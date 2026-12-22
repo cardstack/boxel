@@ -798,6 +798,44 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         });
       });
 
+      test<MyTestContext>(`a double-click whose presses move the pointer a pixel or two opens a collapsed panel, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        this.renderController.reverseCollapse = false;
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        await moveResizePanelHandle({
+          panelIndex: 0,
+          orientation: orientationProperties.orientation,
+          moveDelta: -10,
+        });
+        await doubleClick('[data-test-resize-handle]');
+        await waitForRerender();
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['0px', '300px'],
+        });
+
+        // About 1.5px per press, as a hand wobbles during each click.
+        for (let click = 0; click < 2; click++) {
+          await moveResizePanelHandle({
+            panelIndex: 0,
+            orientation: orientationProperties.orientation,
+            moveDelta: 0.5,
+          });
+        }
+        await doubleClick('[data-test-resize-handle]');
+        await waitForRerender();
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['150px', '150px'],
+        });
+      });
+
       test<MyTestContext>(`a drag that pulls a collapsed panel out and back keeps the size it had before it collapsed, in ${orientationProperties.orientation} orientation`, async function (assert) {
         this.renderController.reverseCollapse = false;
         let containerSize = 300 + RESIZE_HANDLE_WIDTH;

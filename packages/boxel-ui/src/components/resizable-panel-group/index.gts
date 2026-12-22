@@ -32,6 +32,9 @@ import { validatePanelGroupLayout } from './utils/validate-panel-group-layout.ts
 
 let waiter = buildWaiter('resizable-panel-group');
 
+// A press that moves the pointer less than this is a click, not a drag.
+const CLICK_MOVEMENT_THRESHOLD_PX = 4;
+
 interface Signature {
   Args: {
     onLayoutChange?: (layout: number[]) => void;
@@ -196,6 +199,7 @@ export default class ResizablePanelGroup extends Component<Signature> {
           dragHandleRect: handle.element.getBoundingClientRect(),
           initialCursorPosition,
           initialLayout: [...this.layout],
+          movedPastClick: false,
         };
       },
       // When a drag ends, each panel it collapsed remembers its size from when
@@ -228,6 +232,19 @@ export default class ResizablePanelGroup extends Component<Signature> {
         let panelGroupElement = this.element;
         if (!panelGroupElement || !this.dragState) {
           return;
+        }
+
+        // Each click of a double-click is also a press; a pixel or two of
+        // movement during one must not drag a collapsed panel open.
+        if (!this.dragState.movedPastClick) {
+          let offset = Math.abs(
+            getResizeEventCursorPosition(this.args.orientation, event) -
+              this.dragState.initialCursorPosition,
+          );
+          if (offset < CLICK_MOVEMENT_THRESHOLD_PX) {
+            return;
+          }
+          this.dragState.movedPastClick = true;
         }
 
         let { initialLayout } = this.dragState;
