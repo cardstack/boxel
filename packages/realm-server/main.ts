@@ -29,15 +29,12 @@ import {
   CachingDefinitionLookup,
   claimHostShellGeneration,
   reportableHostShellGeneration,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   parseRateLimitSpec,
   markRealmPublishable,
   ri,
 } from '@cardstack/runtime-common';
 import { NodeAdapter } from './node-realm.ts';
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import yargs from 'yargs';
 import { RealmServer } from './server.ts';
 import * as Sentry from '@sentry/node';
@@ -102,6 +99,7 @@ import {
   secretsKeyring,
   startSecretsAtRest,
 } from './lib/secrets-at-rest/index.ts';
+import { initIndexerVersion } from './lib/indexer-version.ts';
 import { buildLinkShapePolicy } from './search-inflight.ts';
 import { startEventLoopHeartbeat } from './liveness/event-loop-heartbeat.ts';
 import { startLivenessResponder } from './liveness/index.ts';
@@ -576,6 +574,7 @@ log.info(
   )} secureOriginURL=${secureOriginURL ?? 'none'} securePort=${secureListenerPort ?? 'none'} workerManagerPort=${workerManagerPort ?? 'none'} livenessPort=${livenessPort ?? 'none'} prerendererUrl=${prerendererUrl} enableFileWatcher=${ENABLE_FILE_WATCHER} fullIndexOnStartupOverride=${FULL_INDEX_ON_STARTUP_OVERRIDE ?? 'unset (bootstrap-only)'}`,
 );
 log.info(`Realm paths: ${paths.map(String).join(', ')}`);
+initIndexerVersion();
 
 // Refuse to boot with an outbound guard a deployed server must not run with,
 // and report the guard's effective settings.
@@ -747,6 +746,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     process.exit(-2);
   }
   let realms: Realm[] = [];
+  let sizeLimits = sizeLimitsFromEnv();
   let dbAdapter = new PgAdapter({ autoMigrate });
   let queue = new PgQueuePublisher(dbAdapter);
   await reportPlaintextCensus(dbAdapter);
@@ -1017,20 +1017,10 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
           transpilerIdentity: transpilerId,
-          cardSizeLimitBytes: Number(
-            process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-          ),
-          fileSizeLimitBytes: Number(
-            process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-          ),
-          audioSizeLimitBytes: Number(
-            process.env.AUDIO_SIZE_LIMIT_BYTES ??
-              DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-          ),
-          videoSizeLimitBytes: Number(
-            process.env.VIDEO_SIZE_LIMIT_BYTES ??
-              DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-          ),
+          cardSizeLimitBytes: sizeLimits.card,
+          fileSizeLimitBytes: sizeLimits.file,
+          audioSizeLimitBytes: sizeLimits.audio,
+          videoSizeLimitBytes: sizeLimits.video,
           mediaCacheAdapter,
           cardDocumentCache,
           realmFor: (url: URL) =>

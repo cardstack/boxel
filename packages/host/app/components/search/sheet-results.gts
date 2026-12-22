@@ -307,8 +307,24 @@ export default class SheetResults extends Component<Signature> {
     );
   }
 
+  private get isGridView(): boolean {
+    return this.displayedViewId === 'grid';
+  }
+
   getDisplayedCount = (sectionId: string, totalCount: number): number => {
-    return this.args.pagination.getDisplayedCount(sectionId, totalCount);
+    return this.args.pagination.getDisplayedCount(
+      sectionId,
+      totalCount,
+      this.isGridView,
+    );
+  };
+
+  showMoreStep = (sectionId: string, totalCount: number): number => {
+    return this.args.pagination.showMoreStep(
+      sectionId,
+      totalCount,
+      this.isGridView,
+    );
   };
 
   @action onFocusSection(sectionId: string | null) {
@@ -316,7 +332,15 @@ export default class SheetResults extends Component<Signature> {
   }
 
   @action onShowMore(sectionId: string, totalCount: number) {
-    this.args.pagination.showMore(sectionId, totalCount);
+    this.args.pagination.showMore(sectionId, totalCount, this.isGridView);
+  }
+
+  @action onColumnsChange(columns: number) {
+    this.args.pagination.setColumns(columns);
+  }
+
+  @action onLeadingCellsChange(sectionId: string, cells: number) {
+    this.args.pagination.setLeadingCells(sectionId, cells);
   }
 
   @action isSectionCollapsed(section: SearchSheetSection): boolean {
@@ -396,6 +420,9 @@ export default class SheetResults extends Component<Signature> {
           @onFocusSection={{this.onFocusSection}}
           @getDisplayedCount={{this.getDisplayedCount}}
           @onShowMore={{this.onShowMore}}
+          @showMoreStep={{this.showMoreStep}}
+          @onColumnsChange={{this.onColumnsChange}}
+          @onLeadingCellsChange={{this.onLeadingCellsChange}}
           @pager={{if (eq section.type 'realm') (this.pagerFor section.sid)}}
           @selectedCards={{@selectedCards}}
           @multiSelect={{@multiSelect}}

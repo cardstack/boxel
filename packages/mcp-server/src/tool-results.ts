@@ -50,12 +50,14 @@ export function refusedResult(
 
 // The answer to a call the handler's own limits stopped: `timed-out`, for a
 // tool that ran past the time limit and said nothing of what it knows; or
-// `result-too-large`, for a result still over the size limit. Each is
-// recorded on the call's report as the refusal it is.
+// `result-too-large`, for a result still over the size limit of its text or
+// of its images (`over`). Each is recorded on the call's report as the
+// refusal it is.
 export function limitResult(
   refused: 'timed-out' | 'result-too-large',
   report: McpCallReport,
   limit: number,
+  over: 'text' | 'images' = 'text',
 ): CallToolResult {
   report.refused = refused;
   let answer =
@@ -65,10 +67,16 @@ export function limitResult(
           message: `The call did not finish within ${Math.round(limit / 1000)} seconds. It was not stopped, and anything it was writing may still be saved.`,
           next: 'Check what the call was doing before repeating it, or ask for less.',
         }
-      : {
-          refused,
-          message: `The result was larger than the connector's limit of ${limit} bytes.`,
-          next: 'Ask for less: a narrower query, a smaller page, or fewer fields.',
-        };
+      : over === 'images'
+        ? {
+            refused,
+            message: `The result's images were larger than the connector's limit of ${limit} bytes of base64.`,
+            next: 'Ask for a smaller image.',
+          }
+        : {
+            refused,
+            message: `The result was larger than the connector's limit of ${limit} bytes.`,
+            next: 'Ask for less: a narrower query, a smaller page, or fewer fields.',
+          };
   return { isError: true, ...toolResult(answer) };
 }

@@ -214,10 +214,42 @@ class LayoutControlSlot extends Component<
     return this.args.bar.endAnchor === this;
   }
   el: HTMLElement | undefined;
+  /** the slot is display: contents, so its width is its children's */
+  private contentWidth() {
+    let px = 0;
+    for (let child of this.el?.children ?? []) {
+      px += child.getBoundingClientRect().width;
+    }
+    return px;
+  }
   register = modifier((el: HTMLElement) => {
     this.el = el;
     this.args.bar.register(this);
-    return () => this.args.bar.unregister(this);
+    // A slot's content can change while its form stays, as when a filter
+    // chip the chooser hid behind +N is picked and joins the row; the bar
+    // measures again then, as it does on a resize. A change of form is the
+    // chooser's own doing, and its next measuring frame already covers it. A
+    // folded slot isn't in the row, so nothing in it needs measuring. Only a
+    // change of width counts: content that re-renders at the same width
+    // would otherwise keep the bar measuring every frame. The form is read a
+    // microtask later: read here, the modifier would track it, and every
+    // change of form would register the slot again.
+    let form: string | undefined;
+    queueMicrotask(() => (form = this.form));
+    let width = this.contentWidth();
+    let observer = new MutationObserver(() => {
+      let now = this.contentWidth();
+      if (this.form === form && !this.folded && Math.abs(now - width) > 0.5) {
+        this.args.bar.contentChanged();
+      }
+      form = this.form;
+      width = now;
+    });
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      this.args.bar.unregister(this);
+    };
   });
   <template>
     {{! display: contents — the slot is a registration point, not a box }}
@@ -338,6 +370,13 @@ export class LayoutControl extends Component<LayoutControlSignature> {
       this.slots = this.slots.filter((s) => s !== slot);
       this.choose();
     });
+  }
+
+  // A slot's content changed while its form stayed: measure again, with a
+  // fresh budget of measuring frames, as after a resize.
+  contentChanged() {
+    this.fitPasses = 0;
+    this.scheduleFit();
   }
 
   // Runs on resize and on (un)registration, not from a getter, because the

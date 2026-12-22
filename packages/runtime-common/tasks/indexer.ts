@@ -20,6 +20,7 @@ import {
   type QueueCoalesceDecision,
   registerQueueJobDefinition,
 } from '../queue.ts';
+import { renewedRenderSessions } from '../render-session.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import { IndexRunner } from '../index-runner.ts';
 import { PassHandedOff, PassHandoff } from '../index-runner/pass-handoff.ts';
@@ -34,6 +35,7 @@ import {
   skipsPrerenderHtml,
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
+import { enqueueShadowIndexJob } from '../jobs/shadow-index.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
@@ -733,6 +735,41 @@ function spawningIndexPassFor(
   return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
 }
 
+// Enqueue the shadow check of the URLs a pass indexed, once its commit has
+// published them. Enqueued only after the commit, so a shadow worker never
+// claims a job whose pass is still running and holds the lane waiting on it.
+// The pass's indexed URLs only: render-only dependents, whose index rows the
+// pass leaves alone, are not checked, and a deleted URL has no live row to
+// check. Fire-and-forget: the enqueue never throws, the pass never waits on
+// it, and with the shadow off it does nothing (see jobs/shadow-index.ts).
+function spawnShadowIndex(
+  queuePublisher: TaskArgs['queuePublisher'],
+  log: TaskArgs['log'],
+  {
+    realmURL,
+    jobInfo,
+    run,
+    invalidations,
+  }: {
+    realmURL: string;
+    jobInfo: JobInfo | undefined;
+    run: IndexRunner;
+    invalidations: string[];
+  },
+): void {
+  let { passId } = run;
+  if (run.committedAt === undefined || passId === undefined) {
+    return;
+  }
+  void enqueueShadowIndexJob(queuePublisher, {
+    realmURL,
+    urls: invalidations,
+    spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
+    jobInfo,
+    log,
+  });
+}
+
 // The args of the follow-up job a pass's commit enqueues when peer commits
 // keep leaving its rows stale (see `CommitValidation.followUpJobArgs`). No
 // publisher waits on it, so it carries no callers, and it announces its own
@@ -791,6 +828,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   reportRealmEvent,
 }) =>
   async function (args) {
+    let startedAt = Date.now();
     let { jobInfo, realmUsername, realmURL } = args;
     log.debug(
       `${jobIdentity(args.jobInfo)} starting from-scratch indexing for job: ${JSON.stringify(args)}`,
@@ -805,9 +843,11 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let auth = renewedRenderSessions(() =>
+      createPrerenderAuth(userId, prerenderPermissions, {
+        realmAuthority: true,
+      }),
+    );
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
@@ -883,14 +923,20 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       createIndexVisitProducer,
       realmOwnerUserId: userId,
     });
-    let {
-      stats,
-      ignoreData,
+    let fromScratch = await IndexRunner.fromScratch(currentRun);
+    let { stats, ignoreData, invalidations, generation, baseGeneration } =
+      fromScratch;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
       invalidations,
-      generation,
-      baseGeneration,
-      phaseTimings,
-    } = await IndexRunner.fromScratch(currentRun);
+    });
+    let phaseTimings = withEnqueueToCommit(fromScratch.phaseTimings, {
+      jobInfo,
+      startedAt,
+      committedAt: currentRun.committedAt,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed from-scratch indexing for realm ${
@@ -1009,9 +1055,11 @@ const incrementalIndex: Task<
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let auth = renewedRenderSessions(() =>
+      createPrerenderAuth(userId, prerenderPermissions, {
+        realmAuthority: true,
+      }),
+    );
 
     let deferPrerenderHtml = args.deferPrerenderHtml === true;
     let carriedPrerenderHtmlChanges = Array.isArray(
@@ -1177,8 +1225,18 @@ const incrementalIndex: Task<
       ignoreData,
       generation,
       baseGeneration,
-      phaseTimings,
     } = pass;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
+    let phaseTimings = withEnqueueToCommit(pass.phaseTimings, {
+      jobInfo,
+      startedAt,
+      committedAt: currentRun.committedAt,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
@@ -1336,6 +1394,33 @@ const incrementalIndex: Task<
       ...(chargedRunIndexing ? { chargedRunIndexing } : {}),
     };
   };
+
+// Adds `enqueueToCommitMs` to a committed pass's phase timings: the job's
+// queue wait, measured on the database's clock at claim, plus the task's own
+// run from its start to the commit, measured on the worker's. Each part is
+// read on one clock, so no difference crosses the two. Left as is when the
+// job wasn't claimed from a queue or the pass didn't commit.
+function withEnqueueToCommit(
+  phaseTimings: IndexPhaseTimings | undefined,
+  {
+    jobInfo,
+    startedAt,
+    committedAt,
+  }: {
+    jobInfo: JobInfo | undefined;
+    startedAt: number;
+    committedAt: number | undefined;
+  },
+): IndexPhaseTimings | undefined {
+  let queueWaitMs = queueClaimOf(jobInfo)?.queueWaitMs;
+  if (queueWaitMs == null || committedAt === undefined) {
+    return phaseTimings;
+  }
+  return {
+    ...(phaseTimings ?? {}),
+    enqueueToCommitMs: queueWaitMs + Math.max(0, committedAt - startedAt),
+  };
+}
 
 // Reads a realm file's source as text with the pass's authorized fetch, for
 // the automation hook to compare an automation's script with its key

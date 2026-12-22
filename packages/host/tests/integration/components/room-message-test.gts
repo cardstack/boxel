@@ -675,10 +675,12 @@ module('Integration | Component | RoomMessage', function (hooks) {
 
   // A run-realm-code call that switches the automation at
   // automations/sale-end on, with the card in a workspace the reader writes.
-  // The realm server answers the estimate once `estimate` settles.
+  // The realm server answers the estimate once `estimate` settles, saying
+  // no run has spent on AI yet when `aiUnmeasured`.
   async function renderSwitchOnCall(
     owner: any,
     estimate: Promise<void> = Promise.resolve(),
+    { aiUnmeasured = false }: { aiUnmeasured?: boolean } = {},
   ) {
     const realmURL = 'http://test-realm/automations/';
     getService('realm').getOrCreateRealmResource(
@@ -731,7 +733,11 @@ module('Integration | Component | RoomMessage', function (hooks) {
             attributes: {
               switchedOn: false,
               monthlyCredits: 25,
-              estimate: { credits: 3, perRun: { totalCredits: 3 } },
+              estimate: {
+                credits: 3,
+                perRun: { totalCredits: 3 },
+                aiUnmeasured,
+              },
             },
           },
         });
@@ -824,6 +830,20 @@ module('Integration | Component | RoomMessage', function (hooks) {
     await click(`${gate} [data-test-pretui-tool-gate-action="deny"]`);
     assert.deepEqual(denied, ['switch-on'], 'Deny declines the call');
     assert.deepEqual(confirmed, [], 'a denied call confirms nothing');
+  });
+
+  test('before any run has spent on AI, the switch-on gate says its estimate leaves AI out', async function (assert) {
+    await renderSwitchOnCall(this.owner, Promise.resolve(), {
+      aiUnmeasured: true,
+    });
+
+    let confirmation = `${SWITCH_ON_GATE} [data-test-automation-confirmation="realm.automations.switchOn"]`;
+    await waitUntil(() => document.querySelector(confirmation));
+    assert
+      .dom(confirmation)
+      .containsText(
+        "About 3 credits a month plus AI, by Boxel's estimate. No run has used AI yet, so a Preview measures it.",
+      );
   });
 
   test('the switch-on gate offers no answer but Deny until Boxel has read the automation, and hands the run what it showed, once', async function (assert) {

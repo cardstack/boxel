@@ -114,6 +114,14 @@ export const legacyRenderTimeout: SerializedError = {
   message: 'Render timed-out after 60000 ms',
   additionalErrors: null,
 };
+// A refusal of the render's expired session as a row stored it before the
+// `sessionExpired` marker.
+export const legacySessionExpiry: SerializedError = {
+  status: 401,
+  title: 'Unauthorized',
+  message: 'unable to fetch http://test-realm/test/note: Token expired',
+  additionalErrors: null,
+};
 // A card whose template throws.
 export const genuineError: SerializedError = {
   status: 500,
@@ -306,7 +314,7 @@ export function setupTransientRenderFixture(
         virtualNetwork,
         reader: stubReader(),
         prerenderer: stubPrerenderer(outcomes),
-        auth: 'test-auth',
+        auth: () => 'test-auth',
         jobInfo: {
           jobId: jobId++,
           reservationId: 1,

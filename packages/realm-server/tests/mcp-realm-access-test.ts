@@ -1,21 +1,30 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
+import type { Dirent } from 'fs';
 import fsExtra from 'fs-extra';
-const { writeFileSync } = fsExtra;
+const { existsSync, readdirSync, readFileSync, writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import {
   DBRateLimitStore,
+  DEFAULT_CARD_SIZE_LIMIT_BYTES,
+  DEFAULT_FILE_SIZE_LIMIT_BYTES,
   getOrCreateUser,
   param,
   query,
+  SKIP_INDEX_WAIT_HEADER,
+  SupportedMimeType,
+  VirtualNetwork,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
 import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import { ri, rri } from '@cardstack/runtime-common/realm-identifiers';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import { requestDefinitionLookup } from '@cardstack/runtime-common/card-operations';
+import { FilterRefersToNonexistentTypeError } from '@cardstack/runtime-common/definition-lookup';
 import {
   REFUSAL_REASON_CODES,
+  isRefusal,
   type Refusal,
   type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
@@ -30,6 +39,8 @@ import type {
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import {
   isRealmRefusal,
+  type CardDocument,
+  type CardError,
   type RealmRefusal,
   type RealmRefusalCode,
 } from '@cardstack/mcp-server/src/realm-access';
@@ -40,13 +51,24 @@ import {
   type WorkspaceSeed,
 } from '@cardstack/mcp-server/src/realm-access-contract';
 import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspaces';
+import { readCardTool } from '@cardstack/mcp-server/src/tools/read-card';
+import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
+import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import {
   connectorRefusal,
   inProcessRealmAccess,
   mcpCallTaker,
   type InProcessRealmAccessHost,
 } from '../lib/mcp-realm-access.ts';
-import { takeMcpBucket, type McpLimits } from '../lib/mcp-limits.ts';
+import {
+  mcpCallLimits,
+  takeMcpBucket,
+  type McpLimits,
+} from '../lib/mcp-limits.ts';
+import { uploadStaging } from '../lib/upload-staging.ts';
+import { readDefinition } from '@cardstack/runtime-common/realm-procedures/procedures/read-definition';
 import {
   DEFAULT_LIMITS,
   readBytesWithin,
@@ -76,10 +98,13 @@ import {
   setSearchAdmissionForTests,
 } from '../search-inflight.ts';
 import {
+  createJWT,
   ensureMatrixAdminUser,
   realmSecretSeed,
   setupPermissionedRealmCached,
+  realmConfigCardJSON,
 } from './helpers/index.ts';
+import type { SuperTest, Test } from 'supertest';
 import {
   inProcessHostFor,
   realmsOf,
@@ -87,17 +112,16 @@ import {
   setWorkspaceListOf,
 } from './helpers/workspace-list.ts';
 import { registerServedRealm } from './helpers/capture-route.ts';
+import { warmLintThread } from './helpers/lint-thread.ts';
 
-// ============================================================================
-// The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
+// =====================================================================// The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
 // held to the contract every implementation keeps
 // (`@cardstack/mcp-server/src/realm-access-contract`), with one realm
 // mounted, the contract's read workspace: the access is called as the
 // connector's tools call it, with the requester the `/mcp` controller would
 // build. Then what the contract can't reach: the procedure's refusals, which
 // no token that reaches the tool can cause.
-// ============================================================================
-
+// =====================================================================
 const SERVER = 'http://127.0.0.1:4444/';
 const ISSUED_AT = 1_700_000_000;
 
@@ -113,23 +137,106 @@ const READ_REALM_STRANGER = '@mcp-read-stranger:localhost';
 const READ_REALM_WRITER = '@mcp-read-writer:localhost';
 
 const READ_REALM_FILES = {
-  'person.gts': `
+  [`${READ_WORKSPACE.typeModule}.gts`]: `
     import { contains, field, CardDef } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
     export class Person extends CardDef {
       @field firstName = contains(StringField);
+      @field greeting = contains(StringField, {
+        computeVia: function (this: Person) {
+          return 'Hello, ' + this.firstName;
+        },
+      });
     }
   `,
   [`${READ_WORKSPACE.card}.json`]: JSON.stringify({
     data: {
       type: 'card',
       attributes: { firstName: READ_WORKSPACE.firstName },
-      meta: { adoptsFrom: { module: './person', name: 'Person' } },
+      meta: {
+        adoptsFrom: {
+          module: `./${READ_WORKSPACE.typeModule}`,
+          name: READ_WORKSPACE.typeName,
+        },
+      },
     },
   }),
   [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]:
     READ_WORKSPACE.fileContent,
+  // A type whose `read` reshapes its cards, leaving out the `id` and the
+  // fields a reader isn't shown.
+  'projected.gts': `
+    import { contains, field, CardDef } from "@cardstack/base/card-api";
+    import StringField from "@cardstack/base/string";
+    import { operation, bxl } from "@cardstack/base/operations";
+    export class Report extends CardDef {
+      @field headline = contains(StringField);
+      @field salary = contains(StringField);
+      @operation static read = {
+        base: 'read',
+        output: bxl\`{data: {type: "card", attributes: {headline: .data.attributes.headline}}}\`,
+      };
+    }
+  `,
+  'report.json': JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { headline: 'Quarterly Review', salary: '120000' },
+      meta: { adoptsFrom: { module: './projected', name: 'Report' } },
+    },
+  }),
 };
+
+// A type written to the read workspace after it was indexed, so the
+// definition cache holds no entry for it until a read renders it: it inherits
+// `firstName`, computes one field, holds a list, links to one card and to
+// many, and declares an operation.
+const PET_MODULE = `
+  import {
+    contains,
+    containsMany,
+    field,
+    linksTo,
+    linksToMany,
+  } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
+  import { ${READ_WORKSPACE.typeName} } from "./${READ_WORKSPACE.typeModule}";
+
+  export class Pet extends ${READ_WORKSPACE.typeName} {
+    @field nickname = contains(StringField, {
+      computeVia: function (this: Pet) {
+        return this.firstName;
+      },
+    });
+    @field owner = linksTo(${READ_WORKSPACE.typeName});
+    @field tags = containsMany(StringField);
+    @field vets = linksToMany(${READ_WORKSPACE.typeName});
+
+    @operation static named = {
+      base: 'query',
+      query: { filter: { on: () => Pet, eq: { firstName: 'Mango' } } },
+    };
+  }
+`;
+
+// A module that fails as it loads.
+const BROKEN_MODULE = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  export class Broken extends CardDef {
+    @field title = contains(NoSuchField);
+  }
+`;
+
+// Every file under `dir`, by its path there, sorted.
+function filesIn(dir: string): string[] {
+  return (
+    readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[]
+  )
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
+    .sort();
+}
 
 // The test server mounts the read workspace without the `realm_registry` row
 // a deployment gives it; a realm-server procedure that names it as its target
@@ -210,9 +317,12 @@ function refusalIn(outcome: unknown): RealmRefusal {
 }
 
 module(basename(import.meta.filename), function (hooks) {
+  // The contract's lint cases run a real lint.
+  warmLintThread(hooks);
   let db: PgAdapter;
   let readRealm: Realm;
   let readRealmPath: string;
+  let readRealmRequest: SuperTest<Test>;
 
   hooks.before(async function () {
     await ensureMatrixAdminUser();
@@ -227,10 +337,11 @@ module(basename(import.meta.filename), function (hooks) {
       [READ_REALM_WRITER]: ['read', 'write'],
     },
     fileSystem: READ_REALM_FILES,
-    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
+    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath, request }) => {
       db = dbAdapter;
       readRealm = testRealm;
       readRealmPath = testRealmPath;
+      readRealmRequest = request;
     },
   });
 
@@ -248,16 +359,32 @@ module(basename(import.meta.filename), function (hooks) {
       'indexingErrors',
       'readFile',
       'checkCapabilities',
+      'lint',
       'prerenderModule',
       'capture',
+      'readDefinition',
+      'createWorkspace',
+      'writeSource',
+      'writeBinary',
+      'atomicWrite',
     ],
+    async writeWorkspace() {
+      await registerReadRealm(db);
+      return {
+        url: READ_REALM,
+        writer: callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
+        reader: callerOf(READ_REALM_READER, ['boxel:read', 'boxel:write']),
+        readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
+      };
+    },
     async readWorkspace() {
       await registerReadRealm(db);
       return {
         url: READ_REALM,
-        reader: callerOf(READ_REALM_READER, ['boxel:read']),
-        stranger: callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        reader: callerOf(READ_REALM_READER, ['boxel:read', 'boxel:write']),
+        stranger: callerOf(READ_REALM_STRANGER, ['boxel:read', 'boxel:write']),
         readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
+        writer: callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
@@ -314,6 +441,679 @@ module(basename(import.meta.filename), function (hooks) {
       await run(assert);
     });
   }
+
+  test("an OAuth caller's write that would change the realm's policy is refused, and nothing is written", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let url = `${READ_REALM}realm.json`;
+    let policy = JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { policy: './realm-policy' },
+        meta: {
+          adoptsFrom: {
+            module: '@cardstack/base/realm-config',
+            name: 'RealmConfig',
+          },
+        },
+      },
+    });
+    for (let write of [
+      () =>
+        access.writeSource(
+          { url, content: policy, writeId: 'w-policy' },
+          writer,
+        ),
+      () =>
+        access.writeBinary(
+          {
+            url,
+            contentType: 'application/octet-stream',
+            bytes: new TextEncoder().encode(policy),
+            writeId: 'w-policy-binary',
+          },
+          writer,
+        ),
+    ]) {
+      let refused = refusalIn(await write());
+      assert.strictEqual(refused.refused, 'forbidden');
+      assert.ok(
+        refused.message.includes('connected with OAuth'),
+        refused.message,
+      );
+    }
+    let read = await access.readFile({ url }, writer);
+    let holdsWrite =
+      !isRealmRefusal(read) && read.content.includes('./realm-policy');
+    assert.false(holdsWrite, 'realm.json does not hold the write');
+  });
+
+  test("a write over the realm's size limit for the file is refused as invalid input", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let tooLarge = new Uint8Array(DEFAULT_FILE_SIZE_LIMIT_BYTES + 1).fill(0x61);
+    let source = refusalIn(
+      await access.writeSource(
+        {
+          url: `${READ_REALM}too-large/source.txt`,
+          content: new TextDecoder().decode(tooLarge),
+          writeId: 'w-too-large-source',
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(source.refused, 'invalid-input', source.message);
+    let binary = refusalIn(
+      await access.writeBinary(
+        {
+          url: `${READ_REALM}too-large/binary.bin`,
+          contentType: 'application/octet-stream',
+          bytes: tooLarge,
+          writeId: 'w-too-large-binary',
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(binary.refused, 'invalid-input', binary.message);
+    assert.ok(
+      binary.message.includes('exceeds maximum allowed size'),
+      binary.message,
+    );
+  });
+
+  test('a write naming the version its caller read is refused once the file has moved past it', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let url = `${READ_REALM}if-match/note.md`;
+    let created = await access.writeSource(
+      { url, content: 'read\n', writeId: 'w-if-match-0' },
+      writer,
+    );
+    if (isRealmRefusal(created)) {
+      throw new Error(`the write was refused: ${created.message}`);
+    }
+    let read = await access.readFile({ url }, writer);
+    if (isRealmRefusal(read) || !read.version) {
+      throw new Error('the read reported no version');
+    }
+
+    let first = await access.writeSource(
+      {
+        url,
+        content: 'first\n',
+        ifMatch: read.version,
+        writeId: 'w-if-match-1',
+      },
+      writer,
+    );
+    assert.false(isRealmRefusal(first), 'a write at the version read lands');
+    let second = refusalIn(
+      await access.writeSource(
+        {
+          url,
+          content: 'second\n',
+          ifMatch: read.version,
+          writeId: 'w-if-match-2',
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(second.refused, 'version-conflict', second.message);
+    let after = await access.readFile({ url }, writer);
+    assert.strictEqual(
+      isRealmRefusal(after) ? undefined : after.content,
+      'first\n',
+      'the file holds the write that landed',
+    );
+  });
+
+  test('a binary write naming a version the file has moved past is refused', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let versionOf = (
+      outcome: Awaited<ReturnType<typeof access.writeSource>>,
+    ) => {
+      if (isRealmRefusal(outcome) || !outcome.version) {
+        throw new Error('the write reported no version');
+      }
+      return outcome.version;
+    };
+
+    let binaryUrl = `${READ_REALM}if-match/data.bin`;
+    let writeBytes = (bytes: number[], ifMatch?: string) =>
+      access.writeBinary(
+        {
+          url: binaryUrl,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array(bytes),
+          ...(ifMatch ? { ifMatch } : {}),
+          writeId: `w-if-match-bin-${bytes.join('')}`,
+        },
+        writer,
+      );
+    let staleBinary = versionOf(await writeBytes([1, 2, 3]));
+    let currentBinary = versionOf(await writeBytes([4, 5, 6]));
+    let binary = refusalIn(await writeBytes([7, 8, 9], staleBinary));
+    assert.strictEqual(binary.refused, 'version-conflict', binary.message);
+    assert.false(
+      isRealmRefusal(await writeBytes([7, 8, 9], currentBinary)),
+      'a binary write at the current version lands',
+    );
+  });
+
+  test("a file write's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = `w-${Date.now()}`;
+    let written = await access.writeSource(
+      {
+        url: `${READ_REALM}write-id/note.md`,
+        content: '# Written\n',
+        writeId,
+      },
+      writer,
+    );
+    if (isRealmRefusal(written)) {
+      throw new Error(`the write was refused: ${written.message}`);
+    }
+    let report = await access.indexingErrors(
+      { realm: READ_REALM, touchedBy: writeId, waitMs: 20000 },
+      writer,
+    );
+    if (isRealmRefusal(report)) {
+      throw new Error(`the report was refused: ${report.message}`);
+    }
+    let write = (
+      report.meta as { write?: { touchedBy?: string; outcome?: string } }
+    ).write;
+    assert.strictEqual(write?.touchedBy, writeId);
+    assert.notStrictEqual(
+      write?.outcome,
+      'no-index-pass',
+      "an indexing carries the write's id",
+    );
+  });
+
+  test('the writeId an atomic batch is sent reaches the realm as its client request id, so its indexing can be asked after', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = `w-atomic-${Date.now()}`;
+    let written = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId,
+        operations: [
+          {
+            op: 'add',
+            href: 'write-id/batch-note.md',
+            data: { type: 'source', attributes: { content: '# Batch\n' } },
+          },
+        ],
+      },
+      writer,
+    );
+    if (isRealmRefusal(written)) {
+      throw new Error(`the batch was refused: ${written.message}`);
+    }
+    let report = await access.indexingErrors(
+      { realm: READ_REALM, touchedBy: writeId, waitMs: 20000 },
+      writer,
+    );
+    if (isRealmRefusal(report)) {
+      throw new Error(`the report was refused: ${report.message}`);
+    }
+    let write = (
+      report.meta as { write?: { touchedBy?: string; outcome?: string } }
+    ).write;
+    assert.strictEqual(write?.touchedBy, writeId);
+    assert.notStrictEqual(
+      write?.outcome,
+      'no-index-pass',
+      "an indexing carries the batch's write id",
+    );
+  });
+
+  test('a binary write the staging area has no room for is unavailable, and says when to call again', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let staging = uploadStaging as unknown as { limit: number };
+    let limit = staging.limit;
+    staging.limit = 1;
+    let outcome;
+    try {
+      outcome = await access.writeBinary(
+        {
+          url: `${READ_REALM}no-room/blob.bin`,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array([1, 2, 3, 4]),
+          writeId: 'w-no-room',
+        },
+        writer,
+      );
+    } finally {
+      staging.limit = limit;
+    }
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'unavailable');
+    assert.strictEqual(refused.message, 'Upload staging capacity exhausted');
+    assert.strictEqual(
+      refused.next,
+      'Wait 1 second, then call this tool again.',
+    );
+  });
+
+  // The read tools over this access, on a card the realm indexed: the
+  // `/mcp` end-to-end module (`mcp-read-card-test.ts`) serves its realm at
+  // port 0, where the stack's renderer can't index a card.
+  async function callTool(
+    tool: McpTool<RealmServerMcpCaller>,
+    args: Record<string, unknown>,
+    caller: RealmServerMcpCaller,
+  ) {
+    let result = await tool.call(
+      args,
+      caller,
+      {},
+      {
+        realmAccess: inProcessRealmAccess(mcpHost(db, readRealm)),
+        docs: NO_DOCS,
+        deadline: Infinity,
+        limits: DEFAULT_LIMITS,
+      },
+    );
+    return result as {
+      isError?: boolean;
+      structuredContent: Record<string, unknown>;
+    };
+  }
+
+  test('boxel_read_card answers a card its workspace reshapes as the workspace gave it, though it has no id', async function (assert) {
+    let card = `${READ_REALM}report`;
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let read = await callTool(readCardTool, { url: card }, reader);
+    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
+    let value = read.structuredContent;
+    assert.strictEqual(value.id, card);
+    assert.true(value.projected, 'the read says it was reshaped');
+    assert.deepEqual(value.card, {
+      type: 'card',
+      attributes: { headline: 'Quarterly Review' },
+    });
+    assert.strictEqual(
+      typeof value.etag,
+      'string',
+      'the card still has its validator',
+    );
+    assert.deepEqual(
+      value.can,
+      [],
+      'asked in the realm that answered, though the reshaped card has no meta',
+    );
+  });
+
+  test("boxel_read_card answers a card with its computed fields, the route's validator, its stored file's version, and what the token may do", async function (assert) {
+    let card = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let read = await callTool(readCardTool, { url: card }, reader);
+    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
+    let value = read.structuredContent;
+    assert.strictEqual(value.id, card);
+    assert.strictEqual(value.path, READ_WORKSPACE.card);
+    assert.deepEqual(value.type, {
+      module: `${READ_REALM}person`,
+      name: 'Person',
+    });
+    let attributes = value.attributes as Record<string, unknown>;
+    assert.strictEqual(attributes.firstName, READ_WORKSPACE.firstName);
+    assert.strictEqual(
+      attributes.greeting,
+      `Hello, ${READ_WORKSPACE.firstName}`,
+      'a computed field',
+    );
+    assert.strictEqual(
+      value.contentVersion,
+      computeContentHash(READ_REALM_FILES[`${READ_WORKSPACE.card}.json`]),
+      'the version of the stored bytes',
+    );
+    let route = await readRealmRequest
+      .get(`/read/${READ_WORKSPACE.card}`)
+      .set('Accept', 'application/vnd.card+json')
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(readRealm, READ_REALM_READER, ['read'])}`,
+      );
+    assert.strictEqual(route.status, 200, route.text);
+    // The route folds its reader into the validator, which a conditional
+    // write takes off again: the card's validator is the rest.
+    assert.strictEqual(
+      value.etag,
+      route.headers['etag'].replace(/~r[0-9a-f]{16}"$/, '"'),
+      "the validator is the route's ETag, without the reader's part",
+    );
+    assert.deepEqual(value.can, [], 'a reader may not update or delete it');
+
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let asWriter = await callTool(readCardTool, { url: card }, writer);
+    assert.deepEqual(
+      asWriter.structuredContent.can,
+      ['update', 'delete'],
+      'a writer with a write token may do both',
+    );
+    let readOnlyWriter = callerOf(READ_REALM_WRITER, ['boxel:read']);
+    let asReadOnlyWriter = await callTool(
+      readCardTool,
+      { url: card },
+      readOnlyWriter,
+    );
+    assert.deepEqual(
+      asReadOnlyWriter.structuredContent.can,
+      [],
+      'and neither over a read token',
+    );
+  });
+
+  test('boxel_read_card after a write waits for that write to index, then answers the card as written with a clean check', async function (assert) {
+    let card = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = 'mcp-read-after-write';
+    let write = await readRealmRequest
+      .patch(`/read/${READ_WORKSPACE.card}`)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(readRealm, READ_REALM_WRITER, ['read', 'write'])}`,
+      )
+      // The write answers before its indexing finishes, so the read is what
+      // waits for it.
+      .set(SKIP_INDEX_WAIT_HEADER, 'true')
+      .set('X-Boxel-Client-Request-Id', writeId)
+      .send({
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Paper' },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      });
+    assert.strictEqual(write.status, 200, write.text);
+
+    let read = await callTool(
+      readCardTool,
+      { url: card, afterWrite: writeId },
+      writer,
+    );
+    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
+    let value = read.structuredContent;
+    let check = value.check as Record<string, unknown>;
+    assert.strictEqual(check.checks, 'ok', JSON.stringify(check));
+    assert.true(check.indexed);
+    let attributes = value.attributes as Record<string, unknown>;
+    assert.strictEqual(attributes.firstName, 'Paper', 'the card as written');
+    assert.strictEqual(
+      attributes.greeting,
+      'Hello, Paper',
+      'its computed fields recomputed',
+    );
+  });
+
+  test("fetch answers a card's URL as its .json file as saved, and a file as its text, each with its version", async function (assert) {
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let card = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let fetched = await callTool(fetchTool, { id: card }, reader);
+    assert.notOk(fetched.isError, JSON.stringify(fetched.structuredContent));
+    let { id, url, text, metadata } = fetched.structuredContent as {
+      id: string;
+      url: string;
+      text: string;
+      metadata: Record<string, unknown>;
+    };
+    let stored = READ_REALM_FILES[`${READ_WORKSPACE.card}.json`];
+    assert.strictEqual(id, `${card}.json`);
+    assert.strictEqual(url, `${card}.json`);
+    assert.strictEqual(text, stored, 'the file as saved');
+    assert.false(text.includes('greeting'), 'with no computed field');
+    assert.strictEqual(metadata.etag, computeContentHash(stored));
+
+    let file = `${READ_REALM}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+    let markdown = await callTool(fetchTool, { id: file }, reader);
+    assert.notOk(markdown.isError, JSON.stringify(markdown.structuredContent));
+    assert.strictEqual(
+      markdown.structuredContent.text,
+      READ_WORKSPACE.fileContent,
+    );
+    assert.strictEqual(
+      (markdown.structuredContent.metadata as { etag?: string }).etag,
+      computeContentHash(READ_WORKSPACE.fileContent),
+    );
+  });
+
+  // An OAuth caller's batch is held to the policy-change guard (ADR 021
+  // §1.6): one that would change what the realm's policy admits is refused
+  // whole, as a forbidden write, and leaves the realm as it was.
+  test("a batch that would change the realm's policy is refused forbidden, and nothing is written", async function (assert) {
+    await registerReadRealm(db);
+    let configPath = join(readRealmPath, 'realm.json');
+    let before = existsSync(configPath)
+      ? readFileSync(configPath, 'utf8')
+      : undefined;
+    let outcome = await inProcessRealmAccess(
+      mcpHost(db, readRealm),
+    ).atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-1',
+        operations: [
+          {
+            op: 'add',
+            href: 'notes/beside-the-policy.md',
+            data: { type: 'source', attributes: { content: '# Beside\n' } },
+          },
+          {
+            op: before === undefined ? 'add' : 'update',
+            href: 'realm.json',
+            data: JSON.parse(
+              realmConfigCardJSON({
+                name: 'Renamed',
+                policy: `${READ_REALM}policy`,
+              }),
+            ).data,
+          },
+        ],
+      },
+      callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
+    );
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'forbidden', refused.message);
+    assert.ok(
+      refused.message.includes('may not change'),
+      `the guard's words: ${refused.message}`,
+    );
+    assert.false(
+      existsSync(join(readRealmPath, 'notes/beside-the-policy.md')),
+      'the rest of the batch was not written',
+    );
+    assert.strictEqual(
+      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
+      before,
+      'the realm config is as it was',
+    );
+  });
+
+  // A card over the realm's size limit refuses the batch as input the realm
+  // won't take, saying so, and nothing in it is written.
+  test('a batch with a card over the size limit is refused invalid-input, and nothing is written', async function (assert) {
+    await registerReadRealm(db);
+    let outcome = await inProcessRealmAccess(
+      mcpHost(db, readRealm),
+    ).atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-2',
+        operations: [
+          {
+            op: 'add',
+            href: 'sizes/small.md',
+            data: { type: 'source', attributes: { content: '# Small\n' } },
+          },
+          {
+            op: 'add',
+            href: 'sizes/large.json',
+            data: {
+              type: 'card',
+              attributes: {
+                firstName: 'a'.repeat(DEFAULT_CARD_SIZE_LIMIT_BYTES + 1),
+              },
+              meta: { adoptsFrom: { module: './person', name: 'Person' } },
+            },
+          },
+        ],
+      },
+      callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
+    );
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'invalid-input', refused.message);
+    assert.ok(
+      /too large|size|exceed/i.test(refused.message),
+      `says why: ${refused.message}`,
+    );
+    for (let path of ['sizes/small.md', 'sizes/large.json']) {
+      assert.false(
+        existsSync(join(readRealmPath, path)),
+        `${path}: not written`,
+      );
+    }
+  });
+
+  // A card whose type declares its own `create` is written through that
+  // declaration, on a path of its own: the guard holds there too.
+  test('a batch that creates a card its type declares a create for, beside a policy change, is refused forbidden, and nothing is written', async function (assert) {
+    await registerReadRealm(db);
+    writeFileSync(
+      join(readRealmPath, 'memo.gts'),
+      `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { operation } from "@cardstack/base/operations";
+        export class Memo extends CardDef {
+          @field body = contains(StringField);
+          @field stamp = contains(StringField);
+          @operation static create = {
+            base: 'create',
+            of: () => Memo,
+            fill: { stamp: 'created' },
+          };
+        }
+      `,
+    );
+    let memo = (body: string) => ({
+      type: 'card',
+      attributes: { body },
+      meta: { adoptsFrom: { module: `${READ_REALM}memo`, name: 'Memo' } },
+    });
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+
+    // The type's create carries the memo out: it stamps what it mints.
+    let alone = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-alone',
+        operations: [
+          { op: 'add', href: 'memos/alone.json', data: memo('Alone') },
+        ],
+      },
+      writer,
+    );
+    assert.false(isRealmRefusal(alone), JSON.stringify(alone));
+    // The create mints the memo where it chooses; the batch answers where.
+    let [{ data: minted }] = (
+      alone as { 'atomic:results': { data: { id: string } }[] }
+    )['atomic:results'];
+    let mintedPath = minted.id.slice(READ_REALM.length);
+    let stamped = JSON.parse(
+      readFileSync(
+        join(
+          readRealmPath,
+          mintedPath.endsWith('.json') ? mintedPath : `${mintedPath}.json`,
+        ),
+        'utf8',
+      ),
+    ) as { data: { attributes: { stamp?: string } } };
+    assert.strictEqual(
+      stamped.data.attributes.stamp,
+      'created',
+      "the memo was written through its type's create",
+    );
+
+    let configPath = join(readRealmPath, 'realm.json');
+    let before = existsSync(configPath)
+      ? readFileSync(configPath, 'utf8')
+      : undefined;
+    let filesBefore = filesIn(readRealmPath);
+    let outcome = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-beside',
+        operations: [
+          { op: 'add', href: 'memos/beside.json', data: memo('Beside') },
+          {
+            op: before === undefined ? 'add' : 'update',
+            href: 'realm.json',
+            data: JSON.parse(
+              realmConfigCardJSON({
+                name: 'Renamed',
+                policy: `${READ_REALM}policy`,
+              }),
+            ).data,
+          },
+        ],
+      },
+      writer,
+    );
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'forbidden', refused.message);
+    assert.ok(
+      refused.message.includes('may not change'),
+      `the guard's words: ${refused.message}`,
+    );
+    assert.deepEqual(
+      filesIn(readRealmPath),
+      filesBefore,
+      'no memo was written, wherever its create would have put it',
+    );
+    assert.strictEqual(
+      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
+      before,
+      'the realm config is as it was',
+    );
+  });
+
+  // A binary file too large to read whole has no version from its read, so
+  // `fetch` takes its `etag` from the file's indexed metadata, which has to
+  // be the hash of its bytes, as a whole read's version is.
+  test('fetch gives a binary file too large to read whole the hash of its bytes as its etag', async function (assert) {
+    let bytes = new Uint8Array(readBytesWithin(DEFAULT_LIMITS.resultBytes) * 2);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = (i * 7919) % 256;
+    }
+    await readRealm.write('large.bin', bytes);
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let fetched = await callTool(
+      fetchTool,
+      { id: `${READ_REALM}large.bin` },
+      reader,
+    );
+    assert.notOk(fetched.isError, JSON.stringify(fetched.structuredContent));
+    let metadata = fetched.structuredContent.metadata as {
+      etag?: string;
+      binary?: boolean;
+    };
+    assert.true(metadata.binary, 'answered as a binary file');
+    assert.strictEqual(
+      metadata.etag,
+      computeContentHash(bytes),
+      'the hash of the whole file, though only part of it was read',
+    );
+  });
 
   // A read takes no more of a file than a result can hold
   // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
@@ -376,29 +1176,21 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a card whose index row records an error is refused by the error's status, and as unavailable where the route would not mirror it", async function (assert) {
+  test('a card whose index row records an error is answered with the error, whatever its status, and a healthy card with its validator', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let caller = callerOf(READ_REALM_READER, ['boxel:read']);
     let url = `${READ_REALM}${READ_WORKSPACE.card}`;
-    let cases: [number, RealmRefusalCode][] = [
-      [400, 'invalid-input'],
-      [401, 'authentication-required'],
-      [403, 'forbidden'],
-      [409, 'version-conflict'],
-      [422, 'invalid-input'],
-      [429, 'rate-limited'],
-      [500, 'unavailable'],
-      // A status in range that no refusal names, and one past the range.
-      [520, 'unavailable'],
-      [600, 'unavailable'],
-      // The route keeps 404 for a card that isn't there, and answers an
-      // errored row's 404 as a 500.
-      [404, 'unavailable'],
-      // No HTTP error at all: a fetch failure recorded as 0, and a success.
-      [0, 'unavailable'],
-      [200, 'unavailable'],
-    ];
-    for (let [status, refused] of cases) {
+    let healthy = await access.readCard({ url }, caller);
+    assert.false(isRealmRefusal(healthy), JSON.stringify(healthy));
+    assert.strictEqual(
+      typeof (healthy as CardDocument).etag,
+      'string',
+      `a validator: ${JSON.stringify(healthy)}`,
+    );
+    // Each a status the route would mirror, one it keeps for a card that
+    // isn't there, and ones no HTTP error has: the error is the card's,
+    // whatever status it was recorded with.
+    for (let status of [400, 403, 404, 422, 500, 520, 0]) {
       // The instance row is keyed by its `.json` URL, with the card's URL as
       // its alias.
       await db.execute(
@@ -417,43 +1209,45 @@ module(basename(import.meta.filename), function (hooks) {
           ],
         },
       );
-      let outcome = refusalIn(await access.readCard({ url }, caller));
-      assert.strictEqual(outcome.refused, refused, `status ${status}`);
+      let outcome = await access.readCard({ url }, caller);
+      assert.false(isRealmRefusal(outcome), `status ${status}: not refused`);
+      let { cardError } = outcome as CardError;
+      assert.strictEqual(cardError?.title, 'Some Error', `status ${status}`);
       assert.true(
-        outcome.message.includes('boom'),
-        `status ${status}: the message carries the error's: ${outcome.message}`,
+        cardError.message.includes('boom'),
+        `status ${status}: the message is the error's: ${cardError.message}`,
       );
+      assert.strictEqual(typeof cardError.status, 'number');
     }
   });
 
   // A workspace's indexing errors name its URL, looked up the same way; the
   // answers a realm gives are `clear-test.ts`'s ('reading indexing errors
-  // through /mcp'). The filter to one write is not served, whatever the
-  // workspace.
-  test('indexing errors of a workspace no realm on this server holds are not found, a URL that is none is invalid, and a filter is not implemented', async function (assert) {
+  // through /mcp'), and a report on one write is the route's
+  // (`indexing-errors-test.ts`). A filter to one write reaches no realm this
+  // server doesn't hold either.
+  test('indexing errors of a workspace no realm on this server holds are not found, filtered or not, and a URL that is none is invalid', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let caller = callerOf('@mcp-indexing-errors:localhost', ['boxel:read']);
     let realm = 'http://127.0.0.1:4444/no-such-realm/';
-    let offServer = refusalIn(await access.indexingErrors({ realm }, caller));
-    assert.strictEqual(offServer.refused, 'not-found');
+    for (let filter of [
+      {},
+      { touchedBy: 'client-request-1' },
+      { touchedBy: 'client-request-1', waitMs: 1000 },
+    ]) {
+      let outcome = refusalIn(
+        await access.indexingErrors({ realm, ...filter }, caller),
+      );
+      assert.strictEqual(
+        outcome.refused,
+        'not-found',
+        `${JSON.stringify(filter)} is not found`,
+      );
+    }
     let notAURL = refusalIn(
       await access.indexingErrors({ realm: 'not a url' }, caller),
     );
     assert.strictEqual(notAURL.refused, 'invalid-input');
-    for (let filter of [
-      { touchedBy: 'client-request-1' },
-      { waitMs: 1000 },
-      { touchedBy: 'client-request-1', waitMs: 1000 },
-    ]) {
-      let filtered = refusalIn(
-        await access.indexingErrors({ realm, ...filter }, caller),
-      );
-      assert.strictEqual(
-        filtered.refused,
-        'not-implemented',
-        `${JSON.stringify(filter)} is not implemented`,
-      );
-    }
   });
 
   // A module check runs code the caller chose under the user's permissions,
@@ -540,9 +1334,9 @@ module(basename(import.meta.filename), function (hooks) {
     let ids = [];
     for (let url of [cardURL, cardURL.replace(/^http:/, 'https:')]) {
       let outcome = (await access.readCard({ url }, caller)) as {
-        data?: { id?: string };
+        document?: { data?: { id?: string } };
       };
-      ids.push(outcome.data?.id);
+      ids.push(outcome.document?.data?.id);
     }
     assert.deepEqual(
       ids,
@@ -675,9 +1469,12 @@ module(basename(import.meta.filename), function (hooks) {
       'invalid-input': 'invalid-input',
       'not-found': 'not-found',
       conflict: 'version-conflict',
+      'already-exists': 'already-exists',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
       'card-write-refused': 'version-conflict',
+      'atomic-write-refused': 'already-exists',
+      'file-write-refused': 'forbidden',
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
@@ -686,6 +1483,7 @@ module(basename(import.meta.filename), function (hooks) {
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
+      'empty-lint-source': 'invalid-input',
       'connect-session-dead': 'authentication-required',
       'render-credential-unavailable': 'render-credential-unavailable',
     };
@@ -707,9 +1505,41 @@ module(basename(import.meta.filename), function (hooks) {
                       detail: 'the card moved',
                     },
                   }
-                : code === 'run-staged'
-                  ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                  : { code }
+                : code === 'file-write-refused'
+                  ? {
+                      code,
+                      error: {
+                        as: 'error',
+                        status: 403,
+                        title: 'Forbidden',
+                        detail:
+                          'An app connected with OAuth may not change the policy',
+                      },
+                    }
+                  : code === 'run-staged'
+                    ? {
+                        code,
+                        id: 'http://127.0.0.1:4444/realm/_indexing-errors',
+                      }
+                    : code === 'already-exists'
+                      ? { code, id: 'http://127.0.0.1:4444/mango/notes/' }
+                      : code === 'atomic-write-refused'
+                        ? {
+                            code,
+                            refused: {
+                              as: 'errors',
+                              status: 409,
+                              errors: [
+                                {
+                                  title: 'Resource already exists',
+                                  detail: 'Resource a.md already exists',
+                                  status: 409,
+                                },
+                              ],
+                              alreadyExists: ['a.md'],
+                            },
+                          }
+                        : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
@@ -733,6 +1563,98 @@ module(basename(import.meta.filename), function (hooks) {
         ).refused,
         refused,
         `operation-refused at ${status}`,
+      );
+    }
+    // A create through `/_operations`, or a card or file write, at a path
+    // that holds a file is `already-exists`, as a retry whose first attempt
+    // landed is refused; any other 409 stays a version conflict.
+    let alreadyThere = {
+      status: 409,
+      title: 'Resource already exists',
+      detail: 'a card is already stored at Person/ada.json',
+    };
+    for (let [reason, refused] of [
+      [
+        {
+          code: 'operation-refused',
+          error: { ...alreadyThere, code: 'invalid-params' },
+        },
+        'already-exists',
+      ],
+      [{ code: 'card-write-refused', error: alreadyThere }, 'already-exists'],
+      [
+        { code: 'file-write-refused', error: { as: 'error', ...alreadyThere } },
+        'already-exists',
+      ],
+      [
+        {
+          code: 'operation-refused',
+          error: operationError(409, 'invalid-params'),
+        },
+        'version-conflict',
+      ],
+      [
+        {
+          code: 'card-write-refused',
+          error: { status: 409, title: 'Conflict', detail: 'the card moved' },
+        },
+        'version-conflict',
+      ],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(refusalWith(reason as RefusalReason)).refused,
+        refused,
+        `${reason.code} titled ${reason.error.title}`,
+      );
+    }
+    // An atomic batch's other refusals are named by the status the batch
+    // answered with: an `update` of a missing path, a malformed batch, a card
+    // error the write raised (an OAuth caller's policy change, say).
+    for (let [refused, code] of [
+      [
+        {
+          as: 'errors',
+          status: 404,
+          errors: [{ title: 'Resource does not exist', status: 404 }],
+        },
+        'not-found',
+      ],
+      // A path that holds a file and one that holds none: named for the
+      // lowest status, which the route answers with.
+      [
+        {
+          as: 'errors',
+          status: 404,
+          errors: [
+            { title: 'Resource already exists', status: 409 },
+            { title: 'Resource does not exist', status: 404 },
+          ],
+          alreadyExists: ['a.md'],
+        },
+        'not-found',
+      ],
+      [
+        { as: 'errors', status: 400, errors: [{ title: 'Invalid' }] },
+        'invalid-input',
+      ],
+      [
+        { as: 'card-error', status: 403, title: 'Forbidden', body: {} },
+        'forbidden',
+      ],
+      [{ as: 'card-error', status: 422, body: {} }, 'invalid-input'],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(
+          refusalWith({
+            code: 'atomic-write-refused',
+            refused: refused as Extract<
+              RefusalReason,
+              { code: 'atomic-write-refused' }
+            >['refused'],
+          }),
+        ).refused,
+        code,
+        `atomic-write-refused as ${refused.as} at ${refused.status}`,
       );
     }
     assert.strictEqual(
@@ -853,6 +1775,263 @@ module(basename(import.meta.filename), function (hooks) {
         }
       });
     }
+
+    // A definition the cache holds is one database read; one it doesn't
+    // renders the module, which takes a token from the connection's
+    // `definition-miss` bucket first.
+    test("a type's definition: its fields, inherited and computed ones too, and its declared operations; a miss takes a definition-miss token and a hit none", async function (assert) {
+      await registerReadRealm(db);
+      writeFileSync(join(readRealmPath, 'pet.gts'), PET_MODULE);
+      writeFileSync(join(readRealmPath, 'toy.gts'), PET_MODULE);
+      let access = inProcessRealmAccess(
+        mcpHost(db, readRealm, limitsWith({ 'definition-miss': ONE_CALL })),
+      );
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      let module = `${READ_REALM}pet`;
+
+      let miss = await access.readDefinition({ module, name: 'Pet' }, reader);
+      assert.notOk(isRealmRefusal(miss), JSON.stringify(miss));
+      let { data } = miss as {
+        data: {
+          type: string;
+          id: string;
+          attributes: {
+            module: string;
+            name: string;
+            kind: string;
+            fields: {
+              name: string;
+              type: string;
+              fieldOrCard: { module: string; name: string };
+              isPrimitive: boolean;
+              isComputed: boolean;
+            }[];
+            operations: { name: string; base: string }[];
+          };
+        };
+      };
+      assert.strictEqual(data.type, 'definition');
+      assert.strictEqual(data.id, `${module}/Pet`);
+      assert.strictEqual(data.attributes.kind, 'card-def');
+      let fields = Object.fromEntries(
+        data.attributes.fields.map((field) => [field.name, field]),
+      );
+      assert.deepEqual(
+        {
+          type: fields.firstName?.type,
+          isPrimitive: fields.firstName?.isPrimitive,
+          isComputed: fields.firstName?.isComputed,
+        },
+        { type: 'contains', isPrimitive: true, isComputed: false },
+        'the inherited field',
+      );
+      assert.true(fields.nickname?.isComputed, 'the computed field');
+      assert.strictEqual(fields.tags?.type, 'containsMany', 'the list');
+      assert.strictEqual(fields.owner?.type, 'linksTo', 'the link');
+      assert.strictEqual(fields.vets?.type, 'linksToMany', 'the links');
+      assert.strictEqual(
+        fields.owner?.fieldOrCard.name,
+        READ_WORKSPACE.typeName,
+        'names the card type it links to',
+      );
+      assert.deepEqual(
+        data.attributes.operations.map(({ name, base }) => ({ name, base })),
+        [{ name: 'named', base: 'query' }],
+        'the declared operation',
+      );
+
+      let hit = await access.readDefinition({ module, name: 'Pet' }, reader);
+      assert.notOk(
+        isRealmRefusal(hit),
+        `a hit takes no token: ${JSON.stringify(hit)}`,
+      );
+      let spelled = await access.readDefinition(
+        { module: `${module}.gts`, name: 'Pet' },
+        reader,
+      );
+      assert.notOk(
+        isRealmRefusal(spelled),
+        `the module's file name reads the same type, from the cache: ${JSON.stringify(spelled)}`,
+      );
+
+      let refused = refusalIn(
+        await access.readDefinition(
+          { module: `${READ_REALM}toy`, name: 'Pet' },
+          reader,
+        ),
+      );
+      assert.strictEqual(
+        refused.refused,
+        'rate-limited',
+        'the next miss finds the bucket empty',
+      );
+    });
+
+    // A definition names a field's type in prefix form when its module is in
+    // a realm the server maps a prefix to, as `@cardstack/base/card-api`, so
+    // the call takes that spelling (ADR 002 §1.3).
+    test('a module named in prefix form is read in the realm the prefix maps to', async function (assert) {
+      await registerReadRealm(db);
+      writeFileSync(join(readRealmPath, 'pet.gts'), PET_MODULE);
+      // The server's network maps the prefix. The realm's own is left as it
+      // is, so the realm keys its definitions as it did when it indexed.
+      let network = new VirtualNetwork();
+      network.addRealmMapping('@mcp-read/', READ_REALM);
+      let access = inProcessRealmAccess({
+        ...mcpHost(db, readRealm),
+        virtualNetwork: network,
+      });
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      let read = await access.readDefinition(
+        { module: '@mcp-read/pet', name: 'Pet' },
+        reader,
+      );
+      assert.notOk(isRealmRefusal(read), JSON.stringify(read));
+      let { data } = read as unknown as {
+        data: {
+          id: string;
+          attributes: {
+            module: string;
+            fields: { name: string; fieldOrCard: { module: string } }[];
+          };
+        };
+      };
+      assert.strictEqual(
+        data.id,
+        '@mcp-read/pet/Pet',
+        'the answer names the type as the call named it',
+      );
+      assert.strictEqual(data.attributes.module, '@mcp-read/pet');
+      let firstName = data.attributes.fields.find(
+        ({ name }) => name === 'firstName',
+      );
+      assert.true(
+        firstName?.fieldOrCard.module.startsWith('@cardstack/base/'),
+        `a base field names its type in prefix form: ${firstName?.fieldOrCard.module}`,
+      );
+      // A prefix no realm here answers to is not found, not refused as a
+      // name that isn't a URL.
+      let base = refusalIn(
+        await access.readDefinition(
+          { module: '@cardstack/base/card-api', name: 'StringField' },
+          reader,
+        ),
+      );
+      assert.strictEqual(base.refused, 'not-found', base.message);
+    });
+
+    // `runInRealm` always names a module in the realm it runs the procedure
+    // in, so only a direct call reaches the procedure's own fence: the
+    // lookup renders as the realm's owner, so a module elsewhere is refused
+    // before the cache is read or a token taken.
+    test('the procedure refuses a module outside the realm that runs it, taking no token', async function (assert) {
+      let caller = callerOf(READ_REALM_READER, ['boxel:read']);
+      let limits = mcpCallLimits(
+        caller,
+        limitsWith({ 'definition-miss': { burst: 0, refillPerMinute: 0 } }),
+      );
+      let elsewhere = `${SERVER}elsewhere/pet`;
+      try {
+        // Elsewhere as it is spelled, and spelled inside the realm.
+        for (let module of [elsewhere, `${READ_REALM}../elsewhere/pet`]) {
+          let executed = await readRealm.execute(
+            readDefinition,
+            {
+              requester: caller.requester,
+              target: { url: `${READ_REALM}pet` },
+              input: async () => ({
+                codeRef: { module: rri(module), name: 'Pet' },
+              }),
+              transport: 'mcp',
+            },
+            limits.step,
+          );
+          assert.true(isRefusal(executed), JSON.stringify(executed));
+          let refused = executed as Refusal;
+          assert.strictEqual(refused.reason.code, 'invalid-input', module);
+          assert.strictEqual(
+            refused.message,
+            `${elsewhere} is not in the realm ${READ_REALM}`,
+            module,
+          );
+        }
+      } finally {
+        limits.release();
+      }
+    });
+
+    test('a definition not built in time is unavailable, saying when to call again', async function (assert) {
+      await registerReadRealm(db);
+      writeFileSync(join(readRealmPath, 'pet.gts'), PET_MODULE);
+      let access = inProcessRealmAccess(mcpHost(db, readRealm));
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      // The realm reads through the request path's lookup it hands its
+      // operation core: its read of Pet fails as a prerender timing out
+      // does.
+      let lookup = readRealm.operationCore.definitionLookup as ReturnType<
+        typeof requestDefinitionLookup
+      >;
+      let original = lookup.lookupDefinitionEntry;
+      let failing = requestDefinitionLookup({
+        lookupDefinition: async () => {
+          throw new Error('not read');
+        },
+        lookupDefinitionEntry: async (codeRef) => {
+          if (codeRef.name === 'Pet') {
+            throw new FilterRefersToNonexistentTypeError(codeRef, {
+              transient: true,
+            });
+          }
+          return await original.call(lookup, codeRef);
+        },
+      });
+      lookup.lookupDefinitionEntry = failing.lookupDefinitionEntry;
+      try {
+        let refused = refusalIn(
+          await access.readDefinition(
+            { module: `${READ_REALM}pet`, name: 'Pet' },
+            reader,
+          ),
+        );
+        assert.strictEqual(refused.refused, 'unavailable');
+        assert.true(
+          refused.message.startsWith('Definition not ready'),
+          refused.message,
+        );
+        assert.true(
+          /^Call again in \d+ seconds\.$/.test(refused.next ?? ''),
+          `says when: ${refused.next}`,
+        );
+      } finally {
+        lookup.lookupDefinitionEntry = original;
+      }
+    });
+
+    // The first read renders the module and takes the one token; the cached
+    // error answers the reads after it without one.
+    test('a type whose module fails to load is invalid input, with why, every time it is asked for', async function (assert) {
+      await registerReadRealm(db);
+      writeFileSync(join(readRealmPath, 'broken.gts'), BROKEN_MODULE);
+      let access = inProcessRealmAccess(
+        mcpHost(db, readRealm, limitsWith({ 'definition-miss': ONE_CALL })),
+      );
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      for (let attempt of ['first', 'second', 'third']) {
+        let refused = refusalIn(
+          await access.readDefinition(
+            { module: `${READ_REALM}broken`, name: 'Broken' },
+            reader,
+          ),
+        );
+        assert.strictEqual(refused.refused, 'invalid-input', `${attempt} read`);
+        assert.true(
+          refused.message.startsWith(
+            `the module ${READ_REALM}broken did not load, so Broken has no definition: `,
+          ),
+          `${attempt} read: ${refused.message}`,
+        );
+      }
+    });
 
     // The handler takes each tool call's token through `mcpCallTaker`
     // before the tool runs; that a refused call's tool never runs is the

@@ -144,6 +144,17 @@ export function parseNativeJq(
   return parseNativeProgram(program, options, true);
 }
 
+/**
+ * `parseNativeJq` without the token list, for a caller that inspects the tree
+ * and then prepares it with `prepareParsedNativeJq`, and so never reads tokens.
+ */
+export function parseNativeJqForRuntime(
+  program: string,
+  options: NativeDialectOptions = {},
+): ParsedNativeProgram {
+  return parseNativeProgram(program, options, false);
+}
+
 function parseNativeProgram(
   program: string,
   options: NativeDialectOptions,
@@ -364,6 +375,13 @@ type DependencyOrigin = 'root' | 'derived' | 'unknown';
 interface DependencyScope {
   defs: Map<string, DefAst>;
   vars: Map<string, DependencyOrigin>;
+  /**
+   * Helper bodies already walked from this scope, by the origin they were
+   * walked with. A scope is never changed once walked from, so a second call
+   * to the same helper from it adds nothing; skipping it keeps the walk
+   * linear in the program instead of exponential in helper fan-out.
+   */
+  walkedDefs?: Map<DefAst, Set<DependencyOrigin>>;
 }
 
 function extendDependencyScope(scope: DependencyScope): DependencyScope {
@@ -371,6 +389,24 @@ function extendDependencyScope(scope: DependencyScope): DependencyScope {
     defs: new Map(scope.defs),
     vars: new Map(scope.vars),
   };
+}
+
+function markDefWalked(
+  scope: DependencyScope,
+  def: DefAst,
+  origin: DependencyOrigin,
+): boolean {
+  scope.walkedDefs ??= new Map();
+  let origins = scope.walkedDefs.get(def);
+  if (!origins) {
+    origins = new Set();
+    scope.walkedDefs.set(def, origins);
+  }
+  if (origins.has(origin)) {
+    return false;
+  }
+  origins.add(origin);
+  return true;
 }
 
 function bindDefArgs(scope: DependencyScope, args: ArgAst[]) {
@@ -535,7 +571,7 @@ function collectExpressionDeps(
       }
       collectExcelContribFilterDeps(node, deps, scope, currentOrigin);
       const localDef = scope.defs.get(node.name);
-      if (localDef) {
+      if (localDef && markDefWalked(scope, localDef, currentOrigin)) {
         const defScope = extendDependencyScope(scope);
         bindDefArgs(defScope, localDef.args);
         collectExpressionDeps(localDef.body, deps, defScope, currentOrigin);
@@ -693,7 +729,15 @@ function annotateBuiltinFilters(
     case 'def': {
       const nextDefs = new Set(localDefs);
       nextDefs.add(node.name);
-      annotateBuiltinFilters(node.body, registry, nextDefs);
+      // A filter parameter shadows a builtin of the same name in the body,
+      // so `def clampMin(val; floor): …` reads its argument, not `floor/0`.
+      const bodyDefs = new Set(nextDefs);
+      for (const arg of node.args) {
+        if (arg.type === 'filterArg') {
+          bodyDefs.add(arg.name);
+        }
+      }
+      annotateBuiltinFilters(node.body, registry, bodyDefs);
       return mark(annotateBuiltinFilters(node.next, registry, nextDefs));
     }
     case 'filter':

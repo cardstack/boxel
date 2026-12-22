@@ -126,7 +126,7 @@ module(basename(import.meta.filename), function () {
         definitionLookup: {} as DefinitionLookup,
         virtualNetwork,
         prerenderer,
-        auth: 'auth',
+        auth: () => 'auth',
         fetch: (async () => {
           throw new Error('this pass fetches nothing');
         }) as unknown as typeof globalThis.fetch,

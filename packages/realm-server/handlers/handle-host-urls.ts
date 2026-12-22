@@ -38,7 +38,11 @@ import {
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
 import type { AdmittedRequester } from '../realm-procedures/procedure.ts';
-import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import {
+  callerTarget,
+  realmTarget,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
 import {
   CONNECT_STATUS_FAILURE,
   type ConnectStatus,
@@ -52,17 +56,26 @@ import {
   checkAnonymousHomePage,
   type AnonymousHomePageReport,
 } from '../lib/anonymous-home-page.ts';
+import {
+  VISITOR_ACCESS_FAILURE,
+  type VisitorAccessOutcome,
+} from '../realm-procedures/procedures/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
 // URLs, and mark one canonical (ADR 033). Each change is stored, then
 // announced, before the response is sent, so it takes effect at once
-// (ADR 033 §1.3).
+// (ADR 033 §1.3). A change that the realm's info shows (a mount, an unmount,
+// or a new canonical host URL) also sends the realm's `host_urls` event, so
+// an app that has the realm open reads its info again (ADR 033 §1.9).
 //
 //   GET    /_host-urls?realm=<realm URL>  the realm's host URLs, with the
 //                                         Boxel Space URL it can be mounted
 //                                         at as `meta.boxelSpaceURL`
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
+//   GET    /_host-urls/visitor-access?realm=<realm URL>
+//                                         what the realm can open to
+//                                         visitors who aren't signed in
 //   POST   /_host-urls                    mount: add a host URL
 //   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
 //                                         its Connect switch on or off
@@ -189,6 +202,39 @@ export function handleHostURLHomePageCheck(
     }
   };
 }
+
+// `GET /_host-urls/visitor-access?realm=…`: the adapter over the
+// `visitorAccess` procedure. The answer is a `visitor-access` resource: what
+// the Host URLs dialog can open to visitors who aren't signed in
+// (`lib/visitor-access.ts`), and the cards it would show and keep private. It
+// writes nothing.
+export const visitorAccessCodec: ServeCodec<
+  Record<string, never>,
+  VisitorAccessOutcome,
+  AdmittedRequester<'user'>
+> = {
+  target: realmTarget((ctxt) => ctxt.query.realm),
+  async input() {
+    return {};
+  },
+  async encode(ctxt, outcome, clearance) {
+    if ('notMounted' in outcome) {
+      await sendResponseForNotFound(
+        ctxt,
+        `Realm not found: ${outcome.notMounted}`,
+      );
+      return;
+    }
+    await sendDocument(ctxt, 200, {
+      data: {
+        type: 'visitor-access',
+        id: clearance.subject.kind === 'realm' ? clearance.subject.realm : '',
+        attributes: outcome,
+      },
+    });
+  },
+  failure: VISITOR_ACCESS_FAILURE,
+};
 
 export function handleMountHostURL(
   args: CreateRoutesArgs,
@@ -341,6 +387,7 @@ export function handleMountHostURL(
       await announceHostURLChanges(dbAdapter, hostURLResolver, [
         outcome.ok.host,
       ]);
+      await tellAppsHostURLsChanged(realm.url, reconciler);
       // Only the realm's first host URL is canonical when it is mounted.
       if (outcome.ok.is_canonical) {
         await renderAgainAfterHostURLChange({
@@ -367,7 +414,7 @@ export function handleMountHostURL(
 export function handleUpdateHostURL(
   args: CreateRoutesArgs,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  let { dbAdapter, hostURLResolver } = args;
+  let { dbAdapter, hostURLResolver, reconciler } = args;
   return async function (ctxt: Koa.Context) {
     try {
       let body = await jsonBody(ctxt);
@@ -473,6 +520,7 @@ export function handleUpdateHostURL(
           hostURLResolver,
           outcome.ok.map((row) => row.host),
         );
+        await tellAppsHostURLsChanged(realm.url, reconciler);
       }
       let row = outcome.ok.find(({ id }) => id === hostURL.id)!;
       await sendDocument(ctxt, 200, {
@@ -606,6 +654,7 @@ export function handleUnmountHostURL(
       await announceHostURLChanges(dbAdapter, hostURLResolver, [
         outcome.ok.host,
       ]);
+      await tellAppsHostURLsChanged(realm.url, reconciler);
       // The canonical host URL can be removed only when it is the realm's
       // last one.
       if (outcome.ok.is_canonical) {
@@ -622,6 +671,29 @@ export function handleUnmountHostURL(
       await sendResponseForSystemError(ctxt, 'Internal server error', error);
     }
   };
+}
+
+// Tells the apps that have the realm open that its host URLs changed, with a
+// `host_urls` realm event, so they read its info again (ADR 033 §1.9). The
+// process that made the change sends it, once, after the change is stored.
+// A failure is logged and not thrown, so the request still reports the
+// change it made.
+async function tellAppsHostURLsChanged(
+  realmURL: string,
+  reconciler: CreateRoutesArgs['reconciler'],
+): Promise<void> {
+  try {
+    let realm = await reconciler.lookupOrMount(realmURL);
+    if (!realm) {
+      log.warn(
+        `could not send the host_urls event for ${realmURL}: the realm is not mounted`,
+      );
+      return;
+    }
+    await realm.broadcastEvent({ eventName: 'host_urls', realmURL: realm.url });
+  } catch (error) {
+    log.warn(`could not send the host_urls event for ${realmURL}:`, error);
+  }
 }
 
 // Host URL changes for one realm are serialized on their own lock
