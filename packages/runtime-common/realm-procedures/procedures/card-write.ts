@@ -101,6 +101,10 @@ export interface WriteCall {
   skipsIndexWait: boolean;
   // Who and what the write is made through, for the realm's history.
   writeContext: WriteContext;
+  // The caller asked that the write broadcast no realm events
+  // (`x-boxel-realm-events: none`). Read by the verbatim file writes; absent
+  // reads as false.
+  realmEventsSuppressed?: boolean;
   // The confirmation a write that changes what a policy shares sends, if
   // any.
   policyAuditConfirmation: string | null;

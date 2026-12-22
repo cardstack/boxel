@@ -126,6 +126,12 @@ form the route takes them, canonicalizing what the model sends (ADR 002
 and ChatGPT's `search`/`fetch` convention both name it, so `id` counts as
 such a field where it holds that URL.
 
+A tool MUST NOT list, enter or read a workspace's `.history/` folder, and
+MUST refuse a path inside one as `invalid-input`: it is the connector's rule
+for paths, which no realm makes, so it is the one refusal of its own a tool
+words for a path (§1.2). A tool MUST leave `.git/` to the realm, which hides
+it at any depth.
+
 ### 1.7. Documentation
 
 `boxel_docs` (`src/tools/docs.ts`) MUST read only the `docs` in its
@@ -144,17 +150,17 @@ the only change a new release needs. A skill whose front matter says
 ### 1.8. A write is checked by its workspace and writeId
 
 A tool that checks a write MUST take the workspace the write went to with
-the writeId the write answered, and MUST ask that workspace's report on the
-one write (`indexingErrors` with the writeId as `touchedBy`,
-`src/write-check.ts`). The connector MUST NOT keep a writeId, or what it
-names, between calls: the realm's index jobs hold the write, so any replica
-answers, after a restart too. A tool MUST pass the report's refusal on as
-§1.2 says, `forbidden` included; whom the report admits is the realm's to
-decide. A check MAY ask one report per writeId, all at once, under the one
-call token its call takes, for at most 20 writeIds (`MAX_CHECKED_WRITES`):
-the realm reports on one write at a time, and the check's budget caps every
-report's wait. That departs from §1.3 until the realm can report on several
-writes in one call.
+the write's writeId, which the connector mints (ADR 070 §1.1), and MUST ask
+that workspace's report on the one write (`indexingErrors` with the writeId
+as `touchedBy`, `src/write-check.ts`). The connector MUST NOT keep a
+writeId, or what it names, between calls: the realm's index jobs hold the
+write, so any replica answers, after a restart too. A tool MUST pass the
+report's refusal on as §1.2 says, `forbidden` included; whom the report
+admits is the realm's to decide. A check MAY ask one report per writeId, all
+at once, under the one call token its call takes, for at most 20 writeIds
+(`MAX_CHECKED_WRITES`): the realm reports on one write at a time, and the
+check's budget caps every report's wait. That departs from §1.3 until the
+realm can report on several writes in one call.
 
 ## 2. Rationale
 

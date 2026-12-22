@@ -162,6 +162,8 @@ export async function answerRefusal(
       return;
     case 'run-staged':
     case 'card-write-refused':
+    case 'file-write-refused':
+    case 'atomic-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
