@@ -31,6 +31,7 @@ import {
   RESOURCE_ALREADY_EXISTS_TITLE,
   rri,
   isPrefixForm,
+  LINT_FAILED_RULE_ID,
   SearchBoundError,
   SearchRequestError,
   SupportedMimeType,
@@ -395,11 +396,19 @@ export function inProcessRealmAccess(
     // the clearance Clear grants the call for the workspace it names. The
     // source and the file name reach the lint as the route's body and its
     // `X-Filename` header carry them, so a source the route refuses as empty
-    // is refused here, as invalid input, and the report is the route's.
+    // is refused here, as invalid input, and the report is the route's. A
+    // lint that failed to run says nothing of the source, so it is refused
+    // `unavailable` rather than passed on as an error in it.
     lint: ({ realm, filename, source }, caller) =>
       runInRealm(host, realm, lint, caller, {
         input: () => ({ source, filename }),
-        answer: (report) => report,
+        answer: (report) =>
+          report.messages.some(({ ruleId }) => ruleId === LINT_FAILED_RULE_ID)
+            ? {
+                refused: 'unavailable',
+                message: 'The source could not be linted. Try again.',
+              }
+            : report,
         failure: {
           answer: 'The source could not be linted. Try again.',
           log: 'lint a source',

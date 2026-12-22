@@ -80,15 +80,6 @@ export default defineConfig([
     '**/tmp/',
   ]),
   js.configs.recommended,
-  {
-    // ESLint 10 added these to eslint:recommended. They are off until the
-    // code they report is fixed.
-    rules: {
-      'no-unassigned-vars': 'off',
-      'no-useless-assignment': 'off',
-      'preserve-caught-error': 'off',
-    },
-  },
   prettier,
   ember.configs.base,
   ember.configs.gjs,

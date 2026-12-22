@@ -584,8 +584,7 @@ export default class AiAssistantPanel extends Component<Signature> {
     return this.aiAssistantPanelService.aiSessionRooms
       .filter((session) => session.roomId !== this.roomResource?.roomId)
       .some((session) => {
-        let isSessionActive = false;
-        isSessionActive =
+        let isSessionActive =
           this.matrixService.getLastActiveTimestamp(
             session.roomId,
             session.lastActiveTimestamp,
