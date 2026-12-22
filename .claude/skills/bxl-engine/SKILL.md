@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -591,6 +591,119 @@ stringifying through the getters would read every card the result can
 reach. Browser evaluation through `bxl()` does not use this
 path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
 
+## The evaluation budget the indexer enforces
+
+The pool is the worker's evaluator for the Node indexer.
+
+The Node indexer evaluates a card's computed fields through the
+`BxlEvaluator` interface (`packages/runtime-common/bxl-evaluator.ts`), one
+card per `evaluateCard` and one memo per `beginPass`, and never knows where
+the evaluation runs. The worker supplies `BxlEvaluationPool`
+(`packages/realm-server/lib/bxl-evaluation-pool.ts`), which runs each card on
+one of a pool of worker threads (`bxl-evaluation-thread.ts`) with a per-card
+budget; the host can supply `createInlineBxlEvaluator`, or later a web-worker
+version.
+
+**The budget covers what the runtime limits can't.** The runtime limits above
+meter the streaming evaluator's loops, so an infinite `until` already ends in
+a step-limit error that blanks one field and costs nothing else. They don't
+meter the compiled scalar route, regular expressions, formula preparation or
+allocation, and nothing on one thread can stop synchronous code on it. Two
+formulas that escape every limit, and that the pool's tests use:
+
+```
+"aaaa…a!" | test("^(a+)+$")                   catastrophic backtracking: each extra `a` doubles the time
+reduce range(0; 40) as $i ([0]; . + .)        40 steps, terabytes of array
+```
+
+So the pool enforces its own budget, by terminating the thread:
+
+| Budget                                | Default  | Over it                                                                             |
+| ------------------------------------- | -------- | ----------------------------------------------------------------------------------- |
+| Compute time per card, `timeBudgetMs` | 1,000 ms | `bxl-time-budget`; the thread is terminated and replaced                            |
+| Heap per thread, `heapLimitMb`        | 128 MB   | One retry on a fresh thread, then `bxl-memory-budget`; each dead thread is replaced |
+
+- **The clock is the thread's own compute.** A card's time is its thread's
+  event-loop active time since the card started
+  (`worker.performance.eventLoopUtilization()`), not wall time. The
+  `LinkedCardReader` runs on the worker's own thread, because it reads the
+  database, and the evaluating thread waits idle for each read, so a slow
+  database never fails a card. A stall on the worker's own thread doesn't
+  either: the budget timer can fire late, but it only checks the thread's
+  active time and waits again for what's left. A wall-clock timer would fail
+  a card that finished in a millisecond whenever the worker stalled past the
+  budget before reading its result. The flip side: a read that never settles
+  holds its card and thread, so the reader bounds its own waits.
+- **Every read is answered, even after its card ended.** The thread's pass
+  keeps a slot for each read it started, and a later card reading the same
+  card awaits that slot. When one read rejects and fails its card while
+  another is in flight, the pool still forwards the second answer; dropping
+  it would leave the next card awaiting it until its budget ran out.
+- **A formula run that outlasts BXL's own `maxMillis`** (2 s per run by
+  default) also answers `bxl-time-budget`, without costing the thread. The
+  pass rejects for it rather than keeping a `null`, as above, and
+  `isBxlClockLimit` finds it down the `cause` chain by name, since the error
+  class isn't exported.
+- **One card per thread at a time,** so terminating a thread fails only the
+  card that ran out of budget. A thread that dies for any other reason
+  rejects its card, which is a host failure, not a verdict on the card.
+- **The memory budget is the thread's heap, not the card's.** V8 can't meter
+  one evaluation's allocation, and the memos of the passes a thread holds
+  live in the same heap and grow with every card a pass reads, so a large
+  pass fills the heap under an ordinary card every few thousand cards. That
+  is why a card that runs a thread out of memory gets one more try on a
+  fresh thread, whose memos are empty, before it answers `bxl-memory-budget`:
+  the runaway runs out alone, and any other card evaluates. The retry waits
+  for a thread that has run no card yet, even when an older thread is idle:
+  that thread's memos may be what filled the heap. Removing the retry, or
+  letting it run on any idle thread, would fail ordinary cards in big passes
+  on the memo's account.
+- **A result is bounded in depth before it leaves the thread.** Cloning a
+  value back to the worker's thread, and serializing it there, recurse on the
+  stack, so a value nested deeper than `MAX_RESULT_DEPTH` (256) becomes an
+  `evaluation-error` for its field. Without the bound, a result too deep to
+  clone arrives as a `messageerror` (the pool's backstop stops the thread and
+  rejects the card), and one just shallower arrives whole and overflows
+  `JSON.stringify` on the worker's thread.
+- **The pool never passes `runtimeLimits`.** Explicit limits force every
+  formula onto the streaming route (see above), which would slow every card
+  to bound a few; the thread budget bounds them instead.
+- **The codes are stable.** `bxl-time-budget` and `bxl-memory-budget` are
+  what the card's evaluation fails with, and what telemetry and the card's
+  error row carry. Rename one only with every reader of it.
+- **Close a pass in a `finally`.** Its memos live in every thread it touched
+  until it closes, and an unclosed pass's memos eventually fail some innocent
+  card with `bxl-memory-budget`.
+
+**Telemetry** goes to the `boxel:node-index` log channel as JSON lines. A card
+stopped over budget logs one `bxl-over-budget` line with its `definition`,
+`card` URL, `reason`, both budgets, `computedMs`, `queueWaitMs` and
+`evaluationMs`. Every `reportIntervalMs` (60 s) in which anything ran, the pool
+logs a `bxl-pool` summary: `size`, `threads`, `busyThreadsMean` (busy threads
+averaged over the window) and `busyThreadsMax`, `queuedMax`, `queueWaitMs`
+(`p50`, `p95`, `max`), `evaluations`, `restarts`, and `overBudget` as
+`{ definition, reason, count }`. Each card's own `queueWaitMs` and
+`evaluationMs` also come back in its result, for the row's diagnostics. The
+lines carry URLs, definitions, codes, counts and timings, never field values.
+
+Reading them on staging or production layers on `aws-access` and `tail-logs`:
+
+```sh
+# Which cards went over budget in the last day, and why
+packages/observability/scripts/tail-logs.sh --env production --confirm \
+  --service worker --filter '"event":"bxl-over-budget"' --since 1d --no-follow
+
+# Is the pool saturated? A busyThreadsMean near size, or a queueWaitMs p95
+# that grows window over window, means cards wait for a thread
+packages/observability/scripts/tail-logs.sh --env production --confirm \
+  --service worker --filter '"event":"bxl-pool"' --since 1h --no-follow
+```
+
+Group the over-budget lines by `definition` and `reason` to find the formula
+to fix: a definition that keeps going over budget has a formula that won't
+finish on some of its cards, and every such card stays out of the shadow's
+parity until it does.
+
 ## Package conventions
 
 - **Strict layering**: `jqtools/` and `formulajs/` import neither each other nor
@@ -784,6 +897,9 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
 - `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
 - `src/bxl/bridge/card-input-native.ts` — the card-input builtins
+- From the repo root, `packages/runtime-common/bxl-evaluator.ts` and
+  `packages/realm-server/lib/bxl-evaluation-pool.ts` — the indexer's
+  evaluator interface and the worker's budgeted thread pool
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),
