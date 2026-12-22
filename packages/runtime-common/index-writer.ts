@@ -10,9 +10,9 @@ import {
   unixTime,
   logger,
 } from './index.ts';
-import { rri } from './realm-identifiers.ts';
+import { isUrlLike, rri } from './realm-identifiers.ts';
 import { executableExtensions } from './constants.ts';
-import { isUrlLike, type VirtualNetwork } from './virtual-network.ts';
+import type { VirtualNetwork } from './virtual-network.ts';
 import { normalizeDependencyForLookup } from './index-runner/dependency-normalization.ts';
 import {
   getCreatedTime,
