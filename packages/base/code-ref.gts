@@ -7,9 +7,7 @@ import { consume } from 'ember-provide-consume-context';
 import {
   type DefinitionKind,
   type ResolvedCodeRef,
-  isPrefixForm,
   isUrlLike,
-  trimExecutableExtension,
   CardURLContextName,
   RealmURLContextName,
   fieldSerializer,
@@ -92,7 +90,7 @@ class EditView extends Component<typeof CodeRefField> {
             @open={{this.browsing}}
             @onClose={{this.closeBrowser}}
             @realm={{this.realm}}
-            @cardPath={{this.cardPath}}
+            @cardId={{this.cardURL}}
             @kinds={{this.kinds}}
             @suggestedTypes={{this.suggestedTypes}}
             @onPick={{this.pick}}
@@ -138,9 +136,9 @@ class EditView extends Component<typeof CodeRefField> {
   }
 
   // The realm the dialog browses: the card's own, or else the realm of the
-  // stack item showing it.
+  // stack item showing it. The dialog browses the realm that holds the URL.
   private get realm(): string | undefined {
-    return this.realmURL?.href ?? this.cardURL;
+    return this.cardURL ?? this.realmURL?.href;
   }
 
   // The help says how to write an entry, until an error says what is wrong
@@ -159,24 +157,6 @@ class EditView extends Component<typeof CodeRefField> {
   private closeBrowser = () => {
     this.browsing = false;
   };
-
-  // The card's path in its realm, without the extension, which the dialog
-  // names a picked module relative to. A card in a realm registered under a
-  // prefix has an id in prefix form, `@scope/name/<path>`.
-  private get cardPath(): string | undefined {
-    let card = this.cardURL;
-    if (!card) {
-      return undefined;
-    }
-    let realm = this.realmURL?.href;
-    let path =
-      realm && card.startsWith(realm)
-        ? card.slice(realm.length)
-        : isPrefixForm(card)
-          ? card.split('/').slice(2).join('/')
-          : undefined;
-    return path === undefined ? undefined : trimExecutableExtension(path);
-  }
 
   private pick = (entry: string) => {
     this.browsing = false;

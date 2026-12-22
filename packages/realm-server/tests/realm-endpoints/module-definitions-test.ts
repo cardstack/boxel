@@ -57,6 +57,19 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           return pet.name;
         }
       `,
+      'animals/dog.gts': `
+        import { CardDef } from "@cardstack/base/card-api";
+        export class Dog extends CardDef {
+          static displayName = 'Dog';
+        }
+      `,
+      'imports-missing.gts': `
+        import { CardDef } from "@cardstack/base/card-api";
+        import { Thing } from "./no-such-file";
+        export class Holder extends CardDef {
+          static thing = Thing;
+        }
+      `,
       'broken.gts': `
         import { contains, field, CardDef } from "@cardstack/base/card-api";
         export class Broken extends CardDef {
@@ -110,6 +123,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     }
   });
 
+  test('a module in a directory is read by its path', async function (assert) {
+    let response = await read('module=animals/dog');
+    assert.strictEqual(response.status, 200, response.text);
+    let { data } = response.body as ModuleDefinitionsDocument;
+    assert.strictEqual(data.id, `${realmURL.href}animals/dog`);
+    assert.deepEqual(data.attributes.exports, [
+      { name: 'Dog', kind: 'card-def', displayName: 'Dog' },
+    ]);
+  });
+
   test('a caller the realm does not let read is refused', async function (assert) {
     let response = await read('module=pet', STRANGER);
     assert.strictEqual(response.status, 403, response.text);
@@ -139,6 +162,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
 
   test('a module that does not load is unprocessable, with why', async function (assert) {
     let response = await read('module=broken');
+    assert.strictEqual(response.status, 422, response.text);
+    assert.true(response.text.includes('did not load'), response.text);
+  });
+
+  // The module exists, so it is not the route's 404, even though what failed
+  // was a 404 for one of its imports.
+  test('a module that imports a missing file is unprocessable, not missing', async function (assert) {
+    let response = await read('module=imports-missing');
     assert.strictEqual(response.status, 422, response.text);
     assert.true(response.text.includes('did not load'), response.text);
   });

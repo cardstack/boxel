@@ -93,9 +93,12 @@ module('Acceptance | code ref browser', function (hooks) {
           ...SYSTEM_CARD_FIXTURE_CONTENTS,
           'realm.json': realmConfigCardJSON({ name: 'Test Realm' }),
           'rule.gts': { Rule },
-          'rule.json': new Rule(),
+          // In a directory of its own, so a module picked from the realm's
+          // root is named relative to it with `../`.
+          'rules/rule.json': new Rule(),
           'pet.gts': PET_SOURCE,
           'tag.gts': TAG_SOURCE,
+          'notes.txt': 'Not a module.',
         },
       }),
     );
@@ -103,7 +106,7 @@ module('Acceptance | code ref browser', function (hooks) {
 
   async function openBrowser() {
     await visitOperatorMode({
-      stacks: [[{ id: `${testRealmURL}rule`, format: 'edit' }]],
+      stacks: [[{ id: `${testRealmURL}rules/rule`, format: 'edit' }]],
     });
     await click('[data-test-code-ref-browse]');
     await waitFor(row('pet.gts'));
@@ -121,7 +124,7 @@ module('Acceptance | code ref browser', function (hooks) {
   test('picking a module lists its card and file types, and picking one fills the field', async function (assert) {
     await openBrowser();
     assert
-      .dom(row('rule.json'))
+      .dom(row('notes.txt'))
       .doesNotExist('only files that can hold a module are listed');
 
     await click(row('pet.gts'));
@@ -140,11 +143,13 @@ module('Acceptance | code ref browser', function (hooks) {
 
     await click('[data-test-code-ref-browser-type="Pet"]');
     assert.dom(DIALOG).doesNotHaveAttribute('open', 'picking closes it');
-    await validated('./pet/Pet');
+    await validated('../pet/Pet');
     assert
       .dom('[data-test-boxel-input-validation-state="valid"]')
       .exists('the picked type is valid');
-    let rule = getService('store').peek(`${testRealmURL}rule`) as unknown as {
+    let rule = getService('store').peek(
+      `${testRealmURL}rules/rule`,
+    ) as unknown as {
       target: { module: string; name: string } | undefined;
     };
     assert.deepEqual(

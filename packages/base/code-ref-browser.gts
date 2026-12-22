@@ -7,7 +7,10 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import {
+  RealmPaths,
   SupportedMimeType,
+  isPrefixForm,
+  pathSegmentsOfIdentifier,
   trimExecutableExtension,
   type DefinitionKind,
   type ResolvedCodeRef,
@@ -141,10 +144,9 @@ interface CodeRefBrowserSignature {
   Args: {
     // The realm to browse: the card's own.
     realm: string | undefined;
-    // The card's path in the realm, which a picked module is named relative
-    // to. Undefined for a card with no id yet, whose picks name the module's
-    // URL.
-    cardPath: string | undefined;
+    // The card's id, which a picked module is named relative to. Undefined
+    // for a card with no id yet, whose picks name the module's URL.
+    cardId: string | undefined;
     // The kinds of type the field takes.
     kinds: readonly DefinitionKind[];
     suggestedTypes: readonly ResolvedCodeRef[];
@@ -256,8 +258,29 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
     this.exports = exports;
   };
 
+  // The card's path in the browsed realm, without its extension, or
+  // undefined when the card has no id or isn't in that realm. A prefix-form id
+  // names its realm by the prefix, which maps to the realm's root.
+  private get cardPath(): string | undefined {
+    let { cardId } = this.args;
+    let root = this.tree.root;
+    if (!cardId || !root) {
+      return undefined;
+    }
+    if (isPrefixForm(cardId)) {
+      return trimExecutableExtension(
+        pathSegmentsOfIdentifier(cardId).join('/'),
+      );
+    }
+    let paths = new RealmPaths(new URL(root));
+    let url = new URL(cardId);
+    return paths.inRealm(url)
+      ? trimExecutableExtension(paths.local(url))
+      : undefined;
+  }
+
   private pick = (name: string) => {
-    let { cardPath } = this.args;
+    let { cardPath } = this;
     let module =
       cardPath !== undefined && this.modulePath !== undefined
         ? relativeReference(cardPath, this.modulePath)
@@ -473,7 +496,7 @@ interface CodeRefBrowseDialogSignature {
     open: boolean;
     onClose: () => void;
     realm: string | undefined;
-    cardPath: string | undefined;
+    cardId: string | undefined;
     kinds: readonly DefinitionKind[];
     suggestedTypes: readonly ResolvedCodeRef[];
     onPick: (entry: string) => void;
@@ -499,7 +522,7 @@ export class CodeRefBrowseDialog extends GlimmerComponent<CodeRefBrowseDialogSig
         {{#if @open}}
           <CodeRefBrowser
             @realm={{@realm}}
-            @cardPath={{@cardPath}}
+            @cardId={{@cardId}}
             @kinds={{@kinds}}
             @suggestedTypes={{@suggestedTypes}}
             @onPick={{@onPick}}

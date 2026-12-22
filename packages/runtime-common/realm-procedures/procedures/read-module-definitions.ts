@@ -21,6 +21,7 @@ import {
   type DefinitionCacheEntry,
 } from '../../definition-lookup.ts';
 import type { DefinitionKind } from '../../definitions.ts';
+import type { ErrorEntry } from '../../error.ts';
 import type { RealmResourceIdentifier } from '../../realm-identifiers.ts';
 import { isOperationFailure } from '../../card-operations/types.ts';
 import type { Clearance } from '../clearance.ts';
@@ -123,12 +124,17 @@ async function read(
   }
 
   let entry = await host.cachedModuleDefinitions(module);
-  // Only a module the cache holds nothing for is rendered for this caller,
-  // so only that takes from the bucket, as in `readDefinition`.
-  if (!entry) {
-    let limited = await limits.take('definition-miss');
-    if (limited) {
-      return limited;
+  // A module cached as an error is read through too, as in `readDefinition`:
+  // the read answers the row until it expires, then renders the module again,
+  // so a caller retrying a broken or slow module gets a fresh answer. Only a
+  // module the cache holds nothing for is rendered for this caller, so only
+  // that takes from the bucket.
+  if (!entry || entry.error) {
+    if (!entry) {
+      let limited = await limits.take('definition-miss');
+      if (limited) {
+        return limited;
+      }
     }
     try {
       entry = await host.moduleDefinitions(module);
@@ -160,6 +166,7 @@ function answerFor(
   clearance: Clearance,
 ): ModuleDefinitionsRead | Refusal {
   let exports: ModuleExportSummary[] = [];
+  let failed: ErrorEntry | undefined;
   // The entry keys each definition by its type's full key, `<module>/<name>`,
   // and an export name holds no slash.
   for (let [key, result] of Object.entries(entry.definitions)) {
@@ -169,13 +176,18 @@ function answerFor(
         kind: result.definition.type,
         displayName: result.definition.displayName,
       });
+    } else {
+      failed ??= result;
     }
   }
-  // A module whose render failed outright defines nothing. A render that
-  // didn't finish says nothing about the module, so it is not ready; any
-  // other failure is the module's own, which the caller can fix.
-  if (entry.error && exports.length === 0) {
-    if (isTransientModuleError(entry.error)) {
+  // A module whose render failed outright, or whose every type failed to
+  // build, defines nothing. A render that didn't finish says nothing about
+  // the module, so it is not ready; any other failure is the module's own,
+  // which the caller can fix. A 404 here is one of the module's imports: the
+  // cache keeps no row for a module that is itself missing.
+  let error = entry.error ?? failed;
+  if (error && exports.length === 0) {
+    if (isTransientModuleError(error)) {
       return {
         kind: 'not-ready',
         title: DEFINITION_NOT_READY_TITLE,
@@ -183,13 +195,10 @@ function answerFor(
         retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
       };
     }
-    if (entry.error.error.status === 404) {
-      return undefined;
-    }
     return refusal(
       clearance,
       { code: 'unprocessable' },
-      `the module ${module} did not load: ${entry.error.error.message}`,
+      `the module ${module} did not load: ${error.error.message}`,
     );
   }
   exports.sort((a, b) => a.name.localeCompare(b.name));
