@@ -210,9 +210,11 @@ export default class FileChooserModal extends Component<Signature> {
           ? paths.map((path) => realmPaths.fileRRI(path))
           : [];
         if (deferred && (fileIds.length || uploaded.length)) {
+          // Read past the store's cache: previewing a file caches it, and a
+          // pick must learn that a file was deleted since.
           let loaded = await Promise.all(
             fileIds.map((fileId) =>
-              this.store.get(fileId, { type: 'file-meta' }),
+              this.store.getWithoutCache(fileId, { type: 'file-meta' }),
             ),
           );
           let picked: FileDef[] = [];
