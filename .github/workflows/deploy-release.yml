@@ -357,11 +357,11 @@ jobs:
             exit 1
           fi
 
-          # The hook answers 200 when it can't read the reindex requests, so
-          # flag the error on the run's summary.
+          # The hook answers 200 when it can't read or record the reindex
+          # requests, so flag the error on the run's summary.
           reindex_requests_error=$(echo "$response_body" | jq -r '.reindexRequestsError // empty | gsub("%";"%25") | gsub("\r";"%0D") | gsub("\n";"%0A")' 2>/dev/null || true)
           if [ -n "$reindex_requests_error" ]; then
-            echo "::warning title=Reindex requests not read::$reindex_requests_error"
+            echo "::warning title=Reindex request error::$reindex_requests_error"
           fi
 
   # Destructive ("removal") migrations — column/table drops and renames, held in

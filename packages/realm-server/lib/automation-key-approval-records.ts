@@ -139,7 +139,7 @@ export async function approvedVersionOf(
   approver: string,
 ): Promise<AutomationVersion | undefined> {
   let [row] = await query(dbAdapter, [
-    'SELECT version FROM automation_key_approvals WHERE automation_id =',
+    'SELECT version, caps FROM automation_key_approvals WHERE automation_id =',
     param(automationId),
     'AND approved_by =',
     param(approver),
@@ -148,9 +148,14 @@ export async function approvedVersionOf(
   if (!row) {
     return undefined;
   }
-  return (
-    typeof row.version === 'string' ? JSON.parse(row.version) : row.version
-  ) as AutomationVersion;
+  let parse = (value: unknown) =>
+    typeof value === 'string' ? JSON.parse(value) : value;
+  let version = parse(row.version) as AutomationVersion;
+  let caps = parse(row.caps) as AutomationVersion['caps'] | null;
+  // The caps are the ceilings from the column the approval is matched on
+  // (`readApprovedVersions`). An approval recorded before caps entered
+  // `version` has them only there.
+  return caps ? { ...version, caps } : version;
 }
 
 // The automation card's title as indexed, or null when the index has none.

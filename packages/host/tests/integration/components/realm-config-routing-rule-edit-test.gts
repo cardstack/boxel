@@ -233,47 +233,29 @@ module(
       await waitFor(
         `[data-test-card-chooser-modal] [data-test-realm-url="${testRealmURL}"]`,
       );
-      // The realm picker is wrapped in WithKnownRealmsLoaded, which
-      // renders a `<:loading>` block until the realms list resolves;
-      // the actual picker trigger is only present in the `<:default>`
-      // block. Wait for it. Scoping to `[data-test-card-chooser-modal]`
-      // dodges the operator-mode SearchSheet, which renders its own
-      // (unlocked) RealmPicker alongside the modal's.
-      await waitFor('[data-test-card-chooser-modal] [data-test-realm-picker]');
-
-      // power-select reflects `@disabled` on the trigger as
-      // `aria-disabled="true"` — this is the reliable signal for
-      // "the realm picker is locked". A custom dynamic data-test
-      // attribute bound through Picker's `...attributes` does not
-      // round-trip its reactivity through the BoxelMultiSelect →
-      // PowerSelect → ember-basic-dropdown chain.
-      assert
-        .dom('[data-test-card-chooser-modal] [data-test-realm-picker]')
-        .hasAttribute('aria-disabled', 'true', 'the realm picker is locked');
-      // The picker's selected pill must NOT be the "All" / "Select All"
-      // option. If `consumingRealm` doesn't reach the chooser,
-      // `initialSelectedRealmsForPanel` returns undefined,
-      // `selectedRealms` stays empty, and `pickerSelected` falls back
-      // to the `Select All (...)` option (labeled "All") — meaning
-      // search is unscoped (the original code-submode bug).
-      // Check the selected-pill's own `data-test-boxel-picker-selected-item`
-      // value rather than the realm name, because the user-visible
-      // realm name comes from `realm.info()` and shows the
-      // "Unnamed Workspace" placeholder until that async fetch resolves.
+      // A locked scope renders as a fixed label, not a dropdown. The name
+      // carries the realm it is fixed to, which is checked by id because the
+      // user-visible name races `realm.info()`. If `consumingRealm` doesn't
+      // reach the chooser, nothing is selected and the label falls back to
+      // the unscoped "All" option.
+      await waitFor(
+        '[data-test-card-chooser-modal] [data-test-realm-picker-fixed]',
+      );
       assert
         .dom(
-          '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-selected-item="All"]',
+          `[data-test-card-chooser-modal] [data-test-realm-picker-fixed-name="${testRealmURL}"]`,
         )
-        .doesNotExist(
-          'the realm picker is scoped to a specific realm, not the unscoped "All" select-all pill',
-        );
+        .exists('the realm is fixed to the consuming realm');
       assert
         .dom(
-          '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-remove-button]',
+          '[data-test-card-chooser-modal] [data-test-realm-picker-fixed-name]',
         )
-        .doesNotExist(
-          'the consuming-realm pill does not offer a remove affordance when the picker is locked',
-        );
+        .exists({ count: 1 }, 'no other realm is in scope');
+      assert
+        .dom(
+          '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-trigger]',
+        )
+        .doesNotExist('the locked realm offers no dropdown to change it');
       assert
         .dom(
           `[data-test-card-chooser-modal] [data-test-realm-url="${testRealmURL}"]`,
@@ -597,8 +579,12 @@ module(
         .dom('[data-test-redirect-input]')
         .hasValue('/terms', 'the stored target is shown');
       assert
-        .dom('[data-test-status-code-select]')
-        .containsText('301', 'the stored status code is selected');
+        .dom('[data-test-routing-rule-edit]')
+        .doesNotContainText(
+          'Redirect type',
+          'a redirect always answers 302, so no status code is offered',
+        );
+      assert.dom('[data-test-routing-rule-edit]').doesNotContainText('301');
       assert
         .dom('[data-test-add-new="instance"]')
         .doesNotExist('the card chooser is not shown for a redirect rule');
@@ -1971,6 +1957,34 @@ module(
       });
     });
 
+    test('the old address checkbox makes a card route an alias that answers 302', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/p/:id', card: './Pet/:id' },
+        { path: '/old/:id', card: './Pet/:id' },
+        { path: '/older/:id', card: './Pet/:id', statusCode: 301 },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      await waitFor('[data-test-route="2"] [data-test-route-alias] input');
+      assert
+        .dom('[data-test-route="3"] [data-test-route-alias] input')
+        .isChecked('a route written with 301 is an alias');
+
+      await click('[data-test-route="2"] [data-test-route-alias] input');
+      await waitForAsync(
+        async () => (await storedRules())[1].statusCode !== undefined,
+      );
+      assert.deepEqual((await storedRules())[1], {
+        path: '/old/:id',
+        card: './Pet/:id',
+        statusCode: 302,
+      });
+    });
+
     test('a card by file path route shows an example address and card', async function (assert) {
       await renderRealmConfigEdit([{ path: '/p/:id', card: './Pet/:id' }]);
 
@@ -2543,7 +2557,7 @@ module(
       await waitFor('[data-test-route="1"] [data-test-route-status]');
       assert
         .dom('[data-test-route="1"] [data-test-route-summary]')
-        .hasText('To /new (permanent)');
+        .hasText('To /new');
       assert
         .dom('[data-test-route="2"] [data-test-route-summary]')
         .hasText('Cards in Pet');

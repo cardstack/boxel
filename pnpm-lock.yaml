@@ -861,6 +861,9 @@ importers:
       '@cardstack/boxel-ui':
         specifier: workspace:*
         version: link:../boxel-ui
+      '@cardstack/bxl':
+        specifier: workspace:*
+        version: link:../bxl
       '@cardstack/runtime-common':
         specifier: workspace:*
         version: link:../runtime-common

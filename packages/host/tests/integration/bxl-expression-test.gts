@@ -8,7 +8,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -112,6 +112,24 @@ module('Integration | bxl expressions on real cards', function (hooks) {
     );
   });
 
+  test('the bxl tag computes the same value as the bxl(fx) call', async function (assert) {
+    class Quote extends CardDef {
+      static displayName = 'Quote';
+      @field subtotal = contains(NumberField);
+      @field note = contains(StringField);
+      @field viaTag = contains(StringField, {
+        computeVia: bxl`ROUND(Subtotal * 1.075, 2) & " " & Note`,
+      });
+      @field viaCall = contains(StringField, {
+        computeVia: bxl(fx`ROUND(Subtotal * 1.075, 2) & " " & Note`),
+      });
+    }
+
+    let quote = new Quote({ subtotal: 99.99, note: 'net' });
+    assert.strictEqual(quote.viaTag, '107.49 net');
+    assert.strictEqual(quote.viaTag, quote.viaCall);
+  });
+
   // ===========================================================================
   // Linked-card traversal
   // ===========================================================================
@@ -143,6 +161,102 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       searchDoc.lossRatio,
       undefined,
       'a computed chained off the query-derived aggregates is omitted too',
+    );
+  });
+
+  // ===========================================================================
+  // Card-input builtins
+  // ===========================================================================
+
+  test('card-input builtins read the indexed card, its type and its location', async function (assert) {
+    // The builtins read what card-api keeps on a live instance: the class's
+    // displayName, the card's [meta] and a field value's [relativeTo]. Those
+    // are card-api's own conventions, so they are checked here, on a card the
+    // real indexer loaded, rather than only on stand-ins.
+    await realm.write(
+      'card-inputs.gts',
+      `
+        import { CardDef, FieldDef, field, contains } from '@cardstack/base/card-api';
+        import NumberField from '@cardstack/base/number';
+        import StringField from '@cardstack/base/string';
+        import { expression } from '@cardstack/bxl';
+
+        export class Venue extends FieldDef {
+          static displayName = 'Venue';
+          @field photo = contains(StringField);
+          @field photoURL = contains(StringField, {
+            computeVia: expression('resolveURL(Photo)'),
+          });
+          @field kind = contains(StringField, {
+            computeVia: expression('cardDisplayName()'),
+          });
+        }
+
+        export class Listing extends CardDef {
+          static displayName = 'Listing';
+          @field headline = contains(StringField);
+          @field logo = contains(StringField);
+          @field price = contains(NumberField);
+          @field body = contains(StringField);
+          @field venue = contains(Venue);
+          @field label = contains(StringField, {
+            computeVia: expression(
+              'IF(ISBLANK(Headline), "Untitled " & cardDisplayName(), Headline)',
+            ),
+          });
+          @field logoURL = contains(StringField, {
+            computeVia: expression('resolveURL(Logo)'),
+          });
+          @field priceText = contains(StringField, {
+            computeVia: expression('formatNumber(Price, 2)'),
+          });
+          @field wordCount = contains(NumberField, {
+            computeVia: expression('words(markdownText(Body))'),
+          });
+          @field updated = contains(NumberField, {
+            computeVia: expression('cardMeta("lastModified")'),
+          });
+        }
+      `,
+    );
+    await realm.write(
+      'Listing/l-1.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {
+            logo: '../images/logo.png',
+            price: 1234567.5,
+            body: '# Loft\n\nA **bright** loft, see [photos](./p).',
+            venue: { photo: './hall.jpg' },
+          },
+          meta: {
+            adoptsFrom: { module: '../card-inputs', name: 'Listing' },
+          },
+        },
+      }),
+    );
+
+    let id = `${testRealmURL}Listing/l-1`;
+    let entry = (await realm.realmIndexQueryEngine.instance(
+      new URL(id),
+    )) as IndexedInstance;
+    let searchDoc = await indexedSearchDoc(id);
+    assert.strictEqual(searchDoc.label, 'Untitled Listing');
+    assert.strictEqual(searchDoc.logoURL, `${testRealmURL}images/logo.png`);
+    assert.strictEqual(searchDoc.priceText, '1,234,567.50');
+    assert.strictEqual(searchDoc.wordCount, 6);
+    assert.strictEqual(
+      searchDoc.venue?.photoURL,
+      `${testRealmURL}Listing/hall.jpg`,
+      'a field value resolves against the card it sits on',
+    );
+    assert.strictEqual(searchDoc.venue?.kind, 'Venue');
+    assert.strictEqual(typeof searchDoc.updated, 'number');
+    assert.strictEqual(
+      searchDoc.updated,
+      entry.instance.meta.lastModified,
+      "cardMeta reads the card's own metadata, in seconds",
     );
   });
 

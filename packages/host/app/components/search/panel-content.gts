@@ -516,6 +516,12 @@ export default class PanelContent extends Component<Signature> {
       </AdornContext>
     </div>
     <style scoped>
+      /* The grid view's column count sets how many results show, so the
+         width must not change when a scrollbar appears, or the two would
+         keep flipping each other. Compact and mini have no grid view. */
+      .search-sheet-content:not(.compact, .mini) {
+        scrollbar-gutter: stable;
+      }
       .search-sheet-content {
         display: flex;
         flex-direction: column;
