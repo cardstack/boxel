@@ -444,8 +444,11 @@ export default class AccountSwitch extends Component {
 
   // An add signed in as `session`'s account. The account the app is already
   // on is no account to add, and the page says so; any other is switched to.
+  // The app names its account (`current`); the window's own account stands in
+  // only when it doesn't, since after a failed switch the window holds an
+  // account the app never took.
   private addedAccount(session: Session, from: string | undefined) {
-    if (session.user === from || session.user === appAccount()) {
+    if (session.user === (appAccount() ?? from)) {
       this.page.state = { name: 'already-using', user: session.user };
       return;
     }
@@ -457,11 +460,12 @@ export default class AccountSwitch extends Component {
   }
 
   // The add starts again from the account the window now holds, so a reload
-  // shows the form rather than this page again.
+  // shows the form rather than this page again. A browser already at its
+  // limit shows the limit instead, as opening the add does.
   private addDifferent = () => {
     forgetAlreadyHere();
     beginSwitch(storedSession()?.user);
-    this.page.state = { name: 'add' };
+    this.page.state = { name: atLimit() ? 'at-limit' : 'add' };
   };
 
   private tryAgain = () => {

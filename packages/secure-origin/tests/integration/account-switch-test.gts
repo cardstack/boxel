@@ -528,6 +528,43 @@ module('Integration | account switch', function (hooks) {
     assert.deepEqual(navigations, [], 'no hand-off');
   });
 
+  test('retrying an add after a failed switch hands the account to the app', async function (assert) {
+    // The window took Bob before a hand-off the app couldn't redeem, so the
+    // window is on Bob and the app still on Alice.
+    keep([], BOB);
+    serve({ live: new Set([`token-of-${BOB}`]), signsInAs: BOB });
+    visit({ switch: 'add', current: ALICE });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-add]');
+    await fillIn('[data-test-secure-username]', 'bob');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await settled();
+
+    assert.dom('[data-test-secure-switch-already-using]').doesNotExist();
+    assert.strictEqual(handOff().fragment['userId'], BOB);
+  });
+
+  test('signing in as a different account from a browser at its limit shows the limit', async function (assert) {
+    keep(
+      Array.from({ length: MAX_ACCOUNTS - 1 }, (_, i) => ({
+        user: `@kept${i}:example.test`,
+      })),
+    );
+    serve({ live: new Set(), signsInAs: ALICE });
+    visit({ switch: 'add', current: ALICE });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-add]');
+    await fillIn('[data-test-secure-username]', 'alice');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await waitFor('[data-test-secure-switch-already-using]');
+    await click('[data-test-secure-switch-add-different]');
+
+    assert.dom('[data-test-secure-switch-at-limit]').exists();
+    assert.dom('[data-test-secure-switch-add]').doesNotExist();
+  });
+
   test('cancelling an add gives the window back to the account it had', async function (assert) {
     keep([], ALICE);
     serve({ live: new Set([`token-of-${ALICE}`]) });
