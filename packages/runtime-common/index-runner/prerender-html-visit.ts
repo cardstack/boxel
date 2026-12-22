@@ -568,7 +568,9 @@ export async function runPrerenderHtmlPass({
 // carries a generation, and it waits for `current_generation` to reach that,
 // bounded by `spawningJobId`'s liveness. A reconcile's generation is already
 // committed, so its first probe passes.
-async function awaitSpawningPasses({
+//
+// The `shadow_index` job waits on its spawning passes through this too.
+export async function awaitSpawningPasses({
   dbAdapter,
   realmURL,
   spawningIndexPasses,

@@ -1766,6 +1766,12 @@ export class IndexRunner {
     return this.#batch?.committedAt;
   }
 
+  // The id of the pass's batch, which its `realm_index_commits` row carries,
+  // or undefined before the pass has a batch.
+  get passId(): string | undefined {
+    return this.#batch?.passId;
+  }
+
   private async getModuleCacheContext() {
     if (this.#moduleCacheContext) {
       return this.#moduleCacheContext;

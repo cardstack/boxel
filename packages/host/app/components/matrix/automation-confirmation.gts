@@ -75,7 +75,9 @@ export default class AutomationConfirmationView extends Component<Signature> {
             value:
               confirmation.estimatedCredits === undefined
                 ? 'Unknown'
-                : `About ${credits(confirmation.estimatedCredits)} a month, by Boxel's estimate`,
+                : confirmation.aiUnmeasured
+                  ? `About ${credits(confirmation.estimatedCredits)} a month plus AI, by Boxel's estimate. No run has used AI yet, so a Preview measures it.`
+                  : `About ${credits(confirmation.estimatedCredits)} a month, by Boxel's estimate`,
           },
           {
             key: 'Monthly cap',

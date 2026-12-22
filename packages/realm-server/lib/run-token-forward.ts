@@ -3,6 +3,7 @@ import {
   type DBAdapter,
   type DefinitionLookup,
   type RealmIdentifier,
+  type ReportAutomationChange,
   type ReportRunChange,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -16,6 +17,7 @@ import {
   admitAutomationRunAIRequest,
   settleAutomationRunAIRequest,
 } from './automation-ai-spending.ts';
+import { endRunForCredits } from './automation-spending.ts';
 import { openRouterModelsRealmURL } from './ai-batch-estimate.ts';
 import { checkAutomationModel } from './automation-models.ts';
 import { openRouterModelPrice } from './openrouter-model-price.ts';
@@ -72,12 +74,16 @@ export async function admitRunForward(
     definitionLookup,
     virtualNetwork,
     reportRunChange,
+    reportAutomationChange,
   }: {
     dbAdapter: DBAdapter;
     definitionLookup: DefinitionLookup;
     virtualNetwork: VirtualNetwork;
-    // Told when the request ends the run at a cap.
+    // Told when the request ends the run at a cap or for credits.
     reportRunChange?: ReportRunChange;
+    // Told when ending the run for credits moves its automation to waiting
+    // for credits.
+    reportAutomationChange?: ReportAutomationChange;
   },
   {
     run: admitted,
@@ -188,6 +194,18 @@ export async function admitRunForward(
         return refuse(
           403,
           `${admission.message} Boxel ended the run. A realm administrator should raise the AI spending limit in this automation and then resume the automation.`,
+          `run ${run.runId}: ${admission.message}`,
+        );
+      case 'insufficient-credits':
+        await endRunForCredits(
+          dbAdapter,
+          { runId: run.runId, attempt: run.attempt },
+          admission.message,
+          { reportRunChange, reportAutomationChange },
+        );
+        return refuse(
+          403,
+          `${admission.message} Boxel ended the run.`,
           `run ${run.runId}: ${admission.message}`,
         );
       case 'run-not-running':
