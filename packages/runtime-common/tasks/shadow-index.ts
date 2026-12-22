@@ -197,9 +197,12 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
     }
 
     let recordedAt = Date.now();
+    let lastCommittedAt =
+      'lastCommittedAt' in gate ? gate.lastCommittedAt : undefined;
     let definitions = await nodeDefinitions?.build(
       urls.filter((url) => hasExecutableExtension(url)),
       {
+        notBefore: lastCommittedAt,
         beforeEach() {
           heartbeatJob(jobInfo?.reservationId);
           return !jobReleased(jobInfo?.reservationId);
@@ -229,8 +232,8 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
       coalescedPublishes: args.coalescedPublishes ?? 0,
       droppedUrls: args.droppedUrls ?? 0,
       spawnGateMs: gate.waitMs,
-      ...('lastCommittedAt' in gate && gate.lastCommittedAt !== undefined
-        ? { lagMs: recordedAt - gate.lastCommittedAt }
+      ...(lastCommittedAt !== undefined
+        ? { lagMs: recordedAt - lastCommittedAt }
         : {}),
       ...(definitions
         ? {

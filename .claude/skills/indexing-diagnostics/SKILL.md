@@ -2387,11 +2387,18 @@ ORDER BY builder, entries DESC;
 
 **What they are.** The Node builder compiles a module's definitions from its authored source, without a prerender tab and without running the module. In stage 1 they are shadow entries: every reader (searches, card operations, the indexer) uses the `tab` entries, so a wrong or missing `node` entry breaks nothing a user sees. A module can have a `tab` row and a `node` row with the same `url`, `resolved_realm_url`, `cache_scope` and `auth_user_id`, so **filter on `builder` in any query over `modules`**, or it counts modules twice.
 
-**When they are written.** A `shadow_index` job builds one for each module among the URLs its index pass indexed, and for each module of another realm those reach, stored under that realm's key. This needs `SHADOW_DEFINITIONS=true` on the shadow-index worker, besides what the shadow itself needs (`SHADOW_INDEX=true` and `--shadowIndexCount`; see `node-index-diagnosis`). It is off by default, and read when the worker starts. An entry already in place is used as it is.
+**When they are written.** A `shadow_index` job builds one for each module among the URLs its index pass indexed, and for each module of another realm those reach, stored under that realm's key. This needs `SHADOW_DEFINITIONS=true` on the shadow-index worker, besides what the shadow itself needs (`SHADOW_INDEX=true` and `--shadowIndexCount`; see `node-index-diagnosis`). It is off by default, and read when the worker starts. An entry already in place is used as it is, unless it was built before the index pass the job follows committed. A module that imports an edited one is not among the pass's URLs, so it loses its entry and gets a new one when a job next reaches it.
 
 **What a row holds.** `definitions` has the shape of a tab entry's, and each definition adds `extends`, `route` and `translation` (`authored`, or `rejected` with reason codes). `deps` names the modules its definitions reach through `extends`, field types and operations, so it is shorter than a tab entry's, which names every module the import graph loads. `diagnostics` is null: no render ran.
 
-**What removes them.** The same invalidation that removes tab entries: an edit to a module deletes its rows and those of its dependents in the realm, whoever built them. Rows of another `indexer_version` are deleted by the realm's next shadow job once they are a day old.
+**What removes them.** Whatever removes tab entries, with one exception:
+
+- An edit to a module deletes its rows and those of its dependents in the realm, whoever built them, when it is written and again when its index pass settles. The second time, `node` rows whose build started after that pass committed (`created_at` at or after its `realm_index_commits.committed_at`) are kept: they are what the pass's shadow job built.
+- A reindex deletes the realm's rows. One the realm runs itself deletes them when it settles, with the same exception. One an operator asks for, and a publish, delete them before the index pass.
+- A realm server that starts, and the post-deployment and full-reindex handlers, delete every realm's rows. So **after a deploy there are few `node` rows** until index passes reach the modules again. `REALM_SERVER_SKIP_MODULES_CACHE_CLEAR_ON_STARTUP=true` turns off the one at startup.
+- The realm's next shadow job deletes rows of another `indexer_version` once they are a day old.
+
+For a `node` row, `created_at` is when its build started; for a `tab` row, when it was stored.
 
 ```sql
 -- One module's entries side by side.
@@ -2427,7 +2434,7 @@ WHERE builder = 'node' AND resolved_realm_url = '<realmURL>'
 GROUP BY 1 ORDER BY 2 DESC;
 ```
 
-**Reading an error.** `406` means the module, or one it imports, doesn't parse. `404` means an import doesn't exist, or is in a realm the importing realm's owner may not read; the message names it. `500` most often means a module doesn't export the name asked of it. `503` means a source read got no answer; such a row expires within seconds. Any other status is what the realm answered when the source was read. An error row is rebuilt by the first job that reaches the module after it expires.
+**Reading an error.** `406` means the module, or one it imports, doesn't parse. `404` means an import doesn't exist, or is in a realm the importing realm's owner may not read; the message names it. `500` most often means a module doesn't export the name asked of it. A source read that got no answer, or an answer other than the file or a 404, stores no row: the job tries the module once more at its end, then counts it in `definitionsFailed`. An error row is rebuilt by the first job that reaches the module after it expires.
 
 **Reading it from a running process.** The realm server and each worker compute it once when they start (`computeIndexerVersion` in `packages/realm-server/lib/indexer-version.ts`, about 5 ms) and log it on the `indexer-version` channel at `info`, as one line: `indexer_version=<hash>`. The line is written only at startup, so search back to when the task started:
 

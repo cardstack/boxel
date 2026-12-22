@@ -4,6 +4,7 @@ import { basename } from 'path';
 
 import {
   baseRealm,
+  CachingDefinitionLookup,
   IndexWriter,
   insertPermissions,
   rri,
@@ -27,6 +28,8 @@ import {
   PgQueueRunner,
   type PgAdapter,
 } from '@cardstack/postgres';
+import sinon from 'sinon';
+import { ModuleCacheInvalidationListener } from '../lib/module-cache-invalidation-listener.ts';
 import {
   createVirtualNetwork,
   realmSecretSeed,
@@ -39,6 +42,7 @@ import {
 
 const clinic = 'http://127.0.0.1:4445/clinic/';
 const zoo = 'http://127.0.0.1:4446/zoo/';
+const vault = 'http://127.0.0.1:4447/vault/';
 const clinicOwner = '@node-test_realm:localhost';
 const zooOwner = '@test_realm:localhost';
 const VERSION = 'test-version';
@@ -63,6 +67,8 @@ module(basename(import.meta.filename), function (hooks) {
   let publisher: QueuePublisher;
   let virtualNetwork: VirtualNetwork;
   let fetched: string[];
+  // Called before each read, which it answers when it returns a response.
+  let onFetch: ((url: string) => Promise<Response | undefined>) | undefined;
   let nodeDefinitions: NodeDefinitions;
 
   setupPermissionedRealmsCached(hooks, {
@@ -101,6 +107,10 @@ module(basename(import.meta.filename), function (hooks) {
             import { CardDef } from "@cardstack/base/card-api";
             export class Unparsable extends CardDef {
           `,
+          'unserved.gts': `
+            import { Skill } from "@cardstack/skills/skill";
+            export class Unserved extends Skill {}
+          `,
           'orphan.gts': `
             import { Parent } from "./parent";
             export class Orphan extends Parent {}
@@ -124,6 +134,19 @@ module(basename(import.meta.filename), function (hooks) {
           `,
         },
       },
+      {
+        realmURL: vault,
+        permissions: {
+          [clinicOwner]: ['read', 'write', 'realm-owner'],
+          '@reader:localhost': ['read'],
+        },
+        fileSystem: {
+          'secret.gts': `
+            import { CardDef } from "@cardstack/base/card-api";
+            export class Secret extends CardDef {}
+          `,
+        },
+      },
     ],
     onRealmSetup(args) {
       realm = args.realms[0].realm;
@@ -141,10 +164,12 @@ module(basename(import.meta.filename), function (hooks) {
       '@base_realm:localhost': ['read', 'realm-owner'],
     });
     fetched = [];
+    onFetch = undefined;
     nodeDefinitions = makeNodeDefinitions();
   });
 
   hooks.afterEach(function () {
+    sinon.restore();
     enableShadowIndex(false);
   });
 
@@ -158,6 +183,10 @@ module(basename(import.meta.filename), function (hooks) {
       async getAuthedFetch({ realmUsername }) {
         return (async (input: URL, init?: RequestInit) => {
           fetched.push(`${realmUsername} ${input.href}`);
+          let answer = await onFetch?.(input.href);
+          if (answer) {
+            return answer;
+          }
           return await virtualNetwork.fetch(input, init);
         }) as typeof globalThis.fetch;
       },
@@ -367,6 +396,126 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(patient?.definitions, {});
   });
 
+  test('a module of a realm created since the last build is found', async function (assert) {
+    let [owner] = (await dbAdapter.execute(
+      `SELECT * FROM realm_user_permissions WHERE realm_url = $1 AND realm_owner`,
+      { bind: [zoo] },
+    )) as { username: string }[];
+    assert.strictEqual(owner.username, zooOwner);
+    await dbAdapter.execute(
+      `DELETE FROM realm_user_permissions WHERE realm_url = $1`,
+      { bind: [zoo] },
+    );
+    await nodeDefinitions.build([`${clinic}address.gts`]);
+
+    await insertPermissions(dbAdapter, new URL(zoo), {
+      '*': ['read'],
+      [zooOwner]: ['read', 'write', 'realm-owner'],
+    });
+    await nodeDefinitions.build([`${clinic}patient.gts`]);
+    let patient = await nodeRow(`${clinic}patient.gts`);
+    assert.true(patient?.deps.includes(`${zoo}animal`), 'it is a dep');
+    assert.true(
+      definitionIn(patient, 'Patient')?.types.includes(`${zoo}animal/Animal`),
+    );
+  });
+
+  test('a module belongs to the innermost realm that holds it', async function (assert) {
+    await insertPermissions(dbAdapter, new URL('http://127.0.0.1:4445/'), {
+      '*': ['read'],
+      [zooOwner]: ['read', 'realm-owner'],
+    });
+    // Rewritten, so that the outer realm is the first the database lists.
+    await dbAdapter.execute(
+      `UPDATE realm_user_permissions SET realm_url = realm_url WHERE realm_url = $1`,
+      { bind: [clinic] },
+    );
+    await nodeDefinitions.build([`${clinic}address.gts`]);
+    let address = await nodeRow(`${clinic}address.gts`);
+    assert.strictEqual(address?.resolved_realm_url, clinic);
+  });
+
+  test('an import from a realm this server does not serve is not an exception', async function (assert) {
+    let built = await nodeDefinitions.build([`${clinic}unserved.gts`]);
+    assert.deepEqual(built, { entries: 1, errors: 0, failed: 0 });
+    let unserved = await nodeRow(`${clinic}unserved.gts`);
+    assert.strictEqual(unserved?.error_doc, null);
+    assert.deepEqual(unserved?.deps, []);
+  });
+
+  test('a read that gets no answer is tried once more, and stores nothing if it still gets none', async function (assert) {
+    let answers = 0;
+    let noAnswer = () => new Response('', { status: 503 });
+    onFetch = async (url) =>
+      url === `${clinic}address.gts` && answers++ === 0
+        ? noAnswer()
+        : undefined;
+    let built = await nodeDefinitions.build([`${clinic}address.gts`]);
+    assert.strictEqual(built.errors + built.failed, 0);
+    assert.ok(definitionIn(await nodeRow(`${clinic}address.gts`), 'Address'));
+
+    onFetch = async (url) =>
+      url === `${zoo}animal.gts` ? noAnswer() : undefined;
+    assert.deepEqual(await nodeDefinitions.build([`${clinic}patient.gts`]), {
+      entries: 0,
+      errors: 0,
+      failed: 1,
+    });
+    assert.notOk(await nodeRow(`${clinic}patient.gts`));
+  });
+
+  test('a build that another process invalidates is discarded and built again', async function (assert) {
+    let listener = new ModuleCacheInvalidationListener({
+      dbAdapter,
+      definitionLookup: nodeDefinitions.lookup,
+    });
+    await listener.start();
+    try {
+      let edited = false;
+      onFetch = async (url) => {
+        if (url !== `${clinic}address.gts` || edited) {
+          return undefined;
+        }
+        edited = true;
+        // The build gets the source it asked for, and the edit lands before
+        // it can store what it made of it.
+        let before = await virtualNetwork.fetch(url, {
+          headers: { Accept: 'application/vnd.card+source' },
+        });
+        let source = await before.text();
+        let generation = nodeDefinitions.lookup.definitionGeneration();
+        await realm.write(
+          'address.gts',
+          source.replace(
+            '@field city',
+            '@field postcode = contains(StringField);\n@field city',
+          ),
+        );
+        await waitUntil(
+          async () =>
+            nodeDefinitions.lookup.definitionGeneration() > generation,
+          { timeoutMessage: 'the build did not hear of the edit' },
+        );
+        return new Response(source, {
+          headers: { 'content-type': 'application/vnd.card+source' },
+        });
+      };
+      let built = await nodeDefinitions.build([`${clinic}address.gts`]);
+      assert.true(edited, 'the module was edited during its build');
+      assert.strictEqual(built.errors + built.failed, 0);
+      let address = definitionIn(
+        await nodeRow(`${clinic}address.gts`),
+        'Address',
+      );
+      assert.true(
+        Object.keys(address!.definition.fields).includes('postcode'),
+        'the entry stored has the edit',
+      );
+    } finally {
+      await listener.shutDown();
+    }
+  });
+
   test('an entry another version built is not used, and is deleted once it is old', async function (assert) {
     await makeNodeDefinitions('older').build([`${clinic}address.gts`]);
     await nodeDefinitions.build([`${clinic}address.gts`]);
@@ -390,7 +539,11 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('in a shadow_index job', function () {
-    async function runShadowJob(withDefinitions: boolean) {
+    // Runs `during` with a shadow-index worker claiming jobs.
+    async function withShadowWorker(
+      withDefinitions: boolean,
+      during: () => Promise<void>,
+    ) {
       let runner = new PgQueueRunner({
         adapter: dbAdapter,
         workerId: 'node-definitions-test-worker',
@@ -422,33 +575,171 @@ module(basename(import.meta.filename), function (hooks) {
       });
       await worker.run();
       try {
-        let job = await publisher.publish<unknown>({
+        await during();
+      } finally {
+        await runner.destroy();
+      }
+    }
+
+    // Waits until a shadow job has run, and none is left to.
+    async function shadowJobsDone() {
+      await waitUntil(
+        async () => {
+          let jobs = (await dbAdapter.execute(
+            `SELECT status FROM jobs WHERE job_type = 'shadow_index'`,
+          )) as { status: string }[];
+          return (
+            jobs.length > 0 && jobs.every(({ status }) => status === 'resolved')
+          );
+        },
+        { timeout: 30000, timeoutMessage: 'the shadow job did not finish' },
+      );
+    }
+
+    async function runShadowJob(
+      withDefinitions: boolean,
+      realmURL = clinic,
+      url = `${clinic}person.gts`,
+    ) {
+      await withShadowWorker(withDefinitions, async () => {
+        await publisher.publish<unknown>({
           jobType: 'shadow_index',
-          concurrencyGroup: shadowIndexConcurrencyGroup(clinic),
+          concurrencyGroup: shadowIndexConcurrencyGroup(realmURL),
           priority: shadowIndexPriority,
           timeout: SHADOW_INDEX_JOB_TIMEOUT_SEC,
           args: {
-            realmURL: clinic,
-            urls: [`${clinic}person.gts`],
+            realmURL,
+            urls: [url],
             spawningIndexPasses: [],
             coalescedPublishes: null,
             droppedUrls: null,
           },
         });
-        await waitUntil(
-          async () => {
-            let [{ status }] = (await dbAdapter.execute(
-              `SELECT status FROM jobs WHERE id = $1`,
-              { bind: [job.id] },
-            )) as { status: string }[];
-            return status === 'resolved';
-          },
-          { timeout: 30000, timeoutMessage: 'the shadow job did not finish' },
-        );
-      } finally {
-        await runner.destroy();
-      }
+        await shadowJobsDone();
+      });
     }
+
+    async function latestCommit(): Promise<number> {
+      let [{ latest }] = (await dbAdapter.execute(
+        `SELECT max(generation) AS latest FROM realm_index_commits WHERE realm_url = $1`,
+        { bind: [clinic] },
+      )) as { latest: number | null }[];
+      return latest ?? 0;
+    }
+
+    // Holds back what the realm drops once an index pass has committed until
+    // that pass's shadow job is done: the order in which the drop could take
+    // what the job built.
+    async function dropAfterShadowJob(
+      method: 'invalidate' | 'clearRealmDefinitions',
+    ): Promise<{ held(): number }> {
+      let before = await latestCommit();
+      let held = 0;
+      let original = CachingDefinitionLookup.prototype[method] as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      sinon
+        .stub(CachingDefinitionLookup.prototype, method)
+        .callsFake(async function (
+          this: CachingDefinitionLookup,
+          ...args: unknown[]
+        ) {
+          if ((await latestCommit()) > before) {
+            held++;
+            await shadowJobsDone();
+          }
+          return await original.apply(this, args);
+        } as never);
+      return { held: () => held };
+    }
+
+    test('the entries it builds outlive the index pass that asked for them', async function (assert) {
+      await nodeDefinitions.build([`${clinic}person.gts`]);
+      enableShadowIndex(true);
+      let drop = await dropAfterShadowJob('invalidate');
+      await withShadowWorker(true, async () => {
+        await realm.write(
+          'address.gts',
+          `
+            import { contains, field, FieldDef } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+            export class Address extends FieldDef {
+              @field postcode = contains(StringField);
+            }
+          `,
+        );
+        await realm.indexing();
+        await realm.incrementalIndexing();
+        await shadowJobsDone();
+      });
+      assert.true(drop.held() > 0, 'the realm dropped entries after the job');
+      assert.deepEqual(
+        Object.keys(
+          definitionIn(await nodeRow(`${clinic}address.gts`), 'Address')
+            ?.definition.fields ?? {},
+        ),
+        ['postcode'],
+        'the edited module has an entry with the edit',
+      );
+      assert.notOk(
+        await nodeRow(`${clinic}person.gts`),
+        'its dependent, which the pass did not index, waits for its next build',
+      );
+      assert.notOk(
+        (await rows('tab')).find((row) => row.url === `${clinic}address.gts`),
+        'the tab entry is dropped as before',
+      );
+    });
+
+    test('an entry built before the pass committed is built again', async function (assert) {
+      await nodeDefinitions.build([`${clinic}address.gts`]);
+      let built = await nodeRow(`${clinic}address.gts`);
+      await nodeDefinitions.build([`${clinic}address.gts`], {
+        notBefore: Number(built!.created_at),
+      });
+      assert.deepEqual(await nodeRow(`${clinic}address.gts`), built);
+      await nodeDefinitions.build([`${clinic}address.gts`], {
+        notBefore: Number(built!.created_at) + 1,
+      });
+      assert.true(
+        Number((await nodeRow(`${clinic}address.gts`))!.created_at) >
+          Number(built!.created_at),
+      );
+    });
+
+    test('the entries it builds outlive a full reindex', async function (assert) {
+      await nodeDefinitions.build([`${zoo}animal.gts`, `${clinic}person.gts`]);
+      let animal = await nodeRow(`${zoo}animal.gts`);
+      enableShadowIndex(true);
+      let drop = await dropAfterShadowJob('clearRealmDefinitions');
+      await withShadowWorker(true, async () => {
+        await realm.reindex();
+        await shadowJobsDone();
+      });
+      assert.true(drop.held() > 0, 'the realm dropped entries after the job');
+      assert.ok(
+        definitionIn(await nodeRow(`${clinic}person.gts`), 'Person'),
+        'the reindexed module has an entry',
+      );
+      assert.deepEqual(
+        await nodeRow(`${zoo}animal.gts`),
+        animal,
+        'another realm’s entry is left alone',
+      );
+    });
+
+    test('a shared realm’s entry has the key its tab entry has', async function (assert) {
+      await runShadowJob(true, vault, `${vault}secret.gts`);
+      let node = await nodeRow(`${vault}secret.gts`);
+      let tab = (await rows('tab')).find(
+        (row) => row.url === `${vault}secret.gts`,
+      );
+      assert.ok(definitionIn(node, 'Secret'), 'it was read as its owner');
+      assert.strictEqual(tab?.cache_scope, 'realm-auth');
+      assert.strictEqual(node?.cache_scope, tab?.cache_scope);
+      assert.strictEqual(node?.auth_user_id, tab?.auth_user_id);
+      assert.strictEqual(node?.resolved_realm_url, tab?.resolved_realm_url);
+    });
 
     test('builds the modules it is given when the worker builds Node definitions', async function (assert) {
       await runShadowJob(true);

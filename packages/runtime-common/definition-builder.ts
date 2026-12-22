@@ -27,7 +27,13 @@ export interface DefinitionBuildRequest {
 export type DefinitionBuildResult = Pick<
   ModuleRenderResponse,
   'status' | 'definitions' | 'deps' | 'error' | 'meta'
->;
+> & {
+  // When the build started, stored as when its entry was created. A Node build
+  // gives it, so that an entry's `created_at` says which commits the source it
+  // read is no older than (see `DefinitionDropOptions`). Without it, an entry
+  // is created when it is stored.
+  startedAt?: number;
+};
 
 // Builds the definitions of one module. `CachingDefinitionLookup` owns
 // everything around a build (caching, cross-process coalescing, invalidation
