@@ -121,9 +121,11 @@ service's API (ADR 003).
 realm-historian MUST run a reconcile pass, which compares `realm_file_meta`
 with the paths recorded at HEAD, at startup and every few minutes. It MUST
 run a full sweep, which compares the realm directory with HEAD, daily and on
-request. Each MUST record a difference that no unrecorded event covers as a
-revision by `boxel-system`, and MUST leave out a path that has an unrecorded
-event. The reconcile pass catches a lost journal event. Only the
+request. Both MUST record a difference as a revision by `boxel-system`, and
+MUST leave out a path that has an unrecorded event. The reconcile pass MUST
+record a difference only when the disk agrees with `realm_file_meta`, and
+MUST leave any other to the sweep. The sweep MUST record every difference it
+finds. The reconcile pass catches a lost journal event. Only the
 sweep catches a change that bypassed `realm_file_meta`, such as an edit on
 disk or a write whose process died before its file-meta transaction.
 
@@ -256,8 +258,10 @@ parent directory's attribute-cache lifetime, 30–60 s with the default
 `lookupcache=all`, even after it is recreated. Capturing a deletion opens the
 missing path, so undoing a deletion or reverting to before it within that
 time can be captured as absent. The write is then recorded as superseded
-with `(content not kept)`, and a later reconcile pass records its content as
-`Unattributed changes` by `boxel-system`. This was shown with a simulated
+with `(content not kept)`. Its content is recorded later as `Unattributed
+changes` by `boxel-system`: by the next reconcile pass that finds it on disk,
+or, when a pass already checked the path while it read as missing and so
+skips it, by the daily sweep or after realm-historian restarts. This was shown with a simulated
 stale read in a recorder test, not on an NFS mount.
 
 A reader on another host can see a new HEAD before the objects it names. On
