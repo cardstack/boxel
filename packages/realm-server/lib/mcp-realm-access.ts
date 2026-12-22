@@ -42,6 +42,7 @@ import {
 import {
   isRealmRefusal,
   realmAccessWith,
+  type CardRead,
   type Capabilities,
   type CaptureInput,
   type CaptureResult,
@@ -70,8 +71,14 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/procedure';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import {
+  ATOMIC_WRITE,
+  ATOMIC_WRITE_FAILED,
+  atomicWrite,
+  type AtomicWriteCall,
+} from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
+import {
   readCard,
-  type CardRead,
+  type CardRead as ProcedureCardRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-card';
 import {
   indexingErrors,
@@ -245,7 +252,13 @@ export function inProcessRealmAccess(
                 .slice(AUTOMATION_RUN_CARD_PREFIX.length),
             ),
           }),
-          answer: (document) => document as unknown as JsonApiDocument,
+          // The run card route sends no validator, so the read carries no
+          // `etag`.
+          answer: (document, url, realm) => ({
+            document: document as unknown as JsonApiDocument,
+            url,
+            realm: realm.url,
+          }),
           failure: {
             answer: 'The card could not be read. Try again.',
             log: 'read a card',
@@ -380,6 +393,26 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The source could not be linted. Try again.',
           log: 'lint a source',
+        },
+      }),
+    // Through the realm's own `execute`, as `POST /_atomic` is served, in the
+    // workspace the call names: the batch reaches the procedure as the
+    // route's body carries it, so a batch the route would refuse is refused
+    // here, all or nothing. It never waits for its index pass; a tool reads
+    // how indexing went separately (`indexingErrors`). An `/mcp` caller is
+    // always a signed-in OAuth caller, so the write is held to the
+    // policy-change guard (ADR 021 §1.6), and no confirmation or history
+    // header goes with it.
+    atomicWrite: ({ realm, operations }, caller) =>
+      runInRealm(host, realm, atomicWrite, caller, {
+        input: ({ url }) => ({
+          body: JSON.stringify({ 'atomic:operations': operations }),
+          call: mcpAtomicCall(url),
+        }),
+        answer: ({ results }) => ({ 'atomic:results': results }),
+        failure: {
+          answer: ATOMIC_WRITE_FAILED,
+          log: 'write files',
         },
       }),
     // Through the realm's own `execute`, as the card+source route is served,
@@ -717,6 +750,35 @@ function writeResultOf(
   };
 }
 
+// What an atomic batch through `/mcp` reads of its call, where the route
+// reads the request: no conditional, no confirmation and no client request
+// id. The anonymous source is never read, since an `/mcp` caller is always
+// signed in. It never waits for its index pass (`waitForIndex`;
+// `skipsIndexWait` is the card routes' own switch, which a batch doesn't
+// read), broadcasts its realm events as every write does, and is recorded in
+// the realm's history as the connector's.
+function mcpAtomicCall(url: string): AtomicWriteCall {
+  return {
+    method: 'POST',
+    url,
+    accept: null,
+    ifMatch: null,
+    clientRequestId: null,
+    skipsIndexWait: false,
+    writeContext: { channel: 'mcp' },
+    policyAuditConfirmation: null,
+    anonymousSource: {
+      authorization: true,
+      clientIP: null,
+      infra: false,
+      loggedRoute: `MCP ${ATOMIC_WRITE.name}`,
+      correlationId: null,
+    },
+    waitForIndex: false,
+    broadcastRealmEvents: true,
+  };
+}
+
 // The realm this server serves that holds the URL `named`, with the URL as
 // that realm names it: the lookup matches a realm whatever the URL's scheme,
 // so the URL takes the realm's before anything reads it. A name in prefix form
@@ -899,15 +961,19 @@ async function runModuleCheck(
 const MODULE_CHECK_UNAVAILABLE =
   'A module check runs the module in a render with all of your Boxel permissions in its workspace, which no credential this connection holds can limit, so the connector does not offer it yet.';
 
-// A card read's answer as the connector's: the card's document, or the
-// refusal the card+json route words as a status. An `/mcp` read is never a
-// run's and offers no validator, so it is never answered from what a run
-// staged or with a 304, and a read the route would redirect elsewhere is a
-// card this URL doesn't name.
+// A card read's answer as the connector's: the card's document with the
+// validator the route sends as its `ETag`, the error a card's own index row
+// records, or the refusal the card+json route words as a status. An `/mcp`
+// read is never a run's and sends no `If-None-Match`, so it is never answered
+// from what a run staged or with a 304, and a read the route would redirect
+// elsewhere is a card this URL doesn't name.
 function cardDocumentOf(
-  read: CardRead,
+  read: ProcedureCardRead,
   url: string,
-): JsonApiDocument | RealmRefusal {
+  realm: Realm,
+): CardRead | RealmRefusal {
+  // The card, as the realm names it: a `.json` spelling names the same card.
+  let where = { url: url.replace(/\.json$/, ''), realm: realm.url };
   let notThere = {
     refused: 'not-found',
     message: `there is no card at ${url}`,
@@ -918,9 +984,18 @@ function cardDocumentOf(
   let { assembly } = read;
   switch (assembly.kind) {
     case 'document':
-      return JSON.parse(read.runBody ?? assembly.body);
+      return {
+        document: JSON.parse(read.runBody ?? assembly.body),
+        ...(assembly.etag !== undefined ? { etag: assembly.etag } : {}),
+        ...(assembly.projected ? { projected: true } : {}),
+        ...where,
+      };
     case 'file-meta':
-      return JSON.parse(assembly.body);
+      return {
+        document: JSON.parse(assembly.body),
+        file: true,
+        realm: realm.url,
+      };
     case 'not-found':
     case 'redirect':
       return notThere;
@@ -935,9 +1010,21 @@ function cardDocumentOf(
         message: `${assembly.title}: ${assembly.detail}`,
       };
     case 'error': {
-      // As the route mirrors the error's status, but for a 404, which it
-      // keeps for a card that isn't there.
       let { error } = assembly;
+      // The card's own row records why it failed to index: what is wrong
+      // with the card, which the route answers as the error.
+      if (error.fromIndexRow) {
+        return {
+          cardError: {
+            status: error.status,
+            ...(error.title !== undefined ? { title: error.title } : {}),
+            message: error.message,
+          },
+          ...where,
+        };
+      }
+      // A refusal of the read, as the route mirrors its status, but for a
+      // 404, which it keeps for a card that isn't there.
       return {
         refused:
           error.status >= 400 && error.status <= 599 && error.status !== 404
@@ -1398,6 +1485,26 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'card-write-refused':
     case 'file-write-refused':
       return codeOfStatus(reason.error.status);
+    // An atomic batch's refusal: an `add` of a path that already holds a file
+    // is named for what the caller should do instead (edit it); the rest by
+    // the status the batch answered with. A run whose row stopped it is a
+    // run's refusal, which `/mcp` never makes.
+    case 'atomic-write-refused': {
+      let { refused } = reason;
+      switch (refused.as) {
+        // By the status the route answers the batch with, its lowest: a
+        // batch refused for an existing path and for something else too is
+        // named for the other, as HTTP answers it.
+        case 'errors':
+          return refused.status === 409 && refused.alreadyExists?.length
+            ? 'already-exists'
+            : codeOfStatus(refused.status);
+        case 'card-error':
+          return codeOfStatus(refused.status);
+        case 'run-not-running':
+          return 'authentication-required';
+      }
+    }
   }
 }
 

@@ -351,7 +351,7 @@ module('Unit | host-route-address', function (hooks) {
     );
   });
 
-  test('a 301 alias is never canonical for a field match', function (assert) {
+  test('an alias is never canonical for a field match', function (assert) {
     let rules: RawHostRoutingRule[] = [
       {
         path: '/old/:slug',
