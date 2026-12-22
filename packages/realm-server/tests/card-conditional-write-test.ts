@@ -7,7 +7,11 @@ import type { DirResult } from 'tmp';
 import fsExtra from 'fs-extra';
 const { existsSync, readFileSync } = fsExtra;
 import type { Realm } from '@cardstack/runtime-common';
-import { SKIP_INDEX_WAIT_HEADER, rri } from '@cardstack/runtime-common';
+import {
+  SKIP_INDEX_WAIT_HEADER,
+  computeContentHash,
+  rri,
+} from '@cardstack/runtime-common';
 import { LinkShapePolicy } from '@cardstack/runtime-common/link-shape-policy';
 import {
   setupPermissionedRealmCached,
@@ -730,6 +734,191 @@ module(basename(import.meta.filename), function () {
           .delete('/person-1')
           .set('Accept', 'application/vnd.card+json');
         assert.strictEqual(removal.status, 204, 'and so is the removal');
+      });
+
+      // The same request on the source routes: a card+source or octet-stream
+      // `POST`, or a card+source `DELETE`, of a file's bytes. Their validator
+      // is the `ETag` a source read hands out, which describes the bytes
+      // rather than an index row, or the file's version, the bare content
+      // hash the `/mcp` file tools read and send back.
+      module('source writes', function () {
+        const SOURCE = 'application/vnd.card+source';
+
+        async function writeText(path: string, text: string, ifMatch?: string) {
+          let post = request.post(path).set('Accept', SOURCE);
+          if (ifMatch !== undefined) {
+            post = post.set('If-Match', ifMatch);
+          }
+          return await post.send(text);
+        }
+
+        async function sourceEtag(path: string) {
+          let read = await request.get(path).set('Accept', SOURCE);
+          let etag = read.get('etag') ?? '';
+          if (!etag) {
+            throw new Error(`a source read of ${path} handed out no ETag`);
+          }
+          return etag;
+        }
+
+        test('of two writers holding one validator, only the first write lands', async function (assert) {
+          let created = await writeText('/notes/race.md', 'first draft\n');
+          assert.strictEqual(created.status, 204, 'the file is created');
+          let etag = await sourceEtag('/notes/race.md');
+
+          let first = await writeText('/notes/race.md', 'from A\n', etag);
+          assert.strictEqual(
+            first.status,
+            204,
+            `the first writer's write lands: ${first.text}`,
+          );
+          let second = await writeText('/notes/race.md', 'from B\n', etag);
+          assert.strictEqual(
+            second.status,
+            412,
+            `the second writer is refused: ${second.text}`,
+          );
+          assert.strictEqual(
+            readFileSync(cardFile('notes/race.md'), 'utf8'),
+            'from A\n',
+            "the file holds the first writer's bytes",
+          );
+        });
+
+        test('a DELETE naming a validator the file has moved past removes nothing', async function (assert) {
+          await writeText('/notes/doomed.md', 'as read\n');
+          let staleEtag = await sourceEtag('/notes/doomed.md');
+          let moved = await writeText('/notes/doomed.md', 'as moved\n');
+          assert.strictEqual(moved.status, 204, 'another writer moves it');
+
+          let refused = await request
+            .delete('/notes/doomed.md')
+            .set('Accept', SOURCE)
+            .set('If-Match', staleEtag);
+          assert.strictEqual(
+            refused.status,
+            412,
+            `the stale removal is refused: ${refused.text}`,
+          );
+          assert.strictEqual(
+            readFileSync(cardFile('notes/doomed.md'), 'utf8'),
+            'as moved\n',
+            'and the file is still there as the other writer left it',
+          );
+
+          let removed = await request
+            .delete('/notes/doomed.md')
+            .set('Accept', SOURCE)
+            .set('If-Match', await sourceEtag('/notes/doomed.md'));
+          assert.strictEqual(
+            removed.status,
+            204,
+            `a removal naming the current validator lands: ${removed.text}`,
+          );
+          assert.false(
+            existsSync(cardFile('notes/doomed.md')),
+            'and removes the file',
+          );
+        });
+
+        test("a binary write naming a validator the file has moved past is refused, as the file's own read hands it out", async function (assert) {
+          let upload = (bytes: number[], ifMatch?: string) => {
+            let post = request
+              .post('/pictures/pixel.png')
+              .set('Content-Type', 'application/octet-stream');
+            if (ifMatch !== undefined) {
+              post = post.set('If-Match', ifMatch);
+            }
+            return post.send(Buffer.from(bytes));
+          };
+          // The image read rather than the source read: it carries the
+          // validator a browser holds for the file.
+          let imageEtag = async () =>
+            (
+              await request.get('/pictures/pixel.png').set('Accept', 'image/*')
+            ).get('etag') ?? '';
+
+          assert.strictEqual((await upload([1, 2, 3])).status, 204);
+          let staleEtag = await imageEtag();
+          assert.ok(staleEtag, 'the read hands out a validator');
+          assert.strictEqual((await upload([4, 5, 6])).status, 204);
+
+          let refused = await upload([7, 8, 9], staleEtag);
+          assert.strictEqual(
+            refused.status,
+            412,
+            `the stale write is refused: ${refused.text}`,
+          );
+          assert.deepEqual(
+            [...readFileSync(cardFile('pictures/pixel.png'))],
+            [4, 5, 6],
+            'and the bytes are unchanged',
+          );
+          let applied = await upload([7, 8, 9], await imageEtag());
+          assert.strictEqual(
+            applied.status,
+            204,
+            `a write naming the current validator lands: ${applied.text}`,
+          );
+        });
+
+        test("a write naming the file's version is checked against it", async function (assert) {
+          await writeText('/notes/versioned.md', 'v1\n');
+          let stale = computeContentHash('v1\n');
+          await writeText('/notes/versioned.md', 'v2\n');
+
+          let refused = await writeText('/notes/versioned.md', 'v3\n', stale);
+          assert.strictEqual(
+            refused.status,
+            412,
+            `a version the file moved past is refused: ${refused.text}`,
+          );
+          let applied = await writeText(
+            '/notes/versioned.md',
+            'v3\n',
+            computeContentHash('v2\n'),
+          );
+          assert.strictEqual(
+            applied.status,
+            204,
+            `the version the file holds is accepted: ${applied.text}`,
+          );
+          assert.strictEqual(
+            readFileSync(cardFile('notes/versioned.md'), 'utf8'),
+            'v3\n',
+          );
+        });
+
+        test('an If-Match naming no validator, or asking for a file that is not there, writes nothing', async function (assert) {
+          await writeText('/notes/kept.md', 'kept\n');
+          for (let ifMatch of ['', ',']) {
+            let response = await writeText('/notes/kept.md', 'lost\n', ifMatch);
+            assert.strictEqual(
+              response.status,
+              412,
+              `If-Match: ${JSON.stringify(ifMatch)} is refused`,
+            );
+          }
+          assert.strictEqual(
+            readFileSync(cardFile('notes/kept.md'), 'utf8'),
+            'kept\n',
+          );
+
+          // A source `POST` creates a missing file, so `*` — "only if it is
+          // there" — is what keeps one from being created.
+          let missing = await writeText('/notes/absent.md', 'new\n', '*');
+          assert.strictEqual(missing.status, 412, '`*` on a missing file');
+          assert.false(
+            existsSync(cardFile('notes/absent.md')),
+            'creates nothing',
+          );
+          let present = await writeText('/notes/kept.md', 'replaced\n', '*');
+          assert.strictEqual(
+            present.status,
+            204,
+            '`*` on a file that is there',
+          );
+        });
       });
     });
 

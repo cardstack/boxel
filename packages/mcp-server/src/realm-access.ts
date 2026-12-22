@@ -214,9 +214,8 @@ export interface AtomicResults {
 
 // Source `POST`: the file's new text, which creates the file where there is
 // none. `ifMatch` is the version the caller read, sent as the route's
-// `If-Match`. The realm doesn't check `If-Match` on these writes: a write
-// replaces the file whatever version it is at, so `ifMatch` protects nothing
-// yet, and a tool must not tell the model it does.
+// `If-Match`: the realm refuses the write `version-conflict` when the file is
+// no longer at that version, or is not there at all, and writes nothing.
 export interface WriteSourceInput {
   url: string;
   content: string;
