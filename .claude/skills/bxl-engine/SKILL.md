@@ -654,7 +654,7 @@ string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
   browser. A `bigint` throws JavaScript's `TypeError` messages where
   JavaScript does: added to a number, or passed to `js_round`.
 - BXL has no `undefined`, and that divergence is accepted rather than
-  reproduced (ADR 067). Three reads are `undefined` to the JavaScript and
+  reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
   `null` to BXL: a field the card's JSON omits (card-api's `emptyValue`; both
   `materializeCardInput` and the Node indexer reading the file give `null`),
   optional chaining through an empty link or compound field, and an index
