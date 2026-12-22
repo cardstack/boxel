@@ -97,7 +97,7 @@ class StubRoutingHostModeService extends StubHostModeService {
       {
         path: '/test/blog',
         redirectTo: 'https://boxel.example/posts',
-        statusCode: 301,
+        statusCode: 302,
       },
     ];
   }
