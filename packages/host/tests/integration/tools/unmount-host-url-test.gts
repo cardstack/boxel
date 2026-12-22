@@ -1,8 +1,9 @@
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
+import type { HostURL } from '@cardstack/runtime-common/realm-operations';
+
 import ENV from '@cardstack/host/config/environment';
-import type { HostURL } from '@cardstack/host/services/realm-server';
 import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 import UnmountHostURLTool from '@cardstack/host/tools/unmount-host-url';
 
@@ -26,11 +27,18 @@ class FakeHostURLs {
   hostURLs: HostURL[] = [
     {
       id: 'host-url-1',
+      realmURL: testRealmURL,
       url: SPACE_URL,
       kind: 'boxel-space',
       isCanonical: true,
     },
-    { id: 'host-url-2', url: SITE_URL, kind: 'site-name', isCanonical: false },
+    {
+      id: 'host-url-2',
+      realmURL: testRealmURL,
+      url: SITE_URL,
+      kind: 'site-name',
+      isCanonical: false,
+    },
   ];
   refusal: string | undefined;
   calls: string[] = [];

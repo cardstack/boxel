@@ -15,7 +15,6 @@ import type { AIModelPrice } from '@cardstack/runtime-common/automation-ai-cost'
 import { setupDB } from './helpers/index.ts';
 import {
   admitAutomationRunAIRequest,
-  BATCHED_AI_RESERVE_FACTOR,
   settleAutomationRunAIRequest,
   type AutomationRunAIAdmission,
 } from '../lib/automation-ai-spending.ts';
@@ -228,39 +227,6 @@ module(basename(import.meta.filename), function () {
           body,
           price: PRICE,
         }),
-      );
-    });
-
-    test('a batched request reserves twice its worst case', async function (assert) {
-      let run = await runningRun();
-      let body = request(1000);
-      let each = worstCase(body);
-      let admission = admitted(
-        await admitAutomationRunAIRequest(dbAdapter, {
-          runId: run.id,
-          aiCreditsCap: Math.ceil(each * BATCHED_AI_RESERVE_FACTOR),
-          body,
-          price: PRICE,
-          batched: true,
-        }),
-      );
-      close(
-        assert,
-        admission.reservedCredits,
-        each * 2,
-        'once for the batch and once for its normal-price fallback',
-      );
-      let refused = await admitAutomationRunAIRequest(dbAdapter, {
-        runId: (await runningRunFor('2026-11-11T05:30:00.000Z')).id,
-        aiCreditsCap: Math.ceil(each * 1.5),
-        body,
-        price: PRICE,
-        batched: true,
-      });
-      assert.strictEqual(
-        refused.kind === 'refused' ? refused.reason : refused.kind,
-        'over-cap',
-        'a cap that holds one worst case but not two refuses a batched request',
       );
     });
 

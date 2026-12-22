@@ -11,38 +11,31 @@
 // none: the descriptor's posture (`rendersCallersCode`) has Clear refuse every
 // credential with a ceiling, so an OAuth caller never gets here.
 
-import {
-  readRealmLoaderEpoch,
-  type ModuleRenderResponse,
-  type RenderRouteOptions,
-} from '@cardstack/runtime-common';
-import { RealmPaths } from '@cardstack/runtime-common/paths';
+import type { ModuleRenderResponse } from '@cardstack/runtime-common';
 import {
   defineProcedure,
   ProcedureFailure,
 } from '@cardstack/runtime-common/realm-procedures/contract';
-import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import {
+  isRefusal,
+  type Refusal,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
-import { invalidInput } from '../work-refusals.ts';
+import {
+  prerenderTabArgs,
+  type PrerenderTabInput,
+  type PrerenderTabReads,
+} from './prerender-tab.ts';
 
-export interface PrerenderModuleInput {
-  // The module to load, in the target realm.
-  url: string;
-  // The caller's render options, which the work passes on without the ones a
-  // caller may never set (`clearCache`, `loaderEpoch`).
-  renderOptions?: RenderRouteOptions;
-}
+// The module to load, in the target realm, and the caller's render options.
+export type PrerenderModuleInput = PrerenderTabInput;
 
 // What the procedure reads: the prerenderer (unset, the server has no
-// prerender proxy), the database, for the realm's loader epoch, and how a
-// tab's sessions are minted.
-type Reads = Pick<
-  RealmServerDeps,
-  'prerenderer' | 'dbAdapter' | 'createPrerenderAuth'
->;
+// prerender proxy), and what the tab's arguments read.
+type Reads = Pick<RealmServerDeps, 'prerenderer'> & PrerenderTabReads;
 
 // One realm, read by anyone it lets read, but never with a credential that
 // has a ceiling. The refusal for a caller the realm doesn't let read keeps
@@ -93,9 +86,9 @@ export const prerenderModule: ServerProcedure<
 > = defineProcedure(prerenderModuleDescriptor, prerenderModuleRun);
 
 async function prerenderModuleRun(
-  { url, renderOptions }: PrerenderModuleInput,
+  input: PrerenderModuleInput,
   clearance: ServerClearance<UserRequester>,
-  { prerenderer, dbAdapter, createPrerenderAuth }: Reads,
+  { prerenderer, ...reads }: Reads,
 ): Promise<ModuleRenderResponse | Refusal> {
   if (!prerenderer) {
     throw new ProcedureFailure(
@@ -103,57 +96,18 @@ async function prerenderModuleRun(
       'Prerender proxy is not configured on this realm server',
     );
   }
-  let { subject, requester } = clearance;
-  if (subject.kind !== 'realm') {
-    throw new Error(`prerenderModule was cleared for a ${subject.kind}`);
+  let args = await prerenderTabArgs(
+    prerenderModuleDescriptor.name,
+    'none',
+    input,
+    clearance,
+    reads,
+  );
+  if (isRefusal(args)) {
+    return args;
   }
-  let { realm, actions } = subject;
-  // The tab loads the module under a session for this realm alone, so the
-  // module must be one of the realm's: a URL anywhere else would run under
-  // this realm's session. A caller naming a realm and a module outside it
-  // sent input that contradicts itself.
-  let moduleURL: URL;
-  try {
-    moduleURL = new URL(url);
-  } catch {
-    return invalidInput(requester, `Invalid url: ${url} is not a URL`);
-  }
-  if (!new RealmPaths(new URL(realm)).inRealm(moduleURL)) {
-    return invalidInput(requester, `${url} is not in realm ${realm}`);
-  }
-  // The effective set the realm itself enforces, which Clear read: its
-  // `users` and `*` grants unioned with the caller's own row. A session whose
-  // permissions claim differs from that union is rejected by the realm, so
-  // the caller's row alone is not a mintable set.
-  let auth = createPrerenderAuth(requester.bearer, { [realm]: actions });
-  // A user's module check must never force the prerenderer to clear its warm
-  // loader, so a caller's `clearCache` is dropped. A caller's `loaderEpoch` is
-  // dropped too: the tab resets its loader whenever the epoch it is given
-  // differs from the one it holds, so alternating epochs would wipe it on
-  // every request.
-  //
-  // The realm's own epoch, from the database, is sent instead. It changes
-  // whenever one of the realm's modules is written or reindexed, so a module
-  // checked, rewritten and checked again is evaluated again rather than kept
-  // from its first evaluation for as long as the tab is reused. It is the
-  // committed epoch, the one capture renders send too. The uncommitted epochs
-  // an index pass sends go to tabs under the realm's authority session, a
-  // different affinity from this caller's, so the two series don't alternate
-  // on one tab.
-  //
   // A module that fails to evaluate is a result (`status: 'error'`), not a
   // throw. What throws here is the prerenderer or the database failing, which
   // the caller's transport answers and reports as the procedure's failure.
-  let loaderEpoch = await readRealmLoaderEpoch(dbAdapter, realm);
-  return await prerenderer.prerenderModule({
-    affinityType: 'realm',
-    affinityValue: realm,
-    realm,
-    url,
-    auth,
-    renderOptions: {
-      ...(renderOptions ? { ...renderOptions, clearCache: undefined } : {}),
-      loaderEpoch,
-    },
-  });
+  return await prerenderer.prerenderModule(args);
 }

@@ -102,6 +102,7 @@ import {
   secretsKeyring,
   startSecretsAtRest,
 } from './lib/secrets-at-rest/index.ts';
+import { initIndexerVersion } from './lib/indexer-version.ts';
 import { buildLinkShapePolicy } from './search-inflight.ts';
 import { startEventLoopHeartbeat } from './liveness/event-loop-heartbeat.ts';
 import { startLivenessResponder } from './liveness/index.ts';
@@ -576,6 +577,7 @@ log.info(
   )} secureOriginURL=${secureOriginURL ?? 'none'} securePort=${secureListenerPort ?? 'none'} workerManagerPort=${workerManagerPort ?? 'none'} livenessPort=${livenessPort ?? 'none'} prerendererUrl=${prerendererUrl} enableFileWatcher=${ENABLE_FILE_WATCHER} fullIndexOnStartupOverride=${FULL_INDEX_ON_STARTUP_OVERRIDE ?? 'unset (bootstrap-only)'}`,
 );
 log.info(`Realm paths: ${paths.map(String).join(', ')}`);
+initIndexerVersion();
 
 // Refuse to boot with an outbound guard a deployed server must not run with,
 // and report the guard's effective settings.

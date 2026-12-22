@@ -49,10 +49,18 @@ export function decodeLintFilename(
   } catch {
     decoded = raw;
   }
-  let stripped = decoded.replace(CONTROL_CHARS, '');
-  // A value that was nothing but control characters names no file, so it reads
-  // the same as an absent header and lets the caller's own default stand.
-  return stripped === '' ? undefined : stripped;
+  return cleanLintFilename(decoded);
+}
+
+// A lint's file name with its control characters dropped, however the name
+// arrived: from the header, or from a caller that names it directly (`/mcp`).
+// A name that was nothing but control characters, or was empty, names no
+// file, so it reads the same as an absent name and lets the default stand.
+export function cleanLintFilename(
+  name: string | undefined,
+): string | undefined {
+  let stripped = name?.replace(CONTROL_CHARS, '');
+  return stripped ? stripped : undefined;
 }
 
 // The largest source, in UTF-8 bytes, that `_lint` runs the lint engines on.

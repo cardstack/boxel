@@ -7,6 +7,7 @@ scope:
   - packages/mcp-server/src/tool-results.ts
   - packages/mcp-server/src/card-results.ts
   - packages/mcp-server/src/limits.ts
+  - packages/mcp-server/src/write-check.ts
   - packages/mcp-server/src/types.ts
   - packages/mcp-server/src/handler.ts
   - packages/mcp-server/src/realm-access.ts
@@ -125,6 +126,12 @@ form the route takes them, canonicalizing what the model sends (ADR 002
 and ChatGPT's `search`/`fetch` convention both name it, so `id` counts as
 such a field where it holds that URL.
 
+A tool MUST NOT list, enter or read a workspace's `.history/` folder, and
+MUST refuse a path inside one as `invalid-input`: it is the connector's rule
+for paths, which no realm makes, so it is the one refusal of its own a tool
+words for a path (§1.2). A tool MUST leave `.git/` to the realm, which hides
+it at any depth.
+
 ### 1.7. Documentation
 
 `boxel_docs` (`src/tools/docs.ts`) MUST read only the `docs` in its
@@ -139,6 +146,21 @@ committed here and never by fetching it when it starts, so moving the pin is
 the only change a new release needs. A skill whose front matter says
 `boxel.surface: app` MUST be neither listed, read nor searched. The
 `boxel-mcp` skill's Tools table MUST name exactly the tools the server serves.
+
+### 1.8. A write is checked by its workspace and writeId
+
+A tool that checks a write MUST take the workspace the write went to with
+the writeId the write answered, and MUST ask that workspace's report on the
+one write (`indexingErrors` with the writeId as `touchedBy`,
+`src/write-check.ts`). The connector MUST NOT keep a writeId, or what it
+names, between calls: the realm's index jobs hold the write, so any replica
+answers, after a restart too. A tool MUST pass the report's refusal on as
+§1.2 says, `forbidden` included; whom the report admits is the realm's to
+decide. A check MAY ask one report per writeId, all at once, under the one
+call token its call takes, for at most 20 writeIds (`MAX_CHECKED_WRITES`):
+the realm reports on one write at a time, and the check's budget caps every
+report's wait. That departs from §1.3 until the realm can report on several
+writes in one call.
 
 ## 2. Rationale
 
@@ -181,6 +203,11 @@ them, by moving one pin.
   the first grows a tool list the model cannot choose from and ties the
   connector to the catalog; the second gives the model the whole route table
   with none of the shaping the tools exist for.
+- **A log of the connection's writes, so a check takes only writeIds.**
+  Rejected: a log in the connector's memory is lost to another replica and
+  on restart, and a durable one adds a store that repeats what the realm's
+  index jobs already record. The write's answer names its workspace, so the
+  model passes it back.
 - **Leaving annotations to clients.** Rejected: a client that cannot tell a
   read from a write either asks before every call or before none.
 

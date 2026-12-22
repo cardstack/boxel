@@ -16,10 +16,14 @@ import {
   type CaptureInput,
   type RealmAccess,
   type Capabilities,
+  type CardDocument,
   type CheckCapabilitiesInput,
+  type CreateWorkspaceInput,
+  type LintReport,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
+  type WriteResult,
 } from './realm-access.ts';
 
 // What the suite asserts with: the subset node:assert/strict and QUnit's
@@ -55,17 +59,41 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
   // implementation serves `readCard`, `readFile`, `listDirectory`,
-  // `prerenderModule` or `capture`, it supplies one.
+  // `prerenderModule`, `capture` or `readDefinition`, it supplies one.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
+  // Where an implementation serves `createWorkspace` and can make a
+  // workspace in the test (it has somewhere to put one), it says so, and the
+  // suite makes one and retries it.
+  createsWorkspaces?: boolean;
+  // The workspace the write cases write, with a caller who may write it and
+  // two who may not. Where an implementation serves `atomicWrite`, it
+  // supplies one, and serves `readFile`, which the cases read back through.
+  // Each case writes paths of its own, so cases that share a workspace don't
+  // see each other's files.
+  writeWorkspace?(): Promise<WriteWorkspace<C>>;
+}
+
+export interface WriteWorkspace<C extends McpCaller> {
+  // The workspace's URL, ending in `/`.
+  url: string;
+  // A caller whose user may write the workspace, over a connection that may
+  // write (`boxel:write`).
+  writer: C;
+  // A caller whose user may only read it, over a connection that may write.
+  reader: C;
+  // A caller whose user may write it, over a connection that may only read.
+  readOnlyWriter: C;
 }
 
 // What the read workspace holds, which the harness seeds however its
 // implementation stores a realm's files: one card, stored as
-// `<card>.json` and adopting from a definition whose field `firstName` it
-// sets, and one directory holding one Markdown file, which holds
-// `fileContent`.
+// `<card>.json` and adopting from the card type `typeName` that the module
+// `typeModule` exports, whose field `firstName` it sets, and one directory
+// holding one Markdown file, which holds `fileContent`.
 export const READ_WORKSPACE = {
   card: 'person-1',
+  typeModule: 'person',
+  typeName: 'Person',
   firstName: 'Mango',
   directory: 'notes',
   file: 'readme.md',
@@ -75,13 +103,19 @@ export const READ_WORKSPACE = {
 export interface ReadWorkspace<C extends McpCaller> {
   // The workspace's URL, ending in `/`.
   url: string;
-  // A caller whose user may read the workspace.
+  // A caller whose user may read the workspace, over a connection that may
+  // write (`boxel:write` too), so what refuses its write is the workspace's
+  // permission and not the connection's ceiling.
   reader: C;
-  // A caller whose user may not.
+  // A caller whose user may not read it, over the same kind of connection.
   stranger: C;
   // A caller whose user may write the workspace, over a connection that may
   // only read (`boxel:read` alone).
   readOnlyWriter: C;
+  // The same user over a connection that may write (`boxel:write` too), for
+  // an implementation that serves `writeSource` or `writeBinary`. Its writes
+  // go under paths no read case reads.
+  writer?: C;
 }
 
 export type ContractTests = Record<
@@ -461,11 +495,51 @@ export function realmAccessContract<C extends McpCaller>(
       let card = `${url}${READ_WORKSPACE.card}`;
       let outcome = await reads.readCard(reader, card);
       assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
-      let { data } = outcome as {
+      let { document } = outcome as CardDocument;
+      let { data } = document as {
         data: { id: string; attributes: Record<string, unknown> };
       };
       assert.strictEqual(data.id, card);
       assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+      assert.strictEqual((outcome as CardDocument).file, undefined);
+    };
+    tests[
+      'readCard: a path that holds a file is its metadata, marked as a file'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+      let outcome = await reads.readCard(reader, file);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { document, file: marked } = outcome as CardDocument;
+      assert.strictEqual(marked, true);
+      assert.strictEqual(
+        (document.data as { type?: unknown } | null)?.type,
+        'file-meta',
+      );
+    };
+    tests[
+      'readCard: a card carries its validator, and the version of its stored file that readFile answers'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let card = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await reads.readCard(reader, card);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { document, etag } = outcome as CardDocument;
+      assert.ok(
+        typeof etag === 'string' && etag.length > 0,
+        `a validator: ${etag}`,
+      );
+      let version = (document.data as { meta?: { version?: unknown } } | null)
+        ?.meta?.version;
+      let file = await harness
+        .access()
+        .readFile({ url: `${card}.json` }, reader);
+      assert.ok(!isRealmRefusal(file), JSON.stringify(file));
+      assert.strictEqual(
+        version,
+        (file as SourceFile).version,
+        "the document's version is the stored file's",
+      );
     };
     tests['readCard: a card the workspace does not hold is not found'] = async (
       assert,
@@ -743,6 +817,122 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
+  // Making a workspace, where the implementation serves it. The connection
+  // must be able to write, and the input must name a workspace the route
+  // could make; a workspace made is on the caller's list, and a second call
+  // for its endpoint is refused as existing, so a retry whose first attempt
+  // landed makes no second workspace.
+  if (served.has('createWorkspace')) {
+    let create = (caller: C, input: Record<string, unknown>) =>
+      harness
+        .access()
+        .createWorkspace(input as unknown as CreateWorkspaceInput, caller);
+    tests['createWorkspace: a connection that may only read is refused'] =
+      async (assert) => {
+        let caller = await harness.userWith([], { readOnly: true });
+        await refusedAs(
+          assert,
+          create(caller, { endpoint: 'notes', name: 'Notes' }),
+          'ceiling-exceeded',
+        );
+      };
+    tests['createWorkspace: an endpoint a URL cannot hold is invalid input'] =
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        await refusedAs(
+          assert,
+          create(caller, { endpoint: 'Not An Endpoint!', name: 'Notes' }),
+          'invalid-input',
+        );
+      };
+    tests['createWorkspace: a call that names no name is invalid input'] =
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        await refusedAs(
+          assert,
+          create(caller, { endpoint: 'notes' }),
+          'invalid-input',
+        );
+      };
+    if (harness.createsWorkspaces) {
+      tests[
+        'createWorkspace: makes a workspace on the caller’s list, and a retry is refused as existing'
+      ] = async (assert) => {
+        let caller = await harness.userWith([]);
+        let endpoint = `w${Math.random().toString(36).slice(2, 10)}`;
+        let made = await create(caller, { endpoint, name: 'Notes' });
+        if (isRealmRefusal(made)) {
+          throw new Error(`refused: ${made.refused}: ${made.message}`);
+        }
+        let resource = made.data as {
+          type: string;
+          id: string;
+          attributes: Record<string, unknown>;
+        };
+        assert.strictEqual(resource.type, 'realm');
+        assert.ok(
+          resource.id.endsWith(`/${endpoint}/`),
+          `${resource.id} is at the endpoint`,
+        );
+        assert.strictEqual(resource.attributes.name, 'Notes');
+        assert.deepEqual(await listed(caller), [
+          { url: resource.id, archived: false, permission: 'write' },
+        ]);
+        await refusedAs(
+          assert,
+          create(caller, { endpoint, name: 'Notes' }),
+          'already-exists',
+        );
+        assert.deepEqual(
+          (await listed(caller)).map(({ url }) => url),
+          [resource.id],
+          'the retry makes no second workspace',
+        );
+      };
+    }
+  }
+
+  // A lint, where the implementation serves it. What the rules find is the
+  // lint's to test; these hold the shape of the answer, an empty source
+  // refused, and who may lint in a workspace. The source is one autofix
+  // leaves as it is, so every implementation answers it unchanged.
+  if (served.has('lint')) {
+    let lintOf = (caller: C, realm: string, source: string) =>
+      harness.access().lint({ realm, filename: 'answer.ts', source }, caller);
+    let clean = 'export const answer = 42;\n';
+    tests[
+      'lint: a reader gets the report, with the source as autofix left it'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await lintOf(reader, url, clean);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let report = outcome as LintReport;
+      assert.strictEqual(report.output, clean);
+      assert.strictEqual(report.fixed, false);
+      assert.ok(Array.isArray(report.messages), 'its findings are a list');
+    };
+    tests['lint: an empty source is invalid input'] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(assert, lintOf(reader, url, '  \n'), 'invalid-input');
+    };
+    tests["lint: a workspace this server doesn't hold is not found"] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        lintOf(reader, `${unique()}nowhere/`, clean),
+        'not-found',
+      );
+    };
+    tests['lint: a caller who may not read the workspace is refused'] = async (
+      assert,
+    ) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(assert, lintOf(stranger, url, clean), 'forbidden');
+    };
+  }
+
   // The module check, where the implementation serves it. The connector's
   // callers are all OAuth callers, and a module check runs code the caller
   // chose under the user's permissions, which only a tab token could hold to
@@ -885,6 +1075,465 @@ export function realmAccessContract<C extends McpCaller>(
       let { reader } = await readWorkspace();
       await refusedAs(assert, captureAlone(reader, {}), 'invalid-input');
     };
+  }
+
+  // A type's definition, where the implementation serves it. The module is
+  // named by its absolute URL, so a name that is no URL is invalid and one no
+  // workspace here holds is not found, before any permission is asked.
+  if (served.has('readDefinition')) {
+    let readType = (caller: C, module: string, name: string) =>
+      harness.access().readDefinition({ module, name }, caller);
+    tests['readDefinition: a module that is not a URL is invalid input'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(reader, READ_WORKSPACE.typeModule, READ_WORKSPACE.typeName),
+          'invalid-input',
+        );
+      };
+    tests['readDefinition: a module no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(
+            reader,
+            `${unique()}nowhere/${READ_WORKSPACE.typeModule}`,
+            READ_WORKSPACE.typeName,
+          ),
+          'not-found',
+        );
+      };
+    tests[
+      'readDefinition: a caller who may not read the workspace is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        readType(
+          stranger,
+          `${url}${READ_WORKSPACE.typeModule}`,
+          READ_WORKSPACE.typeName,
+        ),
+        'forbidden',
+      );
+    };
+    tests[
+      "readDefinition: a type the caller may read is its definition, with the fields the workspace's card sets"
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let module = `${url}${READ_WORKSPACE.typeModule}`;
+      let outcome = await readType(reader, module, READ_WORKSPACE.typeName);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { data } = outcome as {
+        data: {
+          type: string;
+          attributes: {
+            module: string;
+            name: string;
+            kind: string;
+            fields: { name: string }[];
+          };
+        };
+      };
+      assert.strictEqual(data.type, 'definition');
+      assert.strictEqual(data.attributes.module, module);
+      assert.strictEqual(data.attributes.name, READ_WORKSPACE.typeName);
+      assert.strictEqual(data.attributes.kind, 'card-def');
+      assert.ok(
+        data.attributes.fields.some(({ name }) => name === 'firstName'),
+        'the definition has the field the card sets',
+      );
+    };
+    tests['readDefinition: a name the module does not export is not found'] =
+      async (assert) => {
+        let { url, reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(reader, `${url}${READ_WORKSPACE.typeModule}`, 'NoSuchType'),
+          'not-found',
+        );
+      };
+  }
+
+  // A file write, where the implementation serves it. The write's own
+  // refusals (a size over the limit, a policy's) are the route's to test;
+  // these hold for whatever a workspace stores: a write creates or replaces
+  // the file, a read of it returns what was written at the version the write
+  // answered, each write answers an id of its own, and each way a write is
+  // refused. Every write goes to a path of its own, under a directory no read
+  // case lists.
+  let writes = {
+    writeSource: (caller: C, url: string) =>
+      harness
+        .access()
+        .writeSource({ url, content: `written ${unique()}\n` }, caller),
+    writeBinary: (caller: C, url: string) =>
+      harness.access().writeBinary(
+        {
+          url,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
+        },
+        caller,
+      ),
+  };
+  let writer = async () => {
+    let workspace = await readWorkspace();
+    if (!workspace.writer) {
+      throw new Error('a harness that serves writes supplies a writer');
+    }
+    return { ...workspace, writer: workspace.writer };
+  };
+  let writtenIn = (url: string, name: string) =>
+    `${url}written-${Math.random().toString(36).slice(2, 10)}/${name}`;
+  for (let call of ['writeSource', 'writeBinary'] as const) {
+    if (!served.has(call)) {
+      continue;
+    }
+    let write = writes[call];
+    let name = call === 'writeSource' ? 'note.md' : 'blob.bin';
+    tests[`${call}: each write answers an id of its own`] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, name);
+      let first = await write(caller, target);
+      let second = await write(caller, target);
+      assert.ok(!isRealmRefusal(first), JSON.stringify(first));
+      assert.ok(!isRealmRefusal(second), JSON.stringify(second));
+      let ids = [first, second].map(
+        (answer) => (answer as WriteResult).writeId,
+      );
+      assert.strictEqual(typeof ids[0], 'string');
+      assert.ok(ids[0]!.length > 0, 'the id is not empty');
+      assert.ok(ids[0] !== ids[1], 'the two writes have different ids');
+    };
+    tests[`${call}: a URL that is not one is invalid input`] = async (
+      assert,
+    ) => {
+      let { writer: caller } = await writer();
+      await refusedAs(assert, write(caller, 'not a url'), 'invalid-input');
+    };
+    tests[`${call}: a URL no workspace here holds is not found`] = async (
+      assert,
+    ) => {
+      let { writer: caller } = await writer();
+      await refusedAs(
+        assert,
+        write(caller, `${unique()}nowhere/${name}`),
+        'not-found',
+      );
+    };
+    tests[
+      `${call}: a connection that may only read is refused at its ceiling`
+    ] = async (assert) => {
+      let { url, readOnlyWriter } = await writer();
+      await refusedAs(
+        assert,
+        write(readOnlyWriter, writtenIn(url, name)),
+        'ceiling-exceeded',
+      );
+    };
+    tests[`${call}: a caller who may only read the workspace is refused`] =
+      async (assert) => {
+        let { url, reader } = await writer();
+        await refusedAs(
+          assert,
+          write(reader, writtenIn(url, name)),
+          'forbidden',
+        );
+      };
+    tests[`${call}: a caller who may not read the workspace is refused`] =
+      async (assert) => {
+        let { url, stranger } = await writer();
+        await refusedAs(
+          assert,
+          write(stranger, writtenIn(url, name)),
+          'forbidden',
+        );
+      };
+  }
+  if (served.has('writeSource') && served.has('readFile')) {
+    tests[
+      'writeSource: a file the caller may write is created, and a read returns what was written at the version the write answered'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'note.md');
+      let content = `# Written ${unique()}\n`;
+      let written = await harness
+        .access()
+        .writeSource({ url: target, content }, caller);
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      let { url: at, version } = written as { url: string; version?: string };
+      assert.strictEqual(at, target, 'the write answers the file it wrote');
+      assert.ok(version, 'the write answers the version it wrote');
+      let read = await harness.access().readFile({ url: target }, caller);
+      assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+      let file = read as SourceFile;
+      assert.strictEqual(file.content, content);
+      assert.strictEqual(file.version, version);
+    };
+    tests['writeSource: a write over a file replaces what it holds'] = async (
+      assert,
+    ) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'note.md');
+      for (let content of ['first\n', 'second\n']) {
+        let written = await harness
+          .access()
+          .writeSource({ url: target, content }, caller);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      }
+      let read = await harness.access().readFile({ url: target }, caller);
+      assert.strictEqual((read as SourceFile).content, 'second\n');
+    };
+  }
+  if (served.has('writeBinary') && served.has('readFile')) {
+    tests[
+      'writeBinary: bytes that are no text are stored as sent, and a read returns them at the version the write answered'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'blob.bin');
+      let bytes = new Uint8Array([0xff, 0xfe, 0x00, 0x01, 0x80]);
+      let written = await harness.access().writeBinary(
+        {
+          url: target,
+          contentType: 'application/octet-stream',
+          bytes,
+        },
+        caller,
+      );
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      let { url: at, version } = written as { url: string; version?: string };
+      assert.strictEqual(at, target, 'the write answers the file it wrote');
+      assert.ok(version, 'the write answers the version it wrote');
+      let read = await harness.access().readFile({ url: target }, caller);
+      assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+      let file = read as SourceFile;
+      assert.strictEqual(file.encoding, 'base64');
+      assert.strictEqual(file.content, Buffer.from(bytes).toString('base64'));
+      assert.strictEqual(file.version, version);
+    };
+  }
+
+  // An atomic batch, where the implementation serves it: each file in the
+  // batch added or replaced, all or nothing, and read back through
+  // `readFile`. Every case writes a directory of its own.
+  if (served.has('atomicWrite')) {
+    let writeWorkspace = async () => {
+      if (!harness.writeWorkspace || !served.has('readFile')) {
+        throw new Error(
+          'a harness that serves atomicWrite supplies writeWorkspace and serves readFile',
+        );
+      }
+      return await harness.writeWorkspace();
+    };
+    let source = (content: string) => ({
+      type: 'source',
+      attributes: { content },
+    });
+    // A directory no other case writes.
+    let batchDirectory = () => `batch-${unique().slice(-9, -1)}`;
+    let stored = async (caller: C, url: string) => {
+      let read = await harness.access().readFile({ url }, caller);
+      return isRealmRefusal(read) ? read.refused : read.content;
+    };
+    tests['atomicWrite: adds each file and answers where it now is'] = async (
+      assert,
+    ) => {
+      let { url, writer } = await writeWorkspace();
+      let dir = batchDirectory();
+      let outcome = await harness.access().atomicWrite(
+        {
+          realm: url,
+          operations: [
+            { op: 'add', href: `${dir}/one.md`, data: source('# One\n') },
+            { op: 'add', href: `${dir}/two.md`, data: source('# Two\n') },
+          ],
+        },
+        writer,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let results = (
+        outcome as { 'atomic:results': { data: { id: string } }[] }
+      )['atomic:results'];
+      assert.deepEqual(
+        results.map(({ data }) => data.id),
+        [`${url}${dir}/one.md`, `${url}${dir}/two.md`],
+      );
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/one.md`),
+        '# One\n',
+      );
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/two.md`),
+        '# Two\n',
+      );
+    };
+    tests[
+      'atomicWrite: an add of a path that holds a file is refused already-exists, and nothing is written'
+    ] = async (assert) => {
+      let { url, writer } = await writeWorkspace();
+      let dir = batchDirectory();
+      let first = await harness.access().atomicWrite(
+        {
+          realm: url,
+          operations: [
+            { op: 'add', href: `${dir}/kept.md`, data: source('# Kept\n') },
+          ],
+        },
+        writer,
+      );
+      assert.ok(!isRealmRefusal(first), JSON.stringify(first));
+      await refusedAs(
+        assert,
+        harness.access().atomicWrite(
+          {
+            realm: url,
+            operations: [
+              { op: 'add', href: `${dir}/new.md`, data: source('# New\n') },
+              { op: 'add', href: `${dir}/kept.md`, data: source('# Over\n') },
+            ],
+          },
+          writer,
+        ),
+        'already-exists',
+      );
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/kept.md`),
+        '# Kept\n',
+        'the stored file is as it was',
+      );
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/new.md`),
+        'not-found',
+        'the rest of the batch was not written',
+      );
+    };
+    tests[
+      'atomicWrite: an add of what the path already holds changes nothing, and succeeds'
+    ] = async (assert) => {
+      let { url, writer } = await writeWorkspace();
+      let dir = batchDirectory();
+      let add = () =>
+        harness.access().atomicWrite(
+          {
+            realm: url,
+            operations: [
+              { op: 'add', href: `${dir}/again.md`, data: source('# Again\n') },
+            ],
+          },
+          writer,
+        );
+      let first = await add();
+      assert.ok(!isRealmRefusal(first), JSON.stringify(first));
+      let retried = await add();
+      assert.ok(!isRealmRefusal(retried), JSON.stringify(retried));
+      assert.deepEqual(
+        (retried as { 'atomic:results': { data: { id: string } }[] })[
+          'atomic:results'
+        ].map(({ data }) => data.id),
+        [`${url}${dir}/again.md`],
+        'the retry answers where the file is',
+      );
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/again.md`),
+        '# Again\n',
+      );
+    };
+    tests[
+      'atomicWrite: an update replaces a stored file, and an update of a missing one is refused not-found'
+    ] = async (assert) => {
+      let { url, writer } = await writeWorkspace();
+      let dir = batchDirectory();
+      let added = await harness.access().atomicWrite(
+        {
+          realm: url,
+          operations: [
+            { op: 'add', href: `${dir}/page.md`, data: source('# Before\n') },
+          ],
+        },
+        writer,
+      );
+      assert.ok(!isRealmRefusal(added), JSON.stringify(added));
+      let updated = await harness.access().atomicWrite(
+        {
+          realm: url,
+          operations: [
+            {
+              op: 'update',
+              href: `${dir}/page.md`,
+              data: source('# After\n'),
+            },
+          ],
+        },
+        writer,
+      );
+      assert.ok(!isRealmRefusal(updated), JSON.stringify(updated));
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/page.md`),
+        '# After\n',
+      );
+      await refusedAs(
+        assert,
+        harness.access().atomicWrite(
+          {
+            realm: url,
+            operations: [
+              {
+                op: 'update',
+                href: `${dir}/missing.md`,
+                data: source('# Nothing\n'),
+              },
+            ],
+          },
+          writer,
+        ),
+        'not-found',
+      );
+    };
+    tests[
+      'atomicWrite: a user who may only read is refused, and a connection that may only read is refused ceiling-exceeded'
+    ] = async (assert) => {
+      let { url, writer, reader, readOnlyWriter } = await writeWorkspace();
+      let dir = batchDirectory();
+      let batch = {
+        realm: url,
+        operations: [
+          { op: 'add' as const, href: `${dir}/no.md`, data: source('# No\n') },
+        ],
+      };
+      await refusedAs(
+        assert,
+        harness.access().atomicWrite(batch, reader),
+        'forbidden',
+      );
+      await refusedAs(
+        assert,
+        harness.access().atomicWrite(batch, readOnlyWriter),
+        'ceiling-exceeded',
+      );
+      assert.strictEqual(
+        await stored(writer, `${url}${dir}/no.md`),
+        'not-found',
+        'nothing was written',
+      );
+    };
+    tests["atomicWrite: a workspace this server doesn't hold is not found"] =
+      async (assert) => {
+        let { writer } = await writeWorkspace();
+        await refusedAs(
+          assert,
+          harness.access().atomicWrite(
+            {
+              realm: `${unique()}nowhere/`,
+              operations: [{ op: 'add', href: 'a.md', data: source('# A\n') }],
+            },
+            writer,
+          ),
+          'not-found',
+        );
+      };
   }
   return tests;
 }
