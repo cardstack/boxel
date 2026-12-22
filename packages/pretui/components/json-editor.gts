@@ -58,7 +58,6 @@ export interface JsonEditorSignature {
   Element: HTMLDivElement;
 }
 
-/** `{}` and `[]` parse cleanly but render no rows. */
 /** Hands the element to `sink`, and `null` on teardown. */
 const captureElement = modifier(
   (el: HTMLElement, [sink]: [(el: HTMLElement | null) => void]) => {
@@ -67,6 +66,7 @@ const captureElement = modifier(
   },
 );
 
+/** `{}` and `[]` parse cleanly but render no rows. */
 function isEmptyContainer(node: JsonNode): boolean {
   if (node.kind === 'object') {
     return node.entries.length === 0;
