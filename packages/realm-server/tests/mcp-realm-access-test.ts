@@ -568,6 +568,8 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       refused.next,
       'Wait 1 second, then call this tool again.',
+    );
+  });
 
   // The read tools over this access, on a card the realm indexed: the
   // `/mcp` end-to-end module (`mcp-read-card-test.ts`) serves its realm at
