@@ -13,7 +13,10 @@ import { isCardResource } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
 import { logger } from '../log.ts';
 import type { CardResource } from '../resource-types.ts';
-import { extensionOfName } from '../file-def-code-ref.ts';
+import {
+  extensionOfName,
+  FILEDEF_CODE_REF_BY_EXTENSION,
+} from '../file-def-code-ref.ts';
 import { baseFileRef, realmPathRef, realmPathTypeKey } from '../constants.ts';
 import { isModuleSource, policyFileDefCodeRef } from '../policy-file-def.ts';
 import { routesForField } from '../searchable-routes.ts';
@@ -1375,6 +1378,48 @@ async function codeTypes(
   let fileDefKey = await fileDefKeyFor(core, relativeTo);
   let end = fileDefKey ? types.indexOf(fileDefKey) : -1;
   return end > 0 ? types.slice(0, end) : undefined;
+}
+
+// A file type's chain as the gate matches a module of that type on: its code
+// types only, where the type is module source (`TsFileDef`, or a type that
+// descends from it, as `GtsFileDef` does), and the whole chain otherwise. So
+// an answer about a module type, such as `grantedPaths`, matches the rules the
+// gate matches a module's bytes on, and a rule on `FileDef` reaches no module
+// there either. Undefined where the chain can't be trimmed, as the gate reads
+// it.
+export async function moduleChainAsGated(
+  core: OperationCore,
+  types: string[],
+  relativeTo: URL,
+): Promise<string[] | undefined> {
+  let tsFileDefKey = await codeTypeKeyFor(core, relativeTo);
+  if (tsFileDefKey === undefined || !types.includes(tsFileDefKey)) {
+    return types;
+  }
+  return await codeTypes(core, types, relativeTo);
+}
+
+// `TsFileDef`'s key, read once per core as `FileDef`'s is.
+const codeTypeKeys = new WeakMap<OperationCore, string>();
+
+async function codeTypeKeyFor(
+  core: OperationCore,
+  relativeTo: URL,
+): Promise<string | undefined> {
+  let key = codeTypeKeys.get(core);
+  if (key === undefined) {
+    key = (
+      await fileAdoptionChain(
+        core,
+        FILEDEF_CODE_REF_BY_EXTENSION['.ts'],
+        relativeTo,
+      )
+    )?.[0];
+    if (key !== undefined) {
+      codeTypeKeys.set(core, key);
+    }
+  }
+  return key;
 }
 
 // `FileDef`'s key is the same for every module a realm serves, so it is read
