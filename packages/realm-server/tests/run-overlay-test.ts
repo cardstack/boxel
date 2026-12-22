@@ -162,11 +162,20 @@ export class Memo extends CardDef {
     };
   }
 
-  async function writeText(token: string, path: string, content: string) {
+  async function writeText(
+    token: string,
+    path: string,
+    content: string,
+    headers: Record<string, string> = {},
+  ) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${path}`, {
         method: 'POST',
-        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: SOURCE,
+          Authorization: `Bearer ${token}`,
+          ...headers,
+        },
         body: content,
       }),
     ))!;
@@ -2047,6 +2056,32 @@ export class Pal extends CardDef {
     assert.strictEqual(unconditional.status, 200, unconditional.text);
   });
 
+  test('a run’s conditional source write and removal are refused too, and `*` asks that the file be there', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let written = await writeText(token, 'notes.txt', 'staged', {
+      'If-Match': '"some-version"',
+    });
+    assert.strictEqual(written.status, 412, written.text);
+    let removed = await remove(token, 'notes.txt', SOURCE, {
+      'If-Match': '"some-version"',
+    });
+    assert.strictEqual(removed.status, 412, removed.text);
+    let created = await writeText(token, 'absent.txt', 'staged', {
+      'If-Match': '*',
+    });
+    assert.strictEqual(created.status, 412, created.text);
+    assert.deepEqual(await overlayRows(run.id), [], 'nothing is staged');
+
+    let present = await writeText(token, 'notes.txt', 'staged', {
+      'If-Match': '*',
+    });
+    assert.strictEqual(present.status, 204, present.text);
+  });
+
   test('a run’s card patch that changes nothing stages nothing', async function (assert) {
     // Written once through the realm, so the stored file is in the form a
     // patch serializes it in.
@@ -2217,15 +2252,68 @@ export class Pal extends CardDef {
     };
   }
 
-  async function remove(token: string, path: string, accept: string) {
+  async function remove(
+    token: string,
+    path: string,
+    accept: string,
+    headers: Record<string, string> = {},
+  ) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${path}`, {
         method: 'DELETE',
-        headers: { Accept: accept, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: accept,
+          Authorization: `Bearer ${token}`,
+          ...headers,
+        },
       }),
     ))!;
     return { status: response.status, text: await response.text() };
   }
+
+  test('a source DELETE of a card whose type declares its own delete checks If-Match before carrying it out', async function (assert) {
+    let token = session();
+    let sourceEtag = async (path: string) => {
+      let response = (await realm.handle(
+        new Request(`${realmURL.href}${path}`, {
+          headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+        }),
+      ))!;
+      let etag = response.headers.get('etag');
+      if (!etag) {
+        throw new Error(`a source read of ${path} handed out no ETag`);
+      }
+      return etag;
+    };
+
+    let stale = await sourceEtag('memos/m1.json');
+    let moved = await writeText(
+      token,
+      'memos/m1.json',
+      memo({ body: 'Moved', status: 'posted' }),
+    );
+    assert.strictEqual(moved.status, 204, moved.text);
+
+    let refused = await remove(token, 'memos/m1.json', SOURCE, {
+      'If-Match': stale,
+    });
+    assert.strictEqual(refused.status, 412, refused.text);
+    assert.strictEqual(
+      (await readCard(token, 'memos/m1')).data.attributes.status,
+      'posted',
+      'a stale removal does not carry out the soft delete',
+    );
+
+    let removed = await remove(token, 'memos/m1.json', SOURCE, {
+      'If-Match': await sourceEtag('memos/m1.json'),
+    });
+    assert.strictEqual(removed.status, 204, removed.text);
+    assert.strictEqual(
+      (await readCard(token, 'memos/m1')).data.attributes.status,
+      'withdrawn',
+      'a removal naming the current validator carries out the soft delete',
+    );
+  });
 
   test('a run’s writes carry out the create, update and delete its card’s type declares, on every route', async function (assert) {
     let { token, run } = await createAutomationRunToken(
