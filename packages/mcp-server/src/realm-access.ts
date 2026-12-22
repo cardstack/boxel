@@ -244,10 +244,28 @@ export interface ReadDefinitionInput {
 // indexing found.
 
 // `POST`/`QUERY /_operations`: one batch of card operations in the realm at
-// `realm`, as the route's body carries them.
+// `realm`, as the route's body carries them (`boxel:operations`). `mode` is
+// the route's entry mode: `read` is its `QUERY`, which refuses an entry that
+// writes as `invalid-input`, and `write` its `POST`, which a connection
+// without `boxel:write` is refused (`ceiling-exceeded`). A batch is all or
+// nothing over its entries. It waits for its own indexing for at most a few
+// seconds; an entry whose indexing hadn't finished by then says so
+// (`meta.indexPending`). An entry that sends a request outside the realm
+// (`callApi`) is refused `forbidden`: it spends stored credentials, which
+// no OAuth scope covers.
 export interface RunOperationsInput {
   realm: string;
+  mode: 'read' | 'write';
   body: Record<string, unknown>;
+  writeId: string;
+}
+
+// The route's answer: one result per entry, in the shape the batch was sent
+// in (`atomic:results`), and the batch's id, the one `indexingErrors` takes
+// as `touchedBy` to report on what its writes' indexing found. A read
+// batch has an id too, which touched nothing.
+export interface OperationsResults {
+  'atomic:results': unknown[];
   writeId: string;
 }
 
@@ -283,9 +301,8 @@ export interface AtomicResults {
 
 // Source `POST`: the file's new text, which creates the file where there is
 // none. `ifMatch` is the version the caller read, sent as the route's
-// `If-Match`. The realm doesn't check `If-Match` on these writes: a write
-// replaces the file whatever version it is at, so `ifMatch` protects nothing
-// yet, and a tool must not tell the model it does.
+// `If-Match`: the realm refuses the write `version-conflict` when the file is
+// no longer at that version, or is not there at all, and writes nothing.
 export interface WriteSourceInput {
   url: string;
   content: string;
@@ -295,12 +312,31 @@ export interface WriteSourceInput {
 
 // Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
 // realm stores them under the media type the file's name implies.
-export interface WriteBinaryInput {
+//
+// The bytes are given, or opened by `open`, which the write calls only when
+// the realm reads the body, once it has admitted the write, so a caller who
+// may not write the file costs nothing to open (a download, say). `open` answers the bytes as a stream, or
+// its refusal; a stream that errors with a `BodyRefused` mid-read is that
+// refusal. Either way the write answers the refusal and writes nothing.
+export type WriteBinaryInput = {
   url: string;
   contentType: string;
-  bytes: Uint8Array;
   ifMatch?: string;
   writeId: string;
+} & (
+  | { bytes: Uint8Array }
+  | { open: () => Promise<Outcome<ReadableStream<Uint8Array>>> }
+);
+
+// The error a body opened for a write errors with when its source refuses
+// partway through, carrying the refusal the write answers.
+export class BodyRefused extends Error {
+  readonly refusal: RealmRefusal;
+  constructor(refusal: RealmRefusal) {
+    super(refusal.message);
+    this.refusal = refusal;
+    this.name = 'BodyRefused';
+  }
 }
 
 // What a write answers: the written file's URL (where the card's type
@@ -518,7 +554,7 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
   runOperations(
     input: RunOperationsInput,
     caller: C,
-  ): Promise<Outcome<JsonApiDocument>>;
+  ): Promise<Outcome<OperationsResults>>;
   atomicWrite(
     input: AtomicWriteInput,
     caller: C,

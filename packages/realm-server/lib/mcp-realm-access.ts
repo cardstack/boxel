@@ -31,6 +31,7 @@ import {
   RESOURCE_ALREADY_EXISTS_TITLE,
   rri,
   isPrefixForm,
+  LINT_FAILED_RULE_ID,
   SearchBoundError,
   SearchRequestError,
   SupportedMimeType,
@@ -40,6 +41,7 @@ import {
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
+  BodyRefused,
   isRealmRefusal,
   realmAccessWith,
   type CardRead,
@@ -115,6 +117,12 @@ import {
   type FileWriteInput,
   type FileWritten,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
+import type { WriteCall } from '@cardstack/runtime-common/realm-procedures/procedures/card-write';
+import {
+  runOperationsRead,
+  runOperationsWrite,
+  whereInBatch,
+} from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -385,11 +393,19 @@ export function inProcessRealmAccess(
     // the clearance Clear grants the call for the workspace it names. The
     // source and the file name reach the lint as the route's body and its
     // `X-Filename` header carry them, so a source the route refuses as empty
-    // is refused here, as invalid input, and the report is the route's.
+    // is refused here, as invalid input, and the report is the route's. A
+    // lint that failed to run says nothing of the source, so it is refused
+    // `unavailable` rather than passed on as an error in it.
     lint: ({ realm, filename, source }, caller) =>
       runInRealm(host, realm, lint, caller, {
         input: () => ({ source, filename }),
-        answer: (report) => report,
+        answer: (report) =>
+          report.messages.some(({ ruleId }) => ruleId === LINT_FAILED_RULE_ID)
+            ? {
+                refused: 'unavailable',
+                message: 'The source could not be linted. Try again.',
+              }
+            : report,
         failure: {
           answer: 'The source could not be linted. Try again.',
           log: 'lint a source',
@@ -482,17 +498,107 @@ export function inProcessRealmAccess(
         answer: writeResultOf,
         failure: FILE_WRITE_FAILURE,
       }),
-    writeBinary: (input, caller) =>
-      runInRealm(host, input.url, writeBinary, caller, {
-        input: ({ url }) =>
-          fileWriteOf(url, SupportedMimeType.OctetStream, {
-            bytes: input.bytes,
-            ifMatch: input.ifMatch,
-            writeId: input.writeId,
+    writeBinary: async (input, caller) => {
+      let call = { ifMatch: input.ifMatch, writeId: input.writeId };
+      if ('bytes' in input) {
+        return await runInRealm(host, input.url, writeBinary, caller, {
+          input: ({ url }) =>
+            fileWriteOf(url, SupportedMimeType.OctetStream, {
+              bytes: input.bytes,
+              ...call,
+            }),
+          answer: writeResultOf,
+          failure: FILE_WRITE_FAILURE,
+        });
+      }
+      // The body is opened on the realm's first read of it: after Clear and
+      // after the policy gate, which a realm with a policy runs only once it
+      // reads the input, so a write no grant admits fetches nothing. (A
+      // `.json` file is read before its gate, to be checked.) A refusal of
+      // the body, at opening or partway through, is the write's answer,
+      // whatever the realm made of the body ending: a write whose body failed
+      // stores nothing.
+      let refused: RealmRefusal | undefined;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      let open = input.open;
+      try {
+        let written = await runInRealm(host, input.url, writeBinary, caller, {
+          input: ({ url }) =>
+            fileWriteOf(url, SupportedMimeType.OctetStream, {
+              stream: new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  try {
+                    if (!reader) {
+                      let opened = await open();
+                      if (isRealmRefusal(opened)) {
+                        throw new BodyRefused(opened);
+                      }
+                      reader = opened.getReader();
+                    }
+                    let { done, value } = await reader.read();
+                    if (done) {
+                      controller.close();
+                    } else {
+                      controller.enqueue(value);
+                    }
+                  } catch (error) {
+                    if (error instanceof BodyRefused) {
+                      refused ??= error.refusal;
+                    }
+                    controller.error(error);
+                  }
+                },
+                async cancel(reason) {
+                  await reader?.cancel(reason);
+                },
+              }),
+              ...call,
+            }),
+          answer: writeResultOf,
+          failure: FILE_WRITE_FAILURE,
+        });
+        return refused ?? written;
+      } finally {
+        // A body the realm stopped reading before its end, as it does for a
+        // write it refuses, is let go.
+        await reader?.cancel().catch(() => undefined);
+      }
+    },
+    // Through the realm's own `execute`, as `/_operations` is served: `mode`
+    // picks the entry mode's procedure, so a read batch is cleared at read
+    // and refuses an entry that writes, and a write batch is cleared at
+    // write, as the route's `QUERY` and `POST` are. The batch waits for its
+    // own indexing within the route's bound, never skipping it, so an entry
+    // answers whether its indexing landed in time (`meta.indexPending`). An
+    // OAuth caller's write that would change what a realm's policy admits is
+    // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
+    // `callApi`. The batch carries the connector's writeId as its client
+    // request id, the one `indexingErrors` takes as `touchedBy`.
+    runOperations: ({ realm, mode, body, writeId }, caller) => {
+      let method = mode === 'read' ? 'QUERY' : 'POST';
+      return runInRealm(
+        host,
+        realm,
+        mode === 'read' ? runOperationsRead : runOperationsWrite,
+        caller,
+        {
+          input: ({ url }) => ({
+            url,
+            body: JSON.stringify(body),
+            sentAsOperations: true,
+            duringPrerender: false,
+            call: mcpWriteCall(method, url, SupportedMimeType.BoxelOperations, {
+              writeId,
+            }),
           }),
-        answer: writeResultOf,
-        failure: FILE_WRITE_FAILURE,
-      }),
+          answer: (results) => ({
+            'atomic:results': results['atomic:results'],
+            writeId,
+          }),
+          failure: OPERATIONS_FAILURE,
+        },
+      );
+    },
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
@@ -617,7 +723,7 @@ async function runInRealm<I, O, T>(
     answer,
     failure,
   }: {
-    input: (target: RealmTarget) => I;
+    input: (target: RealmTarget) => I | Promise<I>;
     answer: (
       result: O,
       url: string,
@@ -665,6 +771,11 @@ async function runInRealm<I, O, T>(
     if (e instanceof ProcedureFailure) {
       return failureRefusal(e);
     }
+    // A body opened for a write that its source refused: the refusal it
+    // carries, which is no failure of the realm's.
+    if (e instanceof BodyRefused) {
+      return e.refusal;
+    }
     reportFailure(
       log,
       `could not ${failure.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
@@ -682,51 +793,78 @@ const FILE_WRITE_FAILURE = {
   log: 'write a file',
 };
 
+// A batch that failed outright: its writes may have committed before it
+// failed, so the model reads the cards it names before sending it again.
+const OPERATIONS_FAILURE = {
+  answer:
+    'The batch could not be run. Read the cards it names before sending it again: its writes may have landed.',
+  log: 'run a batch of operations',
+};
+
+// What a write reads of an `/mcp` call, as a write route's adapter decodes
+// it from the route's request, for the headers an `/mcp` write has an answer
+// for. The write is made through `/mcp`, which the realm's history records,
+// sends the version the caller read as `If-Match` and the write's id as its
+// client request id. It never asks to skip its index wait, so a read
+// after it sees what it wrote.
+function mcpWriteCall(
+  method: string,
+  url: string,
+  accept: SupportedMimeType,
+  { writeId, ifMatch }: { writeId: string; ifMatch?: string },
+): WriteCall {
+  return {
+    method,
+    url,
+    accept,
+    ifMatch: ifMatch ?? null,
+    clientRequestId: writeId,
+    skipsIndexWait: false,
+    writeContext: { channel: 'mcp' },
+    policyAuditConfirmation: null,
+    // An `/mcp` caller always presents a credential, so it is never a
+    // caller the realm admits without one.
+    anonymousSource: {
+      authorization: true,
+      clientIP: null,
+      infra: false,
+      loggedRoute: `MCP ${method} ${url}`,
+      correlationId: null,
+    },
+  };
+}
+
 // A file write's input, as the route's adapter decodes the route's request:
-// the bytes as its body, and as its call the headers an `/mcp` write has an
-// answer for. The write is made through `/mcp`, which the realm's history
-// records, sends the version the caller read as `If-Match` and the write's
-// id as its client request id. It doesn't wait for the index: a verbatim
-// write never does, whatever `skipsIndexWait` says.
+// the bytes as its body, and as its call what `mcpWriteCall` answers. It
+// doesn't wait for the index: a verbatim write never does, whatever
+// `skipsIndexWait` says.
 function fileWriteOf(
   url: string,
   accept: SupportedMimeType,
   {
-    bytes,
     ifMatch,
     writeId,
-  }: { bytes: Uint8Array; ifMatch?: string; writeId: string },
+    ...content
+  }: ({ bytes: Uint8Array } | { stream: ReadableStream<Uint8Array> }) & {
+    ifMatch?: string;
+    writeId: string;
+  },
 ): FileWriteInput {
   return {
     url,
-    body: {
-      stream: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(bytes);
-          controller.close();
-        },
-      }),
-      declaredLength: String(bytes.byteLength),
-    },
-    call: {
-      method: 'POST',
-      url,
-      accept,
-      ifMatch: ifMatch ?? null,
-      clientRequestId: writeId,
-      skipsIndexWait: false,
-      writeContext: { channel: 'mcp' },
-      policyAuditConfirmation: null,
-      // An `/mcp` caller always presents a credential, so it is never a
-      // caller the realm admits without one.
-      anonymousSource: {
-        authorization: true,
-        clientIP: null,
-        infra: false,
-        loggedRoute: `MCP POST ${url}`,
-        correlationId: null,
-      },
-    },
+    body:
+      'bytes' in content
+        ? {
+            stream: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(content.bytes);
+                controller.close();
+              },
+            }),
+            declaredLength: String(content.bytes.byteLength),
+          }
+        : { stream: content.stream, declaredLength: null },
+    call: mcpWriteCall('POST', url, accept, { writeId, ifMatch }),
   };
 }
 
@@ -1402,6 +1540,19 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: waitThenCallAgain(reason.retryAfterSeconds) };
     case 'count-unavailable':
       return { ...answer, next: 'Try again in a few seconds.' };
+    // A batch's refusal names the entry it refused and the card it ran
+    // against, so the model can find it in a long batch, and one turned
+    // away for a limit says when to send it again.
+    case 'operations-refused': {
+      let where = whereInBatch(reason.error);
+      if (where) {
+        answer.message = `${answer.message} (${where})`;
+      }
+      let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
+      return typeof retryAfterSeconds === 'number'
+        ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }
+        : answer;
+    }
     default:
       return answer;
   }
@@ -1471,6 +1622,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'empty-lint-source':
       return 'invalid-input';
     case 'operation-refused':
+    case 'operations-refused':
     case 'card-write-refused':
     case 'file-write-refused':
       return isAlreadyExists(reason.error)

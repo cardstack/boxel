@@ -1713,8 +1713,8 @@ module(basename(import.meta.filename), function () {
           // this test received. Read until every expected event has arrived,
           // or until the wait runs out and the assertions below say which
           // one did not.
-          let messages: MatrixEvent[] = [];
-          let claims: (MatrixEvent | undefined)[] = [];
+          let messages: MatrixEvent[];
+          let claims: (MatrixEvent | undefined)[];
           let messagesReadAt: number;
           let deliveryDeadline = Date.now() + 5000;
           for (;;) {

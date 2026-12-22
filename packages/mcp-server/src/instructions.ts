@@ -11,9 +11,11 @@ export const MCP_INSTRUCTIONS =
   'Start with boxel_list_workspaces. ' +
   'Read boxel_docs topic boxel-mcp first; boxel_docs with no input lists ' +
   'the other Boxel skills, and with query finds passages. ' +
-  'Write in batches, many files per call, and follow what each write ' +
-  'says next: never write again while it is pending; fix errors at most ' +
-  'three rounds, then show the user.';
+  'Each write is saved when its call returns; check it, fix what the ' +
+  'check names with exact current text, and check again. The skills show ' +
+  'scripts that loop; here, create many files in one call, put every ' +
+  'change to one file in one call; ' +
+  'never resend a saved write.';
 
 // The most characters the instructions may hold.
 export const MCP_INSTRUCTIONS_MAX_CHARACTERS = 512;

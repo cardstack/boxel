@@ -48,7 +48,7 @@ test.describe('Skills', () => {
     ).toHaveCount(1);
     await expect(
       page.locator(`[data-test-skill-toggle="${cardId}-on"]`),
-    ).toContainClass('checked');
+    ).toHaveAttribute('aria-checked', 'true');
   }
 
   // The skills index is the default skill for every new room. Room state keys
@@ -101,7 +101,7 @@ test.describe('Skills', () => {
     await page.locator(`[data-test-skill-toggle="${skillCard1}-on"]`).click();
     await expect(
       page.locator(`[data-test-skill-toggle="${skillCard1}-off"]`),
-    ).not.toContainClass('checked');
+    ).toHaveAttribute('aria-checked', 'false');
     await expect(
       page.locator(`[data-test-skill-toggle="${skillCard1}-on"]`),
     ).toHaveCount(0);

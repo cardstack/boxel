@@ -117,8 +117,8 @@ would run past the clients' tool timeouts (Codex's is 60 s). Separating
 saved but isn't checked yet is not one to send again. A write the model is
 told failed when it landed is written twice, which is why a lost or refused
 answer is never "failed". Minting the writeId in the connector is what lets a
-write that never answered name itself. The realm already refuses the repeats
-that matter, so a retry needs only the right words, not a store of request
+write that never answered name itself. The realm refuses the repeats that
+matter, so a retry needs only the right words, not a store of request
 keys that only the connector could see.
 
 ## 3. Considered options
@@ -132,7 +132,7 @@ keys that only the connector could see.
   write still commits.
 - **Request keys in the connector, a table only `/mcp` uses.** Rejected: it
   holds state the realm's other callers can't share, and the realm's own
-  refusals already prevent the duplicate writes. Its one gain, replaying a
+  refusals prevent the duplicate writes. Its one gain, replaying a
   lost answer, is a convenience.
 - **Request keys per realm route.** Rejected: it changes every write route,
   and still can't commit files and the key's row together. If models repeat

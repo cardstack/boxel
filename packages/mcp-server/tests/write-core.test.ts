@@ -230,7 +230,10 @@ test('answers each check with what the model does next, the findings last', asyn
   }
 });
 
-test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async () => {
+test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async (t) => {
+  // The check asks the realm to wait for what is left of the budget by the
+  // clock, so the whole budget is left only while the clock stands still.
+  t.mock.timers.enable({ apis: ['Date'] });
   for (let kind of ['card', 'source'] as const) {
     let { asked } = await write({ kind });
     assert.equal(
@@ -252,9 +255,11 @@ test("cuts the check's budget to what is left of the call's time limit after a s
     },
   });
   // 10 s, less the 0.5 s save, the 2 s kept to answer and the check's own
-  // 1 s margin: well under the source budget's 19 s.
+  // 1 s margin: well under the source budget's 19 s. A timer may fire a
+  // millisecond early by the clock, so the bound leaves room for it, and
+  // stays well below the 7 s the check would get had the save taken no time.
   let waitMs = asked[0].waitMs!;
-  assert.ok(waitMs <= 6_500 && waitMs > 6_000, `waitMs ${waitMs}`);
+  assert.ok(waitMs < 6_600 && waitMs > 6_000, `waitMs ${waitMs}`);
 });
 
 test("cuts the check's budget to what is left before the call's deadline, which the tool's own work before the write has used", async () => {
@@ -396,6 +401,20 @@ test('a save the access could not complete may have landed, so the model is told
     message: 'The file could not be written.',
     next: UNKNOWN_NEXT,
   });
+
+  // An access that also says when to call again (an overloaded realm) still
+  // has the model read first.
+  let overloaded = await write({
+    save: async () => ({
+      refused: 'unavailable',
+      message: 'The realm is busy.',
+      next: 'Wait 3 seconds, then call this tool again.',
+    }),
+  });
+  assert.equal(
+    overloaded.answer.next,
+    `${UNKNOWN_NEXT} Wait 3 seconds, then call this tool again.`,
+  );
 });
 
 test('a refusal that says what to do next keeps its own next', async () => {

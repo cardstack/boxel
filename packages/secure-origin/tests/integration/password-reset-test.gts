@@ -1,6 +1,7 @@
 import {
   click,
   fillIn,
+  find,
   render,
   triggerEvent,
   waitFor,
@@ -31,7 +32,7 @@ const CLI = {
 const NEW_PASSWORD = 'a-new-password-1';
 
 const error = (name: string) =>
-  `[data-test-secure-field="${name}"] [data-test-boxel-input-error-message]`;
+  `[data-test-secure-field="${name}"] [data-test-pretui-text-control-error]`;
 
 module('Integration | password reset', function (hooks) {
   setupRenderingTest(hooks);
@@ -73,7 +74,6 @@ module('Integration | password reset', function (hooks) {
         </template>,
       );
       assert.dom('[data-test-email-field]').isFocused();
-      assert.dom('[data-test-reset-your-password-btn]').isDisabled();
       await fillIn('[data-test-email-field]', 'someone@example.com');
       assertEnterSubmits(
         assert,
@@ -145,10 +145,42 @@ module('Integration | password reset', function (hooks) {
         .dom(error('email'))
         .hasText('No account with the given email address exists');
       assert.deepEqual(fieldNames(), { email: 'Email Address' });
-      assert.dom('[data-test-reset-your-password-btn]').isDisabled();
       await fillIn('[data-test-email-field]', 'someone@example.com');
       assert.dom(error('email')).doesNotExist();
-      assert.dom('[data-test-reset-your-password-btn]').isNotDisabled();
+    });
+
+    test('an empty address is named under its field, which takes focus', async function (assert) {
+      await render(
+        <template><ForgotPassword @signInURL='sign-in' /></template>,
+      );
+      assert.dom('[data-test-reset-your-password-btn]').isEnabled();
+      await fillIn('[data-test-email-field]', '  ');
+      await click('[data-test-reset-your-password-btn]');
+      assert.dom(error('email')).hasText('Enter your email address.');
+      assert.dom('[data-test-email-field]').isFocused();
+      assert
+        .dom('[data-test-email-field]')
+        .hasAttribute('aria-invalid', 'true');
+      assert.strictEqual(servers.requests('matrix').length, 0, 'nothing sent');
+    });
+
+    test('sends an address filled without an input event, as an autofill fills it', async function (assert) {
+      servers.matrix('POST account/password/email/requestToken', () => ({
+        sid: 'sid-1',
+      }));
+      await render(
+        <template><ForgotPassword @signInURL='sign-in' /></template>,
+      );
+      (find('[data-test-email-field]') as HTMLInputElement).value =
+        'someone@example.com';
+      assert.dom('[data-test-reset-your-password-btn]').isEnabled();
+      await triggerEvent('[data-test-forgot-password-form]', 'submit');
+      await waitFor('[data-test-email-validation]');
+      let [request] = servers.requests(
+        'matrix',
+        'POST account/password/email/requestToken',
+      );
+      assert.strictEqual(request!.body.email, 'someone@example.com');
     });
 
     test('"Back to login" goes to the sign-in page', async function (assert) {
@@ -264,6 +296,56 @@ module('Integration | password reset', function (hooks) {
       );
     });
 
+    test('sets a password filled without an input event, as a password manager fills it', async function (assert) {
+      servers.realmServer('POST _secure-sessions/password-change', () => ({
+        status: 200,
+        body: {},
+      }));
+      await render(<template><ResetPassword @link={{LINK}} /></template>);
+      for (let field of [
+        '[data-test-password-field]',
+        '[data-test-confirm-password-field]',
+      ]) {
+        (find(field) as HTMLInputElement).value = NEW_PASSWORD;
+      }
+      assert.dom('[data-test-reset-password-btn]').isEnabled();
+      await triggerEvent('[data-test-reset-password-form]', 'submit');
+      await waitFor('[data-test-reset-password-success]');
+      assert.strictEqual(
+        servers.requests(
+          'realm-server',
+          'POST _secure-sessions/password-change',
+        )[0]!.body.data.attributes.newPassword,
+        NEW_PASSWORD,
+      );
+    });
+
+    test('checks a password filled without an input event when its field loses focus', async function (assert) {
+      servers.realmServer('POST _secure-sessions/password-change', () => ({
+        status: 200,
+        body: {},
+      }));
+      await render(<template><ResetPassword @link={{LINK}} /></template>);
+      for (let field of [
+        '[data-test-password-field]',
+        '[data-test-confirm-password-field]',
+      ]) {
+        (find(field) as HTMLInputElement).value = NEW_PASSWORD;
+        await triggerEvent(field, 'blur');
+      }
+      assert.dom(error('password')).doesNotExist();
+      assert.dom(error('confirm-password')).doesNotExist();
+      await click('[data-test-reset-password-btn]');
+      await waitFor('[data-test-reset-password-success]');
+      assert.strictEqual(
+        servers.requests(
+          'realm-server',
+          'POST _secure-sessions/password-change',
+        )[0]!.body.data.attributes.newPassword,
+        NEW_PASSWORD,
+      );
+    });
+
     test('carries no hint that keeps a password manager out of its fields', async function (assert) {
       await render(<template><ResetPassword @link={{LINK}} /></template>);
       for (let field of [
@@ -302,7 +384,10 @@ module('Integration | password reset', function (hooks) {
         },
         'each field is named by its label alone, with its error showing',
       );
-      assert.dom('[data-test-reset-password-btn]').isDisabled();
+      await click('[data-test-reset-password-btn]');
+      assert
+        .dom('[data-test-confirm-password-field]')
+        .isFocused('Reset Password moves to the field that is wrong');
       assert.strictEqual(
         servers.requests('realm-server').length,
         0,
