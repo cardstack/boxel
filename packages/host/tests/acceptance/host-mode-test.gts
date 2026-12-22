@@ -1905,7 +1905,8 @@ module('Acceptance | host mode tests', function (hooks) {
     network.virtualNetwork.mount(holdRequest, { prepend: true });
 
     try {
-      let held = network.fetch(heldURL);
+      // Through the loader, as a card's own `import.meta.loader.fetch` goes.
+      let held = getService('loader-service').loader.fetch(heldURL);
       (
         document.querySelector('[data-test-stored-button]') as HTMLElement
       ).focus();
@@ -1919,6 +1920,15 @@ module('Acceptance | host mode tests', function (hooks) {
         storedPage.isConnected,
         'the stored page shows while a fetch the page made is unanswered',
       );
+      let drawing = document.querySelector(
+        '[data-boxel-drawing-behind-stored-page]',
+      ) as HTMLElement;
+      assert.strictEqual(
+        getComputedStyle(drawing).position,
+        'absolute',
+        "the app's hidden draw takes no room in the stored page's flow",
+      );
+      assert.true(drawing.inert, "the app's hidden draw takes no input");
 
       // The visitor goes to another page while the wait goes on.
       let leaving = getService('router').transitionTo('/test/Pet/mango.json');

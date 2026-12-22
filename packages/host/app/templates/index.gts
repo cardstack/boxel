@@ -285,21 +285,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // The app draws the page itself; it doesn't take over the stored HTML the
   // server sent.
   removeIsolatedMarkup = modifier(() => {
-    let scrollTop = removeStoredPage();
-    // Stash the captured offset in a meta element so HostModeCard can pick it
-    // up and apply it once the card content has rendered and the container is
-    // scrollable.
-    if (scrollTop) {
-      let meta = document.head.querySelector(
-        'meta[name="boxel-restore-scroll"]',
-      );
-      if (!meta) {
-        meta = document.createElement('meta');
-        meta.setAttribute('name', 'boxel-restore-scroll');
-        document.head.appendChild(meta);
-      }
-      meta.setAttribute('content', String(scrollTop));
-    }
+    removeStoredPage();
   });
 
   // On a page served with its stored HTML, the app draws the page out of
@@ -308,12 +294,14 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // one frame, so a visitor never sees the app's half-loaded draw, such as a
   // list that is empty until its search returns. A visitor who follows a
   // link on the stored HTML ends the wait at once: the page they go to shows
-  // its own loading state, from its top.
+  // its own loading state, from its top. So does one who types or picks a
+  // value on the stored HTML, which can't keep it, so they go on in the app.
   replaceStoredPage = modifier((element: HTMLElement) => {
     if (!storedPageRange()) {
       return;
     }
     element.setAttribute('data-boxel-drawing-behind-stored-page', '');
+    element.inert = true;
     let stop = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopCountingBodies = this.network.countResponseBodies();
@@ -325,9 +313,11 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
       clearTimeout(timer);
       stopCountingBodies();
       this.router.off('routeWillChange', onLeave);
+      document.removeEventListener('input', onInput, true);
       let hadFocus = storedPageHasFocus();
       let scrollTop = removeStoredPage();
       element.removeAttribute('data-boxel-drawing-behind-stored-page');
+      element.inert = false;
       let page = element.querySelector('[data-host-mode-primary-card]');
       let scrollHost = page?.querySelector(
         '[data-host-mode-card-scroll-container]',
@@ -340,7 +330,13 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
       }
     };
     let onLeave = () => swap({ keepScroll: false });
+    let onInput = (event: Event) => {
+      if (isInStoredPage(event.target)) {
+        swap({ keepScroll: true });
+      }
+    };
     this.router.on('routeWillChange', onLeave);
+    document.addEventListener('input', onInput, true);
     void waitForPromise(
       Promise.race([
         waitForLoadsToSettle(this.store, this.network, stop.signal),
@@ -384,9 +380,10 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
 export default RouteTemplate(IndexComponent);
 
 // How long the stored HTML may stay on screen while the app's draw of the
-// page waits on its loads. A load that never ends then leaves the app's draw
-// showing what it has, instead of a page nobody can use.
-const STORED_PAGE_MAX_WAIT_MS = 10_000;
+// page waits on its loads: long enough for an ordinary search to answer, and
+// short, since the stored HTML's controls do nothing. A load that takes
+// longer leaves the app's draw showing what it has.
+const STORED_PAGE_MAX_WAIT_MS = 3_000;
 
 // Two frames in a row with no new load, as the prerenderer waits for before
 // it stores a page (`routes/render.ts`), and a cap on how many it tries.
@@ -437,14 +434,18 @@ function removeStoredPage(): number | undefined {
 }
 
 function storedPageHasFocus() {
+  return isInStoredPage(document.activeElement);
+}
+
+function isInStoredPage(node: EventTarget | null) {
   let range = storedPageRange();
-  let focused = document.activeElement;
+  let target = node instanceof Node ? node : undefined;
   return Boolean(
     range &&
-    focused &&
-    range.start.compareDocumentPosition(focused) &
+    target &&
+    range.start.compareDocumentPosition(target) &
       Node.DOCUMENT_POSITION_FOLLOWING &&
-    range.end.compareDocumentPosition(focused) &
+    range.end.compareDocumentPosition(target) &
       Node.DOCUMENT_POSITION_PRECEDING,
   );
 }
