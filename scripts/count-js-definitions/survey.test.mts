@@ -136,8 +136,9 @@ test('each definition carries the forms it uses, and only definitions count', ()
       'options-not-literal': ['spread', 'Identifier'],
       'unknown-option': ['size'],
       'non-literal-option': ['query'],
-      'non-reference-type': ['call to enumField (imported)'],
     },
+    // read as a definition private to the module, named for its field
+    'forms#Options.inlineEnum': { 'inline-enum-field': ['enumField'] },
     'forms#Operations': {
       'operation-form': [
         'call to journal',

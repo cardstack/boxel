@@ -419,7 +419,9 @@ export function survey(input: SurveyInput): {
     if (cls.form === 'call') {
       add(
         cls.calleeName === 'enumField'
-          ? 'unexported-enum-field'
+          ? cls.inline
+            ? 'inline-enum-field'
+            : 'unexported-enum-field'
           : calleeRealm(module, cls.callee)?.catalog
             ? 'catalog-factory'
             : 'class-factory',
@@ -677,6 +679,8 @@ const LABELS: Record<Category, string> = {
   'catalog-factory': 'Built by a catalog factory such as `statusField`',
   'unexported-enum-field':
     'An `enumField(…)` bound to a module-private name (read: not rejecting)',
+  'inline-enum-field':
+    'An `enumField(…)` written as a field type, `contains(enumField(…))` (read: not rejecting)',
   mixin: 'Extends a mixin call, `extends Mixin(Base)`',
   'non-literal-extends': '`extends` is neither an identifier nor `ns.Name`',
   'field-initializer':
