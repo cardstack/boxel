@@ -26280,6 +26280,10 @@ export class Realm {
             return notFound(request, requestContext);
           case 'entry': {
             let { doc, validator } = read;
+            // A caller who isn't signed in is served different markup and
+            // items from a signed-in one at the same URL, so a shared cache
+            // keys on the credential too.
+            let varyOn = [...LINK_SHAPE_VARY, 'Authorization'];
             let etag = buildEntryHtmlEtag(
               doc,
               validator.realmInfoHash,
@@ -26298,7 +26302,7 @@ export class Realm {
             if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
               return createResponse({
                 requestContext,
-                varyOn: LINK_SHAPE_VARY,
+                varyOn,
                 body: null,
                 init: {
                   status: 304,
@@ -26311,7 +26315,7 @@ export class Realm {
               init: {
                 headers: { 'content-type': mimeType, etag },
               },
-              varyOn: LINK_SHAPE_VARY,
+              varyOn,
               requestContext,
             });
           }

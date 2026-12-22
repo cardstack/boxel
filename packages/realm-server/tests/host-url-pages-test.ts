@@ -1095,6 +1095,20 @@ module(basename(import.meta.filename), function (hooks) {
       'the validator issued before the move does not match',
     );
     assert.true(markup(rendered.text).includes('Revised visitor markup'));
+    assert.true(
+      /\bAuthorization\b/.test(rendered.headers.vary ?? ''),
+      'a shared cache keys the body on the credential',
+    );
+
+    // A realm with no host URL holds no copy rendered as a visitor, so such
+    // a caller reads the realm's own markup.
+    await query(db, [
+      `DELETE FROM realm_host_urls WHERE realm_id =`,
+      param(await realmIdFor(OPEN)),
+    ]);
+    let unhosted = await read();
+    assert.strictEqual(unhosted.status, 200, unhosted.text);
+    assert.true(markup(unhosted.text).includes('Realm markup'));
   });
 
   test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {
@@ -1113,6 +1127,15 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       response.text.includes('The owner drew this file'),
       'the page renders in the browser as the visitor',
+    );
+
+    let read = await request
+      .get(`${new URL(OPEN).pathname}notes.md?format=isolated&fields=html`)
+      .set('Accept', SupportedMimeType.FileMetaHtml);
+    assert.strictEqual(read.status, 200, read.text);
+    assert.false(
+      read.text.includes('The owner drew this file'),
+      "a signed-out file-meta+html read is served none of the realm's markup",
     );
   });
 
