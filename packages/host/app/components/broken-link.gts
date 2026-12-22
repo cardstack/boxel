@@ -1,7 +1,6 @@
 import { concat } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { guidFor } from '@ember/object/internals';
-import { schedule } from '@ember/runloop';
 import { htmlSafe } from '@ember/template';
 import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -241,28 +240,58 @@ export default class BrokenLink extends GlimmerComponent<{
   // inside the card). CSS can't report the resolved position, so on open we
   // measure it and pick the corner nearest the trigger; the matching CSS
   // variant orients the tip and squares that corner.
+  // The open state lives in the `<details>` element, so the disclosure opens
+  // in prerendered rows that never run this component's JS. The handlers below
+  // only refine a live instance: tip placement, Escape, and the close button.
   @tracked private tipCorner: TipCorner = 'br';
-  @tracked private isOpen = false;
   private root: HTMLElement | undefined;
 
-  private toggle = () => {
-    this.isOpen = !this.isOpen;
-    if (this.isOpen) {
-      schedule('afterRender', () => {
-        if (this.isOpen && this.root) {
-          this.updateTipCorner(this.root);
-        }
-      });
+  private get disclosure() {
+    return this.root?.querySelector<HTMLDetailsElement>(
+      '[data-broken-link-disclosure]',
+    );
+  }
+
+  private get isOpen() {
+    return this.disclosure?.open ?? false;
+  }
+
+  private onToggle = () => {
+    if (this.isOpen && this.root) {
+      this.updateTipCorner(this.root);
     }
+  };
+
+  // The toggle event can arrive after the first paint, so a live instance
+  // opens the disclosure itself and measures right away, keeping the tip from
+  // flashing at the default corner. Keyboard activation fires click too.
+  private onTriggerClick = (event: Event) => {
+    let disclosure = this.disclosure;
+    if (!disclosure) {
+      return;
+    }
+    event.preventDefault();
+    disclosure.open = !disclosure.open;
+    this.onToggle();
   };
 
   // The close button hides with the overlay, so focus goes back to the trigger
   // that opened it.
   private close = () => {
-    this.isOpen = false;
-    this.root
-      ?.querySelector<HTMLElement>('[data-broken-link-trigger]')
-      ?.focus();
+    let disclosure = this.disclosure;
+    if (!disclosure) {
+      return;
+    }
+    disclosure.open = false;
+    disclosure.querySelector('summary')?.focus();
+  };
+
+  // Escape closes the overlay rather than the stack card around it.
+  private onKeydown = (event: Event) => {
+    if ((event as KeyboardEvent).key === 'Escape' && this.isOpen) {
+      event.stopPropagation();
+      this.close();
+    }
   };
 
   private updateTipCorner = (root: HTMLElement) => {
@@ -315,8 +344,8 @@ export default class BrokenLink extends GlimmerComponent<{
     // overflow, the accepted fallback for very small cards.
     let roomChosen = above ? roomAbove : roomBelow;
     let maxH = Math.min(600, Math.max(roomChosen - gap - edge, 96));
-    overlay.style.setProperty('--bl-max-h', `${maxH}px`);
-    overlay.style.setProperty('--bl-min-h', `${Math.min(155, maxH)}px`);
+    overlay.style.setProperty('--_bl-max-h', `${maxH}px`);
+    overlay.style.setProperty('--_bl-min-h', `${Math.min(155, maxH)}px`);
   };
 
   // Re-measure the corner if the layout shifts while the overlay is open.
@@ -332,18 +361,18 @@ export default class BrokenLink extends GlimmerComponent<{
   });
 
   <template>
+    {{! Escape bubbles here from the summary and the overlay's buttons; the
+        div itself is not a control. }}
+    {{! template-lint-disable no-invalid-interactive }}
     <div
-      class={{cn
-        'broken-link-template'
-        @format
-        (concat 'tip-' this.tipCorner)
-        is-open=this.isOpen
-      }}
+      class={{cn 'broken-link-template' @format (concat 'tip-' this.tipCorner)}}
       data-test-broken-link-template={{@format}}
       data-test-broken-link-state={{@state}}
       {{this.watchReposition}}
+      {{on 'keydown' this.onKeydown}}
       ...attributes
     >
+      {{! template-lint-enable no-invalid-interactive }}
       {{! The box is identical across states — a faint diagonal cross with a
           centered link-off + type-name chip. The warning triangle is a
           disclosure button that shows the overlay, where the reason the link
@@ -357,24 +386,31 @@ export default class BrokenLink extends GlimmerComponent<{
             data-test-broken-link-type
           >{{this.displayName}}</span>
         </span>
-        <button
-          type='button'
-          class='reveal-trigger'
-          style={{this.triggerStyle}}
-          aria-label='Broken link details'
-          aria-expanded={{if this.isOpen 'true' 'false'}}
-          aria-controls={{this.overlayId}}
-          data-broken-link-trigger
-          {{on 'click' this.toggle}}
-          data-test-broken-link-reveal
+        {{! The details element holds only its summary; the overlay it
+            controls is a sibling of the box so the box's clipping can't cut it
+            off, and CSS shows it while the details is open. }}
+        <details
+          class='disclosure'
+          data-broken-link-disclosure
+          data-test-broken-link-disclosure
+          {{on 'toggle' this.onToggle}}
         >
-          <WarningTriangleFilled
-            class='warn-icon'
-            width='17'
-            height='17'
-            aria-hidden='true'
-          />
-        </button>
+          <summary
+            class='reveal-trigger'
+            style={{this.triggerStyle}}
+            aria-label='Broken link details'
+            data-broken-link-trigger
+            data-test-broken-link-reveal
+            {{on 'click' this.onTriggerClick}}
+          >
+            <WarningTriangleFilled
+              class='warn-icon'
+              width='17'
+              height='17'
+              aria-hidden='true'
+            />
+          </summary>
+        </details>
       </div>
 
       {{! Detail stays DOM-resident (display:none, still in the DOM) so a reader
@@ -530,20 +566,23 @@ export default class BrokenLink extends GlimmerComponent<{
          extend out of the small placeholder footprint and be bounded only by
          the surrounding card (whose own overflow keeps it inside the card). */
       .broken-link-template {
+        /* Prerendered rows can repeat generated ids, so keep each instance's
+           anchor names to itself. */
+        anchor-scope: all;
         box-sizing: border-box;
         position: static;
         /* Shared by the overlay (gap to the trigger) and the tip (height), so
            both must live on the common ancestor — the tip is a sibling of the
-           overlay, not a child. The gap is the tip height + 5px so the apex
-           stops ~5px short of the trigger. */
-        --bl-tip-h: 0.9rem;
-        --bl-gap: calc(var(--bl-tip-h) + 5px);
+           overlay, not a child. The gap is the tip height + 0.3125rem so the
+           apex stops just short of the trigger. */
+        --_bl-tip-h: 0.9rem;
+        --_bl-gap: calc(var(--_bl-tip-h) + 0.3125rem);
       }
       .broken-link-template.fitted {
         width: 100%;
         height: 100%;
-        min-height: 40px;
-        max-height: 600px;
+        min-height: 2.5rem;
+        max-height: 37.5rem;
       }
       .broken-link-template.embedded {
         width: 100%;
@@ -594,12 +633,12 @@ export default class BrokenLink extends GlimmerComponent<{
         overflow: hidden;
       }
       .broken-link-template.atom .box {
-        min-height: 28px;
+        min-height: 1.75rem;
         padding: 0 var(--boxel-sp-2xs);
-        /* 10px between the type text and the caution triangle (per design); the
+        /* 0.625rem between the type text and the caution triangle (per design); the
            label's own padding is zeroed below so this gap is measured from the
            text edge, not the chip's padding box. */
-        gap: 10px;
+        gap: 0.625rem;
         border-radius: var(--boxel-border-radius-2xs);
       }
       .broken-link-template.atom .label {
@@ -642,12 +681,18 @@ export default class BrokenLink extends GlimmerComponent<{
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        min-width: 1.5rem;
+        min-height: 1.5rem;
         padding: 0;
         border: 0;
         border-radius: var(--boxel-border-radius-2xs);
         background: none;
         color: inherit;
         cursor: pointer;
+        list-style: none;
+      }
+      .reveal-trigger::-webkit-details-marker {
+        display: none;
       }
       .reveal-trigger:hover {
         filter: brightness(0.92);
@@ -656,6 +701,11 @@ export default class BrokenLink extends GlimmerComponent<{
         filter: brightness(0.92);
         outline: 2px solid var(--ring);
         outline-offset: 1px;
+      }
+      /* The atom box is only a little taller than the trigger and clips, so the
+         ring sits inside the trigger there. */
+      .broken-link-template.atom .reveal-trigger:focus-visible {
+        outline-offset: -2px;
       }
       .broken-link-template.atom .reveal-trigger {
         position: static;
@@ -675,18 +725,18 @@ export default class BrokenLink extends GlimmerComponent<{
         /* Fixed platter footprint per design (350 × 155–600). The tip anchors
            to the overlay's own corner, so it tracks these dimensions without
            any change to its geometry. */
-        width: 350px;
-        /* Floor/ceiling defaults; the geometry pass narrows --bl-max-h to the
+        width: 21.875rem;
+        /* Floor/ceiling defaults; the geometry pass narrows --_bl-max-h to the
            room available inside the card so a tall panel scrolls rather than
-           clipping, and drops --bl-min-h in lockstep so the floor never forces
+           clipping, and drops --_bl-min-h in lockstep so the floor never forces
            an overflow. */
-        min-height: var(--bl-min-h, 155px);
-        max-height: var(--bl-max-h, 600px);
+        min-height: var(--_bl-min-h, 9.6875rem);
+        max-height: var(--_bl-max-h, 37.5rem);
         /* Placement is chosen on open (the `tip-{corner}` class on the root,
            set by a geometry measurement): the overlay extends into the open
            space and the tip sits on the corner facing the trigger. Anchored to
            the trigger; the gap (defined on the root, shared with the tip)
-           leaves the apex ~5px short of the trigger. */
+           leaves the apex just short of the trigger. */
         background-color: var(--boxel-light);
         border: 1px solid var(--boxel-border-color);
         border-radius: var(--boxel-border-radius);
@@ -697,7 +747,7 @@ export default class BrokenLink extends GlimmerComponent<{
         flex-direction: column;
         z-index: 5;
       }
-      .is-open > .overlay {
+      .broken-link-template:has(> .box > .disclosure[open]) > .overlay {
         display: flex;
       }
       .overlay-header {
@@ -722,7 +772,7 @@ export default class BrokenLink extends GlimmerComponent<{
       }
       .overlay-close {
         flex: none;
-        margin: -2px -2px 0 0;
+        margin: -0.125rem -0.125rem 0 0;
       }
       .overlay-url-row {
         display: flex;
@@ -738,7 +788,7 @@ export default class BrokenLink extends GlimmerComponent<{
         font-family: var(--boxel-monospace-font-family, monospace);
         font-size: 0.8em;
         line-height: 1.125rem;
-        word-break: break-all;
+        overflow-wrap: anywhere;
         color: var(--boxel-500);
       }
       .overlay-panel {
@@ -822,7 +872,11 @@ export default class BrokenLink extends GlimmerComponent<{
         border-top: 4px solid transparent;
         border-bottom: 4px solid transparent;
         border-left: 5px solid currentColor;
-        transition: transform 0.12s ease;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .diag-caret {
+          transition: transform 0.12s ease;
+        }
       }
       .diag-section[open] > .diag-summary .diag-caret {
         transform: rotate(90deg);
@@ -835,7 +889,7 @@ export default class BrokenLink extends GlimmerComponent<{
       .error-message {
         font-weight: 400;
         white-space: pre-wrap;
-        word-break: break-word;
+        overflow-wrap: anywhere;
         font-size: 0.8em;
         color: var(--boxel-dark);
       }
@@ -852,7 +906,7 @@ export default class BrokenLink extends GlimmerComponent<{
         font-size: 0.75em;
         line-height: 1.5;
         white-space: pre-wrap;
-        word-break: break-word;
+        overflow-wrap: anywhere;
         margin: 0;
         color: var(--boxel-dark);
       }
@@ -866,6 +920,7 @@ export default class BrokenLink extends GlimmerComponent<{
       }
       .additional-badge {
         display: block;
+        overflow-wrap: anywhere;
         font-size: 0.6875rem;
         font-weight: 700;
         letter-spacing: 0.04em;
@@ -877,7 +932,7 @@ export default class BrokenLink extends GlimmerComponent<{
         font-size: 0.75em;
         line-height: 1.5;
         white-space: pre-wrap;
-        word-break: break-word;
+        overflow-wrap: anywhere;
         margin: var(--boxel-sp-5xs) 0 0;
         color: var(--boxel-500);
       }
@@ -896,10 +951,10 @@ export default class BrokenLink extends GlimmerComponent<{
         z-index: 6;
         box-sizing: border-box;
         width: 0.85rem;
-        height: var(--bl-tip-h);
+        height: var(--_bl-tip-h);
         background-color: var(--boxel-light);
       }
-      .is-open > .tip {
+      .broken-link-template:has(> .box > .disclosure[open]) > .tip {
         display: block;
       }
       /* overlay above, right edge at trigger → tip at overlay bottom-right */
@@ -913,7 +968,7 @@ export default class BrokenLink extends GlimmerComponent<{
       .tip-br .overlay {
         right: anchor(center);
         bottom: anchor(top);
-        margin-bottom: var(--bl-gap);
+        margin-bottom: var(--_bl-gap);
         border-bottom-right-radius: 0;
       }
       /* overlay below, right edge at trigger → tip at overlay top-right */
@@ -927,7 +982,7 @@ export default class BrokenLink extends GlimmerComponent<{
       .tip-tr .overlay {
         right: anchor(center);
         top: anchor(bottom);
-        margin-top: var(--bl-gap);
+        margin-top: var(--_bl-gap);
         border-top-right-radius: 0;
       }
       /* overlay above, left edge at trigger → tip at overlay bottom-left */
@@ -941,7 +996,7 @@ export default class BrokenLink extends GlimmerComponent<{
       .tip-bl .overlay {
         left: anchor(center);
         bottom: anchor(top);
-        margin-bottom: var(--bl-gap);
+        margin-bottom: var(--_bl-gap);
         border-bottom-left-radius: 0;
       }
       /* overlay below, left edge at trigger → tip at overlay top-left */
@@ -955,7 +1010,7 @@ export default class BrokenLink extends GlimmerComponent<{
       .tip-tl .overlay {
         left: anchor(center);
         top: anchor(bottom);
-        margin-top: var(--bl-gap);
+        margin-top: var(--_bl-gap);
         border-top-left-radius: 0;
       }
     </style>

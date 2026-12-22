@@ -88,11 +88,17 @@ export default class RealmIcon extends Component<Signature> {
           height: 100%;
           border-radius: calc(var(--border-radius) - var(--border-width));
         }
+        /* A static cue, so indexing still shows when motion is reduced. */
         .indexing {
-          animation: pulse-border 2.5s linear infinite;
+          border-color: var(--boxel-highlight);
         }
-        .indexing::after {
-          animation: pulse-icon 2.5s linear infinite;
+        @media (prefers-reduced-motion: no-preference) {
+          .indexing {
+            animation: pulse-border 2.5s linear infinite;
+          }
+          .indexing::after {
+            animation: pulse-icon 2.5s linear infinite;
+          }
         }
         @keyframes pulse-border {
           0%,

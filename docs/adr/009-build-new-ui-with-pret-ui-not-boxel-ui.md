@@ -54,6 +54,10 @@ and changes to the variables, the theme contract and the global CSS.
 Each kind of boxel-ui export has a destination:
 
 - Components go to Pret UI, or to host when only host uses them.
+- The card runtime components, which the card API renders around and in
+  place of cards (CardContainer, RealmIcon and BrokenLink), go to host, which
+  serves them to card code as `@cardstack/boxel-host/components/*`. They are
+  part of the platform runtime rather than a library cards choose from.
 - Helpers and modifiers go to Pret UI when cards can use them, and to host
   otherwise.
 - Icons go to boxel-icons (`@cardstack/boxel-icons`).
