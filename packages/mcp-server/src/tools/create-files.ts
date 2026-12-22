@@ -52,7 +52,9 @@ export const createFilesTool: McpTool = {
       'writing a `.gts` file. `.gts`, ' +
       '`.ts`, `.js` and `.gjs` files are linted and autofixed first: an ' +
       "error autofix can't repair refuses the whole call and saves nothing, " +
-      'and files autofix changed come back in `fixed` as saved. The files ' +
+      'and files autofix changed come back in `fixed` as saved. A card ' +
+      '`.json` is stored as the realm formats it, so read it back before ' +
+      'editing it. The files ' +
       'are saved all or nothing, then checked: the answer says what was ' +
       '`saved`, whether indexing found errors in `checks`, the `writeId` ' +
       'for `boxel_check`, and what to do in `next`. Rules: only for files ' +
@@ -104,7 +106,9 @@ export const createFilesTool: McpTool = {
       destructiveHint: false,
       // The same call again changes nothing: autofix leaves the same text,
       // and an `add` of what a path holds already succeeds without writing,
-      // while other content there is refused (ADR 070 §1.7).
+      // while other content there is refused (ADR 070 §1.7). That includes
+      // a card `.json` the realm stored reformatted, which an `add` compares
+      // byte for byte; the refusal's `next` says the earlier attempt landed.
       idempotentHint: true,
       openWorldHint: false,
     },

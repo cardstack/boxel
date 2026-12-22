@@ -33,6 +33,7 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 - A write answers what was `saved` apart from its `checks`. Follow its `next`: while it is `pending`, call `boxel_check` with its `writeId`, and never write again.
 - Fix `errors` at most three rounds, then show the user.
 - `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing; files autofix changed come back in `fixed` as saved, so edit from that text.
+- A card `.json` is stored as the realm formats it, not as you sent it. Read it back before editing it.
 - If a retry is refused as `already-exists`, your first attempt probably landed. Read it; don't write it again.
 
 ## Reading the skills here
