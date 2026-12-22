@@ -898,7 +898,7 @@ module('Integration | operator-mode | ui', function (hooks) {
     await waitFor('[data-test-boxel-picker-option-row]');
 
     assert.strictEqual(
-      realmRowIds()[1],
+      realmRowIds()[0],
       baseRealm.url,
       'the base realm is the first realm listed',
     );
@@ -924,12 +924,9 @@ module('Integration | operator-mode | ui', function (hooks) {
     let vn = getService('network').virtualNetwork;
     assert.deepEqual(
       realmRowIds(),
-      [
-        'select-all',
-        ...getService('realm-server').availableRealmIdentifiers.map((realm) =>
-          resolvedRealmURLHref(vn, realm),
-        ),
-      ],
+      getService('realm-server').availableRealmIdentifiers.map((realm) =>
+        resolvedRealmURLHref(vn, realm),
+      ),
       'realms are listed in server order',
     );
     assert
@@ -978,7 +975,7 @@ module('Integration | operator-mode | ui', function (hooks) {
     );
     await waitFor('[data-test-boxel-picker-option-row]');
     assert.strictEqual(
-      realmRowIds()[1],
+      realmRowIds()[0],
       baseRealm.url,
       'the picker lists the same realm first',
     );
