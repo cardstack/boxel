@@ -868,17 +868,22 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.dom('[data-option-index="0"]').containsText('Jane Doe');
     });
 
-    test('header context menu omits "Open in Code Mode" (already in code submode)', async function (assert) {
+    test('can use the header context menu to open instance in code mode', async function (assert) {
       await openFileInPlayground('author.gts', testRealmURL, {
         declaration: 'Author',
       });
       await click('[data-test-more-options-button]');
       assert
         .dom('[data-test-boxel-dropdown-content] [data-test-boxel-menu-item]')
-        .exists({ count: 5 });
+        .exists({ count: 6 });
+
+      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
       assert
-        .dom('[data-test-boxel-menu-item-text="Open in Code Mode"]')
-        .doesNotExist();
+        .dom(
+          `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"]`,
+        )
+        .exists();
+      assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();
     });
 
     test('can use the header context menu to open instance in interact mode', async function (assert) {

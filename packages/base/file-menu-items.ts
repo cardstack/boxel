@@ -118,8 +118,19 @@ export function getDefaultFileMenuItems(
       icon: Eye,
     });
   }
-  // No "Open in Code Mode" for the code-mode-playground context: that panel
-  // already lives inside code submode, so the entry would be a no-op switch to
-  // the mode we're in.
+  if (params.menuContext === 'code-mode-playground') {
+    // Not a no-op: this opens the previewed file itself in code mode, in place
+    // of the module the playground is showing.
+    menuItems.push({
+      label: 'Open in Code Mode',
+      action: async () => {
+        await new SwitchSubmodeTool(params.toolContext).execute({
+          submode: 'code',
+          codePath: fileDefInstanceId,
+        });
+      },
+      icon: CodeIcon,
+    });
+  }
   return menuItems;
 }

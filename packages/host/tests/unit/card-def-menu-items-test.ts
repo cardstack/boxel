@@ -305,7 +305,7 @@ module('Unit | CardDef menu items', function (hooks) {
     );
   });
 
-  test('code-mode-playground includes sample-data tagged items and omits Open in Code Mode', function (assert: Assert) {
+  test('code-mode-playground includes sample-data tagged items and Open in Code Mode', function (assert: Assert) {
     let card = new DummyCard(
       'https://example.com/realm/card-3',
       'Three',
@@ -333,10 +333,7 @@ module('Unit | CardDef menu items', function (hooks) {
       hasSampleDataTagged,
       'contains items tagged playground-sample-data',
     );
-    assert.notOk(
-      hasOpenInCodeMode,
-      'does not contain Open in Code Mode (already in code submode)',
-    );
+    assert.ok(hasOpenInCodeMode, 'contains Open in Code Mode');
   });
 
   test('code-mode-playground omits Create Listing for index card', function (assert: Assert) {
