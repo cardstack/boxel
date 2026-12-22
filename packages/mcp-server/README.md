@@ -145,6 +145,19 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
   refused `invalid-input`. It saves through the write core with `writeSource`,
   sending the version as `ifMatch`, which the realm refuses a stale write by.
+- `boxel_update_cards` (`boxel:write`): named fields and links on up to 200
+  cards of one workspace (`updates: [{ path, attributes?, relationships?,
+contentVersion }]`), in one `/_operations` batch made through
+  `runOperations`, all or none. The realm takes an update only as a patch that
+  names the card's type, so the tool first reads each card's type from its
+  stored `.json` file (`readFile`) rather than the index, and a card that
+  failed to index can still be updated. The batch sets
+  `boxel:enforceBaseVersions`: if any card has moved from its entry's
+  `contentVersion`, nothing is written, and the call is refused
+  `version-conflict` with every moved card and its current version in
+  `stale`. A link is set with `{ links: { self } }` and cleared with `null`.
+  A call that names one card twice is refused. It saves through the write core
+  and answers each card's new `contentVersion` in `saved`.
 
 ## Writes
 
