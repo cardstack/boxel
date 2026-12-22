@@ -479,7 +479,7 @@ merges the results in history order, which is correct on any git.
 A reader on another host of the shared file system can see a new
 `refs/heads/main` before the objects it names. A read that finds an object
 missing, whether git fails on it or reports it missing, starts again from
-HEAD after 0.2, 0.4, 0.8, 1.6 and 3.2 s (`missingObjectRetryDelaysMs`), and
+HEAD after 0.2, 0.4, 0.8, 1.6, 3.2 and 6.4 s (`missingObjectRetryDelaysMs`), and
 lists the object directories first, which may refresh what the host's
 client cached. Each retry logs a warning on `realm-historian:reader`, and a
 read that then succeeds logs how long it took. A revision that doesn't
