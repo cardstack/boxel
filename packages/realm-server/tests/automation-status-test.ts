@@ -35,6 +35,7 @@ import {
   readAutomationDeclaration,
   type AutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
+import { recordAutomationFiles } from '@cardstack/runtime-common/automation-files';
 import { zonedDateTimeToUnixSeconds } from '@cardstack/runtime-common/automation-schedule';
 import type { AutomationStatusDocument } from '@cardstack/runtime-common/automation-status';
 import type { AutomationListDocument } from '@cardstack/runtime-common/automation-list';
@@ -2733,6 +2734,31 @@ module(basename(import.meta.filename), function (hooks) {
         await setState('paused', 'webhook-owner-lost-access');
         assert.true((await noticeOf(PAYER))?.forViewer);
         assert.true((await noticeOf(ADMIN))?.forViewer);
+      });
+
+      test('a pause for too many files names the folder holding the most files the runs created', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await setState('paused', 'too-many-files');
+        let created = async (realmURL: string, paths: string[]) =>
+          await recordAutomationFiles(
+            dbAdapterQuerier(dbAdapter),
+            realmURL,
+            { runId: randomUUID(), automationId: rri(automationURL()) },
+            paths,
+          );
+        await created(testRealm.url, ['a/1.txt', 'b/1.txt', 'b/2.txt']);
+        let notice = await noticeOf(PAYER);
+        assert.strictEqual(notice?.reason, 'too-many-files');
+        assert.deepEqual(notice?.folder, { path: 'b/', files: 2 });
+
+        let other = 'http://127.0.0.1:4444/another-realm/';
+        await created(other, ['1.txt', '2.txt', '3.txt', 'a/1.txt']);
+        assert.deepEqual(
+          (await noticeOf(PAYER))?.folder,
+          { path: '', files: 3, realm: other },
+          'a folder of another realm says which',
+        );
       });
 
       test('waiting for key approval names the operation a refused run needs, and ends once the automation is active again', async function (assert) {

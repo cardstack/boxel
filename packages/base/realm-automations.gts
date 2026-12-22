@@ -314,6 +314,21 @@ function workspaceList(realms: readonly string[]): string {
     : `${realms.slice(0, -1).join(', ')} and ${realms[realms.length - 1]}`;
 }
 
+// A sentence, after a space, naming the folder where the automation created the
+// most files, so the payer knows where to delete, or '' when the notice names
+// none.
+function fullestFolder({ folder }: AutomationNotice): string {
+  if (!folder) {
+    return '';
+  }
+  let where = folder.path
+    ? `the folder “${folder.path}”`
+    : 'the workspace’s top folder';
+  let workspace = folder.realm ? ` of ${workspaceList([folder.realm])}` : '';
+  let files = `${folder.files.toLocaleString('en-US')} ${folder.files === 1 ? 'file' : 'files'}`;
+  return ` The fullest is ${where}${workspace}, with ${files} the automation created.`;
+}
+
 // `realms` names the workspaces the runs can't read, for a pause about them.
 export function automationPausedReason(
   reason: string | null,
@@ -397,7 +412,7 @@ export function automationNoticeText(
       };
     case 'too-many-files':
       return {
-        happened: paused(notice.reason),
+        happened: `${paused(notice.reason)}${fullestFolder(notice)}`,
         fix: 'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
       };
     case 'payer-lost-access':
