@@ -12,6 +12,7 @@ import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { lintStep } from '../src/lint-step.ts';
 import {
   realmAccessWith,
+  type JsonApiResource,
   type LintInput,
   type LintReport,
   type Outcome,
@@ -43,9 +44,11 @@ function workspace(
       messages: [],
     }),
     beforeRead = () => {},
+    findings = [],
   }: {
     lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
     beforeRead?: (files: Record<string, string>, reads: number) => void;
+    findings?: JsonApiResource[];
   } = {},
 ) {
   let writes: WriteSourceInput[] = [];
@@ -79,7 +82,12 @@ function workspace(
       return { url: input.url, version: versionOf(input.content) };
     },
     async indexingErrors({ touchedBy }) {
-      return { data: [], meta: { write: { touchedBy, outcome: 'clean' } } };
+      return {
+        data: findings,
+        meta: {
+          write: { touchedBy, outcome: findings.length ? 'errors' : 'clean' },
+        },
+      };
     },
   });
   return { files, writes, lints, realmAccess };
@@ -320,6 +328,70 @@ test('text autofix changed is the text saved, and comes back as lintFixed', asyn
   assert.deepEqual(answer.saved, [
     { path: 'person.gts', etag: versionOf(fixedText) },
   ]);
+});
+
+test('when indexing findings already fill the result, autofix is reported in it by cutting them further, keeping what was saved', async () => {
+  let source = 'export const a = 1;\n';
+  // Longer than the findings leave room for, so only the short form fits.
+  let fixedText = `export const a = 2;\n// ${'y'.repeat(3000)}\n`;
+  let findingsOf = (length: number): JsonApiResource[] =>
+    ['small', 'large'].map((name, i) => ({
+      type: 'indexing-error',
+      id: `${NOTES}${name}.json`,
+      attributes: {
+        url: `${NOTES}${name}.json`,
+        message: 'x'.repeat(i === 0 ? 10 : length),
+      },
+    }));
+  let editWith = async (findings: JsonApiResource[], fixed: boolean) => {
+    let notes = workspace(
+      { 'person.gts': source },
+      {
+        lint: async ({ source: text }) => ({
+          output: fixed ? fixedText : text,
+          fixed,
+          messages: [],
+        }),
+        findings,
+      },
+    );
+    return {
+      notes,
+      ...(await edit(
+        {
+          path: 'person.gts',
+          etag: versionOf(source),
+          edits: [{ oldText: '1', newText: '2' }],
+        },
+        notes.realmAccess,
+      )),
+    };
+  };
+  let bytesOf = (value: unknown) =>
+    Buffer.byteLength(JSON.stringify(value), 'utf8');
+  // The large finding sized so the answer without autofix is 5 bytes under
+  // the limit: too full for the note that autofix changed the text.
+  let measured = await editWith(findingsOf(1), false);
+  let length = 1 + DEFAULT_LIMITS.resultBytes - bytesOf(measured.answer) - 5;
+  let full = await editWith(findingsOf(length), false);
+  assert.equal(bytesOf(full.answer), DEFAULT_LIMITS.resultBytes - 5);
+  assert.equal(full.answer.errors.length, 2);
+
+  let { answer, report, notes } = await editWith(findingsOf(length), true);
+  assert.ok(bytesOf(answer) <= DEFAULT_LIMITS.resultBytes);
+  assert.equal(notes.files['person.gts'], fixedText);
+  assert.deepEqual(answer.saved, [
+    { path: 'person.gts', etag: versionOf(fixedText) },
+  ]);
+  assert.equal(typeof answer.writeId, 'string');
+  assert.equal(answer.lintFixed, true);
+  assert.match(answer.next, /Autofix changed your text/);
+  assert.deepEqual(
+    answer.errors.map((error: JsonApiResource) => error.id),
+    [`${NOTES}small.json`],
+  );
+  assert.equal(answer.truncated, true);
+  assert.equal(report.truncated, true);
 });
 
 test('a caller the realm will not lint for is refused lint-unavailable-for-access, with nothing saved', async () => {

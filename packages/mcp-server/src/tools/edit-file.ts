@@ -15,6 +15,7 @@ import type {
   McpCallReport,
   McpCaller,
   McpTool,
+  Limits,
   ToolContext,
 } from '../types.ts';
 import {
@@ -22,7 +23,7 @@ import {
   type RealmRefusal,
   type SourceFile,
 } from '../realm-access.ts';
-import { readBytesWithin } from '../limits.ts';
+import { boundedResult, readBytesWithin } from '../limits.ts';
 import { toolResult, refusedResult } from '../tool-results.ts';
 import {
   ANSWER_MARGIN_MS,
@@ -225,7 +226,7 @@ async function editFile<C extends McpCaller>(
       ];
     },
   });
-  return fixed ? withLintFixed(result, content, limits.resultBytes) : result;
+  return fixed ? withLintFixed(result, content, report, limits) : result;
 }
 
 // The whole file, as text, with its version: an edit needs both. A binary
@@ -314,25 +315,39 @@ export function applyEdits(
 }
 
 // The answer, with the text autofix saved where it fits in the result's
-// size limit, and otherwise only that autofix changed it.
+// size limit, and otherwise only that autofix changed it, with its findings
+// cut again to make room for saying so: the write committed, so its answer
+// never grows past the limit and loses `saved` and `writeId`.
 function withLintFixed(
   result: CallToolResult,
   content: string,
-  resultBytes: number,
+  report: McpCallReport,
+  limits: Pick<Limits, 'resultBytes'>,
 ): CallToolResult {
   let answer = result.structuredContent;
   if (result.isError || !answer || !('writeId' in answer)) {
     return result;
   }
   let full = { ...answer, lintFixed: { content } };
-  if (Buffer.byteLength(JSON.stringify(full), 'utf8') <= resultBytes) {
+  if (Buffer.byteLength(JSON.stringify(full), 'utf8') <= limits.resultBytes) {
     return toolResult(full);
   }
-  return toolResult({
-    ...answer,
+  let { errors, truncated: _truncated, ...rest } = answer;
+  let short = {
+    ...rest,
     lintFixed: true,
     next: `${answer.next} Autofix changed your text; read the file to see it.`,
-  });
+  };
+  if (!Array.isArray(errors)) {
+    return toolResult(short);
+  }
+  let bounded = boundedResult({ ...short, errors }, 'errors', report, limits);
+  if (answer.truncated !== true) {
+    return bounded;
+  }
+  // The findings were already cut to fit, so they are still cut.
+  report.truncated = true;
+  return toolResult({ ...bounded.structuredContent, truncated: true });
 }
 
 function inputOf(args: Record<string, unknown>): EditInput | RealmRefusal {
