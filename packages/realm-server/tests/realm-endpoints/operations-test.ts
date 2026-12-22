@@ -417,6 +417,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         'report-enforce-batch-2',
         'report-enforce-batch-3',
         'report-enforce-same-card',
+        'report-enforce-no-base',
       ].map((name) => [`${name}.json`, reportFile()]),
     ),
     // The one report that is not open, so an operation asserting that it is
@@ -3188,6 +3189,46 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             [1, current],
           ],
           'both entries name the version a re-read returns',
+        );
+      });
+
+      // Enforcement checks only the entries that name a base. An entry that
+      // names none asked for nothing to hold, so a card that moved since the
+      // caller last read it is still written, beside an entry whose base
+      // holds.
+      test('an entry naming no base version is not checked', async function (assert) {
+        let read = await versionOf('/report-enforce-no-base');
+        let moved = await post(
+          envelope(
+            update('/report-enforce-no-base', { status: 'escalated' }, read),
+          ),
+        );
+        assert.strictEqual(moved.status, 200, `the card moved: ${moved.text}`);
+        let fresh = await versionOf('/report-enforce-batch-3');
+
+        let response = await post(
+          enforced(
+            invoke('update', {
+              href: '/report-enforce-no-base',
+              data: {
+                type: 'card',
+                attributes: { status: 'resolved' },
+                meta: { adoptsFrom: EXTERNAL_REPORT },
+              },
+            }),
+            update('/report-enforce-batch-3', { status: 'escalated' }, fresh),
+          ),
+        );
+
+        assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+        assert.strictEqual(
+          (
+            storedCard('report-enforce-no-base.json').data.attributes as {
+              status: string;
+            }
+          ).status,
+          'resolved',
+          'the entry without a base landed over the moved card',
         );
       });
 
