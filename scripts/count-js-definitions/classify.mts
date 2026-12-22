@@ -500,6 +500,7 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
           isStatic &&
           member.initializer &&
           !ts.isComputedPropertyName(member.name) &&
+          ts.isObjectLiteralExpression(unwrap(member.initializer)) &&
           operationReadable(member.initializer);
         if (!readable) {
           facts.findings.push({
@@ -510,6 +511,19 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
                 : ts.SyntaxKind[member.kind],
           });
         }
+        continue;
+      }
+      if (
+        isStatic &&
+        (ts.isGetAccessor(member) || ts.isMethodDeclaration(member)) &&
+        member.name &&
+        staticKey(member.name) === 'displayName'
+      ) {
+        facts.looksLikeDefinition = true;
+        facts.findings.push({
+          category: 'non-literal-display-name',
+          detail: ts.SyntaxKind[member.kind],
+        });
         continue;
       }
       if (!ts.isPropertyDeclaration(member) || !ts.isIdentifier(member.name)) {
@@ -528,7 +542,7 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       if (isStatic && name === 'displayName') {
         facts.looksLikeDefinition = true;
         let init = member.initializer ? unwrap(member.initializer) : undefined;
-        if (!init || !stringLiteral(init)) {
+        if (!init || stringLiteral(init) === undefined) {
           facts.findings.push({
             category: 'non-literal-display-name',
             detail: init ? ts.SyntaxKind[init.kind] : 'no initializer',
@@ -651,16 +665,18 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
           ok =
             !!value &&
             (value.kind === ts.SyntaxKind.TrueKeyword ||
-              !!stringLiteral(value) ||
+              stringLiteral(value) !== undefined ||
               (ts.isArrayLiteralExpression(value) &&
-                value.elements.every((e) => !!stringLiteral(unwrap(e)))));
+                value.elements.every(
+                  (e) => stringLiteral(unwrap(e)) !== undefined,
+                )));
           break;
         case 'query':
           ok =
             !!value && ts.isObjectLiteralExpression(value) && jsonLike(value);
           break;
         case 'description':
-          ok = !!value && !!stringLiteral(value);
+          ok = !!value && stringLiteral(value) !== undefined;
           break;
         case 'eager':
           ok =
@@ -707,7 +723,10 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       );
     }
     if (ts.isTaggedTemplateExpression(node)) {
-      return platformName(node.tag) === 'operations#bxl';
+      return (
+        platformName(node.tag) === 'operations#bxl' &&
+        ts.isNoSubstitutionTemplateLiteral(node.template)
+      );
     }
     if (ts.isCallExpression(node)) {
       let name = platformName(node.expression);
@@ -795,6 +814,35 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       };
       if (isEnum && expr.arguments[0]) {
         cls.parent = refOf(expr.arguments[0]);
+      }
+      // the last property that could set `displayName` decides it
+      let config =
+        isEnum && expr.arguments[1] ? unwrap(expr.arguments[1]) : undefined;
+      let decidedBy: ts.Node | undefined = config;
+      if (config && ts.isObjectLiteralExpression(config)) {
+        decidedBy = undefined;
+        for (let p of config.properties) {
+          let key = p.name ? staticKey(p.name) : undefined;
+          if (
+            ts.isSpreadAssignment(p) ||
+            key === undefined ||
+            key === 'displayName'
+          ) {
+            decidedBy = p;
+          }
+        }
+      }
+      if (
+        decidedBy &&
+        !(
+          ts.isPropertyAssignment(decidedBy) &&
+          stringLiteral(unwrap(decidedBy.initializer)) !== undefined
+        )
+      ) {
+        cls.findings.push({
+          category: 'non-literal-display-name',
+          detail: ts.SyntaxKind[decidedBy.kind],
+        });
       }
       if (cls.form === 'call') {
         cls.callee = refOf(expr.expression);
@@ -932,13 +980,41 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
     return names;
   };
   let shadowed: Set<string>[] = [];
+  // the nearest enclosing function or class body, innermost last
+  let scopes: ('function' | 'class')[] = [];
   let walk = (node: ts.Node, parent: ts.Node | undefined) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       return;
     }
+    // ADR 066 §1.6: only `@field` and `@operation` members are read, so a
+    // name in any other member counts only in that member's own decorators
+    if (
+      parent &&
+      ts.isClassLike(parent) &&
+      ts.isClassElement(node) &&
+      !ts.isSemicolonClassElement(node)
+    ) {
+      let decorators = ts.getDecorators(node as ts.HasDecorators) ?? [];
+      let read = decorators.some((d) => {
+        let name = platformName(d.expression);
+        return name === `${CARD_API}#field` || name === 'operations#operation';
+      });
+      scopes.push('class');
+      if (read) {
+        ts.forEachChild(node, (child) => walk(child, node));
+      } else {
+        for (let d of decorators) {
+          walk(d, node);
+        }
+      }
+      scopes.pop();
+      return;
+    }
     if (ts.isFunctionLike(node)) {
       shadowed.push(declaredIn(node));
+      scopes.push('function');
       ts.forEachChild(node, (child) => walk(child, node));
+      scopes.pop();
       shadowed.pop();
       return;
     }
@@ -982,7 +1058,12 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
   };
   let staticUse = (id: ts.Identifier, parent: ts.Node, fn: string) => {
     if (ts.isCallExpression(parent) && parent.expression === id) {
-      return true;
+      // a field function or enumField is read only where it is called
+      // outside every function: in a class body or at module level
+      return (
+        !(FIELD_CALLS.has(fn) || fn === 'default') ||
+        scopes[scopes.length - 1] !== 'function'
+      );
     }
     if (ts.isDecorator(parent)) {
       return fn === 'field' || fn === 'operation';
