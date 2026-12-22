@@ -37,6 +37,7 @@ import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
 import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { heartbeatJob } from './queue.ts';
+import { describeErrorChain } from './describe-error.ts';
 
 export interface Stats extends JSONTypes.Object {
   instancesIndexed: number;
@@ -651,22 +652,6 @@ function stallWatchdog(stallTimeoutMs: number): StallWatchdog {
       clearTimeout(timer);
     },
   };
-}
-
-// The error and every `cause` behind it, which is where the HTTP client puts
-// what actually happened (a body timeout, a reset socket) beneath a generic
-// "terminated" or "fetch failed".
-function describeErrorChain(error: unknown): string {
-  let parts: string[] = [];
-  let current: any = error;
-  for (let depth = 0; current != null && depth < 5; depth++) {
-    let code = current.code ? ` [${current.code}]` : '';
-    parts.push(
-      `${current.name ?? 'Error'}${code}: ${current.message ?? current}`,
-    );
-    current = current.cause;
-  }
-  return parts.join(' <- ');
 }
 
 async function readBodyBytes(
