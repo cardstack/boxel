@@ -43,7 +43,7 @@ import {
 export type WriteKind = 'card' | 'source';
 
 // How long a write waits for its own indexing before answering `pending`
-// (W2). The write-budget measurement on staging sets the final numbers.
+// (ADR 070 §1.3).
 export const WRITE_CHECK_BUDGET_MS: Record<WriteKind, number> = {
   card: 5_000,
   source: 20_000,
@@ -80,7 +80,7 @@ export interface WriteRequest {
 }
 
 // What the model is told after a refusal that a retried write causes, when
-// its first attempt landed (W5).
+// its first attempt landed (ADR 070 §1.7).
 export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
   'already-exists':
     "If you were retrying, your earlier attempt saved this. Read it; don't write it again.",
@@ -88,7 +88,8 @@ export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
     'Re-read; if you were retrying, your earlier attempt may have landed.',
 };
 
-// What the model is told when the write may or may not have been saved (W6).
+// What the model is told when the write may or may not have been saved (ADR
+// 070 §1.5).
 export const UNKNOWN_NEXT =
   'Read the target before retrying; the write may have landed.';
 
@@ -134,11 +135,12 @@ export async function saveThenCheck<C extends McpCaller>(
   }
   if (isRealmRefusal(saved)) {
     // A save the access could not complete (`unavailable`) may have committed
-    // before it failed, so the model reads before writing again.
+    // before it failed, so the model reads before writing again, whatever
+    // else the access says to do (such as when to call again).
     let next =
-      saved.next ??
-      RETRY_NEXT[saved.refused] ??
-      (saved.refused === 'unavailable' ? UNKNOWN_NEXT : undefined);
+      saved.refused === 'unavailable'
+        ? [UNKNOWN_NEXT, saved.next].filter(Boolean).join(' ')
+        : (saved.next ?? RETRY_NEXT[saved.refused]);
     return refusedResult({ ...saved, ...(next ? { next } : {}) }, report);
   }
   let budgetMs = Math.max(
@@ -191,9 +193,9 @@ export async function saveThenCheck<C extends McpCaller>(
 }
 
 // The answer when the call runs past its time limit while it writes: the
-// write may have landed, so it never says it failed (W6). A call that ran out
-// of time before its write was sent wrote nothing, and says so. Each write
-// tool answers it as its `timedOut`.
+// write may have landed, so it never says it failed (ADR 070 §1.5). A call
+// that ran out of time before its write was sent wrote nothing, and says so.
+// Each write tool answers it as its `timedOut`.
 export function writeTimedOut(report: McpCallReport): CallToolResult {
   if (!report.writeId) {
     return refusedResult(NOTHING_WRITTEN, report);
@@ -244,7 +246,7 @@ function unknownSave(writeId: string) {
 }
 
 // The workspace's URL, ending in `/`, and each file's URL in it, or the
-// refusal of a path no write names (W8): one outside the workspace, a
+// refusal of a path no write names (ADR 070 §1.6): one outside the workspace, a
 // folder, a workspace endpoint (a first segment starting `_`), or one inside
 // `.history/` or `.git/`, however the realm would read it. A `_` deeper down
 // names an ordinary file, such as `styles/_variables.scss`.
@@ -342,7 +344,7 @@ function pathRefusal(message: string): RealmRefusal {
 }
 
 // The refusal of the first file over the realm's size limit for its kind
-// (W9), so it isn't sent to be refused there.
+// (ADR 070 §1.6), so it isn't sent to be refused there.
 function oversizeRefusal(
   { kind, files }: WriteRequest,
   limits: WriteByteLimits,
@@ -365,7 +367,7 @@ function oversizeRefusal(
 // one (`fileSizeLimitFor`). The connector knows the common extensions; one it
 // doesn't may be audio or video to the realm, so it is held only to the
 // largest limit, and the realm refuses it if it is over its own.
-const AUDIO_EXTENSIONS = [
+export const AUDIO_EXTENSIONS = [
   'aac',
   'flac',
   'm4a',
@@ -376,7 +378,7 @@ const AUDIO_EXTENSIONS = [
   'wav',
   'weba',
 ];
-const VIDEO_EXTENSIONS = [
+export const VIDEO_EXTENSIONS = [
   'avi',
   'm4v',
   'mkv',
@@ -388,7 +390,7 @@ const VIDEO_EXTENSIONS = [
   'webm',
 ];
 // Neither audio nor video to the realm.
-const FILE_EXTENSIONS = [
+export const FILE_EXTENSIONS = [
   'avif',
   'cjs',
   'css',

@@ -1013,8 +1013,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       // While a route is dropped because its type couldn't be read, the
       // tree may be missing the card's canonical route, and a later route
-      // would look canonical. A 301 is cached for good, so the alias serves
-      // its card at its own path instead.
+      // would look canonical, so the alias serves its card at its own path
+      // instead of sending the visitor to that route.
       if (
         resolved &&
         resolution?.kind === 'alias' &&

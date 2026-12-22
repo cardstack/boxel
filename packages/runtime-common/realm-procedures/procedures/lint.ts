@@ -32,13 +32,15 @@ export interface LintInput {
 // The file name a call that names none is linted under.
 const DEFAULT_LINT_FILENAME = 'input.gts';
 
-// Lint analyzes the realm's modules for code mode, which a caller works in
-// only with the realm's own read, so the realm ACL alone decides who may lint
-// (`RouteOptions.aclOnly`).
+// Lint is what a caller runs on a module before saving it, so it admits who
+// may read the realm and, of the callers the realm ACL refuses, those its
+// policy lets update a module (`RouteOptions.admitsOnlyModuleWriters`). Clear
+// decides both; the work reads only what it is sent, so there is nothing for
+// a grant to judge after that. Anyone else is refused as the ACL refuses them.
 export const LINT: RealmDescriptor = {
   name: 'lint.check',
   level: 'read',
-  posture: { aclOnly: true },
+  posture: { consumesCoarseOutcome: true, admitsOnlyModuleWriters: true },
 };
 
 type Reads = Pick<RealmProcedureHost, 'lint'>;
