@@ -9,18 +9,20 @@
 // (ADR 070 §1.7). The one exception is a caller the realm ACL won't let read
 // the workspace, whom a realm policy admits: the realm names the cards such a
 // caller creates (`mintIds`), and refuses a batch that names their paths.
-// Such a batch writes nothing, so the tool sends it once more without paths,
-// and answers each card's path with the one it asked for. A retry of that
+// Such a batch writes nothing, so when the realm won't list the workspace to
+// the caller either, the tool sends it once more without paths, and answers
+// each card's path with the one it asked for. A retry of that
 // call creates the cards again, which its description says.
 
 import type {
   JsonApiResource,
   OperationsResults,
   Outcome,
+  RealmAccess,
   RealmRefusal,
 } from '../realm-access.ts';
 import { isRealmRefusal } from '../realm-access.ts';
-import type { McpTool } from '../types.ts';
+import type { McpCaller, McpTool } from '../types.ts';
 import { refusedResult } from '../tool-results.ts';
 import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
 
@@ -142,7 +144,7 @@ export const createCardsTool: McpTool = {
         let send = (namesPaths: boolean) =>
           realmAccess.runOperations(
             {
-              realm: workspace,
+              realm: rootOf(workspace),
               mode: 'write',
               body: batchOf(cards, namesPaths),
               writeId,
@@ -150,14 +152,19 @@ export const createCardsTool: McpTool = {
             caller,
           );
         let named = await send(true);
-        if (!isRealmRefusal(named) || named.refused !== 'forbidden') {
+        if (
+          !isRealmRefusal(named) ||
+          named.refused !== 'forbidden' ||
+          (await mayRead(realmAccess, caller, workspace))
+        ) {
           return savedOf(named, cards, workspace, true);
         }
-        // Refused before anything was written, as the realm refuses a batch
-        // that names its cards' paths from a caller whose cards it names
-        // itself. Sent again without them: refused again as `forbidden`, the
-        // caller may not create these cards at all, and the first refusal
-        // says so in the terms of the call they made.
+        // Refused before anything was written, from a caller the realm ACL
+        // won't let read the workspace, as the realm refuses a batch that
+        // names its cards' paths from a caller whose cards it names itself.
+        // Sent again without them: refused again as `forbidden`, the caller
+        // may not create these cards at all, and the first refusal says so in
+        // the terms of the call they made.
         let minted = await send(false);
         if (isRealmRefusal(minted) && minted.refused === 'forbidden') {
           return named;
@@ -243,9 +250,26 @@ function linkedBy(
   );
 }
 
-// What the batch saved, card by card in the order the call named them, each
-// at the path the realm answered (its id, in the workspace, with `.json`),
-// with the path the call asked for where the realm named the card itself.
+// Whether the realm ACL lets the caller read the workspace: the realm names
+// the cards it creates only for a caller it doesn't, and keeps its file tree
+// to callers it does, so listing the workspace's top folder tells the two
+// apart. A listing refused for any other reason says nothing, and is read as
+// a caller who names their own paths.
+async function mayRead<C extends McpCaller>(
+  realmAccess: RealmAccess<C>,
+  caller: C,
+  workspace: string,
+): Promise<boolean> {
+  let listing = await realmAccess.listDirectory(
+    { url: rootOf(workspace) },
+    caller,
+  );
+  return !isRealmRefusal(listing) || listing.refused !== 'forbidden';
+}
+
+// What the batch saved, card by card in the order the call named them. Each
+// is at the path the call named, or, where the realm named the card, at the
+// path its id gives in the workspace, with the path the call asked for.
 function savedOf(
   outcome: Outcome<OperationsResults>,
   cards: readonly CardInput[],
@@ -255,25 +279,36 @@ function savedOf(
   if (isRealmRefusal(outcome)) {
     return outcome;
   }
+  let root = rootOf(workspace);
+  return outcome['atomic:results'].map((result, index) => {
+    let { id, meta } = isRecord(result) ? result : {};
+    let version = isRecord(meta) ? meta.version : undefined;
+    let requested = cards[index].file;
+    let path =
+      !namesPaths && typeof id === 'string' && id.startsWith(root)
+        ? `${id
+            .slice(root.length)
+            .split('/')
+            .map((segment) => decodeURIComponent(segment))
+            .join('/')}.json`
+        : requested;
+    return {
+      path,
+      ...(typeof version === 'string' ? { contentVersion: version } : {}),
+      ...(namesPaths ? {} : { requested }),
+    };
+  });
+}
+
+// The workspace's URL, ending in `/`.
+function rootOf(workspace: string): string {
   let root = new URL(workspace);
   root.search = '';
   root.hash = '';
   if (!root.pathname.endsWith('/')) {
     root.pathname = `${root.pathname}/`;
   }
-  return outcome['atomic:results'].map((result, index) => {
-    let { id, meta } = isRecord(result) ? result : {};
-    let path =
-      typeof id === 'string'
-        ? `${id.startsWith(root.href) ? id.slice(root.href.length) : id}.json`
-        : cards[index].file;
-    let version = isRecord(meta) ? meta.version : undefined;
-    return {
-      path,
-      ...(typeof version === 'string' ? { contentVersion: version } : {}),
-      ...(namesPaths ? {} : { requested: cards[index].file }),
-    };
-  });
+  return root.href;
 }
 
 function fileOf(path: string): string {

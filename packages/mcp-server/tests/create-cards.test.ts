@@ -41,8 +41,11 @@ const atCreationPaths: Answer = ({ body, writeId }) => ({
 async function create(
   args: Record<string, unknown>,
   answers: Answer[] = [atCreationPaths],
+  // Whether the realm lists the workspace to the caller.
+  reads = true,
 ) {
   let sent: RunOperationsInput[] = [];
+  let listed: string[] = [];
   let report: McpCallReport = {};
   let context: ToolContext = {
     realmAccess: realmAccessWith({
@@ -51,6 +54,12 @@ async function create(
         let answer = answers[sent.length - 1];
         assert.ok(answer, `send ${sent.length} is answered`);
         return answer(input);
+      },
+      async listDirectory({ url }) {
+        listed.push(url);
+        return reads
+          ? { data: [] }
+          : { refused: 'forbidden', message: 'may not read the workspace' };
       },
       async indexingErrors(input) {
         return {
@@ -68,6 +77,7 @@ async function create(
     result,
     answer: result.structuredContent as Record<string, any>,
     sent,
+    listed,
     report,
   };
 }
@@ -165,7 +175,12 @@ test('a caller whose cards the realm names gets them at the paths it chose, each
     ),
     writeId,
   });
-  let { answer, sent } = await create(LINKED, [forbidden, minted]);
+  let { answer, sent, listed } = await create(
+    LINKED,
+    [forbidden, minted],
+    false,
+  );
+  assert.deepEqual(listed, [NOTES], 'asked whether it may read the workspace');
   assert.equal(sent.length, 2);
   assert.equal(sent[1].writeId, sent[0].writeId, 'one write, sent twice');
   let entries = sent[1].body['boxel:operations'] as any[];
@@ -196,10 +211,49 @@ test('a caller whose cards the realm names gets them at the paths it chose, each
 test('a caller refused again without paths is answered the first refusal', async () => {
   let first: Answer = () => ({ refused: 'forbidden', message: 'first' });
   let second: Answer = () => ({ refused: 'forbidden', message: 'second' });
-  let { result, answer, sent } = await create(LINKED, [first, second]);
+  let { result, answer, sent } = await create(LINKED, [first, second], false);
   assert.equal(sent.length, 2);
   assert.equal(result.isError, true);
   assert.equal(answer.message, 'first');
+});
+
+// A caller who may read the workspace names their own paths, so the realm's
+// `forbidden` is the answer to the call they made: sent again without paths,
+// their cards would be stored at `<Type>/card-0.json`.
+test('a caller who may read the workspace and is refused forbidden is not sent again without paths', async () => {
+  let { result, answer, sent, listed } = await create(LINKED, [
+    () => ({ refused: 'forbidden', message: 'outside the grant' }),
+  ]);
+  assert.deepEqual(listed, [NOTES]);
+  assert.equal(sent.length, 1);
+  assert.equal(result.isError, true);
+  assert.equal(answer.message, 'outside the grant');
+});
+
+// A path the realm reads with a space or a non-ASCII letter is answered as
+// the call named it, never as its id escapes it.
+test('answers each saved card at the path the call named, unescaped', async () => {
+  let { answer } = await create(
+    {
+      workspace: NOTES,
+      cards: [{ path: 'People/Ada Lovelace.json', type: PERSON }],
+    },
+    [
+      ({ writeId }) => ({
+        'atomic:results': [
+          {
+            id: `${NOTES}People/Ada%20Lovelace`,
+            lid: 'People/Ada Lovelace.json',
+            meta: { version: 'v1', generation: null },
+          },
+        ],
+        writeId,
+      }),
+    ],
+  );
+  assert.deepEqual(answer.saved, [
+    { path: 'People/Ada Lovelace.json', contentVersion: 'v1' },
+  ]);
 });
 
 test('a card already at its path is refused already-exists, telling a retry to read, and is not sent again', async () => {

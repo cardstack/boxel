@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
 import { param, query, rri, type Realm } from '@cardstack/runtime-common';
@@ -222,6 +222,11 @@ module(basename(import.meta.filename), function (hooks) {
       readFileSync(join(realmPath, 'people/ada.json'), 'utf8'),
       ada,
       'the card the first call saved is untouched',
+    );
+    assert.deepEqual(
+      readdirSync(join(realmPath, 'people')).sort(),
+      ['ada.json', 'bob.json'],
+      'the workspace holds one of each card',
     );
   });
 

@@ -102,6 +102,28 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  // The card is refused before anything is sent, so the call needs no
+  // workspace that indexes cards: what it proves is that a `boxel:write`
+  // token reaches the tool.
+  test('a boxel:write token reaches the tool, which refuses a card without a path', async function (assert) {
+    let client = await connectMcpClient(
+      server!,
+      await tokenFor('boxel:read boxel:write'),
+    );
+    clients.push(client);
+    let answer = (await client.callTool({
+      name: CREATE_CARDS_TOOL_NAME,
+      arguments: {
+        workspace: 'http://127.0.0.1:0/',
+        cards: [
+          { type: { module: 'http://127.0.0.1:0/person', name: 'Person' } },
+        ],
+      },
+    })) as { isError?: boolean; structuredContent?: Record<string, unknown> };
+    assert.true(answer.isError, JSON.stringify(answer));
+    assert.strictEqual(answer.structuredContent?.refused, 'invalid-input');
+  });
+
   test('a boxel:read token is not shown it, and its call is answered 403 insufficient_scope', async function (assert) {
     let tools = await toolsFor('boxel:read');
     assert.notOk(

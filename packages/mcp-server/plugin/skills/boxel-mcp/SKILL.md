@@ -27,6 +27,15 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_check`           | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`.                                                                           |
 | `boxel_create_cards`    | Creates up to 50 cards in one workspace in one call, all or nothing, each at the `path` you name; cards in the call link to each other by path (`data.lid`). Answers what was `saved` apart from how its indexing went. Where a script creates cards one by one, send them all in one call.            |
 
+## Writing
+
+- A write is saved when its call returns. Its answer says what was `saved`, and separately whether it indexed cleanly: `checks` is `ok`, `errors` (listed in `errors`), `pending` or `unavailable`, and `next` says what to do.
+- Never send a saved write again. While a write is `pending`, call `boxel_check` with the `writeId` it answered; don't write again.
+- Fix what `errors` names with the exact current text, then check again. Stop after three rounds and show the user.
+- Send many cards in one `boxel_create_cards` call. The skills show scripts that create cards one at a time in a loop; here that is one call per batch, never one call per card.
+- A write refused `already-exists` after a retry was saved by the earlier attempt: read it instead of writing it again.
+- Some workspaces choose the paths of the cards you create. Each saved card then gives the path you asked for as `requested`, and creating them again makes second copies, so read before retrying.
+
 ## Reading the skills here
 
 - A skill's links are relative to its own folder: for a link to `references/design-playbook.md` in skill `boxel`, pass topic `boxel/references/design-playbook.md`.
