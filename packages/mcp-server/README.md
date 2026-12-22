@@ -102,10 +102,12 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
 - `boxel_create_files` (`boxel:write`): up to 20 new files in one workspace,
   sent as one `atomicWrite` batch of `add`s through the write core. `.gts`,
-  `.ts`, `.js` and `.gjs` files are linted first (`lintBeforeSave`,
-  `src/lint-before-save.ts`), at once and within 20 seconds: an error autofix
-  can't repair refuses the call with nothing sent, a lint past the deadline is
-  refused `unavailable`, and each file is written as autofix left it. Files
+  `.ts`, `.js` and `.gjs` files go through `boxel_edit_file`'s lint step
+  (`src/lint-step.ts`) at once, within one deadline: errors autofix can't fix
+  in any file refuse the call as one `lint-errors` naming them all, with
+  nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
+  a caller the realm won't lint for `lint-unavailable-for-access`. Each file
+  is written as autofix left it. Files
   autofix changed come back in `fixed`, with their content where it fits the
   size limit, and otherwise as paths, cut to the limit with `fixedCount`
   where even those don't fit. A path that holds other content is refused

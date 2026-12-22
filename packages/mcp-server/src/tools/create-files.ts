@@ -10,12 +10,23 @@
 // one that sends what the path already holds changes nothing.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { McpCallReport, McpTool } from '../types.ts';
+import type {
+  McpCallReport,
+  McpCaller,
+  McpTool,
+  ToolContext,
+} from '../types.ts';
 import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
-import { refusedResult } from '../tool-results.ts';
-import { lintBeforeSave, type LintedFile } from '../lint-before-save.ts';
+import { refusedResult, type ToolRefusal } from '../tool-results.ts';
+import {
+  LINT_DEADLINE_MS,
+  MAX_LINT_ERRORS,
+  isLinted,
+  lintStep,
+} from '../lint-step.ts';
 import { isHttpURL } from '../paths.ts';
 import {
+  ANSWER_MARGIN_MS,
   checkBeforeSending,
   saveThenCheck,
   writeTimedOut,
@@ -128,17 +139,12 @@ export const createFilesTool: McpTool = {
     if (isRealmRefusal(sendable)) {
       return refusedResult(sendable, report);
     }
-    let linted = await lintBeforeSave(
-      realmAccess,
-      caller,
-      input.workspace,
-      input.files,
-    );
-    if (isRealmRefusal(linted)) {
+    let linted = await lintAll(context, caller, input.workspace, input.files);
+    if ('refused' in linted) {
       return refusedResult(linted, report);
     }
-    let { files, fixed } = linted;
-    let changed = files.filter(({ path }) => fixed.includes(path));
+    let files = linted.map(({ path, content }) => ({ path, content }));
+    let changed = files.filter((_, index) => linted[index]!.fixed);
     return await saveThenCheck(context, caller, report, {
       workspace: input.workspace,
       kind: 'source',
@@ -184,7 +190,69 @@ export const createFilesTool: McpTool = {
   },
 };
 
-function sized(files: readonly LintedFile[]) {
+// Every file through the lint step `boxel_edit_file` uses, at once and
+// within one deadline, which never runs past the time the call has left to
+// answer in: each file as autofix left it, or one refusal with nothing
+// saved. A refusal that isn't about the code (the caller's access, a rate
+// limit, a lint that didn't finish) goes first, since fixing errors doesn't
+// get past it; otherwise every file's errors are named in one `lint-errors`.
+async function lintAll<C extends McpCaller>(
+  context: ToolContext<C>,
+  caller: C,
+  workspace: string,
+  files: readonly WrittenFile[],
+): Promise<(WrittenFile & { fixed: boolean })[] | ToolRefusal | RealmRefusal> {
+  let deadlineMs = Math.min(
+    LINT_DEADLINE_MS,
+    context.deadline - Date.now() - ANSWER_MARGIN_MS,
+  );
+  let results = await Promise.all(
+    files.map((file) =>
+      lintStep(context, caller, { workspace, ...file }, deadlineMs),
+    ),
+  );
+  let refusals = results.filter(
+    (result): result is ToolRefusal | RealmRefusal => 'refused' in result,
+  );
+  let blocking = refusals.find(({ refused }) => refused !== 'lint-errors');
+  if (blocking) {
+    return blocking.refused === 'lint-unavailable' &&
+      files.filter(({ path }) => isLinted(path)).length > 1
+      ? {
+          ...blocking,
+          // The other lints keep running on the realm's queue, so an
+          // immediate retry queues behind them.
+          next: 'Nothing was saved. Wait a minute, then call the tool again.',
+        }
+      : blocking;
+  }
+  if (refusals.length > 0) {
+    let failing = files
+      .filter((_, index) => 'refused' in results[index]!)
+      .map(({ path }) => path);
+    let errors = refusals
+      .filter((refusal): refusal is ToolRefusal => 'errors' in refusal)
+      .flatMap(({ errors }) => errors ?? []);
+    let named = errors.slice(0, MAX_LINT_ERRORS);
+    return {
+      refused: 'lint-errors',
+      message: `Nothing was saved: lint found errors autofix can't fix in ${failing.join(', ')}${named.length < errors.length ? `; the first ${named.length} are listed` : ''}.`,
+      next: 'Find each error by its `path` and `source` line in your text and fix it, then send all the files again.',
+      errors: named,
+    };
+  }
+  return results.map((result, index) => ({
+    path: files[index]!.path,
+    ...(result as { content: string; fixed: boolean }),
+  }));
+}
+
+interface WrittenFile {
+  path: string;
+  content: string;
+}
+
+function sized(files: readonly WrittenFile[]) {
   return files.map(({ path, content }) => ({
     path,
     bytes: Buffer.byteLength(content, 'utf8'),
@@ -193,7 +261,7 @@ function sized(files: readonly LintedFile[]) {
 
 function inputOf(
   args: Record<string, unknown>,
-): { workspace: string; files: LintedFile[] } | RealmRefusal {
+): { workspace: string; files: WrittenFile[] } | RealmRefusal {
   let { workspace, files, ...rest } = args;
   let invalid = (message: string): RealmRefusal => ({
     refused: 'invalid-input',
@@ -217,18 +285,18 @@ function inputOf(
       `files must be from 1 to ${MAX_CREATED_FILES} files; send more in another call.`,
     );
   }
-  let given: LintedFile[] = [];
+  let given: WrittenFile[] = [];
   for (let file of files as unknown[]) {
     if (
       typeof file !== 'object' ||
       file === null ||
-      typeof (file as LintedFile).path !== 'string' ||
-      typeof (file as LintedFile).content !== 'string' ||
+      typeof (file as WrittenFile).path !== 'string' ||
+      typeof (file as WrittenFile).content !== 'string' ||
       Object.keys(file).some((key) => key !== 'path' && key !== 'content')
     ) {
       return invalid('Each file must be `{ path, content }`, both strings.');
     }
-    let { path, content } = file as LintedFile;
+    let { path, content } = file as WrittenFile;
     if (given.some((other) => other.path === path)) {
       return invalid(`${JSON.stringify(path)} is named more than once.`);
     }

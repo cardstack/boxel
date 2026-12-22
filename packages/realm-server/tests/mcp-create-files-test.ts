@@ -207,9 +207,9 @@ module(basename(import.meta.filename), function (hooks) {
       { path: 'Pet/mango.json', content: pet('Mango') },
     ]);
     assert.true(isError, JSON.stringify(answer));
-    assert.strictEqual(answer.refused, 'invalid-input');
+    assert.strictEqual(answer.refused, 'lint-errors');
     assert.ok(
-      (answer.message as string).includes('broken.gts:'),
+      (answer.message as string).includes('broken.gts'),
       `names the file: ${answer.message}`,
     );
     for (let path of ['pet.gts', 'broken.gts', 'Pet/mango.json']) {

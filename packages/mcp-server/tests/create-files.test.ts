@@ -17,7 +17,7 @@ import {
   type RealmAccess,
 } from '../src/realm-access.ts';
 import type { Limits, McpCallReport, McpCaller } from '../src/types.ts';
-import { lintBeforeSave } from '../src/lint-before-save.ts';
+import { ANSWER_MARGIN_MS } from '../src/write-core.ts';
 import {
   EXISTING_PATH_NEXT,
   FIXED_UNSHOWN_NEXT,
@@ -206,10 +206,17 @@ test("an error autofix can't repair in one file refuses the whole call, and noth
     },
   );
   assert.equal(result.isError, true);
-  assert.equal(answer.refused, 'invalid-input');
-  assert.match(answer.message, /pet\.gts:1:19 Parsing error: '}' expected\./);
-  assert.doesNotMatch(answer.message, /never used/, 'a warning is not listed');
-  assert.match(answer.message, /nothing was saved/);
+  assert.equal(answer.refused, 'lint-errors');
+  assert.match(answer.message, /^Nothing was saved: .* in pet\.gts\.$/);
+  assert.deepEqual(answer.errors, [
+    {
+      path: 'pet.gts',
+      line: 1,
+      column: 19,
+      message: "Parsing error: '}' expected.",
+      source: 'export class Pet {',
+    },
+  ]);
   assert.equal(sent.length, 0);
 });
 
@@ -243,27 +250,29 @@ test('a lint the realm refuses refuses the call, naming the file, and nothing is
       lint: async () => ({ refused: 'forbidden', message: 'you may not lint' }),
     },
   );
-  assert.equal(answer.refused, 'forbidden');
-  assert.equal(answer.message, 'person.gts: you may not lint');
+  assert.equal(answer.refused, 'lint-unavailable-for-access');
+  assert.match(answer.message, /^person\.gts wasn't saved/);
   assert.equal(sent.length, 0);
 });
 
-test('lints that run past the deadline refuse the write as unavailable, with nothing saved', async () => {
-  let refusal = await lintBeforeSave(
-    realmAccessWith({ lint: () => new Promise(() => {}) }),
-    WRITER,
-    NOTES,
+test('lints that run past the deadline refuse the write, saying to wait before a retry', async () => {
+  let { answer, sent } = await create(
     [
       { path: 'person.gts', content: PERSON_GTS },
+      { path: 'pet.gts', content: PERSON_GTS },
       { path: 'notes.md', content: '# Notes' },
     ],
-    { deadlineMs: 10 },
+    {
+      deadline: Date.now() + ANSWER_MARGIN_MS + 20,
+      lint: () => new Promise(() => {}),
+    },
   );
-  assert.deepEqual(refusal, {
-    refused: 'unavailable',
-    message: "Linting didn't finish within 0.01 seconds.",
-    next: 'Nothing was saved. Wait a minute, then call the tool again.',
-  });
+  assert.equal(answer.refused, 'lint-unavailable');
+  assert.equal(
+    answer.next,
+    'Nothing was saved. Wait a minute, then call the tool again.',
+  );
+  assert.equal(sent.length, 0);
 });
 
 test("a lint that finishes after the call's deadline sends nothing", async () => {
@@ -278,7 +287,7 @@ test("a lint that finishes after the call's deadline sends nothing", async () =>
       },
     },
   );
-  assert.equal(answer.refused, 'unavailable');
+  assert.equal(answer.refused, 'lint-unavailable');
   assert.equal(sent.length, 0);
 });
 
