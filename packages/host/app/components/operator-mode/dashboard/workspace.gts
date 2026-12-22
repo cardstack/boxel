@@ -17,7 +17,6 @@ import { Spinner } from '@cardstack/pretui/components/spinner';
 import { eq, gt, or } from '@cardstack/pretui/helpers';
 
 import perform from 'ember-concurrency/helpers/perform';
-import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
@@ -540,60 +539,46 @@ export default class Workspace extends Component<Signature> {
           </div>
         {{/unless}}
       </div>
-      {{! Sent out of the workspace so a size container around it can't trap
-          these fixed-position modals. }}
       {{#if this.workspace.showDeleteModal}}
-        <ToElsewhere
-          @named='modal-elsewhere'
-          @send={{component
-            DeleteWorkspaceModal
-            realmIdentifier=@realmIdentifier
-            realmInfo=this.workspace.realmInfo
-            name=this.workspace.name
-            realmURLText=this.workspace.realmURLText
-            isLoadingSummary=this.workspace.loadDeleteSummaryTask.isRunning
-            summaryText=this.workspace.deleteSummaryText
-            publishedRealmURLs=this.workspace.publishedRealmURLs
-            error=this.workspace.deleteError
-            isDeleting=this.workspace.deleteWorkspaceTask.isRunning
-            onConfirm=(perform this.workspace.deleteWorkspaceTask)
-            onClose=this.workspace.closeDeleteModal
-            returnFocusTarget=this.workspace.returnFocusTarget
-          }}
+        <DeleteWorkspaceModal
+          @realmIdentifier={{@realmIdentifier}}
+          @realmInfo={{this.workspace.realmInfo}}
+          @name={{this.workspace.name}}
+          @realmURLText={{this.workspace.realmURLText}}
+          @isLoadingSummary={{this.workspace.loadDeleteSummaryTask.isRunning}}
+          @summaryText={{this.workspace.deleteSummaryText}}
+          @publishedRealmURLs={{this.workspace.publishedRealmURLs}}
+          @error={{this.workspace.deleteError}}
+          @isDeleting={{this.workspace.deleteWorkspaceTask.isRunning}}
+          @onConfirm={{perform this.workspace.deleteWorkspaceTask}}
+          @onClose={{this.workspace.closeDeleteModal}}
+          @returnFocusTarget={{this.workspace.returnFocusTarget}}
         />
       {{/if}}
       {{#if this.workspace.showArchiveModal}}
-        <ToElsewhere
-          @named='modal-elsewhere'
-          @send={{component
-            ArchiveWorkspaceModal
-            realmIdentifier=@realmIdentifier
-            realmInfo=this.workspace.realmInfo
-            name=this.workspace.name
-            realmURLText=this.workspace.realmURLText
-            error=this.workspace.archiveError
-            isArchiving=this.workspace.archiveWorkspaceTask.isRunning
-            onConfirm=(perform this.workspace.archiveWorkspaceTask)
-            onClose=this.workspace.closeArchiveModal
-            returnFocusTarget=this.workspace.returnFocusTarget
-          }}
+        <ArchiveWorkspaceModal
+          @realmIdentifier={{@realmIdentifier}}
+          @realmInfo={{this.workspace.realmInfo}}
+          @name={{this.workspace.name}}
+          @realmURLText={{this.workspace.realmURLText}}
+          @error={{this.workspace.archiveError}}
+          @isArchiving={{this.workspace.archiveWorkspaceTask.isRunning}}
+          @onConfirm={{perform this.workspace.archiveWorkspaceTask}}
+          @onClose={{this.workspace.closeArchiveModal}}
+          @returnFocusTarget={{this.workspace.returnFocusTarget}}
         />
       {{/if}}
       {{#if this.workspace.showDuplicateModal}}
-        <ToElsewhere
-          @named='modal-elsewhere'
-          @send={{component
-            DuplicateWorkspaceModal
-            realmIdentifier=@realmIdentifier
-            realmInfo=this.workspace.realmInfo
-            name=this.workspace.name
-            error=this.workspace.duplicateError
-            isDuplicating=this.workspace.duplicateWorkspaceTask.isRunning
-            progressLabel=this.workspace.duplicateProgressLabel
-            onConfirm=(perform this.workspace.duplicateWorkspaceTask)
-            onClose=this.workspace.closeDuplicateModal
-            returnFocusTarget=this.workspace.returnFocusTarget
-          }}
+        <DuplicateWorkspaceModal
+          @realmIdentifier={{@realmIdentifier}}
+          @realmInfo={{this.workspace.realmInfo}}
+          @name={{this.workspace.name}}
+          @error={{this.workspace.duplicateError}}
+          @isDuplicating={{this.workspace.duplicateWorkspaceTask.isRunning}}
+          @progressLabel={{this.workspace.duplicateProgressLabel}}
+          @onConfirm={{perform this.workspace.duplicateWorkspaceTask}}
+          @onClose={{this.workspace.closeDuplicateModal}}
+          @returnFocusTarget={{this.workspace.returnFocusTarget}}
         />
       {{/if}}
     {{/if}}

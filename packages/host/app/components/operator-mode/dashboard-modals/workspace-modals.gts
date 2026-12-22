@@ -1,29 +1,66 @@
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { on } from '@ember/modifier';
-import { guidFor } from '@ember/object/internals';
-import Component from '@glimmer/component';
+import { scheduleOnce } from '@ember/runloop';
 
 import ArchiveIcon from '@cardstack/boxel-icons/archive';
 import CopyIcon from '@cardstack/boxel-icons/copy';
 import { Button } from '@cardstack/pretui/components/button';
-import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
+import { Dialog } from '@cardstack/pretui/components/dialog';
+import { not } from '@cardstack/pretui/helpers';
+import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
 import { Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
 
-import ModalContainer from '@cardstack/host/components/modal-container';
 import RealmIcon from '@cardstack/host/components/realm-icon';
-import { modalFocusTrapOptions } from '@cardstack/host/lib/modal-focus-trap';
 import type { EnhancedRealmInfo } from '@cardstack/host/services/realm';
 
-// The tile's Delete, Archive and Duplicate modals. The tile sends them to the
-// operator-mode modal outlet, so they render outside the dashboard's size
-// container, which would otherwise trap their fixed positioning.
+// The tile's Delete, Archive and Duplicate modals. Each is a Pret UI Dialog on
+// the native top layer, so the dashboard's size container can't trap it. The
+// browser keeps focus inside it, and Escape calls `@onClose`.
 //
-// Each opens with focus on Cancel and hands it back to the tile on close.
-// The confirm button turns busy rather than being replaced while its task
-// runs, so it keeps focus.
+// Each opens with focus on Cancel, its first control, and hands focus to
+// `returnFocusTarget` on close. The confirm button turns busy rather than
+// being replaced while its task runs, so it keeps focus.
+
+// The dialog is removed without being closed, and the menu item that opened
+// it is gone, so the browser has nowhere to return focus. Once the render
+// that removed it finishes, focus goes to `returnFocusTarget`.
+const returnFocusOnRemove = modifier(
+  (_element: HTMLElement, [target]: [() => HTMLElement | undefined]) =>
+    () =>
+      scheduleOnce('afterRender', null, focusTarget, target),
+);
+
+function focusTarget(target: () => HTMLElement | undefined) {
+  target()?.focus();
+}
+
+// A page may refuse only one Escape per user activation. A later Escape fires
+// a `cancel` that can't be refused, and the browser closes the dialog even
+// while its close action refuses because a delete or archive is running. Such
+// a dialog opens again here. Code that calls `close()` itself fires no
+// `cancel`, so the dialog stays closed.
+const stayOpen = modifier((dialog: HTMLDialogElement) => {
+  let forced = false;
+  let noteCancel = (event: Event) => {
+    forced = !event.cancelable;
+  };
+  let reopen = () => {
+    if (forced && dialog.isConnected) {
+      dialog.showModal();
+    }
+    forced = false;
+  };
+  dialog.addEventListener('cancel', noteCancel);
+  dialog.addEventListener('close', reopen);
+  return () => {
+    dialog.removeEventListener('cancel', noteCancel);
+    dialog.removeEventListener('close', reopen);
+  };
+});
 
 interface DeleteWorkspaceModalSignature {
   Args: {
@@ -42,139 +79,122 @@ interface DeleteWorkspaceModalSignature {
   };
 }
 
-export class DeleteWorkspaceModal extends Component<DeleteWorkspaceModalSignature> {
-  private dialogId = guidFor(this);
-
-  private get focusTrapOptions() {
-    return modalFocusTrapOptions(this.dialogId, this.args);
-  }
-
+export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSignature> =
   <template>
-    <ModalContainer
-      @title='Delete Workspace'
+    <Dialog
+      @open={{true}}
       @onClose={{@onClose}}
-      @size='medium'
-      @isCloseDisabled={{@isDeleting}}
-      @cardContainerClass='workspace-delete-modal'
-      class='workspace-delete-modal-container'
-      aria-label='Delete Workspace'
-      id={{this.dialogId}}
-      tabindex='-1'
-      {{focusTrap focusTrapOptions=this.focusTrapOptions}}
+      @label='Delete Workspace'
+      @dismissible={{not @isDeleting}}
+      data-theme='light'
+      {{stayOpen}}
+      {{returnFocusOnRemove @returnFocusTarget}}
       data-test-delete-modal={{@realmIdentifier}}
     >
-      <:content>
-        <div class='delete-modal__workspace-card'>
-          <RealmIcon
-            class='delete-modal__realm-icon'
-            @realmInfo={{@realmInfo}}
-          />
-          <div class='delete-modal__workspace-info'>
-            <span class='delete-modal__workspace-name'>{{@name}}</span>
-            <span
-              class='delete-modal__workspace-url'
-              data-test-delete-modal-workspace-url
-            >{{@realmURLText}}</span>
-            {{#if @isLoadingSummary}}
-              <span class='delete-modal__workspace-meta'>
-                Checking what will be removed from this workspace…
-              </span>
-            {{else if @summaryText}}
-              <span class='delete-modal__workspace-meta'>
-                Contains
-                <strong>{{@summaryText}}</strong>
-              </span>
-            {{/if}}
-          </div>
-        </div>
-
-        <div class='delete-modal__warning warning'>
-          <WarningIcon
-            class='delete-modal__warning-icon'
-            width='20'
-            height='20'
-            aria-hidden='true'
-          />
-          <div class='delete-modal__warning-body'>
-            <div>
-              This permanently deletes the workspace and any custom domains tied
-              to it. Links to cards in this workspace may stop working
-              elsewhere.
+      <:title>
+        <h2 class='delete-modal__title'>Delete Workspace</h2>
+      </:title>
+      <:default>
+        <div class='delete-modal__body'>
+          <div class='delete-modal__workspace-card'>
+            <RealmIcon
+              class='delete-modal__realm-icon'
+              @realmInfo={{@realmInfo}}
+            />
+            <div class='delete-modal__workspace-info'>
+              <span class='delete-modal__workspace-name'>{{@name}}</span>
+              <span
+                class='delete-modal__workspace-url'
+                data-test-delete-modal-workspace-url
+              >{{@realmURLText}}</span>
+              {{#if @isLoadingSummary}}
+                <span class='delete-modal__workspace-meta'>
+                  Checking what will be removed from this workspace…
+                </span>
+              {{else if @summaryText}}
+                <span class='delete-modal__workspace-meta'>
+                  Contains
+                  <strong>{{@summaryText}}</strong>
+                </span>
+              {{/if}}
             </div>
-            {{#if @publishedRealmURLs.length}}
-              <div class='delete-modal__realms'>
-                <p class='delete-modal__realms-title'>
-                  Published
-                  {{pluralize 'realm' @publishedRealmURLs.length}}
-                  that will also be removed
-                </p>
-                <ul class='delete-modal__realms-list'>
-                  {{#each @publishedRealmURLs as |publishedRealmURL|}}
-                    <li>{{publishedRealmURL}}</li>
-                  {{/each}}
-                </ul>
-              </div>
-            {{/if}}
-            <p class='delete-modal__irreversible'>
-              This action is not reversible.
-            </p>
           </div>
-        </div>
 
-        {{#if @error}}
-          <div
-            class='delete-modal__warning error'
-            role='alert'
-            data-test-delete-error
-          >
-            {{@error}}
+          <div class='delete-modal__warning warning'>
+            <WarningIcon
+              class='delete-modal__warning-icon'
+              width='20'
+              height='20'
+              aria-hidden='true'
+            />
+            <div class='delete-modal__warning-body'>
+              <div>
+                This permanently deletes the workspace and any custom domains
+                tied to it. Links to cards in this workspace may stop working
+                elsewhere.
+              </div>
+              {{#if @publishedRealmURLs.length}}
+                <div class='delete-modal__realms'>
+                  <p class='delete-modal__realms-title'>
+                    Published
+                    {{pluralize 'realm' @publishedRealmURLs.length}}
+                    that will also be removed
+                  </p>
+                  <ul class='delete-modal__realms-list'>
+                    {{#each @publishedRealmURLs as |publishedRealmURL|}}
+                      <li>{{publishedRealmURL}}</li>
+                    {{/each}}
+                  </ul>
+                </div>
+              {{/if}}
+              <p class='delete-modal__irreversible'>
+                This action is not reversible.
+              </p>
+            </div>
           </div>
-        {{/if}}
-      </:content>
-      <:footer>
-        <div class='delete-modal__footer'>
-          <Button
-            @tone='neutral'
-            @appearance='outlined'
-            @disabled={{@isDeleting}}
-            {{on 'click' @onClose}}
-            data-modal-initial-focus
-            data-test-cancel-delete-button
-          >
-            Cancel
-          </Button>
-          <Button
-            @tone='danger'
-            @appearance='accent'
-            @busy={{@isDeleting}}
-            @busyLabel='Deleting…'
-            {{on 'click' @onConfirm}}
-            data-test-confirm-delete-button
-          >
-            Delete this workspace
-          </Button>
+
+          {{#if @error}}
+            <div
+              class='delete-modal__warning error'
+              role='alert'
+              data-test-delete-error
+            >
+              {{@error}}
+            </div>
+          {{/if}}
         </div>
+      </:default>
+      <:footer>
+        <Button
+          @tone='neutral'
+          @appearance='outlined'
+          @disabled={{@isDeleting}}
+          {{on 'click' @onClose}}
+          data-test-cancel-delete-button
+        >
+          Cancel
+        </Button>
+        <Button
+          @tone='danger'
+          @appearance='accent'
+          @busy={{@isDeleting}}
+          @busyLabel='Deleting…'
+          {{on 'click' @onConfirm}}
+          data-test-confirm-delete-button
+        >
+          Delete this workspace
+        </Button>
       </:footer>
-    </ModalContainer>
+    </Dialog>
     <style scoped>
-      .workspace-delete-modal-container {
-        --stack-card-footer-height: auto;
+      .delete-modal__title {
+        margin: 0;
+        font: inherit;
       }
-      .workspace-delete-modal-container > :deep(.boxel-modal__inner) {
-        display: flex;
-      }
-      :deep(.workspace-delete-modal) {
-        height: auto;
-        display: flex;
-        flex-direction: column;
-      }
-      :deep(.workspace-delete-modal > .dialog-box__content) {
+      .delete-modal__body {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp);
-      }
-      :deep(.workspace-delete-modal > .dialog-box__content > * + *) {
-        margin-top: 0;
       }
       .delete-modal__warning-icon {
         flex-shrink: 0;
@@ -235,6 +255,7 @@ export class DeleteWorkspaceModal extends Component<DeleteWorkspaceModalSignatur
         color: var(--boxel-error-200);
       }
       .delete-modal__warning-body {
+        min-width: 0;
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
@@ -267,17 +288,11 @@ export class DeleteWorkspaceModal extends Component<DeleteWorkspaceModalSignatur
         font-size: var(--boxel-font-size-sm);
         line-height: var(--boxel-line-height-sm);
         color: var(--boxel-dark);
+        overflow-wrap: break-word;
         list-style: disc;
       }
-      .delete-modal__footer {
-        display: flex;
-        justify-content: flex-end;
-        gap: var(--boxel-sp-sm);
-        width: 100%;
-      }
     </style>
-  </template>
-}
+  </template>;
 
 interface ArchiveWorkspaceModalSignature {
   Args: {
@@ -293,27 +308,19 @@ interface ArchiveWorkspaceModalSignature {
   };
 }
 
-export class ArchiveWorkspaceModal extends Component<ArchiveWorkspaceModalSignature> {
-  private dialogId = guidFor(this);
-
-  private get focusTrapOptions() {
-    return modalFocusTrapOptions(this.dialogId, this.args);
-  }
-
+export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalSignature> =
   <template>
-    <ModalContainer
-      @title=''
+    <Dialog
+      @open={{true}}
       @onClose={{@onClose}}
-      @size='medium'
-      @cardContainerClass='workspace-archive-modal'
-      class='workspace-archive-modal-container'
-      aria-labelledby='{{this.dialogId}}-title'
-      id={{this.dialogId}}
-      tabindex='-1'
-      {{focusTrap focusTrapOptions=this.focusTrapOptions}}
+      @label='Archive Workspace'
+      @dismissible={{not @isArchiving}}
+      data-theme='light'
+      {{stayOpen}}
+      {{returnFocusOnRemove @returnFocusTarget}}
       data-test-archive-modal={{@realmIdentifier}}
     >
-      <:content>
+      <:title>
         <div class='archive-modal__header'>
           <ArchiveIcon
             class='archive-modal__icon'
@@ -321,45 +328,47 @@ export class ArchiveWorkspaceModal extends Component<ArchiveWorkspaceModalSignat
             height='40'
             aria-hidden='true'
           />
-          <h2 id='{{this.dialogId}}-title' class='archive-modal__title'>Archive
-            Workspace</h2>
+          <h2 class='archive-modal__title'>Archive Workspace</h2>
         </div>
-
-        <div class='archive-modal__workspace-card'>
-          <div class='archive-modal__realm-icon-wrapper'>
-            <RealmIcon
-              class='archive-modal__realm-icon'
-              @realmInfo={{@realmInfo}}
-            />
+      </:title>
+      <:default>
+        <div class='archive-modal__body'>
+          <div class='archive-modal__workspace-card'>
+            <div class='archive-modal__realm-icon-wrapper'>
+              <RealmIcon
+                class='archive-modal__realm-icon'
+                @realmInfo={{@realmInfo}}
+              />
+            </div>
+            <div class='archive-modal__workspace-info'>
+              <span class='archive-modal__workspace-name'>{{@name}}</span>
+              <span
+                class='archive-modal__workspace-url'
+                data-test-archive-modal-workspace-url
+              >{{@realmURLText}}</span>
+            </div>
           </div>
-          <div class='archive-modal__workspace-info'>
-            <span class='archive-modal__workspace-name'>{{@name}}</span>
-            <span
-              class='archive-modal__workspace-url'
-              data-test-archive-modal-workspace-url
-            >{{@realmURLText}}</span>
+
+          <div class='archive-modal__info-box'>
+            <p class='archive-modal__info-text'>
+              Archiving hides this workspace from your realm list and stops its
+              indexer. While archived, it
+              <strong>
+                will not be available for viewing or editing — to you or any
+                other user
+              </strong>
+              — until you restore it.
+            </p>
+            <p class='archive-modal__info-text'>
+              You can restore it at any time from the Archived list.
+            </p>
           </div>
-        </div>
 
-        <div class='archive-modal__info-box'>
-          <p class='archive-modal__info-text'>
-            Archiving hides this workspace from your realm list and stops its
-            indexer. While archived, it
-            <strong>
-              will not be available for viewing or editing — to you or any other
-              user
-            </strong>
-            — until you restore it.
-          </p>
-          <p class='archive-modal__info-text'>
-            You can restore it at any time from the Archived list.
-          </p>
+          {{#if @error}}
+            <p class='archive-modal__error' role='alert'>{{@error}}</p>
+          {{/if}}
         </div>
-
-        {{#if @error}}
-          <p class='archive-modal__error' role='alert'>{{@error}}</p>
-        {{/if}}
-      </:content>
+      </:default>
       <:footer>
         <div class='archive-modal__footer'>
           <div class='archive-modal__actions'>
@@ -368,7 +377,6 @@ export class ArchiveWorkspaceModal extends Component<ArchiveWorkspaceModalSignat
               @appearance='outlined'
               @disabled={{@isArchiving}}
               {{on 'click' @onClose}}
-              data-modal-initial-focus
               data-test-cancel-archive-button
             >
               Cancel
@@ -388,38 +396,12 @@ export class ArchiveWorkspaceModal extends Component<ArchiveWorkspaceModalSignat
           </span>
         </div>
       </:footer>
-    </ModalContainer>
+    </Dialog>
     <style scoped>
-      .workspace-archive-modal-container > :deep(.boxel-modal__inner) {
-        display: flex;
-      }
-      :deep(.workspace-archive-modal) {
-        border-radius: var(--boxel-border-radius-2xl);
-        max-width: var(--boxel-md-container);
-        height: auto;
-        display: flex;
-        flex-direction: column;
-      }
-      :deep(.workspace-archive-modal > .dialog-box__header) {
-        display: none;
-      }
-      :deep(.workspace-archive-modal > .dialog-box__content) {
-        padding: var(--boxel-sp-lg) var(--boxel-sp-xl);
-        overflow: visible;
-        height: auto;
-        flex: none;
+      .archive-modal__body {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-lg);
-      }
-      :deep(.workspace-archive-modal > .dialog-box__content > * + *) {
-        margin-top: 0;
-      }
-      :deep(.workspace-archive-modal > .dialog-box__footer) {
-        height: auto;
-        flex: none;
-        padding: 0 var(--boxel-sp-xl) var(--boxel-sp-xl);
-        border-top: none;
       }
       .archive-modal__header {
         display: flex;
@@ -525,8 +507,7 @@ export class ArchiveWorkspaceModal extends Component<ArchiveWorkspaceModalSignat
         color: var(--boxel-500);
       }
     </style>
-  </template>
-}
+  </template>;
 
 interface DuplicateWorkspaceModalSignature {
   Args: {
@@ -542,27 +523,18 @@ interface DuplicateWorkspaceModalSignature {
   };
 }
 
-export class DuplicateWorkspaceModal extends Component<DuplicateWorkspaceModalSignature> {
-  private dialogId = guidFor(this);
-
-  private get focusTrapOptions() {
-    return modalFocusTrapOptions(this.dialogId, this.args);
-  }
-
+export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceModalSignature> =
   <template>
-    <ModalContainer
-      @title=''
+    <Dialog
+      @open={{true}}
       @onClose={{@onClose}}
-      @size='medium'
-      @cardContainerClass='workspace-duplicate-modal'
-      class='workspace-duplicate-modal-container'
-      aria-labelledby='{{this.dialogId}}-title'
-      id={{this.dialogId}}
-      tabindex='-1'
-      {{focusTrap focusTrapOptions=this.focusTrapOptions}}
+      @label='Duplicate Workspace'
+      data-theme='light'
+      {{stayOpen}}
+      {{returnFocusOnRemove @returnFocusTarget}}
       data-test-duplicate-modal={{@realmIdentifier}}
     >
-      <:content>
+      <:title>
         <div class='duplicate-modal__header'>
           <CopyIcon
             class='duplicate-modal__icon'
@@ -570,104 +542,75 @@ export class DuplicateWorkspaceModal extends Component<DuplicateWorkspaceModalSi
             height='40'
             aria-hidden='true'
           />
-          <h2
-            id='{{this.dialogId}}-title'
-            class='duplicate-modal__title'
-          >Duplicate Workspace</h2>
+          <h2 class='duplicate-modal__title'>Duplicate Workspace</h2>
         </div>
-
-        <div class='duplicate-modal__workspace-card'>
-          <div class='duplicate-modal__realm-icon-wrapper'>
-            <RealmIcon
-              class='duplicate-modal__realm-icon'
-              @realmInfo={{@realmInfo}}
-            />
+      </:title>
+      <:default>
+        <div class='duplicate-modal__body'>
+          <div class='duplicate-modal__workspace-card'>
+            <div class='duplicate-modal__realm-icon-wrapper'>
+              <RealmIcon
+                class='duplicate-modal__realm-icon'
+                @realmInfo={{@realmInfo}}
+              />
+            </div>
+            <div class='duplicate-modal__workspace-info'>
+              <span class='duplicate-modal__workspace-name'>{{@name}}</span>
+            </div>
           </div>
-          <div class='duplicate-modal__workspace-info'>
-            <span class='duplicate-modal__workspace-name'>{{@name}}</span>
+
+          <div class='duplicate-modal__info-box'>
+            <p class='duplicate-modal__info-text'>
+              This copies every card and file in this workspace into a new
+              <strong>private workspace</strong>
+              that only you can see and edit. The original stays untouched.
+            </p>
           </div>
-        </div>
 
-        <div class='duplicate-modal__info-box'>
-          <p class='duplicate-modal__info-text'>
-            This copies every card and file in this workspace into a new
-            <strong>private workspace</strong>
-            that only you can see and edit. The original stays untouched.
-          </p>
+          {{#if @error}}
+            <p
+              class='duplicate-modal__error'
+              role='alert'
+              data-test-duplicate-error
+            >{{@error}}</p>
+          {{/if}}
         </div>
-
-        {{#if @error}}
-          <p
-            class='duplicate-modal__error'
-            role='alert'
-            data-test-duplicate-error
-          >{{@error}}</p>
-        {{/if}}
-      </:content>
+      </:default>
       <:footer>
-        <div class='duplicate-modal__footer'>
-          <div class='duplicate-modal__actions'>
-            {{#if @isDuplicating}}
-              <span
-                class='duplicate-modal__progress'
-                data-test-duplicate-progress
-              >{{@progressLabel}}</span>
-            {{/if}}
-            {{! Closing while copying cancels the copy. }}
-            <Button
-              @tone='neutral'
-              @appearance='outlined'
-              {{on 'click' @onClose}}
-              data-modal-initial-focus
-              data-test-cancel-duplicate-button
-            >
-              Cancel
-            </Button>
-            <Button
-              @tone='primary'
-              @appearance='accent'
-              @busy={{@isDuplicating}}
-              @busyLabel='Copying…'
-              {{on 'click' @onConfirm}}
-              data-test-confirm-duplicate-button
-            >
-              Duplicate this workspace
-            </Button>
-          </div>
+        <div class='duplicate-modal__actions'>
+          {{#if @isDuplicating}}
+            <span
+              class='duplicate-modal__progress'
+              data-test-duplicate-progress
+            >{{@progressLabel}}</span>
+          {{/if}}
+          {{! Closing while copying cancels the copy. }}
+          <Button
+            @tone='neutral'
+            @appearance='outlined'
+            {{on 'click' @onClose}}
+            data-test-cancel-duplicate-button
+          >
+            Cancel
+          </Button>
+          <Button
+            @tone='primary'
+            @appearance='accent'
+            @busy={{@isDuplicating}}
+            @busyLabel='Copying…'
+            {{on 'click' @onConfirm}}
+            data-test-confirm-duplicate-button
+          >
+            Duplicate this workspace
+          </Button>
         </div>
       </:footer>
-    </ModalContainer>
+    </Dialog>
     <style scoped>
-      .workspace-duplicate-modal-container > :deep(.boxel-modal__inner) {
-        display: flex;
-      }
-      :deep(.workspace-duplicate-modal) {
-        border-radius: var(--boxel-border-radius-2xl);
-        max-width: var(--boxel-md-container);
-        height: auto;
-        display: flex;
-        flex-direction: column;
-      }
-      :deep(.workspace-duplicate-modal > .dialog-box__header) {
-        display: none;
-      }
-      :deep(.workspace-duplicate-modal > .dialog-box__content) {
-        padding: var(--boxel-sp-lg) var(--boxel-sp-xl);
-        overflow: visible;
-        height: auto;
-        flex: none;
+      .duplicate-modal__body {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-lg);
-      }
-      :deep(.workspace-duplicate-modal > .dialog-box__content > * + *) {
-        margin-top: 0;
-      }
-      :deep(.workspace-duplicate-modal > .dialog-box__footer) {
-        height: auto;
-        flex: none;
-        padding: 0 var(--boxel-sp-xl) var(--boxel-sp-xl);
-        border-top: none;
       }
       .duplicate-modal__header {
         display: flex;
@@ -749,15 +692,10 @@ export class DuplicateWorkspaceModal extends Component<DuplicateWorkspaceModalSi
         font-weight: 600;
         margin: 0;
       }
-      .duplicate-modal__footer {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: var(--boxel-sp-xs);
-        width: 100%;
-      }
       .duplicate-modal__actions {
         display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         gap: var(--boxel-sp-sm);
         align-items: center;
       }
@@ -767,5 +705,4 @@ export class DuplicateWorkspaceModal extends Component<DuplicateWorkspaceModalSi
         color: var(--boxel-dark);
       }
     </style>
-  </template>
-}
+  </template>;

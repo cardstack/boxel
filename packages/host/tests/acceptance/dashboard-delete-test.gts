@@ -247,9 +247,7 @@ export class Person extends CardDef {}
     );
   });
 
-  // The deleted workspace is gone by the time its modal returns focus. The
-  // focus trap returns focus after a timeout that settled() doesn't track,
-  // so this waits for it.
+  // The deleted workspace is gone by the time its modal returns focus.
   test('deleting a workspace moves focus to the workspace that takes its place in its list', async function (assert) {
     // Two columns hold New Workspace and five tiles, so all four workspaces
     // are tiles however wide the test runner is.
@@ -285,10 +283,6 @@ export class Person extends CardDef {}
     await waitFor(`[data-test-delete-modal="${ownedRealmURL}"]`);
     await click('[data-test-confirm-delete-button]');
 
-    await waitUntil(
-      () => document.activeElement?.closest('[data-test-workspace-list]'),
-      { timeoutMessage: 'focus never returned to a workspace' },
-    );
     assert
       .dom('[data-test-workspace="Owned Workspace"]')
       .doesNotExist('the deleted workspace has left the list');
