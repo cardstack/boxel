@@ -4,8 +4,12 @@ import { module, test } from 'qunit';
 
 import type { CardError } from '@cardstack/runtime-common';
 
+import type { ExtendedClient } from '@cardstack/host/services/matrix-sdk-loader';
 import { createAuthErrorGuard } from '@cardstack/host/utils/auth-error-guard';
-import { SessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
+import {
+  RealmServerSessionLocalStorageKey,
+  SessionLocalStorageKey,
+} from '@cardstack/host/utils/local-storage-keys';
 
 import { setupIntegrationTestRealm, setupLocalIndexing } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
@@ -48,6 +52,7 @@ module('Integration | federated search | expired session', function (hooks) {
   hooks.afterEach(function () {
     guard.unregister();
     window.localStorage.removeItem(SessionLocalStorageKey);
+    window.localStorage.removeItem(RealmServerSessionLocalStorageKey);
   });
 
   // Sends one search and answers with what the render's guard heard of it.
@@ -157,5 +162,27 @@ module('Integration | federated search | expired session', function (hooks) {
       reported?.sessionExpired,
       'the rows may be only those open to a caller who is not signed in',
     );
+  });
+
+  test('a search answered without its expired realm-server session reports the expiry', async function (assert) {
+    let realmServer = getService('realm-server');
+    // The session stays expired: the refresher would otherwise replace it.
+    realmServer.waitForTokenRefresh = () => new Promise<void>(() => {});
+    window.localStorage.setItem(
+      RealmServerSessionLocalStorageKey,
+      sessionToken(-60),
+    );
+    // The service restores its stored session when it is handed a client.
+    realmServer.setClient({
+      getUserId: () => null,
+    } as unknown as ExtendedClient);
+
+    let { reported, authorization } = await search({
+      status: 200,
+      body: { data: [], meta: { page: { total: 0 } } },
+    });
+
+    assert.strictEqual(authorization, null, 'the expired session is not sent');
+    assert.true(reported?.sessionExpired, 'the render hears of the expiry');
   });
 });
