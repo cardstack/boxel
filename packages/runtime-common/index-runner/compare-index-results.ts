@@ -43,6 +43,15 @@ export type AllowedDifferenceCode =
   // graph either, so it is counted here too; a literal target is in the
   // caller's graph, so dropping it is a mismatch.
   | 'browser-overcapture'
+  // A difference in a computed field translated from JavaScript whose value
+  // a read reached that JavaScript sees as `undefined` and BXL as `null`: a
+  // field the card's file omits, optional chaining through an empty link or
+  // compound field, or an index past the end of a list. The two coerce it
+  // differently: `price + tax` is `NaN`, stored as `null`, where BXL gives
+  // `price`, and a template literal prints "undefined" where BXL prints
+  // "null". BXL has no `undefined`, and adding one would change the value
+  // model every formula sees.
+  | 'undefined-read'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
   // A difference in a result that read a card in another realm on this
@@ -159,6 +168,18 @@ export interface NodeIndexResultFacts {
     reason: 'fallback-null' | 'computed-cycle';
     fallback?: string;
   }[];
+  // Computed fields translated from JavaScript whose value a read reached
+  // that JavaScript sees as `undefined` and BXL as `null` (see
+  // `undefined-read`), by field path as the search doc spells it, with no
+  // array indices: `items.total` for a computed in each `containsMany`
+  // element. Such a read reaches a value when a `js_*` conversion or
+  // operator took it, which treats `undefined` and `null` differently, or
+  // when the body returned it, directly or through another computed field; a
+  // read only through `??`, `||` or a truthiness test doesn't. A difference
+  // at such a field, or inside its value, is `undefined-read` when its values
+  // differ the way `undefined` and `null` make them differ
+  // (`isUndefinedReadDivergence`).
+  undefinedReads?: string[];
   // Cards read from outside the snapshot, such as from another server.
   offSnapshotReads?: string[];
   // Cards read from the committed rows of another realm on this server, each
@@ -242,24 +263,27 @@ export function compareIndexResults(
 
   let differences: IndexResultDifference[] = [];
   if (browser.kind === 'card' && node.kind === 'card') {
+    let allowances: FieldAllowances = {
+      fallbacks: new Map(),
+      undefinedReads: (node.undefinedReads ?? []).flatMap(documentPaths),
+    };
     // Each fallback-null field, by column and path, with its fallback text
     // when the Node producer knows it.
-    let fallbacks = new Map<string, string | undefined>();
     for (let { field, reason, fallback } of node.nulledFields ?? []) {
       if (reason === 'fallback-null') {
         let segments = fieldSegments(field);
-        fallbacks.set(
+        allowances.fallbacks.set(
           `search_doc:${segments.reduce(joinSegment, '')}`,
           fallback,
         );
-        fallbacks.set(
+        allowances.fallbacks.set(
           `pristine_doc:${segments.reduce(joinSegment, 'data.attributes')}`,
           fallback,
         );
       }
     }
     let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
-      diffJSON(column, '', a, b, fallbacks, differences);
+      diffJSON(column, '', '', a, b, allowances, differences);
     diff('pristine_doc', browser.serialized, node.serialized);
     diff('search_doc', browser.searchDoc, node.searchDoc);
     diff('types', browser.types, node.types);
@@ -299,6 +323,15 @@ export function compareIndexResults(
   }
 
   return { verdict: verdictFor(differences), differences };
+}
+
+// Where a field, given by its search-doc path, sits in each compared document.
+function documentPaths(field: string): string[] {
+  let segments = field.split('.');
+  return [
+    `search_doc:${segments.reduce(joinKey, '')}`,
+    `pristine_doc:${segments.reduce(joinKey, 'data.attributes')}`,
+  ];
 }
 
 // Which reads, if any, every difference in the result traces to. Each
@@ -396,6 +429,17 @@ function valueAt(doc: unknown, path: (string | number)[]): unknown {
   return value;
 }
 
+// The differences that may be allowed, by field.
+interface FieldAllowances {
+  // Fields the Node producer nulled in place of fallback text, each as
+  // `column:path` with its item indexes, with the fallback text when the
+  // producer knows it.
+  fallbacks: Map<string, string | undefined>;
+  // Computed fields whose value a read JavaScript sees as `undefined` reached,
+  // each as `column:fieldPath`, without item indexes.
+  undefinedReads: string[];
+}
+
 // A `nulledFields` path's keys and item indexes: `items[0].title` is
 // `['items', 0, 'title']`.
 function fieldSegments(field: string): (string | number)[] {
@@ -417,12 +461,16 @@ function joinSegment(path: string, segment: string | number): string {
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
 // compared in order, and strings, `links.self` included, are compared as
 // spelled. A key whose value is `undefined` is absent, as it is once stored.
+// `path` locates a difference; `fieldPath` is the same path without array
+// indices, which is how the Node producer names a field, so a field inside a
+// `containsMany` element is named once for every element.
 function diffJSON(
   column: IndexResultColumn,
   path: string,
+  fieldPath: string,
   a: unknown,
   b: unknown,
-  fallbacks: Map<string, string | undefined>,
+  allowances: FieldAllowances,
   out: IndexResultDifference[],
 ): void {
   if (Object.is(a, b)) {
@@ -432,17 +480,27 @@ function diffJSON(
     let keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (let key of [...keys].sort()) {
       let keyPath = joinKey(path, key);
+      let keyField = joinKey(fieldPath, key);
       let inA = hasValue(a, key);
       let inB = hasValue(b, key);
       if (inA && inB) {
-        diffJSON(column, keyPath, a[key], b[key], fallbacks, out);
+        diffJSON(column, keyPath, keyField, a[key], b[key], allowances, out);
       } else if (inA || inB) {
         let present = inA ? a[key] : b[key];
-        out.push(
+        let difference: IndexResultDifference =
           present === null
             ? { column, path: keyPath, nullVersusAbsent: true }
-            : { column, path: keyPath },
-        );
+            : { column, path: keyPath };
+        // A JavaScript computed that returned an `undefined` read gave
+        // `undefined`, which the browser leaves out, where BXL gives `null`.
+        if (
+          inB &&
+          present === null &&
+          readsUndefined(allowances, `${column}:${keyField}`)
+        ) {
+          difference.code = 'undefined-read';
+        }
+        out.push(difference);
       }
     }
     return;
@@ -451,7 +509,7 @@ function diffJSON(
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
       let itemPath = `${path}[${i}]`;
       if (i < a.length && i < b.length) {
-        diffJSON(column, itemPath, a[i], b[i], fallbacks, out);
+        diffJSON(column, itemPath, fieldPath, a[i], b[i], allowances, out);
       } else {
         out.push({ column, path: itemPath });
       }
@@ -462,17 +520,65 @@ function diffJSON(
   // JavaScript caught an error and returned fallback text. It is verified
   // only when the browser holds the very text the `catch` returns.
   let key = `${column}:${path}`;
+  let field = `${column}:${fieldPath}`;
   let code: AllowedDifferenceCode | undefined;
-  if (typeof a === 'string' && b === null && fallbacks.has(key)) {
-    let fallback = fallbacks.get(key);
+  if (typeof a === 'string' && b === null && allowances.fallbacks.has(key)) {
+    let fallback = allowances.fallbacks.get(key);
     code =
       fallback === undefined
         ? 'fallback-null-unverified'
         : fallback === a
           ? 'fallback-null'
           : undefined;
+  } else if (
+    readsUndefined(allowances, field) &&
+    isUndefinedReadDivergence(a, b)
+  ) {
+    code = 'undefined-read';
   }
   out.push(code ? { column, path, code } : { column, path });
+}
+
+// Whether a field is, or sits inside the value of, a computed field whose
+// value an `undefined` read reached.
+function readsUndefined(allowances: FieldAllowances, field: string) {
+  return allowances.undefinedReads.some(
+    (computed) =>
+      field === computed ||
+      field.startsWith(`${computed}.`) ||
+      field.startsWith(`${computed}[`),
+  );
+}
+
+// Whether two values differ the way reading `undefined` as `null` makes them
+// differ, so a wrong translation of a body that reads one still counts as a
+// mismatch:
+//
+// - JavaScript's arithmetic gave `NaN`, stored as `null`, where BXL's gave a
+//   number. Only arithmetic gives `NaN`, so any other BXL value is a
+//   mismatch.
+// - JavaScript's string building printed "undefined" where BXL's printed
+//   "null", and the strings are otherwise equal. Each "undefined" may stay
+//   as it is, since the text may have held the word. A `NaN` printed into
+//   text can't be told from a wrong number, so it stays a mismatch.
+// - JavaScript compared with `undefined`, which is always false, where BXL
+//   compared with `null` as `0`.
+//
+// A comparison that feeds a condition, as in `stock <= 0 ? 'Out' : 'In'`,
+// changes which branch runs, and that difference has no shape to check, so
+// it stays a mismatch.
+function isUndefinedReadDivergence(browser: unknown, node: unknown): boolean {
+  if (browser === null || Number.isNaN(browser)) {
+    return typeof node === 'number';
+  }
+  if (typeof browser === 'string' && typeof node === 'string') {
+    let pattern = browser
+      .split('undefined')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('(?:undefined|null)');
+    return new RegExp(`^${pattern}$`).test(node);
+  }
+  return browser === false && node === true;
 }
 
 function hasValue(object: Record<string, unknown>, key: string): boolean {
@@ -632,9 +738,9 @@ export function compareFileResults(
     return [{ row: 'file', column: 'error_doc', path: '' }];
   }
   let differences: IndexResultDifference[] = [];
-  let none = new Map<string, string | undefined>();
+  let none: FieldAllowances = { fallbacks: new Map(), undefinedReads: [] };
   let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
-    diffJSON(column, '', a, b, none, differences);
+    diffJSON(column, '', '', a, b, none, differences);
   diff('search_doc', browser.searchDoc, node.searchDoc);
   diff('pristine_doc', browser.resource, node.resource);
   diff('types', browser.types, node.types);
