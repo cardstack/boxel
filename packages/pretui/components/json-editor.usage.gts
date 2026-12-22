@@ -76,8 +76,9 @@ class JsonEditorUsage extends Component {
       undo stack. @onChange therefore ALWAYS carries a valid document, so a
       caller can persist it unconditionally, and everything else arrives on
       @onIssue for the caller to render. Honest limits: reordering is buttons
-      and keys, not drag-and-drop; there is no raw-text editing pane, so a
-      document is edited structurally rather than typed; and the editor takes
+      and keys, not drag-and-drop; text is typed or pasted only into a blank
+      document, which shows a paste box that parses into the tree, and is
+      otherwise edited structurally; and the editor takes
       ownership of the document after the first edit — later changes to @json
       do not reset it.'
       @source={{this.usage}}
@@ -104,6 +105,11 @@ class JsonEditorUsage extends Component {
             {{/if}}
             <pre class='jd-emitted'>{{this.emittedPreview}}</pre>
           </div>
+          <JsonEditor
+            @label='Blank document'
+            @onChange={{this.onChange}}
+            @onIssue={{this.onIssue}}
+          />
         </div>
       </:example>
       <:api as |Args|>

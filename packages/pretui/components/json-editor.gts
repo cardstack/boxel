@@ -152,13 +152,6 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   get canRedo(): boolean {
     return this.historyTick >= 0 && this.history.canRedo;
   }
-  get emptyMessage(): string {
-    // An editable, unfiltered blank document shows the paste box instead, so
-    // this copy is only ever read on a read-only document.
-    return this.hasQuery
-      ? 'No property name or value matches this search.'
-      : 'This document is empty.';
-  }
   /** `{}` and `[]` still flatten to a root row; a blank document gets the
    * empty state, not a lone "0 properties" row. */
   get showTree(): boolean {
@@ -174,10 +167,14 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * becomes valid it parses straight into the tree and this input is gone.
    * ------------------------------------------------------------------- */
 
+  /** `@json` that doesn't parse counts as blank, so it starts in the paste
+   * box with its error, to be repaired rather than overwritten. */
+  private unparsed = this.args.json === undefined ? undefined : parseJson(this.args.json);
   /** Raw text held while the document is still empty. */
-  @tracked private seedText = '';
+  @tracked private seedText = this.unparsed?.ok === false ? this.args.json! : '';
   /** Set on blur only — a half-typed `{` is not an error while you type. */
-  @tracked private seedIssue: string | undefined = undefined;
+  @tracked private seedIssue: string | undefined =
+    this.unparsed?.ok === false ? this.parseMessage(this.unparsed) : undefined;
   /** An edit emptied the document while focus was in the grid, which is
    * about to unmount; focus follows to the paste box. */
   @tracked focusSeed = false;
@@ -219,7 +216,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     if (result.ok && (result.root.kind === 'object' || result.root.kind === 'array') && !isEmptyContainer(result.root)) {
       // The textarea that holds focus is about to unmount; hand focus to the
       // tree's first row so a keyboard user isn't dropped onto the page.
-      this.commitSeed(result.root, true);
+      this.commitSeed(result.root, result.diagnostics, true);
     }
   };
 
@@ -231,16 +228,47 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
       return;
     }
     const result = parseJson(text);
-    if (result.ok && !isEmptyContainer(result.root)) {
-      this.commitSeed(result.root, false);
+    if (!result.ok) {
+      this.seedIssue = this.parseMessage(result);
       return;
     }
-    this.seedIssue = result.ok
-      ? undefined
-      : (result.diagnostics[0]?.message ?? 'That is not valid JSON.');
+    if (isEmptyContainer(result.root) && result.root.kind === this.doc.kind) {
+      // `{}` on an empty object is the document as it stands; nothing to save.
+      this.seedText = '';
+      return;
+    }
+    // A scalar, or `[]` for `{}` and back: an empty container of the other
+    // kind is still a change the caller should hear about.
+    this.commitSeed(result.root, result.diagnostics, false);
   };
 
-  private commitSeed(root: JsonNode, focusTree: boolean): void {
+  private parseMessage(result: { diagnostics: ReadonlyArray<JsonDiagnostic> }): string {
+    return result.diagnostics[0]?.message ?? 'That is not valid JSON.';
+  }
+
+  /** Ctrl/Cmd+Z in an empty paste box undoes the edit that emptied the
+   * document; once there is a draft, the textarea's own undo applies. */
+  seedKeydown = (event: Event): void => {
+    const ev = event as KeyboardEvent;
+    if (this.seedText === '' && (ev.metaKey || ev.ctrlKey) && (ev.key === 'z' || ev.key === 'Z')) {
+      ev.preventDefault();
+      if (ev.shiftKey) {
+        this.redo();
+      } else {
+        this.undo();
+      }
+      // The textarea unmounts when the tree comes back; focus goes with it.
+      if (!isEmptyContainer(this.doc)) {
+        this.focusId = undefined;
+        this.navigating = true;
+      }
+    }
+  };
+
+  private commitSeed(root: JsonNode, diagnostics: ReadonlyArray<JsonDiagnostic>, focusTree: boolean): void {
+    if (diagnostics.length > 0) {
+      this.args.onIssue?.(diagnostics);
+    }
     this.history.push(this.doc);
     this.edited = root;
     this.historyTick = this.historyTick + 1;
@@ -253,12 +281,25 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     this.emit(root);
   }
 
-  /** Call after any edit that replaces the document. */
+  /** Call after any edit that replaces the document. A draft from an
+   * earlier blank state never comes back with a later one. */
   private followFocusToSeed(next: JsonNode): void {
+    this.seedText = '';
+    this.seedIssue = undefined;
     this.focusSeed =
+      this.showSeedInput &&
       isEmptyContainer(next) &&
       this.grid?.contains(document.activeElement) === true;
   }
+
+  /** Focus that leaves the grid ends keyboard navigation, so a later render
+   * never pulls it back to the roving row. */
+  onFocusOut = (event: Event): void => {
+    const to = (event as FocusEvent).relatedTarget as Node | null;
+    if (to !== null && this.grid?.contains(to) === false) {
+      this.navigating = false;
+    }
+  };
 
   get cannotUndo(): boolean {
     return !this.canUndo;
@@ -641,6 +682,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           {{listen 'click' this.onClick}}
           {{listen 'keydown' this.onKeydown}}
           {{listen 'focusin' this.onFocusIn}}
+          {{listen 'focusout' this.onFocusOut}}
           {{captureElement this.takeGrid}}
         >
           {{#each this.rows key='id' as |row|}}
@@ -791,12 +833,13 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
             @onInput={{this.seedInput}}
             aria-label={{this.seedLabel}}
             {{on 'blur' this.seedBlur}}
+            {{on 'keydown' this.seedKeydown}}
             {{focusWhen this.focusSeed}}
             data-test-pretui-json-seed
           />
         </div>
       {{else}}
-        <EmptyState @title='Empty document' @message={{this.emptyMessage}} @texture={{false}} />
+        <EmptyState @title='Empty document' @message='This document is empty.' @texture={{false}} />
       {{/if}}
 
       <p class='pretui-json-live' aria-live='polite' data-test-pretui-json-live>
