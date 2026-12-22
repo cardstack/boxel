@@ -877,12 +877,42 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         .dom('[data-test-boxel-dropdown-content] [data-test-boxel-menu-item]')
         .exists({ count: 6 });
 
-      await click(
-        '[data-test-boxel-menu-item-text="Open Instance in Code Mode"]',
-      );
+      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
       assert
         .dom(
           `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"]`,
+        )
+        .exists();
+      assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();
+    });
+
+    test('Open in Code Mode opens the instance JSON when a module of the same name sits beside it', async function (assert) {
+      await realm.write(
+        'author.json',
+        JSON.stringify({
+          data: {
+            attributes: { firstName: 'Same', lastName: 'Name' },
+            meta: {
+              adoptsFrom: { module: `${testRealmURL}author`, name: 'Author' },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      setPlaygroundSelections({
+        [`${testRealmURL}author/Author`]: {
+          cardId: rri(`${testRealmURL}author`),
+          format: 'isolated',
+        },
+      });
+      await openFileInPlayground('author.gts', testRealmURL, {
+        declaration: 'Author',
+      });
+      await click('[data-test-more-options-button]');
+      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+      assert
+        .dom(
+          `[data-test-code-mode-card-renderer-header="${testRealmURL}author"]`,
         )
         .exists();
       assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();

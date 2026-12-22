@@ -275,11 +275,11 @@ export function getDefaultCardMenuItems(
     // playground is showing it for.
     if (cardId && params.canOpenInCodeMode) {
       menuItems.push({
-        label: 'Open Instance in Code Mode',
+        label: 'Open in Code Mode',
         action: async () => {
           await new SwitchSubmodeTool(params.toolContext).execute({
             submode: 'code',
-            codePath: cardId,
+            codePath: `${cardId}.json`,
           });
         },
         icon: CodeIcon,

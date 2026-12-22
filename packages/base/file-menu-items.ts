@@ -118,7 +118,7 @@ export function getDefaultFileMenuItems(
       icon: Eye,
     });
   }
-  // No "Open Instance in Code Mode" for the code-mode-playground context: the
+  // No "Open in Code Mode" for the code-mode-playground context: the
   // playground shows no header menu for a file.
   return menuItems;
 }
