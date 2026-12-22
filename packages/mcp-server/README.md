@@ -107,8 +107,8 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `writeBinary`. It replaces a file already at the path, so it is annotated
   destructive, and the same bytes to the same path leave the same state, so a
   retry is safe. A URL is downloaded through the `downloads` the handler is
-  built with (`Downloads`, `src/types.ts`), and only by the write itself, once
-  the realm has admitted it (`WriteBinaryInput.open`), so a caller who may not
+  built with (`Downloads`, `src/types.ts`), and only by the write itself, when
+  the realm reads the body (`WriteBinaryInput.open`), so a caller who may not
   write the file causes no fetch; with none, a URL is refused
   `not-implemented`. A web page is refused for a path that isn't `.html` or
   `.htm`. The realm server's downloads go through its outbound client, with

@@ -313,9 +313,9 @@ export interface WriteSourceInput {
 // Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
 // realm stores them under the media type the file's name implies.
 //
-// The bytes are given, or opened by `open`, which the write calls only once
-// the realm has admitted it, so a caller who may not write the file costs
-// nothing to open (a download, say). `open` answers the bytes as a stream, or
+// The bytes are given, or opened by `open`, which the write calls only when
+// the realm reads the body, once it has admitted the write, so a caller who
+// may not write the file costs nothing to open (a download, say). `open` answers the bytes as a stream, or
 // its refusal; a stream that errors with a `BodyRefused` mid-read is that
 // refusal. Either way the write answers the refusal and writes nothing.
 export type WriteBinaryInput = {

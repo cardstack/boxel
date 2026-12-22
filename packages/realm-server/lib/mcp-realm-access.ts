@@ -502,28 +502,31 @@ export function inProcessRealmAccess(
           failure: FILE_WRITE_FAILURE,
         });
       }
-      // The body is opened only here, once Clear has admitted the write
-      // (`executeProcedure` reads a call's input after it). A refusal of the
-      // body, at opening or partway through, is the write's answer, whatever
-      // the realm made of the body ending: a write whose body failed stores
-      // nothing.
+      // The body is opened on the realm's first read of it: after Clear and
+      // after the policy gate, which a realm with a policy runs only once it
+      // reads the input, so a write no grant admits fetches nothing. (A
+      // `.json` file is read before its gate, to be checked.) A refusal of
+      // the body, at opening or partway through, is the write's answer,
+      // whatever the realm made of the body ending: a write whose body failed
+      // stores nothing.
       let refused: RealmRefusal | undefined;
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      let open = input.open;
       try {
         let written = await runInRealm(host, input.url, writeBinary, caller, {
-          input: async ({ url }) => {
-            let opened = await input.open();
-            if (isRealmRefusal(opened)) {
-              refused = opened;
-              throw new BodyRefused(opened);
-            }
-            let source = opened.getReader();
-            reader = source;
-            return fileWriteOf(url, SupportedMimeType.OctetStream, {
+          input: ({ url }) =>
+            fileWriteOf(url, SupportedMimeType.OctetStream, {
               stream: new ReadableStream<Uint8Array>({
                 async pull(controller) {
                   try {
-                    let { done, value } = await source.read();
+                    if (!reader) {
+                      let opened = await open();
+                      if (isRealmRefusal(opened)) {
+                        throw new BodyRefused(opened);
+                      }
+                      reader = opened.getReader();
+                    }
+                    let { done, value } = await reader.read();
                     if (done) {
                       controller.close();
                     } else {
@@ -537,12 +540,11 @@ export function inProcessRealmAccess(
                   }
                 },
                 async cancel(reason) {
-                  await source.cancel(reason);
+                  await reader?.cancel(reason);
                 },
               }),
               ...call,
-            });
-          },
+            }),
           answer: writeResultOf,
           failure: FILE_WRITE_FAILURE,
         });

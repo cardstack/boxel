@@ -4,9 +4,11 @@
 // through the write core (ADR 070), which refuses a path no write names and a
 // file over the realm's limit, saves, and checks the write. A URL is
 // downloaded through the `downloads` the tool is handed, and only by the write
-// itself, once the realm has admitted it (`WriteBinaryInput.open`): nothing is
-// fetched for a write the write core or the realm would refuse, and the
-// download streams into the realm rather than being held here.
+// itself, once the realm reads the body (`WriteBinaryInput.open`): nothing is
+// fetched for a write the write core or the realm refuses before then, which
+// a realm's permissions and policy do (a policy judges a `.json` file after
+// reading it), and the download streams into the realm rather than being
+// held here.
 //
 // A retry is safe: the same bytes to the same path leave the same state (W5).
 
