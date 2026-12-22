@@ -1,8 +1,9 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { element } from '@cardstack/pretui/helpers';
 import { themeScopedCss } from '@cardstack/pretui/theme-scoped-css';
 
-import { cn, element } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { sanitizeHtml } from '@cardstack/runtime-common';
 
