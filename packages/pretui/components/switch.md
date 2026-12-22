@@ -14,7 +14,7 @@ Hybrid controlled/uncontrolled — `@checked ?? @internal`, with `@internal` wri
 
 `@controlId` lands on the element so **Field**/**FormField** can wire `<label for>`. When nothing else names the switch, `@label` does: it renders inside the button as visually hidden text (VisuallyHidden's clip pattern on a plain span, since a switch's children are presentational), so it is read but takes no space. Leave it out when a `<label for>`, a Field or `aria-labelledby` already names the switch, or the name is read twice.
 
-`@size` takes the house scale `xs`–`xl` (and its aliases, `sm`, `lg` and the rest), and sets the font-size as Button does. The track, thumb and travel are in em, so a Switch scales with the Button beside it. `m` is the default: with the default tokens, a 30×18px track with a 14px thumb.
+`@size` takes the house scale `xs`–`xl` (and its aliases, `sm`, `lg` and the rest), and sets the font-size from the same `--pretui-size-*` steps Button reads. The track, thumb and travel are in em. Button also falls back to the `--text-ui-*` season tokens, which the UI guidelines ban, and Switch doesn't, so where a surface sets only those, the two can differ in size. `m` is the default: with the default tokens, a 30×18px track with a 14px thumb.
 
 The implementation is a `<button role="switch">` rather than `<input type="checkbox" role="switch">`. That is the one decision worth questioning: the checkbox route keeps native `checked` state, form participation and the platform's own toggle semantics, and it is what React Aria and Web Awesome both do. The button route is simpler to style and is what Radix does. Neither is wrong; the button route just means form submission is entirely on the caller.
 

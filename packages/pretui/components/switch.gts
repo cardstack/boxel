@@ -97,9 +97,9 @@ export class Switch extends Component<SwitchSignature> {
       ></span></button>
     <style scoped>
       @layer PretComponent {
-        /* @size sets the font-size, as on Button, and the geometry is in
-           em, so a Switch scales with the Button beside it. At m the track
-           is 30×18px with a 14px thumb. */
+        /* @size sets the font-size from the --pretui-size-* steps Button
+           also reads, and the geometry is in em. At m the track is 30×18px
+           with a 14px thumb. */
         .pretui-switch {
           --_h: 1.44em;
           --_w: 2.4em;
@@ -114,21 +114,21 @@ export class Switch extends Component<SwitchSignature> {
           cursor: pointer;
           border: 0;
           padding: 0;
-          font-size: var(--pretui-size-m, var(--text-ui-md, 0.78rem));
+          font-size: var(--pretui-size-m, 0.78rem);
           transition: background-color var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }
         .pretui-switch[data-size='xs'] {
-          font-size: var(--pretui-size-xs, var(--text-ui-xs, 0.66rem));
+          font-size: var(--pretui-size-xs, 0.66rem);
         }
         .pretui-switch[data-size='s'] {
-          font-size: var(--pretui-size-s, var(--text-ui-sm, 0.72rem));
+          font-size: var(--pretui-size-s, 0.72rem);
         }
         .pretui-switch[data-size='l'] {
-          font-size: var(--pretui-size-l, var(--text-ui-lg, 0.875rem));
+          font-size: var(--pretui-size-l, 0.875rem);
         }
         .pretui-switch[data-size='xl'] {
-          font-size: var(--pretui-size-xl, var(--text-ui-xl, 1rem));
+          font-size: var(--pretui-size-xl, 1rem);
         }
         /* Stretches the hit area to the 24px minimum target of WCAG 2.5.8
            on the short axis, leaving the drawn track as it is. A track
