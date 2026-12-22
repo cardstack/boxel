@@ -13,6 +13,7 @@ scope:
   - packages/postgres/pg-adapter.ts
   - packages/runtime-common/directory-view-refresher.ts
   - packages/runtime-common/automation-files.ts
+  - packages/runtime-common/automation-declaration.ts
 ---
 
 # 071. Bound what one realm's files cost the filesystem every realm shares
@@ -49,6 +50,9 @@ directory or read the whole directory.
 An automation MUST pause once the files its runs created that still exist
 pass a limit, for one folder or in all, whether the run that passed it
 succeeded or failed. The limit counts files, not bytes or credits.
+
+The files one run may write MUST be capped at no more than the limit for one
+folder, since the limit is checked once a run has ended.
 
 ## 2. Rationale
 
