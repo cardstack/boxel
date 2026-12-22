@@ -462,24 +462,21 @@ export default class SearchResultTile extends Component<Signature> {
         border-radius: calc(var(--_tile-radius) - 1px);
       }
       /* Selection ring for adorn catalog items: the tile's own 1px border plus
-         a 2px spread, so the ring starts right at the card's edge, darkening
-         on hover to match the rest of the Adorn treatment. `transition: none`
-         makes the ring appear in lockstep with the selection chip (which
-         renders instantly) instead of fading in ~0.2s later — and it's needed
-         on the hover variant too, since a card is normally hovered at the
-         moment it's clicked to select, so that rule governs the ring's first
-         paint. The repeated `.adorn` outranks
-         AdornContext's stroke rule, which would otherwise paint its own 4px
-         ring over this one. */
-      .item-button.adorn.adorn.selected,
-      .item-button.adorn.adorn.selected:hover {
+         AdornContext's selected ring thinned to 2px, so the ring starts right
+         at the card's edge; the border darkens on hover with the ring.
+         `transition: none` makes the ring appear in lockstep with the
+         selection chip (which renders instantly) instead of fading in ~0.2s
+         later. It is set on the selected state whether hovered or not, since a
+         card is normally hovered at the moment it's clicked to select. */
+      .item-button.adorn {
+        --adorn-selected-stroke-width: 2px;
+      }
+      .item-button.adorn.selected {
         border-color: var(--boxel-highlight);
-        box-shadow: 0 0 0 2px var(--boxel-highlight);
         transition: none;
       }
-      .item-button.adorn.adorn.selected:hover {
+      .item-button.adorn.selected:hover {
         border-color: var(--boxel-highlight-hover);
-        box-shadow: 0 0 0 2px var(--boxel-highlight-hover);
       }
       /* The type-label tab is placed by the shared positionAdornLabel modifier
          (inline position/top/left), so this class only carries the consumer's
