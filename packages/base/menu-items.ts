@@ -268,8 +268,8 @@ export function getDefaultCardMenuItems(
     });
   }
   if (params.menuContext === 'code-mode-playground') {
-    // Not a no-op: the playground previews an instance of the open module, and
-    // this opens that instance's own JSON file in code mode.
+    // Opens the previewed instance's own JSON file in place of the module the
+    // playground is showing it for.
     menuItems.push({
       label: 'Open in Code Mode',
       action: async () => {
