@@ -22,6 +22,7 @@ import {
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
+  type WriteResult,
 } from './realm-access.ts';
 
 // What the suite asserts with: the subset node:assert/strict and QUnit's
@@ -83,13 +84,19 @@ export const READ_WORKSPACE = {
 export interface ReadWorkspace<C extends McpCaller> {
   // The workspace's URL, ending in `/`.
   url: string;
-  // A caller whose user may read the workspace.
+  // A caller whose user may read the workspace, over a connection that may
+  // write (`boxel:write` too), so what refuses its write is the workspace's
+  // permission and not the connection's ceiling.
   reader: C;
-  // A caller whose user may not.
+  // A caller whose user may not read it, over the same kind of connection.
   stranger: C;
   // A caller whose user may write the workspace, over a connection that may
   // only read (`boxel:read` alone).
   readOnlyWriter: C;
+  // The same user over a connection that may write (`boxel:write` too), for
+  // an implementation that serves `writeSource` or `writeBinary`. Its writes
+  // go under paths no read case reads.
+  writer?: C;
 }
 
 export type ContractTests = Record<
@@ -1089,6 +1096,165 @@ export function realmAccessContract<C extends McpCaller>(
           'not-found',
         );
       };
+  }
+
+  // A file write, where the implementation serves it. The write's own
+  // refusals (a size over the limit, a policy's) are the route's to test;
+  // these hold for whatever a workspace stores: a write creates or replaces
+  // the file, a read of it returns what was written at the version the write
+  // answered, each write answers an id of its own, and each way a write is
+  // refused. Every write goes to a path of its own, under a directory no read
+  // case lists.
+  let writes = {
+    writeSource: (caller: C, url: string) =>
+      harness
+        .access()
+        .writeSource({ url, content: `written ${unique()}\n` }, caller),
+    writeBinary: (caller: C, url: string) =>
+      harness.access().writeBinary(
+        {
+          url,
+          contentType: 'application/octet-stream',
+          bytes: new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
+        },
+        caller,
+      ),
+  };
+  let writer = async () => {
+    let workspace = await readWorkspace();
+    if (!workspace.writer) {
+      throw new Error('a harness that serves writes supplies a writer');
+    }
+    return { ...workspace, writer: workspace.writer };
+  };
+  let writtenIn = (url: string, name: string) =>
+    `${url}written-${Math.random().toString(36).slice(2, 10)}/${name}`;
+  for (let call of ['writeSource', 'writeBinary'] as const) {
+    if (!served.has(call)) {
+      continue;
+    }
+    let write = writes[call];
+    let name = call === 'writeSource' ? 'note.md' : 'blob.bin';
+    tests[`${call}: each write answers an id of its own`] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, name);
+      let first = await write(caller, target);
+      let second = await write(caller, target);
+      assert.ok(!isRealmRefusal(first), JSON.stringify(first));
+      assert.ok(!isRealmRefusal(second), JSON.stringify(second));
+      let ids = [first, second].map(
+        (answer) => (answer as WriteResult).writeId,
+      );
+      assert.strictEqual(typeof ids[0], 'string');
+      assert.ok(ids[0]!.length > 0, 'the id is not empty');
+      assert.ok(ids[0] !== ids[1], 'the two writes have different ids');
+    };
+    tests[`${call}: a URL that is not one is invalid input`] = async (
+      assert,
+    ) => {
+      let { writer: caller } = await writer();
+      await refusedAs(assert, write(caller, 'not a url'), 'invalid-input');
+    };
+    tests[`${call}: a URL no workspace here holds is not found`] = async (
+      assert,
+    ) => {
+      let { writer: caller } = await writer();
+      await refusedAs(
+        assert,
+        write(caller, `${unique()}nowhere/${name}`),
+        'not-found',
+      );
+    };
+    tests[
+      `${call}: a connection that may only read is refused at its ceiling`
+    ] = async (assert) => {
+      let { url, readOnlyWriter } = await writer();
+      await refusedAs(
+        assert,
+        write(readOnlyWriter, writtenIn(url, name)),
+        'ceiling-exceeded',
+      );
+    };
+    tests[`${call}: a caller who may only read the workspace is refused`] =
+      async (assert) => {
+        let { url, reader } = await writer();
+        await refusedAs(
+          assert,
+          write(reader, writtenIn(url, name)),
+          'forbidden',
+        );
+      };
+    tests[`${call}: a caller who may not read the workspace is refused`] =
+      async (assert) => {
+        let { url, stranger } = await writer();
+        await refusedAs(
+          assert,
+          write(stranger, writtenIn(url, name)),
+          'forbidden',
+        );
+      };
+  }
+  if (served.has('writeSource') && served.has('readFile')) {
+    tests[
+      'writeSource: a file the caller may write is created, and a read returns what was written at the version the write answered'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'note.md');
+      let content = `# Written ${unique()}\n`;
+      let written = await harness
+        .access()
+        .writeSource({ url: target, content }, caller);
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      let { url: at, version } = written as { url: string; version?: string };
+      assert.strictEqual(at, target, 'the write answers the file it wrote');
+      assert.ok(version, 'the write answers the version it wrote');
+      let read = await harness.access().readFile({ url: target }, caller);
+      assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+      let file = read as SourceFile;
+      assert.strictEqual(file.content, content);
+      assert.strictEqual(file.version, version);
+    };
+    tests['writeSource: a write over a file replaces what it holds'] = async (
+      assert,
+    ) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'note.md');
+      for (let content of ['first\n', 'second\n']) {
+        let written = await harness
+          .access()
+          .writeSource({ url: target, content }, caller);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      }
+      let read = await harness.access().readFile({ url: target }, caller);
+      assert.strictEqual((read as SourceFile).content, 'second\n');
+    };
+  }
+  if (served.has('writeBinary') && served.has('readFile')) {
+    tests[
+      'writeBinary: bytes that are no text are stored as sent, and a read returns them at the version the write answered'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'blob.bin');
+      let bytes = new Uint8Array([0xff, 0xfe, 0x00, 0x01, 0x80]);
+      let written = await harness.access().writeBinary(
+        {
+          url: target,
+          contentType: 'application/octet-stream',
+          bytes,
+        },
+        caller,
+      );
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      let { url: at, version } = written as { url: string; version?: string };
+      assert.strictEqual(at, target, 'the write answers the file it wrote');
+      assert.ok(version, 'the write answers the version it wrote');
+      let read = await harness.access().readFile({ url: target }, caller);
+      assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+      let file = read as SourceFile;
+      assert.strictEqual(file.encoding, 'base64');
+      assert.strictEqual(file.content, Buffer.from(bytes).toString('base64'));
+      assert.strictEqual(file.version, version);
+    };
   }
   return tests;
 }

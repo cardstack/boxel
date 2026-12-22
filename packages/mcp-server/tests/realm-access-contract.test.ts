@@ -5,7 +5,7 @@
 // server. The realm server runs the same suite against its in-process
 // implementation.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -17,6 +17,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type Workspace,
+  type WriteResult,
 } from '../src/realm-access.ts';
 import {
   READ_WORKSPACE,
@@ -40,8 +41,8 @@ interface Stored {
 }
 
 // The workspaces whose files the reference holds, by URL: each file's path in
-// the workspace, and what it holds.
-type Files = Map<string, Map<string, string>>;
+// the workspace, and what it holds, as text or as bytes.
+type Files = Map<string, Map<string, string | Uint8Array>>;
 
 // The reference implementation. It answers as the realm server's does: the
 // list in order; a workspace only where the user may do something there,
@@ -59,7 +60,7 @@ function memoryRealmAccess(
         return found;
       }
       let stored = found.files.get(`${found.path}.json`);
-      if (stored === undefined) {
+      if (typeof stored !== 'string') {
         return { refused: 'not-found', message: `there is no card at ${url}` };
       }
       let { data } = JSON.parse(stored) as { data: JsonApiResource };
@@ -92,6 +93,7 @@ function memoryRealmAccess(
       }
       let content = found.files.get(resolved)!;
       let bytes = Buffer.from(content);
+      let version = createHash('md5').update(bytes).digest('hex');
       let file = {
         url: `${url.slice(0, url.length - path.length)}${resolved}`,
         contentType: resolved.endsWith('.md')
@@ -100,6 +102,15 @@ function memoryRealmAccess(
             ? 'application/json'
             : 'application/octet-stream',
       };
+      // Bytes that are no text are read as base64.
+      if (typeof content !== 'string') {
+        return {
+          ...file,
+          content: bytes.toString('base64'),
+          encoding: 'base64' as const,
+          version,
+        };
+      }
       // This workspace holds only ASCII text, so a cut is a whole character.
       if (maxBytes !== undefined && bytes.byteLength > maxBytes) {
         return {
@@ -109,11 +120,13 @@ function memoryRealmAccess(
           size: bytes.byteLength,
         };
       }
-      return {
-        ...file,
-        content,
-        version: createHash('md5').update(content).digest('hex'),
-      };
+      return { ...file, content, version };
+    },
+    async writeSource({ url, content }, caller) {
+      return memoryWrite(store, files, url, caller, content);
+    },
+    async writeBinary({ url, bytes }, caller) {
+      return memoryWrite(store, files, url, caller, bytes);
     },
     async listDirectory({ url }, caller) {
       let found = workspaceOf(store, files, url, caller);
@@ -346,6 +359,49 @@ function memorySearch(
   return { data: [], meta: { page: { total: 0 } } };
 }
 
+// A file write, as the reference holds one: a URL that is not one is invalid,
+// one no workspace holds is not found, a connection that may only read is
+// refused at its ceiling before the user's permission is asked, and a user
+// who may not write the workspace is refused. The file's bytes are replaced,
+// or the file created, its version is the reference's read version, and
+// each write has an id of its own.
+function memoryWrite(
+  store: Map<string, Stored[]>,
+  files: Files,
+  url: string,
+  caller: MemoryCaller,
+  content: string | Uint8Array,
+): WriteResult | RealmRefusal {
+  if (!URL.canParse(url)) {
+    return { refused: 'invalid-input', message: `${url} is not a URL` };
+  }
+  let workspace = [...files.keys()].find((held) => url.startsWith(held));
+  if (!workspace) {
+    return { refused: 'not-found', message: `no workspace holds ${url}` };
+  }
+  if (!caller.scopes.includes('boxel:write')) {
+    return {
+      refused: 'ceiling-exceeded',
+      message: 'requires write, scopes allow read',
+    };
+  }
+  let mine = (store.get(caller.user) ?? []).find(
+    (stored) => stored.url === workspace,
+  );
+  if (!mine?.actions.has('write')) {
+    return {
+      refused: 'forbidden',
+      message: `you may not write ${workspace}`,
+    };
+  }
+  files.get(workspace)!.set(url.slice(workspace.length), content);
+  return {
+    url,
+    version: createHash('md5').update(Buffer.from(content)).digest('hex'),
+    writeId: randomUUID(),
+  };
+}
+
 // The workspace that holds `url`, and the caller's read of it: a URL that is
 // not one is invalid, one no workspace holds is not found, and a caller
 // whose user may not read the workspace is refused.
@@ -354,7 +410,7 @@ function workspaceOf(
   files: Files,
   url: string,
   caller: MemoryCaller,
-): { files: Map<string, string>; path: string } | RealmRefusal {
+): { files: Map<string, string | Uint8Array>; path: string } | RealmRefusal {
   if (!URL.canParse(url)) {
     return { refused: 'invalid-input', message: `${url} is not a URL` };
   }
@@ -411,6 +467,8 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'lint',
       'prerenderModule',
       'createWorkspace',
+      'writeSource',
+      'writeBinary',
     ],
     createsWorkspaces: true,
     async readWorkspace() {
@@ -424,6 +482,9 @@ function harness(): RealmAccessHarness<MemoryCaller> {
           [{ url: readWorkspaceURL, permission: 'write' }],
           { readOnly: true },
         ),
+        writer: await self.userWith([
+          { url: readWorkspaceURL, permission: 'write' },
+        ]),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {

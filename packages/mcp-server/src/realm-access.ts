@@ -212,15 +212,19 @@ export interface AtomicResults {
   'atomic:results': AtomicResult[];
 }
 
-// Source `POST`: the file's new text. `ifMatch` is the version the caller
-// read, so a write over a newer file is refused `version-conflict`.
+// Source `POST`: the file's new text, which creates the file where there is
+// none. `ifMatch` is the version the caller read, sent as the route's
+// `If-Match`. The realm doesn't check `If-Match` on these writes: a write
+// replaces the file whatever version it is at, so `ifMatch` protects nothing
+// yet, and a tool must not tell the model it does.
 export interface WriteSourceInput {
   url: string;
   content: string;
   ifMatch?: string;
 }
 
-// Binary `POST`.
+// Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
+// realm stores them under the media type the file's name implies.
 export interface WriteBinaryInput {
   url: string;
   contentType: string;
@@ -228,10 +232,15 @@ export interface WriteBinaryInput {
   ifMatch?: string;
 }
 
-// What a write answers: the written file's URL and its new version.
+// What a write answers: the written file's URL (where the card's type
+// declares its own `create`, where that put the card), its new version, the
+// one a read of the file reports, and the write's id, the one
+// `indexingErrors` takes as `touchedBy` to report on what this write's
+// indexing found.
 export interface WriteResult {
   url: string;
   version?: string;
+  writeId?: string;
 }
 
 // Card `DELETE` and source `DELETE`, by URL.

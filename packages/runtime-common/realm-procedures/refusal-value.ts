@@ -103,6 +103,13 @@ export type RefusalReason =
   // naming the card it is about: the one written, or the side-loaded card
   // (`included`) the refusal is about.
   | { code: 'card-write-refused'; error: CardWriteError }
+  // A file's verbatim write (`writeSource`, `writeBinary`) the realm refused,
+  // as the write decided it: the policy gate's "not permitted", bytes over
+  // the realm's size limit for the file's kind, a policy audit's conflict, an
+  // automation run's write that the run's commit would refuse. `error` is
+  // the refusal at the status the write chose, in the form the route
+  // answers it in.
+  | { code: 'file-write-refused'; error: FileWriteError }
   // An automation run asked for a report on the whole realm from the index
   // after staging files there (ADR 027 §1.3): the index holds only what the
   // realm made from its committed files, so the report would describe files
@@ -165,6 +172,31 @@ export interface CardWriteError {
   included?: Record<string, unknown>;
 }
 
+// A file write's refusal (`file-write-refused`), in one of the three forms
+// the verbatim write routes answer one in:
+// - `error`: the realm's own error at its status, with what it says beside
+//   its message (`meta`), answered and logged as a route's thrown error is.
+// - `run-error`: an automation run's write that the run's commit would
+//   refuse, answered as a JSON:API error naming its `code`, as the commit
+//   names it.
+// - `text`: a run that is no longer running, answered with `detail` alone.
+export type FileWriteError =
+  | {
+      as: 'error';
+      status: number;
+      title?: string;
+      detail: string;
+      meta?: Record<string, unknown>;
+    }
+  | {
+      as: 'run-error';
+      status: number;
+      title: string;
+      detail: string;
+      code?: string;
+    }
+  | { as: 'text'; status: number; detail: string };
+
 export type RefusalReasonCode = RefusalReason['code'];
 
 export const REFUSAL_REASON_CODES = [
@@ -187,6 +219,7 @@ export const REFUSAL_REASON_CODES = [
   'unprocessable',
   'too-early',
   'card-write-refused',
+  'file-write-refused',
   'run-staged',
   'index-unavailable',
   'rate-limited',

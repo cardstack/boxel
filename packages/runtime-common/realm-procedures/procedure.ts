@@ -61,6 +61,7 @@ import type {
   CardWritten,
   WriteCall,
 } from './procedures/card-write.ts';
+import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -359,6 +360,25 @@ export interface RealmProcedureHost {
       timings: RequestTimings;
     },
   ): Promise<CardWritten | Refusal>;
+  // The card+source write of the bytes `write.body` holds, read as text, to
+  // the file `write.url` names, as the call the clearance was granted to:
+  // judged by the policy gate where the caller needs it, sealed where the
+  // realm is archived, carried out as the type's own `create` or `update`
+  // where the path is a card's document whose type declares one, and
+  // committed, or staged in its overlay for a run. A refusal is returned; a
+  // failure (a 5xx) is thrown.
+  writeSource(
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal>;
+  // The octet-stream write of the same: as `writeSource`, except that bytes
+  // which are no card's document are streamed to disk, under the realm's
+  // size limit for the file's kind, only once the gate has admitted the
+  // write.
+  writeBinary(
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal>;
 }
 
 // An index row as a dependency report reads it.

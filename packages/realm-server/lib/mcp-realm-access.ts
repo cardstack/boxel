@@ -22,6 +22,7 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
+import { randomUUID } from 'node:crypto';
 import {
   logger,
   param,
@@ -32,6 +33,7 @@ import {
   isPrefixForm,
   SearchBoundError,
   SearchRequestError,
+  SupportedMimeType,
   type DBAdapter,
   type Expression,
   type Query,
@@ -49,6 +51,7 @@ import {
   type RealmRefusalCode,
   type SourceFile,
   type Workspace,
+  type WriteResult,
 } from '@cardstack/mcp-server/src/realm-access';
 import { readBytesWithin } from '@cardstack/mcp-server/src/limits';
 import {
@@ -99,6 +102,12 @@ import {
   type LocalPath,
 } from '@cardstack/runtime-common/paths';
 import { readAutomationRunCard } from '@cardstack/runtime-common/realm-procedures/procedures/read-automation-run-card';
+import {
+  writeBinary,
+  writeSource,
+  type FileWriteInput,
+  type FileWritten,
+} from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -418,6 +427,44 @@ export function inProcessRealmAccess(
       }
       return answer;
     },
+    // Through the realm's own `execute`, as the card+source and octet-stream
+    // writes are served, so the tool and the route write alike and refuse
+    // alike for one user (ADR 057 §1.1). The realm holds the bytes to its
+    // own size limit for the file's kind, and an OAuth caller's write
+    // that would change what a realm's policy admits is refused `forbidden`
+    // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
+    // does. The answer is where the file now is (where the card's type
+    // declares its own `create`, where that minted the card), the version
+    // the realm recorded for the bytes it holds, the one `readFile` reports,
+    // and the writeId the write carried as its client request id, the one
+    // `indexingErrors` takes as `touchedBy` to report on this write's
+    // indexing.
+    writeSource: (input, caller) => {
+      let writeId = randomUUID();
+      return runInRealm(host, input.url, writeSource, caller, {
+        input: ({ url }) =>
+          fileWriteOf(url, SupportedMimeType.CardSource, {
+            bytes: new TextEncoder().encode(input.content),
+            ifMatch: input.ifMatch,
+            writeId,
+          }),
+        answer: (written, url) => writeResultOf(written, url, writeId),
+        failure: FILE_WRITE_FAILURE,
+      });
+    },
+    writeBinary: (input, caller) => {
+      let writeId = randomUUID();
+      return runInRealm(host, input.url, writeBinary, caller, {
+        input: ({ url }) =>
+          fileWriteOf(url, SupportedMimeType.OctetStream, {
+            bytes: input.bytes,
+            ifMatch: input.ifMatch,
+            writeId,
+          }),
+        answer: (written, url) => writeResultOf(written, url, writeId),
+        failure: FILE_WRITE_FAILURE,
+      });
+    },
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
@@ -597,6 +644,77 @@ async function runInRealm<I, O, T>(
     );
     return { refused: 'unavailable', message: failure.answer };
   }
+}
+
+// A file write that failed outright: it may have committed before it failed,
+// so the model reads the file before writing it again.
+const FILE_WRITE_FAILURE = {
+  answer:
+    'The file could not be written. Read it before writing it again: the write may have landed.',
+  log: 'write a file',
+};
+
+// A file write's input, as the route's adapter decodes the route's request:
+// the bytes as its body, and as its call the headers an `/mcp` write has an
+// answer for. The write is made through `/mcp`, which the realm's history
+// records, sends the version the caller read as `If-Match` and the write's
+// id as its client request id. It doesn't wait for the index: a verbatim
+// write never does, whatever `skipsIndexWait` says.
+function fileWriteOf(
+  url: string,
+  accept: SupportedMimeType,
+  {
+    bytes,
+    ifMatch,
+    writeId,
+  }: { bytes: Uint8Array; ifMatch?: string; writeId: string },
+): FileWriteInput {
+  return {
+    url,
+    body: {
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      }),
+      declaredLength: String(bytes.byteLength),
+    },
+    call: {
+      method: 'POST',
+      url,
+      accept,
+      ifMatch: ifMatch ?? null,
+      clientRequestId: writeId,
+      skipsIndexWait: false,
+      writeContext: { channel: 'mcp' },
+      policyAuditConfirmation: null,
+      // An `/mcp` caller always presents a credential, so it is never a
+      // caller the realm admits without one.
+      anonymousSource: {
+        authorization: true,
+        clientIP: null,
+        infra: false,
+        loggedRoute: `MCP POST ${url}`,
+        correlationId: null,
+      },
+    },
+  };
+}
+
+// The contract's answer for a file write: where the file now is, the
+// version of the bytes it holds where the write committed them, and the
+// write's id.
+function writeResultOf(
+  written: FileWritten,
+  url: string,
+  writeId: string,
+): WriteResult {
+  return {
+    url: written.minted ?? url,
+    ...(written.contentHash ? { version: written.contentHash } : {}),
+    writeId,
+  };
 }
 
 // The realm this server serves that holds the URL `named`, with the URL as
@@ -1079,10 +1197,19 @@ function invalidInput(caller: RealmServerMcpCaller, message: string): Refusal {
   };
 }
 
-// A failure the work worded (ADR 055 §1.3), with its words: the work
-// reported it where it decided it, so it isn't reported again.
+// A failure the work worded (ADR 055 §1.3), with its words, and when to call
+// again where the work said (`meta.retryAfterSeconds`, which HTTP sends as
+// `Retry-After`): the work reported it where it decided it, so it isn't
+// reported again.
 function failureRefusal(failure: ProcedureFailure): RealmRefusal {
-  return { refused: 'unavailable', message: failure.message };
+  let retryAfter = failure.detail.meta?.retryAfterSeconds;
+  return {
+    refused: 'unavailable',
+    message: failure.message,
+    ...(typeof retryAfter === 'number'
+      ? { next: waitThenCallAgain(retryAfter) }
+      : {}),
+  };
 }
 
 // The indexing errors report as the connector's answer: the route's JSON:API
@@ -1269,6 +1396,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'operation-refused':
     case 'card-write-refused':
+    case 'file-write-refused':
       return codeOfStatus(reason.error.status);
   }
 }
