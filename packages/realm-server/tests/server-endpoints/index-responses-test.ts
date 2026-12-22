@@ -2169,9 +2169,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
                   hostRoutingRules: [
                     { path: '/' },
                     { path: '/pricing' },
-                    // Redirect rules: a realm-relative target using
-                    // the default status code, and an external
-                    // target with an explicit permanent code.
+                    // Redirect rules: a realm-relative target, and an
+                    // external target written with 301, which answers
+                    // 302 like every redirect.
                     { path: '/tos', redirectTo: '/terms' },
                     {
                       path: '/external',
@@ -2322,7 +2322,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Host', publishedRealmHost)
           .set('Accept', 'text/html');
 
-        assert.strictEqual(response.status, 301);
+        assert.strictEqual(response.status, 302);
         assert.strictEqual(
           response.headers['location'],
           'https://example.com/landing?utm_source=newsletter',
@@ -2344,7 +2344,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
-      test('a redirect rule may target an external URL with an explicit status code', async function (assert) {
+      test('a redirect rule written with 301 targets an external URL with a 302', async function (assert) {
         let response = await request
           .get(`${publishedRealmPath}external`)
           .set('Host', publishedRealmHost)
@@ -2352,8 +2352,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
         assert.strictEqual(
           response.status,
-          301,
-          'the authored status code is used',
+          302,
+          'a browser keeps a 301, so the rule answers 302',
         );
         assert.strictEqual(
           response.headers['location'],

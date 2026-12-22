@@ -90,6 +90,7 @@ async function call(
   return await fetchTool.call(args, READER, report, {
     realmAccess,
     docs: NO_DOCS,
+    deadline: Infinity,
     limits: { ...DEFAULT_LIMITS, resultBytes },
   });
 }
