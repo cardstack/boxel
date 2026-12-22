@@ -127,13 +127,7 @@ export async function saveThenCheck<C extends McpCaller>(
     return toolResult(unknownSave(writeId));
   }
   if (isRealmRefusal(saved)) {
-    // A save the access could not complete (`unavailable`) may have committed
-    // before it failed, so the model reads before writing again.
-    let next =
-      saved.next ??
-      RETRY_NEXT[saved.refused] ??
-      (saved.refused === 'unavailable' ? UNKNOWN_NEXT : undefined);
-    return refusedResult({ ...saved, ...(next ? { next } : {}) }, report);
+    return refusedResult(refusalWithNext(saved), report);
   }
   let budgetMs = Math.max(
     0,
@@ -196,6 +190,20 @@ export function writeTimedOut(report: McpCallReport): CallToolResult {
     );
   }
   return toolResult(unknownSave(report.writeId));
+}
+
+// A refusal of a write, with what the model should do next: the realm's own
+// `next` where it gave one, else the retry wording for a refusal a retry
+// causes (W5). A save the access could not complete (`unavailable`) may have
+// committed before it failed, so the model reads before writing again. A
+// write tool that answers its own refusals, as `boxel_create_workspace`
+// does, words them through this too.
+export function refusalWithNext(refusal: RealmRefusal): RealmRefusal {
+  let next =
+    refusal.next ??
+    RETRY_NEXT[refusal.refused] ??
+    (refusal.refused === 'unavailable' ? UNKNOWN_NEXT : undefined);
+  return next ? { ...refusal, next } : refusal;
 }
 
 function unknownSave(writeId: string) {

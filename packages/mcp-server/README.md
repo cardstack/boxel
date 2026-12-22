@@ -88,6 +88,12 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+- `boxel_create_workspace` (`boxel:write`): a new workspace owned by the
+  signed-in user, on their workspace list. Its endpoint is made from the given
+  `endpoint`, or from `name`, as the host app's New Workspace makes it, the
+  same way every time and never suffixed, so a retry whose first attempt
+  landed is refused `already-exists`. It answers `{ saved, workspace, name,
+next }`, or `saved: 'unknown'` when the call threw or ran out of time.
 
 ## Writes
 
@@ -105,13 +111,18 @@ retry may have caused it. A write still in flight at the time limit, or whose
 call threw, is answered `saved: 'unknown'`: each write tool sets
 `writeTimedOut` as its `timedOut`.
 
+`boxel_create_workspace` is the exception: making a workspace writes nothing
+in one that a writeId could name, so it mints none and checks nothing. It
+words its refusals through the core's `refusalWithNext`.
+
 ## Docs and instructions
 
 `initialize` answers with the server's instructions (`src/instructions.ts`):
 what Boxel holds, where to start, and the `boxel_docs` topic to read first,
 within 512 characters, the most OpenAI advises. They name only tools the
 server serves, and speak of writing only when a served tool can write, which
-a test checks: the first write tool adds the write, check and fix loop.
+a test checks: the first tool that writes into a workspace adds the write,
+check and fix loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:

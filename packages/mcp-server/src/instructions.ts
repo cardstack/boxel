@@ -8,8 +8,9 @@
 
 export const MCP_INSTRUCTIONS =
   'Boxel workspaces hold cards (.json) and their definitions (.gts). ' +
-  'Start with boxel_list_workspaces. ' +
-  'Read boxel_docs topic boxel-mcp first; boxel_docs with no input lists ' +
+  'Start with boxel_list_workspaces; boxel_create_workspace makes a new one. ' +
+  'Read boxel_docs topic boxel-mcp before the first write; boxel_docs with ' +
+  'no input lists ' +
   'the other Boxel skills, and with query finds passages.';
 
 // The most characters the instructions may hold.

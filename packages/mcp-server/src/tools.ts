@@ -6,6 +6,7 @@
 import { cardSchemaTool } from './tools/card-schema.ts';
 import { docsTool } from './tools/docs.ts';
 import { checkTool } from './tools/check.ts';
+import { createWorkspaceTool } from './tools/create-workspace.ts';
 import { listFilesTool } from './tools/list-files.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
@@ -22,4 +23,5 @@ export const MCP_TOOLS: readonly McpTool[] = [
   viewTool,
   docsTool,
   checkTool,
+  createWorkspaceTool,
 ];
