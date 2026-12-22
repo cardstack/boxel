@@ -296,7 +296,9 @@ function savedOf(
   }
   let root = rootOf(workspace);
   return outcome['atomic:results'].map((result, index) => {
-    let { id, meta } = isRecord(result) ? result : {};
+    // Each result is the card's resource identity, under `data`.
+    let data = isRecord(result) && isRecord(result.data) ? result.data : {};
+    let { id, meta } = data;
     let version = isRecord(meta) ? meta.version : undefined;
     let requested = cards[index].file;
     let path =

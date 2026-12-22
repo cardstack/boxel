@@ -176,6 +176,13 @@ module(basename(import.meta.filename), function (hooks) {
       answer.saved.map(({ path }: { path: string }) => path),
       ['people/ada.json', 'people/bob.json'],
     );
+    assert.true(
+      answer.saved.every(
+        ({ contentVersion }: { contentVersion?: unknown }) =>
+          typeof contentVersion === 'string',
+      ),
+      'each saved card carries the version a later write sends back',
+    );
     assert.strictEqual(typeof answer.writeId, 'string');
     assert.strictEqual(
       stored('people/ada.json')?.data.attributes.firstName,

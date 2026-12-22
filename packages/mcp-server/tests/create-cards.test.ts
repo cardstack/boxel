@@ -31,9 +31,11 @@ type Answer = (input: RunOperationsInput) => Outcome<OperationsResults>;
 // its creation path.
 const atCreationPaths: Answer = ({ body, writeId }) => ({
   'atomic:results': (body['boxel:operations'] as any[]).map((entry) => ({
-    id: `${NOTES}${entry['boxel:creationPath']}`,
-    lid: entry.data.lid,
-    meta: { version: 'v1', generation: null },
+    data: {
+      id: `${NOTES}${entry['boxel:creationPath']}`,
+      lid: entry.data.lid,
+      meta: { version: 'v1', generation: null },
+    },
   })),
   writeId,
 });
@@ -169,9 +171,11 @@ test('a caller whose cards the realm names gets them at the paths it chose, each
   let minted: Answer = ({ body, writeId }) => ({
     'atomic:results': (body['boxel:operations'] as any[]).map(
       (entry, index) => ({
-        id: `${NOTES}Person/minted-${index}`,
-        lid: entry.data.lid,
-        meta: { version: 'v1', generation: null },
+        data: {
+          id: `${NOTES}Person/minted-${index}`,
+          lid: entry.data.lid,
+          meta: { version: 'v1', generation: null },
+        },
       }),
     ),
     writeId,
@@ -243,9 +247,11 @@ test('answers each saved card at the path the call named, unescaped', async () =
       ({ writeId }) => ({
         'atomic:results': [
           {
-            id: `${NOTES}People/Ada%20Lovelace`,
-            lid: 'People/Ada Lovelace.json',
-            meta: { version: 'v1', generation: null },
+            data: {
+              id: `${NOTES}People/Ada%20Lovelace`,
+              lid: 'People/Ada Lovelace.json',
+              meta: { version: 'v1', generation: null },
+            },
           },
         ],
         writeId,
