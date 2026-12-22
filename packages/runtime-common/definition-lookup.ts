@@ -57,10 +57,6 @@ import { rri, type RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 const MODULES_TABLE = 'modules';
-// Lookups read only the entries the tab builder wrote. Writes take the
-// column defaults (`builder = 'tab'`, no `indexer_version`), and
-// invalidation removes every builder's entries for a module.
-const TAB_BUILDER = 'tab';
 const PREFERRED_EXECUTABLE_EXTENSIONS = ['.gts', '.ts', '.gjs', '.js'];
 // Postgres NOTIFY channel for cross-instance module-cache invalidation
 // (CS-10952). Each invalidation path emits one or more notifications so
@@ -513,6 +509,9 @@ export interface PopulateDefinitionCacheEntryArgs {
   cacheUserId: string;
   prerenderUserId: string;
   priority?: number;
+  // Stores a failed build as an error entry, as an on-demand lookup does. Off
+  // for a speculative populate, whose errors no reader asked for.
+  persistErrors?: boolean;
 }
 
 export type CachedDefinitionEntryResult =
@@ -707,19 +706,33 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // PRERENDER_COALESCE_ACROSS_PROCESSES is enabled and the dbAdapter is pg.
   #populateCoordinator?: PopulateCoordinator;
 
+  // A lookup reads and writes only the entries of its own builder: the
+  // prerender tab's, unless it is given another. Invalidation removes every
+  // builder's entries for a module.
   constructor(
     dbAdapter: DBAdapter,
     prerenderer: Prerenderer,
     virtualNetwork: VirtualNetwork,
     createPrerenderAuth: CreatePrerenderAuth,
     populateCoordinator?: PopulateCoordinator,
+  );
+  constructor(
+    dbAdapter: DBAdapter,
+    builder: DefinitionBuilder,
+    virtualNetwork: VirtualNetwork,
+  );
+  constructor(
+    dbAdapter: DBAdapter,
+    source: Prerenderer | DefinitionBuilder,
+    virtualNetwork: VirtualNetwork,
+    createPrerenderAuth?: CreatePrerenderAuth,
+    populateCoordinator?: PopulateCoordinator,
   ) {
     this.#dbAdapter = dbAdapter;
-    this.#builder = new TabDefinitionBuilder(
-      dbAdapter,
-      prerenderer,
-      createPrerenderAuth,
-    );
+    this.#builder =
+      'build' in source
+        ? source
+        : new TabDefinitionBuilder(dbAdapter, source, createPrerenderAuth!);
     this.#fetch = virtualNetwork.fetch;
     this.#virtualNetwork = virtualNetwork;
     this.#populateCoordinator = populateCoordinator;
@@ -836,8 +849,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   async populateDefinitionCacheEntry(
     args: PopulateDefinitionCacheEntryArgs,
   ): Promise<DefinitionCacheEntry | undefined> {
+    let { persistErrors, ...context } = args;
     return await this.loadDefinitionCacheEntry({
-      ...args,
+      ...context,
       moduleURL: canonicalURL(args.moduleURL, undefined, this.#virtualNetwork),
       // Pre-warm is speculative and best-effort: the module pre-warm sweeps
       // every realm `.gts`/`.gjs` to prime sibling card modules, so it
@@ -847,7 +861,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // error persistence here; if a module is genuinely needed and
       // genuinely errors, the on-demand lookup during the visit phase
       // re-derives and caches the error.
-      skipErrorPersist: true,
+      skipErrorPersist: !persistErrors,
     });
   }
 
@@ -1996,6 +2010,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
   }
 
+  private ownEntries(): Expression[] {
+    return [
+      ['builder =', param(this.#builder.name)],
+      ['indexer_version =', param(this.#builder.version)],
+    ];
+  }
+
   private async readFromDatabaseCache(
     moduleUrl: string,
     cacheScope: CacheScope,
@@ -2013,7 +2034,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
-          ['builder =', param(TAB_BUILDER)],
+          ...this.ownEntries(),
           any([
             ['url =', param(moduleUrl)],
             ['file_alias =', param(moduleAlias)],
@@ -2093,7 +2114,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(query.resolvedRealmURL)],
           ['cache_scope =', param(query.cacheScope)],
           ['auth_user_id =', param(query.authUserId)],
-          ['builder =', param(TAB_BUILDER)],
+          ...this.ownEntries(),
           any([
             ['url IN', ...moduleList],
             ['file_alias IN', ...moduleList],
@@ -2172,6 +2193,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['cache_scope'],
           ['auth_user_id'],
           ['diagnostics'],
+          ['builder'],
+          ['indexer_version'],
         ]),
       ) as Expression),
       'VALUES',
@@ -2196,6 +2219,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           [param(cacheScope)],
           [param(authUserId)],
           [param(diagnostics ? JSON.stringify(diagnostics) : null)],
+          [param(this.#builder.name)],
+          [param(this.#builder.version)],
         ]),
       ) as Expression),
       'ON CONFLICT ON CONSTRAINT modules_pkey DO UPDATE SET',
@@ -2347,7 +2372,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
-          ['builder =', param(TAB_BUILDER)],
+          ...this.ownEntries(),
           any([
             ['url IN', ...depList],
             ['file_alias IN', ...depList],

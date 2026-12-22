@@ -53,11 +53,18 @@ export type DefinitionBuildResult = Pick<
 // shorter lifetime than other error rows, so a later lookup builds again
 // sooner.
 export interface DefinitionBuilder {
+  // What the cache stores with each entry this builder writes, and matches
+  // when it reads one: which builder it was, and the version of the code that
+  // built it. A tab entry has no version.
+  readonly name: 'tab' | 'node';
+  readonly version: string;
   build(request: DefinitionBuildRequest): Promise<DefinitionBuildResult>;
 }
 
 // Builds a module's definitions by rendering it in a prerender tab.
 export class TabDefinitionBuilder implements DefinitionBuilder {
+  readonly name = 'tab';
+  readonly version = '';
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
   #createPrerenderAuth: CreatePrerenderAuth;

@@ -27,6 +27,7 @@ import {
 import { awaitSpawningPasses } from '../index-runner/prerender-html-visit.ts';
 import { isObjectLike } from './indexer.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
+import { hasExecutableExtension } from '../executable-extensions.ts';
 
 export { shadowIndex };
 
@@ -154,6 +155,7 @@ registerQueueJobDefinition({
 const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
   log,
   dbAdapter,
+  nodeDefinitions,
 }) =>
   async function (args) {
     let { jobInfo, realmURL } = args;
@@ -194,6 +196,19 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
       });
     }
 
+    let recordedAt = Date.now();
+    let definitions = await nodeDefinitions?.build(
+      urls.filter((url) => hasExecutableExtension(url)),
+      {
+        beforeEach() {
+          heartbeatJob(jobInfo?.reservationId);
+          return !jobReleased(jobInfo?.reservationId);
+        },
+      },
+    );
+    let definitionsMs = Date.now() - recordedAt;
+    await nodeDefinitions?.deleteOtherVersions(realmURL);
+
     await query(dbAdapter, [
       'DELETE FROM shadow_index WHERE realm_url =',
       param(realmURL),
@@ -215,7 +230,15 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
       droppedUrls: args.droppedUrls ?? 0,
       spawnGateMs: gate.waitMs,
       ...('lastCommittedAt' in gate && gate.lastCommittedAt !== undefined
-        ? { lagMs: Date.now() - gate.lastCommittedAt }
+        ? { lagMs: recordedAt - gate.lastCommittedAt }
+        : {}),
+      ...(definitions
+        ? {
+            definitions: definitions.entries,
+            definitionErrors: definitions.errors,
+            definitionsFailed: definitions.failed,
+            definitionsMs,
+          }
         : {}),
     });
 

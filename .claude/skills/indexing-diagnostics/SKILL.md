@@ -2366,13 +2366,13 @@ A rising lag with flat render times (Σ `prerendered_html.diagnostics.totalElaps
 
 ## Mode T — `indexer_version`: which Node indexer code an entry was built by
 
-**Applies to:** stage 1 (shadow) of the indexing speedup. Nothing reads the value yet: the processes compute and log it, and the Node definition builder and the Node indexer will key what they write by it once they land.
+**Applies to:** stage 1 (shadow) of the indexing speedup. The Node definition builder keys its `modules` entries by it. The Node indexer will key its index rows by it once it lands.
 
-**What it is.** `indexer_version` is a 16-hex-character content hash of the code that shapes what the Node indexer writes. It covers every file under the paths in `INDEXER_VERSION_INPUTS` (`packages/runtime-common/indexer-version.ts`: today `packages/bxl/src`, the Module IR parser in `packages/runtime-common/module-ir`, the definition resolver in `packages/runtime-common/definition-resolver` and operation lowering with the files it takes its rules from), by repo-relative path and contents, plus the pnpm store entries (version, peers, patch) of the npm packages in `INDEXER_VERSION_PACKAGES` (today bxl's `bessel`, `jstat` and `validator`) and what they depend on. A realm-server test (`indexer-version-test.ts`) fails when a file under an input imports code outside the inputs or a package not on that list, so the hash can't silently miss code the indexer runs. Operation lowering is the exception: its files are hashed (`INDEXER_VERSION_OPERATION_LOWERING`), but some of what they import isn't, and `INDEXER_VERSION_UNHASHED_IMPORTS` lists it. Nobody bumps it by hand. A deploy changes it only when one of those inputs changed; a deploy that touched none of them keeps it, so the entries keyed by it stay valid. A release of `@cardstack/bxl` that only bumps its `package.json` version doesn't change it.
+**What it is.** `indexer_version` is a 16-hex-character content hash of the code that shapes what the Node indexer writes. It covers every file under the paths in `INDEXER_VERSION_INPUTS` (`packages/runtime-common/indexer-version.ts`: today `packages/bxl/src`, the Module IR parser in `packages/runtime-common/module-ir`, the definition resolver in `packages/runtime-common/definition-resolver`, the code that shapes a Node entry in `packages/runtime-common/node-definitions/build-entry.ts` and operation lowering with the files it takes its rules from), by repo-relative path and contents, plus the pnpm store entries (version, peers, patch) of the npm packages in `INDEXER_VERSION_PACKAGES` (today bxl's `bessel`, `jstat` and `validator`) and what they depend on. A realm-server test (`indexer-version-test.ts`) fails when a file under an input imports code outside the inputs or a package not on that list, so the hash can't silently miss code the indexer runs. Operation lowering is the exception: its files are hashed (`INDEXER_VERSION_OPERATION_LOWERING`), but some of what they import isn't, and `INDEXER_VERSION_UNHASHED_IMPORTS` lists it. Nobody bumps it by hand. A deploy changes it only when one of those inputs changed; a deploy that touched none of them keeps it, so the entries keyed by it stay valid. A release of `@cardstack/bxl` that only bumps its `package.json` version doesn't change it.
 
 **Where it is stored.**
 
-- **`modules.indexer_version`**, beside `modules.builder`. A `builder = 'tab'` row (built by rendering the module in a prerender tab) always has `''`. Until the Node definition builder lands there are no `builder = 'node'` rows; once it does, each carries the version of the code that built it, and an entry whose version differs from the running one is treated as stale and rebuilt.
+- **`modules.indexer_version`**, beside `modules.builder`. A `builder = 'tab'` row (built by rendering the module in a prerender tab) always has `''`. A `builder = 'node'` row carries the version of the code that built it. A process reads only entries of its own version, so after a deploy that changes the version each module gets a new entry on its next build (see "Entries the Node builder wrote" below).
 - **`boxel_index`** has no such column yet. From stage 2, Node-built rows are planned to carry it in place of `host_shell_generation`.
 
 ```sql
@@ -2382,6 +2382,52 @@ FROM modules
 GROUP BY builder, indexer_version
 ORDER BY builder, entries DESC;
 ```
+
+### Entries the Node builder wrote (`builder = 'node'`)
+
+**What they are.** The Node builder compiles a module's definitions from its authored source, without a prerender tab and without running the module. In stage 1 they are shadow entries: every reader (searches, card operations, the indexer) uses the `tab` entries, so a wrong or missing `node` entry breaks nothing a user sees. A module can have a `tab` row and a `node` row with the same `url`, `resolved_realm_url`, `cache_scope` and `auth_user_id`, so **filter on `builder` in any query over `modules`**, or it counts modules twice.
+
+**When they are written.** A `shadow_index` job builds one for each module among the URLs its index pass indexed, and for each module of another realm those reach, stored under that realm's key. This needs `SHADOW_DEFINITIONS=true` on the shadow-index worker, besides what the shadow itself needs (`SHADOW_INDEX=true` and `--shadowIndexCount`; see `node-index-diagnosis`). It is off by default, and read when the worker starts. An entry already in place is used as it is.
+
+**What a row holds.** `definitions` has the shape of a tab entry's, and each definition adds `extends`, `route` and `translation` (`authored`, or `rejected` with reason codes). `deps` names the modules its definitions reach through `extends`, field types and operations, so it is shorter than a tab entry's, which names every module the import graph loads. `diagnostics` is null: no render ran.
+
+**What removes them.** The same invalidation that removes tab entries: an edit to a module deletes its rows and those of its dependents in the realm, whoever built them. Rows of another `indexer_version` are deleted by the realm's next shadow job once they are a day old.
+
+```sql
+-- One module's entries side by side.
+SELECT builder, indexer_version, to_timestamp(created_at::bigint / 1000) AS built_at,
+       error_doc->'error'->>'message' AS error, deps
+FROM modules
+WHERE resolved_realm_url = '<realmURL>' AND file_alias = '<module URL without its extension>'
+ORDER BY builder;
+
+-- A realm's modules that have a tab entry but no Node entry.
+SELECT t.url
+FROM modules t
+WHERE t.resolved_realm_url = '<realmURL>' AND t.builder = 'tab'
+  AND NOT EXISTS (
+    SELECT 1 FROM modules n
+    WHERE n.url = t.url AND n.builder = 'node'
+      AND n.indexer_version = '<running indexer_version>');
+
+-- Node entries that hold an error the tab entry doesn't.
+SELECT n.url, n.error_doc->'error'->>'status' AS status,
+       n.error_doc->'error'->>'message' AS message
+FROM modules n
+JOIN modules t ON t.url = n.url AND t.builder = 'tab' AND t.error_doc IS NULL
+WHERE n.builder = 'node' AND n.error_doc IS NOT NULL
+  AND n.resolved_realm_url = '<realmURL>';
+
+-- Definitions the resolver rejected, by reason code.
+SELECT reason->>'code' AS code, count(*)
+FROM modules, jsonb_each(definitions) AS d(key, entry),
+     jsonb_array_elements(entry->'definition'->'translation'->'reasons') AS reason
+WHERE builder = 'node' AND resolved_realm_url = '<realmURL>'
+  AND entry->'definition'->'translation'->>'status' = 'rejected'
+GROUP BY 1 ORDER BY 2 DESC;
+```
+
+**Reading an error.** `406` means the module, or one it imports, doesn't parse. `404` means an import doesn't exist, or is in a realm the importing realm's owner may not read; the message names it. `500` most often means a module doesn't export the name asked of it. `503` means a source read got no answer; such a row expires within seconds. Any other status is what the realm answered when the source was read. An error row is rebuilt by the first job that reaches the module after it expires.
 
 **Reading it from a running process.** The realm server and each worker compute it once when they start (`computeIndexerVersion` in `packages/realm-server/lib/indexer-version.ts`, about 5 ms) and log it on the `indexer-version` channel at `info`, as one line: `indexer_version=<hash>`. The line is written only at startup, so search back to when the task started:
 

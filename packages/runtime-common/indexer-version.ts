@@ -90,6 +90,8 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
   'packages/runtime-common/serializers/names.ts',
+  // What the Node definition builder stores for a module.
+  'packages/runtime-common/node-definitions/build-entry.ts',
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,
 ];

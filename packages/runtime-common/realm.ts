@@ -29575,7 +29575,7 @@ function ceilingExceeded(
   };
 }
 
-function visibilityOf(permissions: RealmPermissions): RealmVisibility {
+export function visibilityOf(permissions: RealmPermissions): RealmVisibility {
   let usernames = Object.keys(permissions).filter(
     (username) => !username.startsWith('@realm/'),
   );

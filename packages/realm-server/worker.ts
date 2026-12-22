@@ -40,6 +40,9 @@ import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
 import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
 import { enableShadowIndex } from '@cardstack/runtime-common/jobs/shadow-index';
+import { indexerVersion } from '@cardstack/runtime-common/indexer-version';
+import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
+import { ModuleCacheInvalidationListener } from './lib/module-cache-invalidation-listener.ts';
 import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
@@ -89,6 +92,9 @@ enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
 // `shadow_index` job. The jobs run only on shadow-index workers
 // (`--shadowIndexCount` on the worker manager).
 enableShadowIndex(process.env.SHADOW_INDEX === 'true');
+// Whether `shadow_index` jobs also build the Node indexer's definition
+// entries, off unless the environment sets `SHADOW_DEFINITIONS=true`.
+const SHADOW_DEFINITIONS = process.env.SHADOW_DEFINITIONS === 'true';
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -328,7 +334,28 @@ let autoMigrate = migrateDB || undefined;
     meteredCharges: meteredChargesFor(dbAdapter),
     oauthProviderCleanup: () => deleteExpiredOAuthProviderRows(dbAdapter),
     aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
+    createNodeDefinitions:
+      SHADOW_DEFINITIONS && shadowIndexOnly
+        ? ({ getAuthedFetch }) =>
+            new NodeDefinitions({
+              dbAdapter,
+              virtualNetwork,
+              matrixServerName: matrixServerNameFromEnv(),
+              getAuthedFetch,
+              indexerVersion: indexerVersion(),
+            })
+        : undefined,
   });
+
+  // An index pass in another process invalidates a module while this one may
+  // be building it from the source it replaced. Hearing of it, the lookup
+  // discards that build.
+  if (worker.nodeDefinitions) {
+    await new ModuleCacheInvalidationListener({
+      dbAdapter,
+      definitionLookup: worker.nodeDefinitions.lookup,
+    }).start();
+  }
 
   await worker.run();
   log.info(`worker started`);

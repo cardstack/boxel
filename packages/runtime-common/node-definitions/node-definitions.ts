@@ -1,0 +1,421 @@
+import {
+  CachingDefinitionLookup,
+  executableExtensions,
+  fetchAllRealmsWithOwners,
+  fetchEffectiveRealmPermissions,
+  fetchRealmPermissions,
+  getReader,
+  hasExecutableExtension,
+  internalKeyFor,
+  logger,
+  param,
+  query,
+  RealmPaths,
+  trimExecutableExtension,
+  visibilityOf,
+  type CacheScope,
+  type DBAdapter,
+  type DefinitionBuilder,
+  type DefinitionBuildRequest,
+  type DefinitionBuildResult,
+  type Reader,
+  type RealmIdentifier,
+  type RealmResourceIdentifier,
+  type VirtualNetwork,
+} from '../index.ts';
+import { lowerOperationDeclarations } from '../card-operations/index.ts';
+import { computeContentHash } from '../content-hash.ts';
+import type { LowerOperations } from '../definition-resolver/types.ts';
+import { getMatrixUsername } from '../matrix-client.ts';
+import { parseModuleIR } from '../module-ir/parse.ts';
+import type { ModuleIR } from '../module-ir/types.ts';
+import type { TaskArgs } from '../tasks/index.ts';
+import { buildDefinitionEntry, ModuleReadError } from './build-entry.ts';
+
+const log = logger('node-definitions');
+
+// How long what the database says about realms (which exist, who owns them,
+// who may read them) is reused. A build asks about every module it reaches.
+const REALMS_TTL_MS = 30_000;
+// How many module IRs the process keeps.
+const MAX_CACHED_IRS = 1_000;
+// How long entries another `indexer_version` built are kept. During a rolling
+// deploy two versions run at once, and neither should delete what the other
+// is still using.
+const OTHER_VERSION_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+interface OwningRealm {
+  realmURL: string;
+  ownerUserId: string;
+  cacheScope: CacheScope;
+  cacheUserId: string;
+}
+
+// The realms on this server, as the database had them when it was read.
+interface Realms {
+  readAt: number;
+  owned: { paths: RealmPaths; realmURL: string; ownerUserId: string }[];
+  // What has been worked out from them so far, by realm, module or both.
+  contexts: Map<string, Promise<OwningRealm | undefined>>;
+  readers: Map<string, Promise<Reader>>;
+  access: Map<string, Promise<boolean>>;
+}
+
+interface NodeDefinitionsArgs {
+  dbAdapter: DBAdapter;
+  virtualNetwork: VirtualNetwork;
+  matrixServerName: string;
+  getAuthedFetch: TaskArgs['getAuthedFetch'];
+  indexerVersion: string;
+}
+
+// Reads modules as IR, each as the realm that owns it reads its own files.
+//
+// A module's IR is cached by its content hash, for the life of the process,
+// which runs one `indexer_version`. So a module is parsed once however many
+// realms import it, and an IR is never stale: the source is read each time to
+// learn its hash. Nothing outside the Node builder reads an IR, so it is not
+// stored in the `modules` table.
+class RealmModules {
+  #args: NodeDefinitionsArgs;
+  #realms: Promise<Realms> | undefined;
+  #irs = new Map<string, Promise<ModuleIR>>();
+
+  constructor(args: NodeDefinitionsArgs) {
+    this.#args = args;
+  }
+
+  // A module's URL without its extension, as the definition cache spells it:
+  // the alias of a realm that has one, such as the base realm's.
+  depFor(identifier: string): string {
+    let { virtualNetwork } = this.#args;
+    let url = virtualNetwork.toURL(identifier);
+    return trimExecutableExtension(
+      (virtualNetwork.mapURL(url, 'real-to-virtual') ?? url).href,
+    );
+  }
+
+  // The realm on this server that holds a module, with the key its entries
+  // are cached under. Undefined when no realm here does.
+  async owningRealm(moduleURL: string): Promise<OwningRealm | undefined> {
+    let identifier = this.#args.virtualNetwork.unresolveURL(moduleURL);
+    let realms = await this.#currentRealms();
+    return await memoized(realms.contexts, identifier, async () => {
+      let realm = realms.owned.find(({ paths }) => paths.inRealm(identifier));
+      if (!realm) {
+        return undefined;
+      }
+      let { realmURL, ownerUserId } = realm;
+      let isPublic =
+        visibilityOf(
+          await fetchRealmPermissions(this.#args.dbAdapter, new URL(realmURL)),
+        ) === 'public';
+      return {
+        realmURL,
+        ownerUserId,
+        cacheScope: isPublic ? 'public' : 'realm-auth',
+        cacheUserId: isPublic ? '' : ownerUserId,
+      };
+    });
+  }
+
+  // The IR of a module that a build running as `userId` reaches. It is read
+  // as the owner of the realm that holds it, but only when `userId` may read
+  // that realm; otherwise it answers as if the module weren't there.
+  async read(
+    identifier: RealmResourceIdentifier,
+    userId: string,
+  ): Promise<ModuleIR | 'missing' | 'non-realm'> {
+    let url: string;
+    try {
+      url = this.depFor(identifier);
+    } catch {
+      // A prefix no realm here is registered under.
+      return 'non-realm';
+    }
+    let realm = await this.owningRealm(url);
+    if (!realm) {
+      return 'non-realm';
+    }
+    if (!(await this.#mayRead(userId, realm))) {
+      return 'missing';
+    }
+    // `depFor` drops an extension. One that was given is the only candidate.
+    let extensions = hasExecutableExtension(identifier)
+      ? executableExtensions.filter((ext) => identifier.endsWith(ext))
+      : ['.gts', '.ts', '.gjs', '.js'];
+    for (let extension of extensions) {
+      let candidate = `${url}${extension}`;
+      let source = await this.#readSource(candidate, realm);
+      if (source !== undefined) {
+        return await this.#parse(candidate, source);
+      }
+    }
+    return 'missing';
+  }
+
+  async #mayRead(userId: string, realm: OwningRealm): Promise<boolean> {
+    if (userId === realm.ownerUserId) {
+      return true;
+    }
+    let { dbAdapter, matrixServerName } = this.#args;
+    let { access } = await this.#currentRealms();
+    return await memoized(access, `${realm.realmURL} ${userId}`, async () =>
+      (
+        await fetchEffectiveRealmPermissions(
+          dbAdapter,
+          new URL(realm.realmURL),
+          userId,
+          matrixServerName,
+        )
+      ).includes('read'),
+    );
+  }
+
+  async #readSource(
+    url: string,
+    { realmURL, ownerUserId }: OwningRealm,
+  ): Promise<string | undefined> {
+    let { readers } = await this.#currentRealms();
+    let status = 404;
+    try {
+      let reader = await memoized(readers, realmURL, async () =>
+        getReader(
+          await this.#args.getAuthedFetch({
+            realmURL,
+            realmUsername: getMatrixUsername(ownerUserId),
+          }),
+          realmURL,
+        ),
+      );
+      let file = await reader.readFile(new URL(url), {
+        onNoFile: (answered) => (status = answered),
+      });
+      if (file) {
+        return file.content;
+      }
+    } catch (error) {
+      // No answer says nothing about the module. A 503 makes the lookup try
+      // it again soon.
+      throw new ModuleReadError(
+        `could not read ${url}: ${error instanceof Error ? error.message : String(error)}`,
+        503,
+        { cause: error },
+      );
+    }
+    // The realm redirects a path with no file of its own to the file it
+    // stands for, which isn't this module.
+    if (status === 404 || status < 400) {
+      return undefined;
+    }
+    throw new ModuleReadError(
+      `could not read ${url}: the realm answered ${status}`,
+      status,
+    );
+  }
+
+  async #parse(url: string, source: string): Promise<ModuleIR> {
+    let identifier = this.#args.virtualNetwork.unresolveURL(url);
+    let key = `${computeContentHash(source)} ${identifier}`;
+    let cached = this.#irs.get(key);
+    // Moved to the end, so that the first key is the least recently used.
+    this.#irs.delete(key);
+    let ir = cached ?? parseModuleIR(identifier, source);
+    this.#irs.set(key, ir);
+    if (this.#irs.size > MAX_CACHED_IRS) {
+      this.#irs.delete(this.#irs.keys().next().value!);
+    }
+    try {
+      return await ir;
+    } catch (error) {
+      this.#irs.delete(key);
+      throw error;
+    }
+  }
+
+  async #currentRealms(): Promise<Realms> {
+    let realms = await this.#realms?.catch(() => undefined);
+    if (realms && Date.now() - realms.readAt < REALMS_TTL_MS) {
+      return realms;
+    }
+    let { dbAdapter, matrixServerName, virtualNetwork } = this.#args;
+    this.#realms = (async () => {
+      let readAt = Date.now();
+      let rows = await fetchAllRealmsWithOwners(dbAdapter, matrixServerName);
+      return {
+        readAt,
+        owned: rows.map(({ realm_url: realmURL, owner_user_id }) => ({
+          // In canonical form, as the modules asked about are. `RealmPaths`
+          // doesn't match a realm's alias URL against its prefix form.
+          paths: new RealmPaths(
+            virtualNetwork.unresolveURL(realmURL) as string as RealmIdentifier,
+          ),
+          realmURL,
+          ownerUserId: owner_user_id,
+        })),
+        contexts: new Map(),
+        readers: new Map(),
+        access: new Map(),
+      };
+    })();
+    return await this.#realms;
+  }
+}
+
+async function memoized<T>(
+  memo: Map<string, Promise<T>>,
+  key: string,
+  compute: () => Promise<T>,
+): Promise<T> {
+  let pending = memo.get(key);
+  if (!pending) {
+    pending = compute();
+    memo.set(key, pending);
+  }
+  try {
+    return await pending;
+  } catch (error) {
+    memo.delete(key);
+    throw error;
+  }
+}
+
+// Builds a module's definitions from its authored source, running none of its
+// code (ADR 064).
+class NodeDefinitionBuilder implements DefinitionBuilder {
+  readonly name = 'node';
+  readonly version: string;
+  #modules: RealmModules;
+  #virtualNetwork: VirtualNetwork;
+
+  constructor(
+    modules: RealmModules,
+    { virtualNetwork, indexerVersion }: NodeDefinitionsArgs,
+  ) {
+    this.#modules = modules;
+    this.#virtualNetwork = virtualNetwork;
+    this.version = indexerVersion;
+  }
+
+  async build({
+    moduleURL,
+    userId,
+  }: DefinitionBuildRequest): Promise<DefinitionBuildResult> {
+    // The lookup asks for the bare URL after every extension. No module is
+    // served there.
+    let identifier = this.#virtualNetwork.unresolveURL(moduleURL);
+    return await buildDefinitionEntry(moduleURL, identifier, {
+      readModule: (module) =>
+        module === identifier && !hasExecutableExtension(module)
+          ? Promise.resolve('missing')
+          : this.#modules.read(module, userId),
+      depFor: (module) => this.#modules.depFor(module),
+      keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
+      lowerOperations: lowerOperationDeclarations as LowerOperations,
+    });
+  }
+}
+
+export interface NodeDefinitionsBuilt {
+  // Entries read or built, and how many of them hold an error.
+  entries: number;
+  errors: number;
+  // Modules whose entry couldn't be read or stored.
+  failed: number;
+}
+
+// The definitions the Node indexer builds: `builder = 'node'` entries in the
+// `modules` table, beside those a prerender tab builds, which every reader
+// uses. The two never read or overwrite each other's.
+export class NodeDefinitions {
+  // Reads and builds Node entries only. Its invalidation, like any lookup's,
+  // removes a module's entries whoever built them.
+  readonly lookup: CachingDefinitionLookup;
+  #args: NodeDefinitionsArgs;
+  #modules: RealmModules;
+
+  constructor(args: NodeDefinitionsArgs) {
+    this.#args = args;
+    this.#modules = new RealmModules(args);
+    this.lookup = new CachingDefinitionLookup(
+      args.dbAdapter,
+      new NodeDefinitionBuilder(this.#modules, args),
+      args.virtualNetwork,
+    );
+  }
+
+  // Makes sure each module has an entry, and so does every module of another
+  // realm that one of them reaches. Every entry is built as the owner of the
+  // realm its module is in and stored under that realm's key, so an entry in
+  // place is used as it is, whichever realm's job asked for it.
+  //
+  // `beforeEach` is called ahead of each module and ends the run by answering
+  // false.
+  async build(
+    moduleURLs: string[],
+    { beforeEach }: { beforeEach?: () => boolean } = {},
+  ): Promise<NodeDefinitionsBuilt> {
+    let built: NodeDefinitionsBuilt = { entries: 0, errors: 0, failed: 0 };
+    let seen = new Set(moduleURLs.map((url) => this.#modules.depFor(url)));
+    // An array grows safely while it is iterated.
+    let pending = [...moduleURLs];
+    for (let moduleURL of pending) {
+      if (beforeEach && !beforeEach()) {
+        break;
+      }
+      try {
+        let realm = await this.#modules.owningRealm(moduleURL);
+        if (!realm) {
+          log.warn(`no realm with an owner holds ${moduleURL}`);
+          built.failed++;
+          continue;
+        }
+        let entry = await this.lookup.populateDefinitionCacheEntry({
+          moduleURL,
+          realmURL: realm.realmURL,
+          resolvedRealmURL: realm.realmURL,
+          cacheScope: realm.cacheScope,
+          cacheUserId: realm.cacheUserId,
+          prerenderUserId: realm.ownerUserId,
+          persistErrors: true,
+        });
+        if (!entry) {
+          // Deleted, or invalidated while it was being built. The pass that
+          // did so sends a job of its own.
+          continue;
+        }
+        built.entries++;
+        if (entry.error) {
+          built.errors++;
+        }
+        for (let dep of entry.deps) {
+          if (seen.has(dep)) {
+            continue;
+          }
+          let owner = await this.#modules.owningRealm(dep);
+          if (owner && owner.realmURL !== realm.realmURL) {
+            seen.add(dep);
+            pending.push(dep);
+          }
+        }
+      } catch (error) {
+        log.warn(`could not build the definitions of ${moduleURL}`, error);
+        built.failed++;
+      }
+    }
+    return built;
+  }
+
+  // Deletes a realm's entries that code no longer running built. Nothing
+  // reads them once every process has this version.
+  async deleteOtherVersions(realmURL: string): Promise<void> {
+    await query(this.#args.dbAdapter, [
+      `DELETE FROM modules WHERE builder = 'node' AND resolved_realm_url =`,
+      param(realmURL),
+      'AND indexer_version <>',
+      param(this.#args.indexerVersion),
+      'AND created_at <',
+      param(Date.now() - OTHER_VERSION_RETENTION_MS),
+    ]);
+  }
+}

@@ -7,6 +7,7 @@ scope:
   - packages/runtime-common/index-runner/**
   - packages/runtime-common/definition-builder.ts
   - packages/runtime-common/definition-lookup.ts
+  - packages/runtime-common/node-definitions/**
   - packages/runtime-common/transpile.ts
   - packages/runtime-common/amd-transpile/**
   - packages/runtime-common/automation-admission.ts
