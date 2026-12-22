@@ -83,13 +83,16 @@ already there (`already-exists`), can't be done as asked
 (`unprocessable`), isn't ready yet (`too-early`), or is a card write, a
 file write or an operations batch the work refused at a status of its
 choosing (`card-write-refused`, `file-write-refused`,
-`operations-refused`), beside the reasons Clear gives. What fails rather than refuses, because the server or an upstream
+`operations-refused`), or is an atomic batch the write refused, a malformed
+one included (`atomic-write-refused`), beside the reasons Clear gives. What fails rather than refuses, because the server or an upstream
 couldn't serve a call Clear admitted, MUST be thrown, never returned as a
 refusal. A failure the work words for its caller is a `ProcedureFailure`
 (`realm-procedures/contract.ts`) with its status, a 5xx, which every
 transport answers in those words: HTTP at that status, `/mcp` as
-`unavailable`. The work reports it where it decides it, so no transport
-reports it again. Any other throw is answered as the route's own failure.
+`unavailable`. A route that answers such a failure in an error document of
+its own MAY word it in its codec (`RealmCodec.failed`) at the same status. The work
+reports it where it decides it, so no transport reports it again. Any other
+throw is answered as the route's own failure.
 Nothing but a server's Clear MAY make a clearance: a clearance carries a brand
 (`Minted`) that only `mint` sets, and `mint` and `clearanceFrom` MUST be
 imported only where a Clear is written and in tests. A server's Clear MUST be

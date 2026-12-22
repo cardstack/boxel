@@ -13,7 +13,8 @@
 // waits at most its bound for the batch's own index pass, unless the call
 // asked not to wait. A batch's own refusal comes back as `operations-refused`,
 // carried in the form the route answers it in; the archived seal as the
-// refusal it is.
+// refusal it is. A batch the server or an upstream failed (a 5xx) is thrown
+// as an `OperationsFailure`.
 //
 // A call through `/mcp` may not send a request outside the realm: a `callApi`
 // spends stored credentials, which no OAuth scope covers, so the realm
@@ -25,7 +26,8 @@
 
 import { ANONYMOUS_OPERATIONS } from '../../anonymous-admission.ts';
 import type { Clearance } from '../clearance.ts';
-import { defineProcedure } from '../contract.ts';
+import { defineProcedure, ProcedureFailure } from '../contract.ts';
+import type { OperationError } from '../../card-operations/types.ts';
 import type { Refusal } from '../refusal.ts';
 import type {
   RealmDescriptor,
@@ -76,6 +78,29 @@ export interface RunOperationsInput {
 // as (`atomic:results`).
 export interface BatchResults {
   'atomic:results': unknown[];
+}
+
+// A batch the server or an upstream failed (ADR 055 §1.3): an entry's error
+// at a 5xx status, such as an upstream timeout or a write lock never
+// acquired. Its message is what `/mcp` answers with, as `unavailable`, and
+// says the batch's writes may have landed. The route's codec answers the
+// error itself (`error`), in the envelope's error document.
+export class OperationsFailure extends ProcedureFailure {
+  error: OperationError;
+  constructor(error: OperationError) {
+    super(
+      error.status,
+      `The batch could not be run: ${error.detail.replace(/\.?$/, '.')} ` +
+        `Read the cards it names ` +
+        `before sending it again: its writes may have landed.`,
+      {
+        ...(error.id !== undefined ? { id: error.id } : {}),
+        meta: { ...error.meta, code: error.code },
+      },
+    );
+    this.name = 'OperationsFailure';
+    this.error = error;
+  }
 }
 
 // What the procedures read of the realm.
