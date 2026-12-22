@@ -1033,10 +1033,16 @@ class Translator {
 
   private join(value: Out, args: t.Expression[], scope: Scope): Out {
     let [separator, ...rest] = args;
+    let reasonCount = this.reasons.length;
     let out =
       separator && !isUndefined(separator, scope)
         ? this.expression(separator, scope)
         : text('","');
+    if (separator && !isNonNull(out) && this.reasons.length === reasonCount) {
+      // JavaScript joins with a comma for `undefined` and with "null" for
+      // `null`, and BXL holds both as `null`.
+      this.reject(separator, 'nullable-separator');
+    }
     this.within(scope, ...rest);
     return { ...call('js_join', value, out), kind: 'string' };
   }

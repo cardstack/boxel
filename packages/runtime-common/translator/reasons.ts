@@ -47,6 +47,8 @@ export const TRANSLATOR_REASONS = {
     '`map`, `filter` or `reduce` is passed a function defined elsewhere rather than one written inline.',
   'reduce-without-initial-value':
     '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
+  'nullable-separator':
+    "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
     "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',

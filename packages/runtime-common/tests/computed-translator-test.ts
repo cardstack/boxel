@@ -515,9 +515,9 @@ const translates: Record<string, Translates> = {
   'join without a separator, and with undefined': {
     source: `function(this: Post) {
       const tags = this.tags || [];
-      return tags.join() + tags.join(undefined) + tags.join(this.separator);
+      return tags.join() + tags.join(undefined) + tags.join(this.separator ?? '-');
     }`,
-    bxl: '(if js_truthy(.tags) then .tags else [] end) as $tags | js_add(js_add(js_join($tags; ","); js_join($tags; ",")); js_join($tags; .separator))',
+    bxl: '(if js_truthy(.tags) then .tags else [] end) as $tags | js_add(js_add(js_join($tags; ","); js_join($tags; ",")); js_join($tags; if .separator == null then "-" else .separator end))',
     inputs: [
       { tags: ['a', null, 2, [3, 4]], separator: '' },
       { tags: ['a', 'b'], separator: null },
@@ -795,6 +795,10 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     source: 'function() { return this.items.reduce((a, b) => a + b); }',
     at: '(a, b) => a + b',
   },
+  'nullable-separator': {
+    source: 'function() { return this.tags.join(this.separator); }',
+    at: 'this.separator',
+  },
   mutation: {
     source: 'function() { let total = 0; total += this.a; return total; }',
     at: 'total += this.a',
@@ -1008,6 +1012,14 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     reasons: [
       ['callback-reference', 'getHelpers(this.k).is.open'],
       ['helper-call', 'getHelpers(this.k)'],
+    ],
+  },
+  'a join separator that is undefined on one path or through a constant': {
+    source:
+      "function() { const none = undefined; return this.a.join(this.wide ? ' | ' : undefined) + this.a.join(none); }",
+    reasons: [
+      ['nullable-separator', "this.wide ? ' | ' : undefined"],
+      ['nullable-separator', 'none'],
     ],
   },
   'a function the body declares': {
