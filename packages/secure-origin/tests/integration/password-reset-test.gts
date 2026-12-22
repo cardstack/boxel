@@ -320,6 +320,32 @@ module('Integration | password reset', function (hooks) {
       );
     });
 
+    test('checks a password filled without an input event when its field loses focus', async function (assert) {
+      servers.realmServer('POST _secure-sessions/password-change', () => ({
+        status: 200,
+        body: {},
+      }));
+      await render(<template><ResetPassword @link={{LINK}} /></template>);
+      for (let field of [
+        '[data-test-password-field]',
+        '[data-test-confirm-password-field]',
+      ]) {
+        (find(field) as HTMLInputElement).value = NEW_PASSWORD;
+        await triggerEvent(field, 'blur');
+      }
+      assert.dom(error('password')).doesNotExist();
+      assert.dom(error('confirm-password')).doesNotExist();
+      await click('[data-test-reset-password-btn]');
+      await waitFor('[data-test-reset-password-success]');
+      assert.strictEqual(
+        servers.requests(
+          'realm-server',
+          'POST _secure-sessions/password-change',
+        )[0]!.body.data.attributes.newPassword,
+        NEW_PASSWORD,
+      );
+    });
+
     test('carries no hint that keeps a password manager out of its fields', async function (assert) {
       await render(<template><ResetPassword @link={{LINK}} /></template>);
       for (let field of [
