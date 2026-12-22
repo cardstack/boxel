@@ -10,11 +10,8 @@ import { and, eq, not, or } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume, provide } from 'ember-provide-consume-context';
 
-import {
-  CardHeader,
-  BoxelButton,
-  CardContainer,
-} from '@cardstack/boxel-ui/components';
+import { CardHeader, BoxelButton } from '@cardstack/boxel-ui/components';
+
 import { Eye, IconCode } from '@cardstack/boxel-ui/icons';
 
 import {
@@ -38,6 +35,8 @@ import {
   CardContextName,
   CardCrudFunctionsContextName,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 import Overlays from '@cardstack/host/components/operator-mode/overlays';

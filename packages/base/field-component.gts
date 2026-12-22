@@ -25,7 +25,7 @@ import {
   CardCrudFunctionsContextName,
 } from '@cardstack/runtime-common';
 import type { ComponentLike } from '@glint/template';
-import { CardContainer } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
 import { coalesce, themeScope } from '@cardstack/boxel-ui/helpers';
 import Modifier from 'ember-modifier';
 import { isEqual, flatMap } from 'lodash-es';
@@ -281,13 +281,6 @@ export function getBoxComponent(
       : cardDef?.cardTheme?.cssVariables;
   }
 
-  function hasTheme(cardDef?: CardDef) {
-    if (isThemeCard(cardDef)) {
-      return Boolean(cardDef?.cssVariables?.trim());
-    }
-    return cardDef?.cardTheme != null;
-  }
-
   function themeId(cardDef?: CardDef) {
     return isThemeCard(cardDef) ? cardDef.id : cardDef?.cardTheme?.id;
   }
@@ -384,7 +377,6 @@ export function getBoxComponent(
                       >
                         <CardContainer
                           @displayBoundaries={{displayContainer}}
-                          @isThemed={{hasTheme card}}
                           @cssImports={{getCssImports card}}
                           @themeCss={{themeCss card}}
                           @themeScope={{this.themeScopeId}}

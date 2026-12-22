@@ -11,9 +11,12 @@ import { test } from 'node:test';
 
 import type { McpCaller } from '../src/types.ts';
 import {
+  BodyRefused,
+  isRealmRefusal,
   realmAccessWith,
   type JsonApiDocument,
   type JsonApiResource,
+  type Outcome,
   type RealmAccess,
   type RealmRefusal,
   type Workspace,
@@ -148,10 +151,16 @@ function memoryRealmAccess(
       return { ...file, content, version };
     },
     async writeSource({ url, content }, caller) {
-      return memoryWrite(store, files, url, caller, content);
+      return await memoryWrite(store, files, url, caller, content);
     },
-    async writeBinary({ url, bytes }, caller) {
-      return memoryWrite(store, files, url, caller, bytes);
+    async writeBinary(input, caller) {
+      return await memoryWrite(
+        store,
+        files,
+        input.url,
+        caller,
+        'bytes' in input ? input.bytes : input.open,
+      );
     },
     async listDirectory({ url }, caller) {
       let found = workspaceOf(store, files, url, caller);
@@ -519,14 +528,19 @@ function memorySearch(
 // one no workspace holds is not found, a connection that may only read is
 // refused at its ceiling before the user's permission is asked, and a user
 // who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, and its version is the reference's read version.
-function memoryWrite(
+// or the file created, and its version is the reference's read version. A
+// body to open is opened only once the write is admitted, and read whole; its
+// refusal, at opening or partway through, is the write's, and stores nothing.
+async function memoryWrite(
   store: Map<string, Stored[]>,
   files: Files,
   url: string,
   caller: MemoryCaller,
-  content: string | Uint8Array,
-): WriteResult | RealmRefusal {
+  body:
+    | string
+    | Uint8Array
+    | (() => Promise<Outcome<ReadableStream<Uint8Array>>>),
+): Promise<WriteResult | RealmRefusal> {
   if (!URL.canParse(url)) {
     return { refused: 'invalid-input', message: `${url} is not a URL` };
   }
@@ -548,6 +562,32 @@ function memoryWrite(
       refused: 'forbidden',
       message: `you may not write ${workspace}`,
     };
+  }
+  let content: string | Uint8Array;
+  if (typeof body === 'function') {
+    let opened = await body();
+    if (isRealmRefusal(opened)) {
+      return opened;
+    }
+    try {
+      let chunks: Uint8Array[] = [];
+      let reader = opened.getReader();
+      for (
+        let read = await reader.read();
+        !read.done;
+        read = await reader.read()
+      ) {
+        chunks.push(read.value);
+      }
+      content = new Uint8Array(Buffer.concat(chunks));
+    } catch (error) {
+      if (error instanceof BodyRefused) {
+        return error.refusal;
+      }
+      throw error;
+    }
+  } else {
+    content = body;
   }
   files.get(workspace)!.set(url.slice(workspace.length), content);
   return {

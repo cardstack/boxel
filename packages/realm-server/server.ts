@@ -324,6 +324,7 @@ function buildHttp2SecureServer(
   } catch (e) {
     throw new Error(
       `Unable to read TLS cert/key (${certFile}, ${keyFile}): ${(e as Error).message}`,
+      { cause: e },
     );
   }
   let tlsServer: http2.Http2SecureServer;
@@ -335,6 +336,7 @@ function buildHttp2SecureServer(
   } catch (e) {
     throw new Error(
       `Unable to construct HTTPS/h2 server (malformed cert?): ${(e as Error).message}`,
+      { cause: e },
     );
   }
   // Tear down wedged h2 sessions so a hung browser fetch rejects (and retries)
