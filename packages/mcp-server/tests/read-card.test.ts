@@ -114,6 +114,7 @@ async function call(
   return await readCardTool.call(args, READER, report, {
     realmAccess,
     docs: NO_DOCS,
+    deadline: Infinity,
     limits: DEFAULT_LIMITS,
   });
 }

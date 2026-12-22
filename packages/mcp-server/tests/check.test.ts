@@ -318,6 +318,7 @@ async function callTool(
     realmAccess,
     limits: { ...DEFAULT_LIMITS, resultBytes },
     docs: NO_DOCS,
+    deadline: Infinity,
   });
 }
 

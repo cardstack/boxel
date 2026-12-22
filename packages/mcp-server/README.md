@@ -101,6 +101,22 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
 
+## Writes
+
+Every tool that writes goes through the write core (`saveThenCheck`,
+`src/write-core.ts`, ADR 070). The tool names the workspace, the files and
+their sizes, and a `save(writeId, urls)` that makes its one `RealmAccess`
+call. The core mints the writeId the call sends as its client request id,
+refuses a path outside the workspace (or starting with `_`, or inside
+`.history/` or `.git/`) and a file over the realm's size limit
+(`Limits.writeBytes`) before anything is sent, then checks the write within
+5 seconds for card data and 20 for source files, and answers
+`{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
+answered as its refusal, with a `next` to read before writing again where a
+retry may have caused it. A write still in flight at the time limit, or whose
+call threw, is answered `saved: 'unknown'`: each write tool sets
+`writeTimedOut` as its `timedOut`.
+
 ## Docs and instructions
 
 `initialize` answers with the server's instructions (`src/instructions.ts`):
