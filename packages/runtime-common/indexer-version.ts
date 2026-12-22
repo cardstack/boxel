@@ -14,8 +14,21 @@
 // The hash covers everything the code under these paths runs: a realm-server
 // test fails when a file under an input imports, other than as a type, a
 // module outside the inputs or a package not in `INDEXER_VERSION_PACKAGES`.
-// Add the resolver's and the Node indexer's directories, and what they
-// import, as they land.
+// Add the Node indexer's directory, and what it imports, as it lands.
+
+// The files operation lowering is written in. The resolver is handed the pass
+// rather than importing it, since these import most of runtime-common. They
+// are hashed so a change to lowering rebuilds every entry, but what they
+// import isn't: the search grammar a declared query is translated with
+// (`query.ts`, `search-entry.ts`) can change without changing the version.
+export const INDEXER_VERSION_OPERATION_LOWERING: readonly string[] = [
+  'packages/runtime-common/card-operations/lowering.ts',
+  'packages/runtime-common/card-operations/bxl-emit.ts',
+  'packages/runtime-common/card-operations/call-api.ts',
+  'packages/runtime-common/card-operations/create-placement.ts',
+  'packages/runtime-common/card-operations/label.ts',
+  'packages/runtime-common/card-operations/query.ts',
+];
 
 // Repo-relative paths whose files are hashed, each a directory walked
 // recursively or a single file. A path that doesn't exist yet still
@@ -33,6 +46,12 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/executable-extensions.ts',
   'packages/runtime-common/realm-prefixes.ts',
   'packages/runtime-common/realm-identifiers.ts',
+  // The definition resolver, and what it imports beyond the parser's.
+  'packages/runtime-common/definition-resolver',
+  'packages/runtime-common/intern-field-definitions.ts',
+  'packages/runtime-common/serializers/names.ts',
+  // Operation lowering, which the resolver is handed.
+  ...INDEXER_VERSION_OPERATION_LOWERING,
 ];
 
 // npm packages the inputs import, each resolved from a repo-relative package

@@ -21,6 +21,7 @@ import ts from 'typescript';
 import { Preprocessor } from 'content-tag';
 import {
   INDEXER_VERSION_INPUTS,
+  INDEXER_VERSION_OPERATION_LOWERING,
   INDEXER_VERSION_PACKAGES,
 } from '@cardstack/runtime-common/indexer-version';
 import { computeIndexerVersion } from '../lib/indexer-version.ts';
@@ -167,10 +168,11 @@ module(basename(import.meta.filename), function () {
     assert.throws(() => versionOf(root), /can't hash the symlink/);
   });
 
-  test('covers the Module IR parser and bxl', function (assert) {
+  test('covers bxl, the Module IR parser and the definition resolver', function (assert) {
     for (let path of [
       'packages/bxl/src',
       'packages/runtime-common/module-ir',
+      'packages/runtime-common/definition-resolver',
     ]) {
       assert.true(INDEXER_VERSION_INPUTS.includes(path), path);
     }
@@ -187,7 +189,11 @@ module(basename(import.meta.filename), function () {
     let uncovered: string[] = [];
     for (let input of INDEXER_VERSION_INPUTS) {
       let path = join(repoRoot, input);
-      if (!existsSync(path)) {
+      if (
+        !existsSync(path) ||
+        // Hashed without what they import, as their declaration explains.
+        INDEXER_VERSION_OPERATION_LOWERING.includes(input)
+      ) {
         continue;
       }
       let files = statSync(path).isFile()

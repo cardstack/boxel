@@ -1,0 +1,192 @@
+import type { CodeRef } from '../code-ref.ts';
+import type {
+  ModuleIR,
+  Span,
+  Unread,
+  UnreadReason,
+} from '../module-ir/types.ts';
+import { isSerializerName } from '../serializers/names.ts';
+import {
+  inBaseRealm,
+  moduleOf,
+  type ClassNode,
+  type Lineage,
+} from './class-graph.ts';
+import type { RejectReason } from './types.ts';
+
+// Base realm modules are platform code, which the supported syntax doesn't
+// govern (ADR 066 §1.1). These markers in one leave nothing out of a
+// definition: a JavaScript computed field is recorded as computed, and an
+// option that isn't a literal is a description. Any other marker there hides
+// part of the definition, so it rejects as it does anywhere else.
+const HARMLESS_IN_BASE = new Set<UnreadReason>([
+  'js-compute',
+  'non-literal-option',
+  'platform-name-not-static',
+]);
+
+// The reasons a definition is rejected, each form once however many ways the
+// definition reaches it.
+export class ReasonList {
+  list: RejectReason[] = [];
+  #seen = new Set<string>();
+
+  // `ir` is the module the span is in.
+  add(ir: ModuleIR, { code, field, at, span }: RejectReason) {
+    let key = [moduleOf(ir), code, span?.start, span?.end].join(' ');
+    if (this.#seen.has(key)) {
+      return;
+    }
+    this.#seen.add(key);
+    this.list.push({
+      code,
+      ...(field !== undefined ? { field } : {}),
+      ...(at ? { at } : {}),
+      ...(span ? { span } : {}),
+    });
+  }
+}
+
+export function contains(outer: Span, inner: Span): boolean {
+  return outer.start <= inner.start && inner.end <= outer.end;
+}
+
+function isMarker(value: unknown, marker: Unread): boolean {
+  let { kind, span } = (value ?? {}) as Partial<Unread>;
+  return (
+    kind === 'unread' &&
+    span!.start === marker.span.start &&
+    span!.end === marker.span.end
+  );
+}
+
+// The markers in the classes of a definition's own lineage, and where that
+// lineage leaves the realm. A member a nearer class declares again is out of
+// the definition's reach, so its markers don't count.
+export function lineageReasons(
+  lineage: Lineage,
+  refs: CodeRef[],
+  // The place in the lineage of the class each field comes from.
+  ownerOf: (fieldName: string) => number | undefined,
+  // The field that leads to this lineage, when it is a private field type's.
+  through: string | undefined,
+  reasons: ReasonList,
+) {
+  for (let [i, { ir, cls }] of lineage.classes.entries()) {
+    let at = i === 0 && through === undefined ? undefined : refs[i];
+    let nearer = lineage.classes.slice(0, i).map((node) => node.cls);
+    for (let marker of ir.unread) {
+      if (
+        !contains(cls.span, marker.span) ||
+        (inBaseRealm(ir) && HARMLESS_IN_BASE.has(marker.reason))
+      ) {
+        continue;
+      }
+      let field = cls.fields.find((f) => contains(f.span, marker.span));
+      let operation = cls.operations.find((o) => contains(o.span, marker.span));
+      let redeclared = field
+        ? ownerOf(field.name) !== i
+        : operation
+          ? nearer.some((c) =>
+              c.operations.some((o) => o.name === operation.name),
+            )
+          : (['displayName', 'icon', 'serializerName'] as const).some(
+              (member) =>
+                isMarker(cls[member], marker) &&
+                nearer.some((c) => c[member] !== undefined),
+            );
+      if (!redeclared) {
+        reasons.add(ir, {
+          code: marker.reason,
+          field: through ?? field?.name,
+          at,
+          span: marker.span,
+        });
+      }
+    }
+  }
+  endReason(lineage, refs, through, reasons);
+  serializerNameReason(lineage, refs, through, reasons);
+}
+
+// What stops a definition from using a type for one of its fields: not
+// knowing what the type is, or how its values serialize. Anything else about
+// the type, such as a computed field of its own, is the type's own verdict.
+export function fieldTypeReasons(
+  type: Lineage,
+  refs: CodeRef[],
+  field: string,
+  reasons: ReasonList,
+) {
+  for (let [i, { ir, cls }] of type.classes.entries()) {
+    for (let marker of ir.unread) {
+      if (
+        isMarker(cls.extends, marker) ||
+        (marker.reason === 'serializer-override' &&
+          contains(cls.span, marker.span))
+      ) {
+        reasons.add(ir, {
+          code: marker.reason,
+          field,
+          at: refs[i],
+          span: marker.span,
+        });
+      }
+    }
+  }
+  endReason(type, refs, field, reasons);
+  serializerNameReason(type, refs, field, reasons);
+}
+
+function endReason(
+  { classes, end }: Lineage,
+  refs: CodeRef[],
+  field: string | undefined,
+  reasons: ReasonList,
+) {
+  if (end !== 'non-realm' && end !== 'other') {
+    // An `extends` the parser couldn't read is a marker already.
+    return;
+  }
+  let last = classes.length - 1;
+  let { ir, cls } = classes[last];
+  reasons.add(ir, {
+    code: codeOf(end),
+    field,
+    at: last === 0 && field === undefined ? undefined : refs[last],
+    span: cls.span,
+  });
+}
+
+// The reason a target that isn't a class in a realm rejects. Something a realm
+// module declares that the parser holds no class for was built by a function.
+export function codeOf(
+  kind: 'non-realm' | 'other',
+): 'non-realm-definition' | 'class-factory' {
+  return kind === 'non-realm' ? 'non-realm-definition' : 'class-factory';
+}
+
+function serializerNameReason(
+  { classes }: Lineage,
+  refs: CodeRef[],
+  field: string | undefined,
+  reasons: ReasonList,
+) {
+  let i = classes.findIndex(({ cls }) => cls.serializerName !== undefined);
+  if (i === -1) {
+    return;
+  }
+  let { ir, cls }: ClassNode = classes[i];
+  let name = cls.serializerName!;
+  let at = i === 0 && field === undefined ? undefined : refs[i];
+  if (typeof name !== 'string') {
+    reasons.add(ir, { code: name.reason, field, at, span: name.span });
+  } else if (!isSerializerName(name)) {
+    reasons.add(ir, {
+      code: 'unknown-serializer',
+      field,
+      at,
+      span: cls.span,
+    });
+  }
+}
