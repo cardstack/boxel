@@ -291,9 +291,35 @@ export class CommentField extends FieldDef {
   @field body = contains(StringField);
   @field author = linksTo(() => Person);
 }
+class Address extends FieldDef {
+  @field street = contains(StringField);
+}
+class Note extends CardDef {
+  @field text = contains(StringField);
+  @field author = linksTo(() => Person);
+}
 export class Ticket extends CardDef {
   @field state = contains(StringField);
   @field comments = containsMany(CommentField);
+  @field address = contains(Address);
+  @field note = linksTo(Note);
+
+  @operation static move = {
+    base: 'transform',
+    set: { 'address.street': 'Main' },
+  } satisfies OperationDeclaration;
+
+  @operation static addNote = {
+    base: 'create',
+    of: () => Note,
+    fill: { text: 'Hello' },
+  } satisfies OperationDeclaration;
+
+  @operation static addMisspelledNote = {
+    base: 'create',
+    of: () => Note,
+    fill: { txt: 'Hello' },
+  } satisfies OperationDeclaration;
 
   @operation static close = {
     base: 'transform',
@@ -651,6 +677,23 @@ export class Card extends CardDef {
       };
       let card = await resolveOne(files, 'a.gts', 'Card');
       assert.deepEqual(Object.keys(card.operations!), ['odd']);
+    });
+
+    test('checks what an operation creates against a private card type', async function (assert) {
+      for (let name of ['Ticket', 'Bug']) {
+        let { operations } = await resolveOne(FIXTURE, 'operations.gts', name);
+        let { addNote, addMisspelledNote } = operations!;
+        assert.deepEqual(addNote.of as any, {
+          type: 'fieldOf',
+          field: 'note',
+          card: { module: `${REALM}operations`, name },
+        });
+        assert.notOk(addNote.invalid, 'a field the type has is accepted');
+        assert.deepEqual(
+          addMisspelledNote.issues?.map(({ code, path }) => ({ code, path })),
+          [{ code: 'unknown-field', path: 'fill.txt' }],
+        );
+      }
     });
 
     test('rejects an operation that uses an imported value', async function (assert) {

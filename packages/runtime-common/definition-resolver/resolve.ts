@@ -339,15 +339,12 @@ class DefinitionResolver {
   // that can't be resolved makes every path through it an issue on the
   // operation, as it does when a tab lowers it.
   async #lookupDefinition(codeRef: CodeRef): Promise<Definition | undefined> {
-    if (!('module' in codeRef)) {
-      return undefined;
-    }
     try {
-      let target = await this.#graph.resolveCodeRef(codeRef);
-      if (target.kind === 'base-def') {
+      let target = await this.#targetOf(codeRef);
+      if (target?.kind === 'base-def') {
         return baseDefDefinition();
       }
-      return target.kind === 'class'
+      return target?.kind === 'class'
         ? (await this.#shapeOf(await this.#graph.lineage(target), codeRef))
             .definition
         : undefined;
@@ -357,6 +354,28 @@ class DefinitionResolver {
       }
       throw error;
     }
+  }
+
+  // What a code ref names. A class with no identity of its own is reached
+  // through the field that holds it or the class that extends it.
+  async #targetOf(codeRef: CodeRef): Promise<Target | undefined> {
+    if (!('type' in codeRef)) {
+      return await this.#graph.resolveCodeRef(codeRef);
+    }
+    let from = await this.#targetOf(codeRef.card);
+    if (from?.kind !== 'class') {
+      return undefined;
+    }
+    let lineage = await this.#graph.lineage(from);
+    if (codeRef.type === 'fieldOf') {
+      let { fields } = await this.#shapeOf(lineage, codeRef.card);
+      return fields.get(codeRef.field)?.type?.target;
+    }
+    let parent = lineage.classes[1];
+    if (parent) {
+      return { kind: 'class', ...parent };
+    }
+    return lineage.end === 'base-def' ? { kind: 'base-def' } : undefined;
   }
 
   // `through` is the field of the definition being resolved that leads to
