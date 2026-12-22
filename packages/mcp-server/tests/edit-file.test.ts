@@ -31,8 +31,9 @@ function versionOf(content: string): string {
 }
 
 // A workspace's files by path, each read with the hash of its content as its
-// version, as the realm reports one. `beforeRead` runs before each read, so a
-// test can change a file between the tool's reads.
+// version, as the realm reports one; a name with no extension is read as the
+// `.gts` file it names, as the realm resolves it. `beforeRead` runs before
+// each read, so a test can change a file between the tool's reads.
 function workspace(
   files: Record<string, string>,
   {
@@ -53,7 +54,12 @@ function workspace(
   let realmAccess: RealmAccess = realmAccessWith({
     async readFile({ url }) {
       beforeRead(files, ++reads);
-      let content = files[url.slice(NOTES.length)];
+      let path = url.slice(NOTES.length);
+      if (files[path] === undefined && files[`${path}.gts`] !== undefined) {
+        path = `${path}.gts`;
+        url = `${NOTES}${path}`;
+      }
+      let content = files[path];
       return content === undefined
         ? { refused: 'not-found', message: `no file at ${url}` }
         : {
@@ -83,6 +89,7 @@ async function edit(
   args: Record<string, unknown>,
   realmAccess: RealmAccess,
   report: McpCallReport = {},
+  deadline = Date.now() + DEFAULT_LIMITS.callTimeoutMs,
 ) {
   let result = await editFileTool.call(
     { workspace: NOTES, ...args },
@@ -91,7 +98,7 @@ async function edit(
     {
       realmAccess,
       docs: NO_DOCS,
-      deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+      deadline,
       limits: DEFAULT_LIMITS,
     },
   );
@@ -348,7 +355,7 @@ test('a lint past its deadline is lint-unavailable', async () => {
   );
   assert.ok('refused' in answer);
   assert.equal(answer.refused, 'lint-unavailable');
-  assert.match(answer.message, /didn't finish within/);
+  assert.match(answer.message, /didn't finish in time/);
 });
 
 test('a path no write names is refused before anything is read', async () => {
@@ -369,4 +376,58 @@ test('a path no write names is refused before anything is read', async () => {
   }
   assert.equal(read, false);
   assert.equal(notes.writes.length, 0);
+});
+
+test('a name the realm resolves to another file is refused, naming that file, and nothing is written', async () => {
+  let source = 'export const a = 1;\n';
+  let notes = workspace({ 'person.gts': source });
+  let { answer } = await edit(
+    {
+      path: 'person',
+      etag: versionOf(source),
+      edits: [{ oldText: '1', newText: '2' }],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(answer.refused, 'invalid-input');
+  assert.match(answer.next, /"person\.gts"/);
+  assert.equal(notes.writes.length, 0);
+  assert.deepEqual(Object.keys(notes.files), ['person.gts']);
+});
+
+test('a call already answered as timed out by the time it would save writes nothing', async () => {
+  let notes = workspace({ 'notes.md': NOTE });
+  let report: McpCallReport = {};
+  let { answer } = await edit(
+    {
+      path: 'notes.md',
+      etag: versionOf(NOTE),
+      edits: [{ oldText: 'Ada', newText: 'Lovelace' }],
+    },
+    notes.realmAccess,
+    report,
+    Date.now() - 1,
+  );
+  assert.equal(answer.refused, 'unavailable');
+  assert.match(answer.next, /Nothing was written/);
+  assert.equal(notes.writes.length, 0);
+  assert.equal(notes.files['notes.md'], NOTE);
+});
+
+test('a lint the realm rate-limited is passed on with when to try again', async () => {
+  let realmAccess = realmAccessWith({
+    lint: async () => ({
+      refused: 'rate-limited',
+      message: 'slow down',
+      retryAfterSeconds: 7,
+    }),
+  });
+  let answer = await lintStep({ realmAccess }, WRITER, {
+    workspace: NOTES,
+    path: 'person.gts',
+    content: 'export const a = 1;\n',
+  });
+  assert.ok('refused' in answer);
+  assert.equal(answer.refused, 'rate-limited');
+  assert.equal('retryAfterSeconds' in answer && answer.retryAfterSeconds, 7);
 });

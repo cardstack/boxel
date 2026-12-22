@@ -5,10 +5,10 @@
 // (`saveThenCheck`, ADR 070 §1.1) with `RealmAccess.writeSource`, which then
 // checks the write within its budget.
 //
-// The realm doesn't check `If-Match` on a source write yet, so the save reads
-// the file's version again just before it writes, and refuses it as
-// `version-conflict` if it moved. It sends the version as `ifMatch` too, so
-// the realm refuses a stale write itself once it checks.
+// The realm doesn't check `If-Match` on a source write, so the save reads the
+// file's version again just before it writes, and refuses it as
+// `version-conflict` if it moved. It sends the version as `ifMatch` as well,
+// which a realm that checks it refuses a stale write by.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
@@ -25,12 +25,13 @@ import {
 import { readBytesWithin } from '../limits.ts';
 import { toolResult, refusedResult } from '../tool-results.ts';
 import {
+  ANSWER_MARGIN_MS,
   RETRY_NEXT,
   saveThenCheck,
   writeTargets,
   writeTimedOut,
 } from '../write-core.ts';
-import { lintStep } from '../lint-step.ts';
+import { LINT_DEADLINE_MS, lintStep } from '../lint-step.ts';
 
 export const EDIT_FILE_TOOL_NAME = 'boxel_edit_file';
 
@@ -59,7 +60,7 @@ export const editFileTool: McpTool = {
       'Rules:',
       '- Put every edit to one file in one call. The edits apply in order, each to the text the one before left, and all or none.',
       '- Each `oldText` must appear exactly once in the file: copy it from a fresh read, with enough lines around it to be unique.',
-      "- `etag` is the version you read (`fetch`'s `metadata.etag`, or `saved[].etag` from this tool's last edit of the file). A file that changed since is refused `version-conflict`: read it again.",
+      "- `etag` is the file's version: `fetch`'s `metadata.etag`, or `saved[].etag` from this tool's last edit of the file, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
       "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors` with their lines, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
       '- The answer says what was `saved`, with its new `etag`, apart from `checks`: how indexing went, including cards that use the file. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- Safe to retry: a retry after the edit was saved is refused `version-conflict`. Read the file before editing it again.',
@@ -83,7 +84,8 @@ export const editFileTool: McpTool = {
         etag: {
           type: 'string',
           minLength: 1,
-          description: 'The version of the file you read.',
+          description:
+            "The file's version, as `fetch` gives it in `metadata.etag`.",
         },
         edits: {
           type: 'array',
@@ -149,6 +151,21 @@ async function editFile<C extends McpCaller>(
   if (isRealmRefusal(read)) {
     return refusedResult(read, report);
   }
+  if (read.url !== url) {
+    // The realm resolves a name with no extension to the file it names, but
+    // a write goes to the path it is given: the edit names the file itself.
+    let resolved = read.url.startsWith(targets.workspace)
+      ? read.url.slice(targets.workspace.length)
+      : read.url;
+    return refusedResult(
+      {
+        refused: 'invalid-input',
+        message: `${path} is not a file; it resolves to ${resolved}.`,
+        next: `Call the tool again with path ${JSON.stringify(resolved)}. Nothing was saved.`,
+      },
+      report,
+    );
+  }
   if (read.version !== etag) {
     return refusedResult(staleRefusal(path), report);
   }
@@ -156,11 +173,16 @@ async function editFile<C extends McpCaller>(
   if (isRealmRefusal(edited)) {
     return refusedResult(edited, report);
   }
-  let linted = await lintStep(context, caller, {
-    workspace: targets.workspace,
-    path,
-    content: edited,
-  });
+  // The lint never runs past the time the call has left to answer in.
+  let linted = await lintStep(
+    context,
+    caller,
+    { workspace: targets.workspace, path, content: edited },
+    Math.min(
+      LINT_DEADLINE_MS,
+      context.deadline - Date.now() - ANSWER_MARGIN_MS,
+    ),
+  );
   if ('refused' in linted) {
     return refusedResult(linted, report);
   }
@@ -170,8 +192,17 @@ async function editFile<C extends McpCaller>(
     kind: 'source',
     files: [{ path, bytes: Buffer.byteLength(content, 'utf8') }],
     async save(writeId, [target]) {
-      // Until the realm checks `If-Match` on a source write, the version is
-      // compared here, as close to the write as a read can be.
+      if (Date.now() >= context.deadline) {
+        // The call has been answered as having written nothing, so it
+        // writes nothing.
+        return {
+          refused: 'unavailable',
+          message: 'The call ran out of time before anything was written.',
+          next: 'Nothing was written; call the tool again.',
+        };
+      }
+      // The realm doesn't check `If-Match` on a source write, so the version
+      // is compared here, as close to the write as a read can be.
       let current = await readWhole(context, caller, target, path);
       if (isRealmRefusal(current)) {
         return current;
@@ -230,10 +261,10 @@ async function readWhole<C extends McpCaller>(
     };
   }
   if (read.version === undefined) {
+    // A module the realm builds for each read, such as a stylesheet's.
     return {
-      refused: 'unavailable',
-      message: `The workspace didn't report ${path}'s version, so it can't be edited safely.`,
-      next: 'Nothing was saved. Call the tool again in a moment.',
+      refused: 'invalid-input',
+      message: `${path} has no version to edit from, so this tool can't edit it.`,
     };
   }
   return read;
