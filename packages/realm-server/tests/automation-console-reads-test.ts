@@ -958,6 +958,30 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  // File traffic the realm servers counted on `day`, and its price.
+  async function countedTraffic(
+    day: string,
+    read: number,
+    written: number,
+    credits: number,
+  ) {
+    await query(dbAdapter, [
+      'INSERT INTO automation_file_traffic_days (automation_id, day, realm, read_bytes, written_bytes, credits) VALUES (',
+      param(rri(automationURL())),
+      ',',
+      param(day),
+      '::date,',
+      param(ri(realm.url)),
+      ',',
+      param(read),
+      ',',
+      param(written),
+      ',',
+      param(credits),
+      ')',
+    ]);
+  }
+
   module('an automation’s storage', function () {
     async function writeAsRun(runId: string, path: string, content: string) {
       await realm.write(path, content, {
@@ -1080,6 +1104,8 @@ module(basename(import.meta.filename), function (hooks) {
             days: 0,
             fileBytes: 0,
             indexBytes: 0,
+            readBytes: 0,
+            writtenBytes: 0,
             credits: 2,
           },
           {
@@ -1088,12 +1114,29 @@ module(basename(import.meta.filename), function (hooks) {
             days: 0,
             fileBytes: 0,
             indexBytes: 0,
+            readBytes: 0,
+            writtenBytes: 0,
             credits: 2,
           },
         ],
         'the storage charges written so far, newest first, each with no measured day to list',
       );
       assert.false(a.moreCharges, 'every charge is listed');
+      assert.deepEqual(a.trafficThisMonth, {
+        readBytes: 0,
+        writtenBytes: 0,
+        credits: 0,
+      });
+      await countedTraffic(daysAgo(0), 5000, 600, 1.5);
+      await countedTraffic(daysAgo(40), 9000, 900, 9);
+      response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: automationURL(),
+      });
+      assert.deepEqual(
+        response.body.data.attributes.trafficThisMonth,
+        { readBytes: 5000, writtenBytes: 600, credits: 1.5 },
+        "this month's traffic, before any charge for it",
+      );
     });
 
     test('each charge lists the days it billed since the charge before, from the switch-on day, with their bytes averaged', async function (assert) {
@@ -1136,6 +1179,17 @@ module(basename(import.meta.filename), function (hooks) {
           ')',
         ]);
       }
+      // Traffic isn't measured by the daily job, so a day it missed has some.
+      for (let [day, read, written] of [
+        [d(-2), 1, 1],
+        [d(0), 10, 1],
+        [d(2), 20, 2],
+        [d(3), 40, 4],
+        [d(5), 80, 8],
+        [d(6), 160, 16],
+      ] as const) {
+        await countedTraffic(day, read, written, 0.25);
+      }
       let owner = await ownerUser();
       for (let day of [d(2), d(5)]) {
         let spent = await spendCredits(dbAdapter, owner.id, 1, {
@@ -1164,6 +1218,8 @@ module(basename(import.meta.filename), function (hooks) {
           days: 2,
           fileBytes: 5000,
           indexBytes: 50,
+          readBytes: 120,
+          writtenBytes: 12,
           credits: 1,
         },
         {
@@ -1172,6 +1228,8 @@ module(basename(import.meta.filename), function (hooks) {
           days: 3,
           fileBytes: 2000,
           indexBytes: 200,
+          readBytes: 30,
+          writtenBytes: 3,
           credits: 1,
         },
       ]);
@@ -1468,6 +1526,9 @@ module(basename(import.meta.filename), function (hooks) {
         day: daysAgo(1),
         pricingVersion: 'test',
       });
+      // Traffic counts on the day it happened, charged or not.
+      await countedTraffic(daysAgo(0), 5000, 600, 1.5);
+      await countedTraffic(daysAgo(2), 5000, 600, 2.5);
       // A Run now is charged to whoever clicked, so it isn't counted.
       let runNow = await newRun(OWNER);
       await spendCredits(dbAdapter, owner.id, 40, {
@@ -1518,13 +1579,15 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(todays.credits.ai, 7);
       assert.strictEqual(todays.credits.indexing, 2);
       assert.strictEqual(todays.credits.storage, 1);
-      near(assert, todays.total, runCredits + 10);
+      assert.strictEqual(todays.credits.fileTraffic, 1.5);
+      near(assert, todays.total, runCredits + 11.5);
 
       let threeDaysAgo = a.days[26];
       assert.deepEqual(threeDaysAgo.credits, { runTime: 5 });
       assert.strictEqual(threeDaysAgo.runs, 1);
-      assert.deepEqual(a.days[27].credits, {}, 'a day with no charge is 0');
-      assert.strictEqual(a.days[27].total, 0);
+      assert.deepEqual(a.days[27].credits, { fileTraffic: 2.5 });
+      assert.deepEqual(a.days[28].credits, {}, 'a day with no charge is 0');
+      assert.strictEqual(a.days[28].total, 0);
 
       let spentToday = await automationCreditsSince(
         dbAdapterQuerier(dbAdapter),

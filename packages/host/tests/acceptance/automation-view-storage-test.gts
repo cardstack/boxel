@@ -266,6 +266,61 @@ module('Acceptance | automation view | storage', function (hooks) {
     );
   });
 
+  test('file traffic shows for the month so far, and beside what each charge billed for', async function (assert) {
+    view.answer = { status: 200, attributes: ACTIVE };
+    answerStorage({
+      dailyCredits: 0,
+      trafficThisMonth: {
+        readBytes: 7_000_000_000,
+        writtenBytes: 500_000_000,
+        credits: 340,
+      },
+      charges: [
+        {
+          day: `${thisMonth}-02`,
+          firstDay: `${thisMonth}-02`,
+          days: 1,
+          fileBytes: 0,
+          indexBytes: 0,
+          readBytes: 4_000_000_000,
+          writtenBytes: 200_000_000,
+          credits: 190,
+        },
+        {
+          day: `${thisMonth}-01`,
+          firstDay: `${thisMonth}-01`,
+          days: 1,
+          fileBytes: 0,
+          indexBytes: 0,
+          readBytes: 2_000_000_000,
+          writtenBytes: 100_000_000,
+          credits: 95,
+        },
+      ],
+      moreCharges: false,
+    });
+    await openStorage();
+
+    assert.ok(
+      text('[data-test-automation-storage]')?.includes(
+        'File traffic this month 7.5 GB',
+      ),
+    );
+    let month = `[data-test-automation-storage-month="${thisMonth}"]`;
+    assert
+      .dom(`${month} [data-test-automation-storage-charge-traffic]`)
+      .hasText('6 GB read, 300 MB written', 'the month adds its charges up');
+    await click(`${month} button`);
+    let charge = `[data-test-automation-storage-charge="${thisMonth}-02"]`;
+    await waitFor(charge);
+    assert
+      .dom(`${charge} [data-test-automation-storage-charge-traffic]`)
+      .hasText('4 GB read, 200 MB written');
+    assert
+      .dom('[data-test-automation-storage-empty]')
+      .includesText('No files', 'runs that only read files still cost');
+  });
+
   test('a paused automation still shows the daily charge, since Boxel charges for storage in every state', async function (assert) {
     view.answer = {
       status: 200,

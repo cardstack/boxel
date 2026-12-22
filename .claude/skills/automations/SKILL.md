@@ -2989,11 +2989,16 @@ prices) with `pricingVersion`; and `charges`, the storage charges in
 most once a day, and every month listed is whole). A charge covers the days since the
 previous one and is written once those days cost a whole credit (_The daily
 storage charge_ in the `pricing` skill), so each one lists its span:
-`{ day, firstDay, days, fileBytes, indexBytes, credits }`, where `day` is the
+`{ day, firstDay, days, fileBytes, indexBytes, readBytes, writtenBytes,
+credits }`, where `day` is the
 charge's last day (the day the ledger names it by), `firstDay` the first day
 it billed, `days` how many days it billed (fewer than the span when the
 daily job missed a day), and `fileBytes` and
-`indexBytes` the bytes measured on those days, averaged. The days are the
+`indexBytes` the bytes measured on those days, averaged. `readBytes` and
+`writtenBytes` are the file traffic the charge billed, summed over the span
+(_The daily storage charge_ in the `pricing` skill). `trafficThisMonth`
+(`readBytes`, `writtenBytes`, `credits`) is the traffic of the current UTC
+month, charged so far or not. The days are the
 `automation_storage_days` rows after the previous charge's day, starting no
 earlier than the switch-on day, the same rows `chargeAutomationStorage`
 summed (`storageCharges` in `handle-automations.ts`). Removing an automation

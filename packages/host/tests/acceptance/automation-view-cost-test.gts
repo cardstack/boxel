@@ -276,6 +276,28 @@ module('Acceptance | automation view | cost', function (hooks) {
     );
   });
 
+  test('file traffic is a kind of its own, stacked on storage', async function (assert) {
+    view.answer = { status: 200, attributes: ACTIVE };
+    answerCost({
+      days: {
+        '2030-01-14': span({ ai: 6, storage: 2, fileTraffic: 90, indexing: 3 }),
+      },
+      months: {
+        '2030-01': span({ ai: 6, storage: 2, fileTraffic: 90, indexing: 3 }),
+      },
+    });
+    await openCost();
+
+    let bar = '[data-test-automation-cost-bar="2030-01-14"]';
+    assert
+      .dom(bar)
+      .hasAttribute(
+        'aria-label',
+        'Monday, January 14: 101 credits, AI 6, Storage 2, File traffic 90, Indexing 3, 0 runs',
+      );
+    assert.dom(DAYS).includesText('File traffic', 'the legend names it');
+  });
+
   test('a limit the bars come near or pass shows as a line, and the axis takes in the limit and the tallest bar', async function (assert) {
     view.answer = { status: 200, attributes: ACTIVE };
     answerCost({

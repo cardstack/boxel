@@ -116,6 +116,8 @@ export type UsageUnit =
   | 'downloaded_gb'
   | 'file_storage_gb_months'
   | 'database_storage_gb_months'
+  | 'file_read_gb'
+  | 'file_written_gb'
   | 'ai_provider_usd'
   | 'ai_estimated_usd'
   | 'ai_input_tokens'

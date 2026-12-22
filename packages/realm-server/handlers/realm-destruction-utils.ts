@@ -209,6 +209,10 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM automation_storage_days WHERE realm =`,
     param(realmId),
   ]);
+  await q([
+    `DELETE FROM automation_file_traffic_days WHERE realm =`,
+    param(realmId),
+  ]);
   // And the realm from every decided commit of a run in another realm that
   // hasn't written it yet, with the files those runs staged for it, so the
   // commit's other realms can land. A run that hasn't decided keeps its

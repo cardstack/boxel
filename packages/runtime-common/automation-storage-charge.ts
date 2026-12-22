@@ -1,7 +1,8 @@
 // The daily storage charge (ADR 029): each switched-on automation's payer
 // pays for the files its runs created, at the file storage rate, and for
 // their rows in the index, at the database storage rate, for every day the
-// automation is switched on, whatever its state. A paused automation, one
+// automation is switched on, whatever its state, and for the file system
+// traffic its runs caused (ADR 072), at the rates for data read and written. A paused automation, one
 // waiting for credits or key approval, and a done automation still keep the
 // files, so the payer still pays for them: pausing an automation until just
 // before its next run would otherwise keep the files for free. Only removing
@@ -18,7 +19,8 @@
 // written only once those days cost at least a whole credit. The charge is
 // named by its last day, so an automation is charged at most once a day, and
 // a retried job writes nothing twice. Its usage records the GB-months of all
-// the days it covers.
+// the days it covers, and the GB its runs moved on them, which the realm
+// servers count as it happens (`automation_file_traffic_days`).
 //
 // Removing an automation deletes its `automations` row and its history, so
 // the automation is no longer measured or charged, and deletes the days
@@ -57,6 +59,8 @@ export interface AutomationStorageCharge {
   lastDay?: string;
   fileStorageGbMonths?: number;
   databaseStorageGbMonths?: number;
+  fileReadGb?: number;
+  fileWrittenGb?: number;
 }
 
 interface AutomationToCharge {
@@ -166,9 +170,24 @@ async function chargeOne(
     Number(measured.file_byte_days) / BYTES_PER_GB / DAYS_PER_AVERAGE_MONTH;
   let databaseStorageGbMonths =
     Number(measured.index_byte_days) / BYTES_PER_GB / DAYS_PER_AVERAGE_MONTH;
+  let [traffic] = (await query(dbAdapter, [
+    `SELECT COALESCE(SUM(read_bytes), 0) AS read_bytes,
+       COALESCE(SUM(written_bytes), 0) AS written_bytes
+     FROM automation_file_traffic_days WHERE automation_id =`,
+    param(automationId),
+    'AND day BETWEEN',
+    param(firstDay),
+    '::date AND',
+    param(day),
+    '::date',
+  ])) as unknown as { read_bytes: string; written_bytes: string }[];
+  let fileReadGb = Number(traffic.read_bytes) / BYTES_PER_GB;
+  let fileWrittenGb = Number(traffic.written_bytes) / BYTES_PER_GB;
   let usage = {
     file_storage_gb_months: fileStorageGbMonths,
     database_storage_gb_months: databaseStorageGbMonths,
+    file_read_gb: fileReadGb,
+    file_written_gb: fileWrittenGb,
   };
   let span = {
     automationId,
@@ -176,6 +195,8 @@ async function chargeOne(
     lastDay: day,
     fileStorageGbMonths,
     databaseStorageGbMonths,
+    fileReadGb,
+    fileWrittenGb,
   };
   let exactCredits = meteredCharges.exactCredits(usage);
   if (exactCredits === undefined) {

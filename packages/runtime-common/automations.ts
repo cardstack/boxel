@@ -2717,7 +2717,7 @@ function currentUnixSeconds(): number {
 }
 
 // Deletes a removed automation's storage days measured after its last
-// storage charge. Removing the automation stops its storage charge, and
+// storage charge, and the file traffic counted on them. Removing the automation stops its storage charge, and
 // switching the automation on again starts a new span from that day, so
 // those days are never charged. Every storage day kept then lies inside the
 // charge that billed it, which is how the storage view lists each charge's
@@ -2726,13 +2726,18 @@ async function dropUnchargedStorageDays(
   txQuery: Querier,
   automationId: RealmResourceIdentifier,
 ): Promise<void> {
-  await txQuery([
-    'DELETE FROM automation_storage_days WHERE automation_id =',
-    param(automationId),
-    `AND day > COALESCE((SELECT MAX(l.charge_day) FROM credits_ledger l
-       WHERE l.charge_kind = 'storage' AND l.run_id IS NULL
-         AND l.batch_id IS NULL AND l.automation_id =`,
-    param(automationId),
-    "), '-infinity'::date)",
-  ] as Expression);
+  for (let table of [
+    'automation_storage_days',
+    'automation_file_traffic_days',
+  ]) {
+    await txQuery([
+      `DELETE FROM ${table} WHERE automation_id =`,
+      param(automationId),
+      `AND day > COALESCE((SELECT MAX(l.charge_day) FROM credits_ledger l
+         WHERE l.charge_kind = 'storage' AND l.run_id IS NULL
+           AND l.batch_id IS NULL AND l.automation_id =`,
+      param(automationId),
+      "), '-infinity'::date)",
+    ] as Expression);
+  }
 }

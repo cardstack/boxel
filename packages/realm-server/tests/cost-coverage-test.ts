@@ -54,6 +54,8 @@ function testPricing(margin = '2'): Pricing {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: margin,
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   });
@@ -174,7 +176,9 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(Object.keys(byUnit).sort(), [
       'database_storage_gb_months',
       'downloaded_gb',
+      'file_read_gb',
       'file_storage_gb_months',
+      'file_written_gb',
       'prerender_tab_seconds',
       'worker_process_seconds',
     ]);
@@ -205,6 +209,8 @@ module(basename(import.meta.filename), function (hooks) {
     let storageUsage = {
       file_storage_gb_months: 3,
       database_storage_gb_months: 1.5,
+      file_read_gb: 20,
+      file_written_gb: 10,
     };
     for (let [charge, usage] of [
       [{ kind: 'run', realm: REALM, runId: RUN_A }, runUsage],
@@ -327,8 +333,8 @@ module(basename(import.meta.filename), function (hooks) {
     closeTo(
       assert,
       storage.costUsd,
-      3 * 0.3 + 1.5 * 0.115,
-      'storage cost prices files and index rows',
+      3 * 0.3 + 1.5 * 0.115 + 20 * 0.03 + 10 * 0.06,
+      'storage cost prices files, index rows and file traffic',
     );
     assert.strictEqual(storage.credits, meteredCredits(storageUsage, pricing));
 

@@ -21,6 +21,8 @@ export type MeteredUsage = Pick<
   | 'downloaded_gb'
   | 'file_storage_gb_months'
   | 'database_storage_gb_months'
+  | 'file_read_gb'
+  | 'file_written_gb'
 >;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
