@@ -647,6 +647,25 @@ So the pool enforces its own budget, by terminating the thread:
 - **One card per thread at a time,** so terminating a thread fails only the
   card that ran out of budget. A thread that dies for any other reason
   rejects its card, which is a host failure, not a verdict on the card.
+- **The pool samples the heap; V8's limit is only a backstop.** While a thread
+  works, and once after, the pool reads its heap every 5 ms
+  (`worker.getHeapStatistics()`) and terminates it over `heapLimitMb`. Don't
+  go back to `resourceLimits` as the budget. When one allocation overshoots
+  that limit by more than the 16 MB Node adds, V8 aborts the whole process, and
+  whether a formula does so changes back and forth as the limit rises, so a
+  test that passes at one limit says nothing about another. A process started
+  with `--max-old-space-size`, as the deployed workers are, also gives that
+  limit to its threads in place of `resourceLimits`.
+- **A sample counts garbage not yet collected,** so the pool caps the young
+  generation (`maxYoungGenerationSizeMb`), which V8 honours beside
+  `--max-old-space-size`. Without the cap, a formula that appends to a list
+  6,000 times goes over budget holding tens of KB. One that churns through
+  arrays of tens of megabytes still can.
+- **A sample wakes the thread,** which counts against its card's time budget,
+  so a thread that hasn't computed since its last sample isn't sampled.
+- **Some formulas can still abort the process:** a native call that allocates
+  hundreds of megabytes at once, or a runaway during a stall on the worker's
+  own thread. `docs/adr/remediation/064.md` lists the cases.
 - **The memory budget is the thread's heap, not the card's.** V8 can't meter
   one evaluation's allocation, and the memos of the passes a thread holds
   live in the same heap and grow with every card a pass reads, so a large

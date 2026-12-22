@@ -24,7 +24,7 @@ import {
 // stable: telemetry and the card's error row carry them.
 // - `bxl-time-budget`: the card's evaluation computed for longer than the
 //   budget allows. Time spent waiting on the linked-card reader doesn't count.
-// - `bxl-memory-budget`: the evaluation's thread ran out of its heap limit.
+// - `bxl-memory-budget`: the evaluation's thread used more than its heap limit.
 export type BxlOverBudgetReason = 'bxl-time-budget' | 'bxl-memory-budget';
 
 export interface BxlCardEvaluationRequest {
