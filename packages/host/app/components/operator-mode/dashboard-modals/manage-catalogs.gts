@@ -21,6 +21,7 @@ import perform from 'ember-concurrency/helpers/perform';
 
 import { baseRealm, type PublicRealmSummary } from '@cardstack/runtime-common';
 
+import { realmIdentifierSegments } from '@cardstack/host/lib/realm-utils';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import { hostAndPath } from '@cardstack/host/utils/host-urls';
@@ -187,6 +188,7 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
                         @src={{this.iconSrc realm}}
                         @size={{32}}
                         @shape='rounded'
+                        aria-hidden='true'
                       />
                     </:leading>
                   </Item>
@@ -236,6 +238,8 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
         /* The checkbox marks a picked row; List's selected tint on top of
            it reads as a third row state beside hover. */
         --pretui-selected: transparent;
+        /* Realm icons are rounded squares on the workspace tiles; match them. */
+        --pretui-avatar-radius: var(--boxel-border-radius-xs);
         margin-block-start: var(--boxel-sp-sm);
         scrollbar-color: color-mix(
             in oklch,
@@ -271,7 +275,7 @@ function displayName(realm: PublicRealmSummary): string {
   if (realm.name) {
     return realm.name;
   }
-  let segment = new URL(realm.url).pathname.split('/').filter(Boolean).pop();
+  let segment = realmIdentifierSegments(realm.url).pop();
   return (segment && titleize(segment.replace(/_/g, '-'))) || realm.url;
 }
 
@@ -291,7 +295,8 @@ export default class ManageCatalogs extends Component {
         @icon={{Settings}}
         @iconWidth='16'
         @iconHeight='16'
-        @variant='ghost'
+        @tone='neutral'
+        @appearance='plain'
         @size='s'
         {{on 'click' (fn this.setIsModalOpen true)}}
         data-test-manage-catalogs
