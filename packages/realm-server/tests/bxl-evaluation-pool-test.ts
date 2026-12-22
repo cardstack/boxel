@@ -23,6 +23,12 @@ const RUNAWAY_REGEX = '"' + 'a'.repeat(34) + '!" | test("^(a+)+$")';
 // Doubles an array 40 times in 40 steps, far under BXL's step limit, asking
 // for terabytes long before anything measures the output.
 const RUNAWAY_ALLOCATION = 'reduce range(0; 40) as $i ([0]; . + .) | length';
+// The heap limit for the tests that run it. V8 aborts the whole process, not
+// just the thread, when one allocation overshoots the limit by too much. For
+// this formula that happens at some limits, among them 52 to 63 MB and the
+// default 128 MB, and not from 64 to about 90 MB. This limit keeps clear of
+// both edges, so these tests don't show that the pool contains every allocation.
+const RUNAWAY_HEAP_LIMIT_MB = 72;
 
 const AUTHOR_ID = 'https://example.test/realm/Author/ada';
 const EDITOR_ID = 'https://example.test/realm/Author/grace';
@@ -186,7 +192,7 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 1,
       timeBudgetMs: 30_000,
-      heapLimitMb: 64,
+      heapLimitMb: RUNAWAY_HEAP_LIMIT_MB,
     });
     let pass = pool.beginPass(reader());
     let evaluation = await pass.evaluateCard({
@@ -209,7 +215,7 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 2,
       timeBudgetMs: 2_000,
-      heapLimitMb: 64,
+      heapLimitMb: RUNAWAY_HEAP_LIMIT_MB,
     });
     let pass = pool.beginPass(reader());
     let normal = (n: number) =>
@@ -423,7 +429,7 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 2,
       timeBudgetMs: 30_000,
-      heapLimitMb: 64,
+      heapLimitMb: RUNAWAY_HEAP_LIMIT_MB,
     });
     // Each read takes longer than a thread takes to start, so the two
     // warm-up cards land on different threads, and each thread's memo for
