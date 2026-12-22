@@ -86,7 +86,9 @@ export interface IndexVisitPass {
   // producer reads it at each visit.
   batch(): IndexVisitBatch;
   prerenderer: Prerenderer;
-  auth: string;
+  // The render sessions to visit with. Read at each visit, since a long pass
+  // renews them (see `renewedRenderSessions`).
+  auth(): string;
   // The pass's prerender batch id (see `IndexRunner`'s `#batchId`).
   batchId: string;
   // The commit-validation round now re-visiting, or 0 outside one. Read at
@@ -136,7 +138,7 @@ export class BrowserIndexVisitProducer implements IndexVisitProducer {
       batch: pass.batch(),
       jobInfo,
       jobPriority: priority,
-      auth: pass.auth,
+      auth: pass.auth(),
       batchId: pass.batchId,
       renderScopeRound: pass.renderScopeRound(),
       prerenderer: pass.prerenderer,

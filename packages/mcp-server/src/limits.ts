@@ -31,6 +31,13 @@ export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
   imageBytes: 5_000_000,
   callTimeoutMs: 55_000,
+  // The realm's defaults (`runtime-common/constants.ts`).
+  writeBytes: {
+    card: 512 * 1024,
+    file: 5 * 1024 * 1024,
+    audio: 20 * 1024 * 1024,
+    video: 50 * 1024 * 1024,
+  },
   rate: {
     call: { burst: 60, refillPerMinute: 60 },
     capture: { burst: 5, refillPerMinute: 10 },

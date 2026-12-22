@@ -49,6 +49,7 @@ class MockOperatorModeStateService extends Service {
     submode: 'interact' as 'interact' | 'code',
     codeSelection: undefined as string | undefined,
   };
+  isMobileViewport = false;
   addedStackItems: StackItem[] = [];
   trimmedStackItems: StackItem[] = [];
   replacedStackItems: { item: StackItem; newItem: StackItem }[] = [];
@@ -101,6 +102,7 @@ class MockOperatorModeStateService extends Service {
     this.trimmedStackItems = [];
     this.replacedStackItems = [];
     this.updatedCodePaths = [];
+    this.isMobileViewport = false;
     this.state = { submode: 'interact', codeSelection: undefined };
   }
 
@@ -566,6 +568,50 @@ module('Integration | Command | show-card', function (hooks) {
         1,
         'Stack index is 1 when numberOfStacks returns 3 (minimum of 3 and 1)',
       );
+    });
+
+    test('opens the card in the first stack on a phone-width viewport', async function (assert) {
+      const cardId = `${testRealmURL}Person/alice`;
+      mockOperatorModeStateService.isMobileViewport = true;
+
+      await command.execute({ cardId });
+
+      assert.strictEqual(
+        mockOperatorModeStateService.addedStackItems[0].stackIndex,
+        0,
+        'only the first stack is shown at this width',
+      );
+    });
+
+    test('on a phone-width viewport a card open only in the hidden second stack opens in the first stack', async function (assert) {
+      const cardId = `${testRealmURL}Person/alice`;
+      let first = new StackItem({
+        id: `${testRealmURL}Person/bob`,
+        stackIndex: 0,
+        format: 'isolated',
+      });
+      let hidden = new StackItem({
+        id: cardId,
+        stackIndex: 1,
+        format: 'isolated',
+      });
+      mockOperatorModeStateService.isMobileViewport = true;
+      mockOperatorModeStateService.state = {
+        submode: 'interact',
+        codeSelection: undefined,
+        stacks: [[first], [hidden]],
+      };
+
+      await command.execute({ cardId });
+
+      assert.strictEqual(
+        mockOperatorModeStateService.replacedStackItems.length,
+        0,
+        'the copy in the hidden stack is left alone',
+      );
+      let [added] = mockOperatorModeStateService.addedStackItems;
+      assert.strictEqual(added?.id, cardId, 'the card is added');
+      assert.strictEqual(added?.stackIndex, 0, 'to the first stack');
     });
 
     test('closes workspace chooser, if open', async function (assert) {

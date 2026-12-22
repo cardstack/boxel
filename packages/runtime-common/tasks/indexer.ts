@@ -31,6 +31,7 @@ import {
   type QueueCoalesceDecision,
   registerQueueJobDefinition,
 } from '../queue.ts';
+import { renewedRenderSessions } from '../render-session.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import { IndexRunner } from '../index-runner.ts';
 import { PassHandedOff, PassHandoff } from '../index-runner/pass-handoff.ts';
@@ -853,9 +854,11 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let auth = renewedRenderSessions(() =>
+      createPrerenderAuth(userId, prerenderPermissions, {
+        realmAuthority: true,
+      }),
+    );
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
@@ -1069,9 +1072,11 @@ const incrementalIndex: Task<
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let auth = renewedRenderSessions(() =>
+      createPrerenderAuth(userId, prerenderPermissions, {
+        realmAuthority: true,
+      }),
+    );
 
     let deferPrerenderHtml = args.deferPrerenderHtml === true;
     let carriedPrerenderHtmlChanges = Array.isArray(

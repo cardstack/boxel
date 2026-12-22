@@ -215,6 +215,7 @@ export default class RenderRoute extends Route<Model> {
     ) {
       return;
     }
+    error = this.#authGuard.sessionExpiredError ?? error;
     this.#markPrerenderUnusable(error);
     this.#setAllModelStatuses('unusable');
     this.handleRenderError(error);
@@ -226,6 +227,13 @@ export default class RenderRoute extends Route<Model> {
     }
     if (isBenignResizeObserverError(event)) {
       return;
+    }
+    let sessionExpiredError = this.#authGuard.sessionExpiredError;
+    if (sessionExpiredError) {
+      event.preventDefault();
+      event = new CustomEvent(event.type, {
+        detail: { reason: sessionExpiredError },
+      });
     }
     let elements = this.#ensurePrerenderElements();
     windowErrorHandler({
@@ -290,6 +298,13 @@ export default class RenderRoute extends Route<Model> {
     this.#modelStates.clear();
     this.#pendingReadyModels.clear();
     this.#modelPromises.clear();
+    // The cards a visit loaded stay for the next one, and so do the results of
+    // their query fields. A visit that lost its session leaves results that
+    // are missing rows, which the next visit would read without searching.
+    if (this.#authGuard.sessionExpiredError) {
+      this.store.resetCache();
+      this.cardContextStore.resetCache();
+    }
     this.#authGuard.unregister();
     this.#cardTypeTracker.clear();
     this.#restoreRenderTimers?.();
@@ -1766,6 +1781,10 @@ export default class RenderRoute extends Route<Model> {
     if (this.isDestroying || this.isDestroyed) {
       return;
     }
+    // A card that needs a row its refused search would have found throws an
+    // error of its own, which says no more about the card than the expired
+    // session does (ADR 051 §1.1).
+    error = this.#authGuard.sessionExpiredError ?? error;
     this.currentTransition?.abort();
     this.#rejectAllModelStates('error');
     let context = this.#deriveErrorContext(transition);
