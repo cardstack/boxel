@@ -158,6 +158,7 @@ check('a fold keeps its state apart from the rows', () => {
 
 check('text functions name no field of the text', () => {
   deepStrictEqual(jqMode('.title | index("x")').reads, ['title']);
+  deepStrictEqual(jqMode('.title | indices("x")').reads, ['title']);
   deepStrictEqual(jqMode('.title | gsub("(?<a>x)"; .a)').reads, ['title']);
 });
 
@@ -167,6 +168,47 @@ check('a value read whole is reported as whole', () => {
   deepStrictEqual(whole.wholeReads, ['address']);
   deepStrictEqual(jqMode('tojson').wholeReads, ['']);
   deepStrictEqual(jqMode('.address.city').wholeReads, []);
+});
+
+check('map_values copies all of what it writes back', () => {
+  const { reads, wholeReads } = jqMode(
+    '.items | map_values(select(.price > 1))',
+  );
+  deepStrictEqual(reads, ['items', 'items.price']);
+  deepStrictEqual(wholeReads, ['items']);
+});
+
+check('a formula that returns the card reads the card', () => {
+  deepStrictEqual(jqMode('select(.active)').reads, ['', 'active']);
+});
+
+check('flatten leaves the elements it lifts unread', () => {
+  const { reads, wholeReads } = jqMode(
+    '.sections | map(.items) | flatten | map(.price)',
+  );
+  deepStrictEqual(reads, [
+    'sections',
+    'sections.items',
+    'sections.items.price',
+  ]);
+  deepStrictEqual(wholeReads, []);
+});
+
+check('walking up a link repeats its fields and reads nothing whole', () => {
+  const { reads, wholeReads } = jqMode(
+    '[.category | recurse(.parent) | .name]',
+  );
+  deepStrictEqual(reads.slice(0, 2), ['category.name', 'category.parent.name']);
+  deepStrictEqual(wholeReads, []);
+});
+
+check('an entry gives no name to a field it may not have', () => {
+  deepStrictEqual(jqMode('.pairs | from_entries').reads, ['pairs']);
+  const rebuilt = jqMode(
+    '.rates | to_entries | map({key, value: .value.pct}) | from_entries',
+  );
+  deepStrictEqual(rebuilt.violations, []);
+  strictEqual(rebuilt.reads.join(), 'rates,rates.pct');
 });
 
 check('taking unnamed entries is not a whole read', () => {
@@ -336,6 +378,27 @@ const REFUSED: [string, BxlFormulaSource, string[]][] = [
       with: { sum: { mode: 'jq', source: 'def sum(a; b): a + b;' } },
     },
     ['helper-shadows-builtin in sum'],
+  ],
+  [
+    'an fx helper named like a builtin',
+    {
+      mode: 'jq',
+      source: '.x',
+      with: { sum: { mode: 'fx', source: 'def sum(a; b): a + b;' } },
+    },
+    ['helper-shadows-builtin in sum'],
+  ],
+  [
+    'a call to a helper that comes later, outside a cycle',
+    {
+      mode: 'jq',
+      source: 'b',
+      with: {
+        a: { mode: 'jq', source: 'def a(x): def b: 1; def unused: b; x;' },
+        b: { mode: 'jq', source: 'def b: a(1);' },
+      },
+    },
+    ['unknown-helper in b'],
   ],
   [
     'a helper that does not parse',
