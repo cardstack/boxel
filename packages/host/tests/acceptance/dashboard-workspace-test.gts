@@ -549,6 +549,24 @@ module('Acceptance | dashboard workspace', function (hooks) {
       assert.deepEqual(realmServer.userCatalogRealmIdentifiers, []);
     });
 
+    test('a public realm with no indexed name is titled from its URL', async function (assert) {
+      const unnamedURL = 'http://test-realm/someone-else/choreo_gallery/';
+      setupPublicReadableRealms([unnamedURL]);
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await click('[data-test-manage-catalogs]');
+      await waitFor(`[data-test-public-realm="${unnamedURL}"]`);
+
+      let row = `[data-test-public-realm="${unnamedURL}"]`;
+      assert.dom(row).includesText('Choreo Gallery');
+      assert
+        .dom(`${row} [data-test-pretui-avatar]`)
+        .hasAttribute(
+          'title',
+          'Choreo Gallery',
+          'the avatar takes its initials from the same name',
+        );
+    });
+
     test('canceling the catalog picker changes nothing', async function (assert) {
       await visitOperatorMode({ workspaceChooserOpened: true });
       await click('[data-test-manage-catalogs]');

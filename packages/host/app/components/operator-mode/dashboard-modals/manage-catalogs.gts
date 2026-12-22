@@ -23,6 +23,8 @@ import { baseRealm, type PublicRealmSummary } from '@cardstack/runtime-common';
 
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type RealmServerService from '@cardstack/host/services/realm-server';
+import { hostAndPath } from '@cardstack/host/utils/host-urls';
+import { titleize } from '@cardstack/host/utils/titleize';
 
 interface ManageCatalogsModalSignature {
   Args: {
@@ -166,6 +168,7 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
                 @onSelectionChange={{this.setSelected}}
                 @onActivate={{this.toggle}}
                 @itemNoun='realm'
+                @divided={{false}}
                 @emptyTitle='Nothing more to add'
                 @emptyMessage='Every public realm is already in your Catalogs or Your Workspaces.'
                 data-test-public-realm-list
@@ -173,17 +176,18 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
                 <:item as |realm|>
                   <Item
                     @title={{displayName realm}}
-                    @description={{realm.url}}
+                    @description={{hostAndPath realm.url}}
+                    @wrap={{true}}
+                    class='realm-item'
                     data-test-public-realm={{realm.url}}
                   >
                     <:leading>
-                      <span class='realm-icon'>
-                        <Avatar
-                          @name={{displayName realm}}
-                          @src={{this.iconSrc realm}}
-                          @size={{32}}
-                        />
-                      </span>
+                      <Avatar
+                        @name={{displayName realm}}
+                        @src={{this.iconSrc realm}}
+                        @size={{32}}
+                        @shape='rounded'
+                      />
                     </:leading>
                   </Item>
                 </:item>
@@ -203,14 +207,16 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
       </:default>
       <:footer>
         <Button
-          @variant='secondary'
+          @tone='neutral'
+          @appearance='outlined'
           {{on 'click' @onClose}}
           data-test-cancel-manage-catalogs
         >
           Cancel
         </Button>
         <Button
-          @variant='primary'
+          @tone='primary'
+          @appearance='accent'
           @busy={{this.save.isRunning}}
           @disabled={{this.isSaveDisabled}}
           {{on 'click' (perform this.save)}}
@@ -227,6 +233,10 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
       /* The dialog inherits the dashboard's scrollbar color;
          restate it from the dialog's own tokens, light or dark. */
       .realm-list-frame {
+        /* The checkbox marks a picked row; List's selected tint on top of
+           it reads as a third row state beside hover. */
+        --pretui-selected: transparent;
+        margin-block-start: var(--boxel-sp-sm);
         scrollbar-color: color-mix(
             in oklch,
             var(--muted-foreground) 50%,
@@ -234,12 +244,16 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
           )
           transparent;
       }
+      /* Scroller has no height argument; cap its viewport so a short
+         viewport keeps the footer on screen. */
       .realm-list-frame :deep(.pretui-scroller-viewport) {
         max-height: min(50dvh, 26rem);
       }
-      /* Realm icons are rounded squares on the workspace tiles; match them. */
-      .realm-icon :deep(.pretui-avatar) {
-        border-radius: var(--boxel-border-radius-xs);
+      /* In a narrow row Item moves its body under the icon, stacking
+         checkbox, icon, name and URL; keep them on one line, with the name
+         and URL wrapping beside the icon. */
+      .realm-item {
+        flex-wrap: nowrap;
       }
       .loading {
         display: flex;
@@ -250,8 +264,15 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
   </template>
 }
 
+// A realm whose realm.json isn't indexed yet has no name; title it from its
+// URL's last path segment (`choreo-gallery` → "Choreo Gallery") rather than
+// the URL the row already shows.
 function displayName(realm: PublicRealmSummary): string {
-  return realm.name ?? realm.url;
+  if (realm.name) {
+    return realm.name;
+  }
+  let segment = new URL(realm.url).pathname.split('/').filter(Boolean).pop();
+  return (segment && titleize(segment.replace(/_/g, '-'))) || realm.url;
 }
 
 // The gear beside the Catalogs heading that opens the catalog picker.
