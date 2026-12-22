@@ -1,0 +1,1307 @@
+# Card definition syntax
+
+This is the reference for what a card or field definition may contain. A definition is TypeScript that uses the card API's decorators, but only part of TypeScript is allowed in the places that decide what a card stores and how it is searched. The realm server reads those places with a parser and never runs them, so each has to be written in a form the parser can read. Everywhere else, such as in templates and methods, any JavaScript is fine.
+
+[ADR 066](adr/066-write-card-definitions-in-a-lint-enforced-subset-of-typescript.md) holds the rules this page explains, and the reasons for them.
+
+## Which rollout stage this describes
+
+> [!NOTE]
+> This page describes **stage 1**. The browser still indexes every card, lint reports none of these codes yet, and a form this page calls rejected still works, unless its entry says it fails in the browser too.
+
+| Stage               | A definition that uses a rejected form                                     | Lint             |
+| ------------------- | -------------------------------------------------------------------------- | ---------------- |
+| **1. Shadow (now)** | Works. The browser indexes its cards.                                      | Silent           |
+| 2. Browser fallback | Works. The browser indexes its cards, and Node indexes the others.         | Warns            |
+| 3. Node only        | Its cards become error rows, which keep showing their last indexed values. | Reports an error |
+
+The realm server never refuses to save a module because of its syntax, in any stage.
+
+## How to read an entry
+
+Each rejected form has one reason code, and each code has an entry on this page: the rule, an allowed example, a rejected example and the fix. The code is the entry's heading, so `#js-compute` links to the entry for `js-compute`. Codes never change meaning.
+
+Every example starts with these imports, which it leaves out. Imports from anywhere else are written in the example.
+
+```ts
+import {
+  CardDef,
+  FieldDef,
+  contains,
+  containsMany,
+  field,
+  linksTo,
+  linksToMany,
+} from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import { markDefinition } from '@cardstack/base/mark-definition';
+import NumberField from '@cardstack/base/number';
+import StringField from '@cardstack/base/string';
+import { bxl, fx, jq } from '@cardstack/bxl';
+```
+
+An example that needs a second module names each one in a comment on its first line.
+
+## At a glance
+
+```gts
+import { Component } from '@cardstack/base/card-api';
+import { Customer } from './customer';
+
+const InvoiceIcon = <template>
+  <svg viewBox='0 0 24 24' ...attributes><path d='M4 4h16v16H4z' /></svg>
+</template>;
+
+const InvoiceStatus = enumField(StringField, {
+  options: ['draft', 'sent', 'paid'],
+});
+
+export class Invoice extends CardDef {
+  static displayName = 'Invoice';
+  static icon = InvoiceIcon;
+
+  @field customer = linksTo(() => Customer, { searchable: 'name' });
+  @field status = contains(InvoiceStatus);
+  @field subtotal = contains(NumberField);
+  @field taxRate = contains(NumberField, {
+    description: 'A percentage, such as 8.25',
+  });
+  @field total = contains(NumberField, {
+    computeVia: bxl`ROUND(Subtotal * (1 + TaxRate / 100), 2)`,
+  });
+
+  // Nothing below decides what is stored or searched, so any JavaScript works.
+  get isLarge() {
+    return this.total > 1000;
+  }
+
+  static embedded = class Embedded extends Component<typeof Invoice> {
+    <template><@fields.customer /> owes <@fields.total /></template>
+  };
+}
+```
+
+## What may stay ordinary JavaScript
+
+The parser skips these, so they can hold any JavaScript. A formula can't reach them.
+
+- Templates: `static isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and any others.
+- Methods, getters, properties without a decorator, and other statics.
+- The `configuration` field option and the `options` of an `enumField`, which shape editing and display.
+- Functions, constants and components at module level, unless a definition depends on one.
+
+## Platform names
+
+The **platform functions** are the ones a definition is built from:
+
+| Name                                                          | Import it from                    |
+| ------------------------------------------------------------- | --------------------------------- |
+| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany` | `@cardstack/base/card-api`        |
+| `operation`                                                   | `@cardstack/base/operations`      |
+| `enumField` (the default export)                              | `@cardstack/base/enum`            |
+| `markDefinition`                                              | `@cardstack/base/mark-definition` |
+| `bxl`, `fx`, `jq`                                             | `@cardstack/bxl`                  |
+
+They are recognized by their import, not by their spelling. An alias or a namespace import works, and a function of your own called `contains` is just a function:
+
+```ts
+import { field as f, contains as has } from '@cardstack/base/card-api';
+import * as cardApi from '@cardstack/base/card-api';
+
+export class Note extends cardApi.CardDef {
+  @f title = has(StringField);
+  @cardApi.field body = cardApi.contains(StringField);
+}
+```
+
+Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
+
+### `platform-name-not-static`
+
+Use a platform function only where it does its work: `@field` and `@operation` as decorators, the field functions and `enumField` called where the field or class is defined, and `bxl`, `fx` and `jq` as tags or calls. Don't assign one to another name, pass it to a function, wrap it in a function of your own, or reach it with a computed key such as `cardApi['contains']`.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+const stored = field;
+
+export class Contact extends CardDef {
+  @stored email = contains(StringField);
+}
+```
+
+**Fix:** write the platform function out at each place you use it. To give it a shorter name, rename it in the import: `import { field as stored }`.
+
+## Classes
+
+A module may export any number of definitions, and a class doesn't have to be exported to be used as a field type or a parent in the same module. `export { A, B as C }`, `export { A } from './a'` and `export *` all work.
+
+The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
+
+```ts
+export const Priority = markDefinition(
+  enumField(StringField, { displayName: 'Priority', options: ['low', 'high'] }),
+);
+
+const Size = enumField(StringField, { options: ['S', 'M', 'L'] });
+
+export class Shirt extends CardDef {
+  @field priority = contains(Priority);
+  @field size = contains(Size);
+  @field fit = contains(enumField(StringField, { options: ['slim', 'loose'] }));
+}
+```
+
+### `non-literal-extends`
+
+`extends` names a class: one you import, one in the same module, or a member of a namespace import such as `base.CardDef`. It can't be a call or any other expression.
+
+**Allowed**
+
+```ts
+import { Timestamped } from './timestamped';
+
+export class Ticket extends Timestamped {
+  @field title = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+import { withTimestamps } from './mixins';
+
+export class Ticket extends withTimestamps(CardDef) {
+  @field title = contains(StringField);
+}
+```
+
+**Fix:** write what the mixin adds as a class of its own that extends `CardDef`, and extend that class. When a card needs fields from two places, put each set in a `FieldDef` and contain it.
+
+### `class-factory`
+
+A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name.
+
+**Allowed**
+
+```ts
+export const Status = markDefinition(
+  enumField(StringField, { options: ['open', 'closed'] }),
+);
+```
+
+**Rejected**
+
+```ts
+import { statusField } from './status-field';
+
+export const Status = markDefinition(statusField(['open', 'closed']));
+```
+
+**Fix:** if the function calls `enumField`, call `enumField` directly instead. Otherwise write the class out as `export class Status extends FieldDef { … }`.
+
+### `non-realm-definition`
+
+Definitions come only from modules that a realm serves, including the base realm and the catalog. A class from an npm package, a CDN or a module the app provides, such as `@cardstack/boxel-ui`, can't be a parent or a field type. You can still use such modules in templates and methods.
+
+**Allowed**
+
+```ts
+import { MoneyField } from './money-field';
+
+export class Order extends CardDef {
+  @field price = contains(MoneyField);
+}
+```
+
+**Rejected**
+
+```ts
+import { MoneyField } from 'https://cdn.example.com/money-field.js';
+
+export class Order extends CardDef {
+  @field price = contains(MoneyField);
+}
+```
+
+**Fix:** copy the definition into a realm and import it from there.
+
+### `non-literal-display-name`
+
+`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's.
+
+**Allowed**
+
+```ts
+export class Invoice extends CardDef {
+  static displayName = 'Invoice';
+}
+```
+
+**Rejected**
+
+```ts
+const PREFIX = 'Acme';
+
+export class Invoice extends CardDef {
+  static displayName = `${PREFIX} Invoice`;
+}
+```
+
+**Fix:** write the whole name as one string.
+
+### `non-literal-icon`
+
+`static icon` is the name of a component. The best custom icon is a template in the module that holds one `<svg>` of fixed markup, because its markup can be read without rendering it. An icon imported from `@cardstack/boxel-icons` is written the same way. A string, a call or a component written inline isn't a name, so it is rejected.
+
+**Allowed**
+
+```gts
+const TicketIcon = <template>
+  <svg viewBox='0 0 24 24' ...attributes><path d='M3 7h18v10H3z' /></svg>
+</template>;
+
+export class Ticket extends CardDef {
+  static icon = TicketIcon;
+}
+```
+
+**Rejected**
+
+```ts
+export class Ticket extends CardDef {
+  static icon = '<svg viewBox="0 0 24 24"><path d="M3 7h18v10H3z"/></svg>';
+}
+```
+
+**Fix:** put the `<svg>` in a `<template>` assigned to a constant, add `...attributes` to it, and set `static icon` to the constant's name.
+
+## Fields
+
+A field is `@field name = contains(Type, options)`, or the same with `containsMany`, `linksTo` or `linksToMany`. The options may be left out.
+
+### `field-initializer`
+
+The value of a `@field` is a call to `contains`, `containsMany`, `linksTo` or `linksToMany`, written there.
+
+**Allowed**
+
+```ts
+export class Person extends CardDef {
+  @field nickname = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+import { optionalText } from './field-helpers';
+
+export class Person extends CardDef {
+  @field nickname = optionalText();
+}
+```
+
+**Fix:** replace the helper call with the field call it returns.
+
+### `non-reference-type`
+
+A field's type is the name of a class, a member of a namespace import such as `money.MoneyField`, or an `enumField(…)` call. `linksTo` and `linksToMany` also take a function that returns the name, for a card that links to itself or to a card declared later.
+
+**Allowed**
+
+```ts
+export class Employee extends CardDef {
+  @field name = contains(StringField);
+  @field manager = linksTo(() => Employee);
+  @field reports = linksToMany(() => Employee);
+}
+```
+
+**Rejected**
+
+```ts
+import { fieldTypes } from './field-types';
+
+export class Employee extends CardDef {
+  @field name = contains(fieldTypes['name']);
+}
+```
+
+**Fix:** import the class and use its name. For a choice between values, use `enumField`.
+
+### `options-not-literal`
+
+A field's options are an object literal, written there, with no spread.
+
+**Allowed**
+
+```ts
+export class Product extends CardDef {
+  @field sku = contains(StringField, { description: 'The stock code' });
+}
+```
+
+**Rejected**
+
+```ts
+const shared = { description: 'The stock code' };
+
+export class Product extends CardDef {
+  @field sku = contains(StringField, { ...shared });
+}
+```
+
+**Fix:** write the options out on each field.
+
+### `unknown-option`
+
+A field takes these options and no others:
+
+| Option          | Value                                                                    |
+| --------------- | ------------------------------------------------------------------------ |
+| `computeVia`    | A [BXL formula](#computed-fields)                                        |
+| `searchable`    | `true`, a string literal or an array of string literals                  |
+| `query`         | An object literal of plain values, whose strings may hold `$this.<path>` |
+| `description`   | A string literal                                                         |
+| `eager`         | `true` or `false`                                                        |
+| `configuration` | Any JavaScript                                                           |
+
+**Allowed**
+
+```ts
+export class Product extends CardDef {
+  @field name = contains(StringField, {
+    description: 'Required',
+    configuration: { placeholder: 'Product name' },
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Product extends CardDef {
+  @field name = contains(StringField, { required: true });
+}
+```
+
+**Fix:** remove the option, which has no effect. Settings for how a field is edited or shown go in `configuration`.
+
+### `non-literal-option`
+
+The values of `searchable`, `query`, `description` and `eager` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field.
+
+**Allowed**
+
+```ts
+import { Venue } from './venue';
+
+export class Event extends CardDef {
+  @field city = contains(StringField);
+  @field nearby = linksToMany(() => Venue, {
+    query: {
+      filter: { eq: { city: '$this.city' } },
+      page: { size: 10, number: 0 },
+    },
+  });
+}
+```
+
+**Rejected**
+
+```ts
+import { Venue } from './venue';
+
+const nearbyVenues = { filter: { eq: { city: '$this.city' } } };
+
+export class Event extends CardDef {
+  @field city = contains(StringField);
+  @field nearby = linksToMany(() => Venue, { query: nearbyVenues });
+}
+```
+
+**Fix:** write the value where the option is. In a query, replace a computed value with a `$this.<path>` string.
+
+## Computed fields
+
+A computed field's `computeVia` is a formula in [BXL](../packages/bxl/README.md), Boxel's expression language. It takes one of two forms:
+
+- The tag, `` bxl`…` ``, for a readable formula. This is the usual form.
+- The call, ``bxl(jq`…`)`` or ``bxl(fx`…`)``, for a formula in jq, or one whose result is a compound field. For that, `{ as: SomeField }` names the field class to build.
+
+In a readable formula, name a field in PascalCase: `TaxRate` reads the field `taxRate`. A name in quotes is text, so `"Tax Rate"` is those words and not the field. In jq, write `.taxRate`.
+
+```ts
+export class BadgeField extends FieldDef {
+  @field label = contains(StringField);
+  @field tone = contains(StringField);
+}
+
+export class Order extends CardDef {
+  @field firstName = contains(StringField);
+  @field lastName = contains(StringField);
+  @field prices = containsMany(NumberField);
+
+  @field buyer = contains(StringField, {
+    computeVia: bxl`TEXTJOIN(" ", TRUE, FirstName, LastName)`,
+  });
+  @field total = contains(NumberField, {
+    computeVia: bxl`SUM(Prices)`,
+  });
+  @field badge = contains(BadgeField, {
+    computeVia: bxl(
+      jq`if (.prices | length) > 10 then { label: "Bulk", tone: "green" } else { label: "Standard", tone: "gray" } end`,
+      { as: BadgeField },
+    ),
+  });
+}
+```
+
+### `js-compute`
+
+`computeVia` is a BXL formula. A JavaScript function, or the name of one, is rejected.
+
+**Allowed**
+
+```ts
+export class Person extends CardDef {
+  @field firstName = contains(StringField);
+  @field lastName = contains(StringField);
+  @field fullName = contains(StringField, {
+    computeVia: bxl`TEXTJOIN(" ", TRUE, FirstName, LastName)`,
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Person extends CardDef {
+  @field firstName = contains(StringField);
+  @field lastName = contains(StringField);
+  @field fullName = contains(StringField, {
+    computeVia: function (this: Person) {
+      return `${this.firstName ?? ''} ${this.lastName ?? ''}`.trim();
+    },
+  });
+}
+```
+
+**Fix:** rewrite the function as a formula. Joining text with `&` writes an empty field as `null`, so use `TEXTJOIN` or `CONCAT` when a field may be empty. If the value is only displayed, never searched or read by another field, compute it in a getter or a template instead.
+
+### `bxl-string-form`
+
+A formula is a template literal with a tag. A plain string is rejected, and so are the older names `expression` and `expr`.
+
+**Allowed**
+
+```ts
+export class Line extends CardDef {
+  @field price = contains(NumberField);
+  @field double = contains(NumberField, { computeVia: bxl`Price * 2` });
+  @field triple = contains(NumberField, { computeVia: bxl(jq`.price * 3`) });
+}
+```
+
+**Rejected**
+
+```ts
+import { expression } from '@cardstack/bxl';
+
+export class Line extends CardDef {
+  @field price = contains(NumberField);
+  @field double = contains(NumberField, { computeVia: bxl('Price * 2') });
+  @field triple = contains(NumberField, {
+    computeVia: expression(jq`.price * 3`),
+  });
+}
+```
+
+**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``.
+
+### `bxl-interpolation`
+
+A formula is fixed text. A JavaScript `${…}` inside it, or a formula joined together with `+`, is rejected. BXL has its own interpolation, `\(…)`, which is fine. In the browser, a `${…}` in the `` bxl`…` `` tag fails too, and its module doesn't load.
+
+**Allowed**
+
+```ts
+export class Line extends CardDef {
+  @field price = contains(NumberField);
+  @field label = contains(StringField, { computeVia: bxl`"Costs \(.price)"` });
+  @field withTax = contains(NumberField, { computeVia: bxl`Price * 1.0825` });
+}
+```
+
+**Rejected**
+
+```ts
+const TAX = 1.0825;
+
+export class Line extends CardDef {
+  @field price = contains(NumberField);
+  @field withTax = contains(NumberField, {
+    computeVia: bxl(fx`Price * ${TAX}`),
+  });
+}
+```
+
+**Fix:** write the value into the formula. To share a value between formulas, put it in a [helper](#sharing-formulas-with-helpers).
+
+### `bxl-options`
+
+The only option a formula takes is `{ as: SomeField }`, where `SomeField` is the name of a class.
+
+**Allowed**
+
+```ts
+export class RangeField extends FieldDef {
+  @field low = contains(NumberField);
+  @field high = contains(NumberField);
+}
+
+export class Survey extends CardDef {
+  @field scores = containsMany(NumberField);
+  @field range = contains(RangeField, {
+    computeVia: bxl(jq`{ low: (.scores | min), high: (.scores | max) }`, {
+      as: RangeField,
+    }),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Survey extends CardDef {
+  @field scores = containsMany(NumberField);
+  @field best = contains(NumberField, {
+    computeVia: bxl(jq`.scores | max`, { memoize: false }),
+  });
+}
+```
+
+**Fix:** remove every option but `as`.
+
+### `bxl-syntax`
+
+A formula, and every helper it uses, is valid BXL. This fails in the browser too: the module doesn't load.
+
+**Allowed**
+
+```ts
+export class Line extends CardDef {
+  @field price = contains(NumberField);
+  @field quantity = contains(NumberField);
+  @field total = contains(NumberField, { computeVia: bxl`Price * Quantity` });
+}
+```
+
+**Rejected**
+
+```ts
+export class Line extends CardDef {
+  @field price = contains(NumberField);
+  @field quantity = contains(NumberField);
+  @field total = contains(NumberField, { computeVia: bxl`Price * (Quantity` });
+}
+```
+
+**Fix:** correct the formula at the position the message gives.
+
+## Sharing formulas with helpers
+
+A helper is a BXL `def`, alone in an exported `fx` or `jq` literal. Any module can import it. A formula that calls a helper names it in `bxl.with({ … })`, before the tag or the call. Separate a helper's arguments with `;`.
+
+```ts
+// money.gts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+export const atLeast = fx`def atLeast(amount; least): IF(amount < least, least, amount);`;
+```
+
+```ts
+// invoice.gts
+import { netOf } from './money';
+import * as money from './money';
+
+export class Invoice extends CardDef {
+  @field subtotal = contains(NumberField);
+  @field discount = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ netOf })`netOf(Subtotal; Discount)`,
+  });
+  @field due = contains(NumberField, {
+    computeVia: bxl.with({ netOf, atLeast: money.atLeast })(
+      jq`atLeast(netOf(.subtotal; .discount); 0)`,
+    ),
+  });
+}
+```
+
+The codes in this section fail in the browser too, except `with-not-literal` and `helper-name-mismatch`.
+
+### `with-not-literal`
+
+`bxl.with` takes an object literal with no spread. Each value is a helper imported by name, or a member of a namespace import such as `money.netOf`. A helper from the same module or a default import is rejected.
+
+**Allowed**
+
+```ts
+// money.gts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+```ts
+// order.gts
+import { netOf } from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ netOf })`netOf(Price; 10)`,
+  });
+}
+```
+
+**Rejected**
+
+```ts
+import * as money from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ ...money })`netOf(Price; 10)`,
+  });
+}
+```
+
+**Fix:** name each helper the formula uses. Move a helper defined beside the card into a module of its own.
+
+### `unknown-helper`
+
+A formula can call BXL's built-in functions and the helpers passed to `bxl.with`, and nothing else. Importing a helper isn't enough. When one helper calls another, pass both.
+
+**Allowed**
+
+```ts
+// money.gts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+```ts
+// order.gts
+import { netOf } from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ netOf })`netOf(Price; 10)`,
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl`netOf(Price; 10)`,
+  });
+}
+```
+
+**Fix:** import the helper and add it to `bxl.with({ … })`, or correct the function's name or its number of arguments.
+
+### `with-key-mismatch`
+
+Each key in `bxl.with({ … })` is the name after `def` in the helper.
+
+**Allowed**
+
+```ts
+// money.gts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+```ts
+// order.gts
+import { netOf as net } from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field discounted = contains(NumberField, {
+    computeVia: bxl.with({ netOf: net })`netOf(Price; 10)`,
+  });
+}
+```
+
+**Rejected**
+
+```ts
+// money.gts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+```ts
+// order.gts
+import { netOf } from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field discounted = contains(NumberField, {
+    computeVia: bxl.with({ net: netOf })`net(Price; 10)`,
+  });
+}
+```
+
+**Fix:** use the `def`'s name as the key, and call it by that name in the formula.
+
+### `helper-name-mismatch`
+
+A helper is exported under the name after its `def`.
+
+**Allowed**
+
+```ts
+// money.gts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+**Rejected**
+
+```ts
+// money.gts
+export const discount = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+**Fix:** give the export and the `def` the same name.
+
+### `helper-not-one-def`
+
+A helper literal holds one `def` and nothing after it.
+
+**Allowed**
+
+```ts
+// text.gts
+export const initial = jq`def initial(s): s[0:1];`;
+export const initials = jq`def initials(a; b): initial(a) + initial(b);`;
+```
+
+```ts
+// person.gts
+import { initial, initials } from './text';
+
+export class Person extends CardDef {
+  @field first = contains(StringField);
+  @field last = contains(StringField);
+  @field monogram = contains(StringField, {
+    computeVia: bxl.with({ initial, initials })`initials(First; Last)`,
+  });
+}
+```
+
+**Rejected**
+
+```ts
+// text.gts
+export const initials = jq`def initials(a; b): initial(a) + initial(b); def initial(s): s[0:1];`;
+```
+
+```ts
+// person.gts
+import { initials } from './text';
+
+export class Person extends CardDef {
+  @field first = contains(StringField);
+  @field last = contains(StringField);
+  @field monogram = contains(StringField, {
+    computeVia: bxl.with({ initials })`initials(First; Last)`,
+  });
+}
+```
+
+**Fix:** export each `def` as a helper of its own, and pass every one the formula needs.
+
+### `helper-shadows-builtin`
+
+A helper can't have the name of a built-in function that a readable formula would call instead. Capital letters don't tell them apart, so `sum` is taken by `SUM`.
+
+**Allowed**
+
+```ts
+// math.gts
+export const addUp = fx`def addUp(a; b): a + b;`;
+```
+
+```ts
+// trip.gts
+import { addUp } from './math';
+
+export class Trip extends CardDef {
+  @field out = contains(NumberField);
+  @field back = contains(NumberField);
+  @field miles = contains(NumberField, {
+    computeVia: bxl.with({ addUp })`addUp(Out; Back)`,
+  });
+}
+```
+
+**Rejected**
+
+```ts
+// math.gts
+export const sum = jq`def sum(a; b): a + b;`;
+```
+
+```ts
+// trip.gts
+import { sum } from './math';
+
+export class Trip extends CardDef {
+  @field out = contains(NumberField);
+  @field back = contains(NumberField);
+  @field miles = contains(NumberField, {
+    computeVia: bxl.with({ sum })`sum(Out; Back)`,
+  });
+}
+```
+
+**Fix:** use the built-in function, or rename the helper.
+
+### `recursive-helper`
+
+A helper can't call itself, directly or through other helpers, so every formula is sure to finish.
+
+**Allowed**
+
+```ts
+// math.gts
+export const factorial = jq`def factorial(n): reduce range(1; n + 1) as $i (1; . * $i);`;
+```
+
+```ts
+// puzzle.gts
+import { factorial } from './math';
+
+export class Puzzle extends CardDef {
+  @field pieces = contains(NumberField);
+  @field orders = contains(NumberField, {
+    computeVia: bxl.with({ factorial })(jq`factorial(.pieces)`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+// math.gts
+export const factorial = jq`def factorial(n): if n <= 1 then 1 else n * factorial(n - 1) end;`;
+```
+
+```ts
+// puzzle.gts
+import { factorial } from './math';
+
+export class Puzzle extends CardDef {
+  @field pieces = contains(NumberField);
+  @field orders = contains(NumberField, {
+    computeVia: bxl.with({ factorial })(jq`factorial(.pieces)`),
+  });
+}
+```
+
+**Fix:** use `reduce`, `map` or a built-in function over a list or a `range`.
+
+## What a formula may do
+
+A formula's value is stored when the card is indexed, so it has to depend on the card alone. It can't read the clock, a random number or who is looking, and it can't change data or hide errors. These rules are BXL's `derive` profile. They apply to every formula and to every helper it reaches, and they fail in the browser too: the module doesn't load.
+
+### `derive-call-banned`
+
+A formula can't call a function whose answer changes from one run to the next, such as `NOW()`, `TODAY()` or `RAND()`. It also can't call one that reads or acts outside the card, such as `env`, `input` or `error`.
+
+**Allowed**
+
+```ts
+export class Person extends CardDef {
+  @field birthYear = contains(NumberField);
+  @field turns18 = contains(NumberField, { computeVia: bxl`BirthYear + 18` });
+}
+```
+
+**Rejected**
+
+```ts
+export class Person extends CardDef {
+  @field birthYear = contains(NumberField);
+  @field age = contains(NumberField, {
+    computeVia: bxl`YEAR(TODAY()) - BirthYear`,
+  });
+}
+```
+
+**Fix:** store the date itself, and work out an age or "3 days ago" in the template that shows it.
+
+### `derive-context-banned`
+
+A formula can't read who is making a request, or the card before and after a change: `@User`, `$new`, `$old` and the like.
+
+**Allowed**
+
+```ts
+export class Task extends CardDef {
+  @field owner = contains(StringField);
+  @field label = contains(StringField, { computeVia: bxl`"For " & Owner` });
+}
+```
+
+**Rejected**
+
+```ts
+export class Task extends CardDef {
+  @field label = contains(StringField, {
+    computeVia: bxl`"For " & @User.name`,
+  });
+}
+```
+
+**Fix:** save the value in a field of the card and read that field.
+
+### `derive-try-banned`
+
+A formula can't use jq's `try` or `try … catch`. The short form, `?`, is allowed.
+
+**Allowed**
+
+```ts
+export class Reading extends CardDef {
+  @field raw = contains(StringField);
+  @field value = contains(NumberField, {
+    computeVia: bxl(jq`(.raw | tonumber?) // 0`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Reading extends CardDef {
+  @field raw = contains(StringField);
+  @field value = contains(NumberField, {
+    computeVia: bxl(jq`try (.raw | tonumber) catch 0`),
+  });
+}
+```
+
+**Fix:** use `?` with `//` for a default, or test the value first with `if` or `IF`.
+
+### `derive-assignment-banned`
+
+A formula returns a value and can't change one, so jq's `=`, `|=`, `+=` and the other assignments are rejected. In a readable formula `=` compares two values, which is fine.
+
+**Allowed**
+
+```ts
+export class Article extends CardDef {
+  @field tags = containsMany(StringField);
+  @field sortedTags = containsMany(StringField, {
+    computeVia: bxl(jq`.tags | sort`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Article extends CardDef {
+  @field tags = containsMany(StringField);
+  @field sortedTags = containsMany(StringField, {
+    computeVia: bxl(jq`(.tags |= sort) | .tags`),
+  });
+}
+```
+
+**Fix:** return the new value with a pipe or `map`.
+
+### `derive-recursive-descent-banned`
+
+A formula can't use jq's `..`, which visits every value in the card and in the cards it links to.
+
+**Allowed**
+
+```ts
+export class Budget extends CardDef {
+  @field amounts = containsMany(NumberField);
+  @field total = contains(NumberField, {
+    computeVia: bxl(jq`.amounts | add`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Budget extends CardDef {
+  @field amounts = containsMany(NumberField);
+  @field total = contains(NumberField, {
+    computeVia: bxl(jq`[.. | numbers] | add`),
+  });
+}
+```
+
+**Fix:** name the fields the formula reads.
+
+### `derive-control-flow-banned`
+
+A formula can't use jq's `label` and `break`.
+
+**Allowed**
+
+```ts
+export class Course extends CardDef {
+  @field scores = containsMany(NumberField);
+  @field firstPass = contains(NumberField, {
+    computeVia: bxl(jq`[.scores[] | select(. >= 60)][0]`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Course extends CardDef {
+  @field scores = containsMany(NumberField);
+  @field firstPass = contains(NumberField, {
+    computeVia: bxl(
+      jq`label $found | .scores[] | select(. >= 60) | (., break $found)`,
+    ),
+  });
+}
+```
+
+**Fix:** collect the matches in a list and take the first, as above.
+
+### `derive-format-banned`
+
+A formula can't use jq's format filters, such as `@json`, `@csv` and `@uri`.
+
+**Allowed**
+
+```ts
+export class Report extends CardDef {
+  @field rows = containsMany(StringField);
+  @field line = contains(StringField, {
+    computeVia: bxl(jq`.rows | join(",")`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Report extends CardDef {
+  @field rows = containsMany(StringField);
+  @field line = contains(StringField, {
+    computeVia: bxl(jq`.rows | @csv`),
+  });
+}
+```
+
+**Fix:** use a function instead, such as `join` for a list or `tojson` for `@json`.
+
+### `derive-def-recursive`
+
+A `def` written inside a formula, or inside a helper, can't call itself. This is the same rule as [`recursive-helper`](#recursive-helper), for a `def` that isn't passed with `bxl.with`.
+
+**Allowed**
+
+```ts
+export class Countdown extends CardDef {
+  @field start = contains(NumberField);
+  @field steps = containsMany(NumberField, {
+    computeVia: bxl(jq`def down(n): [range(0; n)] | reverse; down(.start)`),
+  });
+}
+```
+
+**Rejected**
+
+```ts
+export class Countdown extends CardDef {
+  @field start = contains(NumberField);
+  @field steps = containsMany(NumberField, {
+    computeVia: bxl(
+      jq`def down(n): if n <= 0 then [] else [n - 1] + down(n - 1) end; down(.start)`,
+    ),
+  });
+}
+```
+
+**Fix:** use `range`, `reduce` or `map`.
+
+## Primitive fields
+
+A primitive field holds one value and no fields of its own. Most cards only need the base realm's, such as `StringField` and `NumberField`. A realm may declare its own with `static [primitive]`. Its value is then stored and searched as it is, or through one of the platform's serializers when `static [fieldSerializer]` names one. [ADR 065](adr/065-serialize-and-search-a-primitive-field-only-through-the-platforms-named-serializers.md) has the reasons.
+
+```ts
+import { primitive } from '@cardstack/base/card-api';
+
+export class SkuField extends FieldDef {
+  static displayName = 'SKU';
+  static [primitive]: string;
+}
+```
+
+### `non-literal-serializer`
+
+`static [fieldSerializer]` is a string literal. `as const` after it is fine.
+
+**Allowed**
+
+```ts
+import { primitive } from '@cardstack/base/card-api';
+import { fieldSerializer } from '@cardstack/runtime-common';
+
+export class DueDateField extends FieldDef {
+  static [primitive]: Date;
+  static [fieldSerializer] = 'date';
+}
+```
+
+**Rejected**
+
+```ts
+import { primitive } from '@cardstack/base/card-api';
+import { fieldSerializer } from '@cardstack/runtime-common';
+
+const SERIALIZER = 'date';
+
+export class DueDateField extends FieldDef {
+  static [primitive]: Date;
+  static [fieldSerializer] = SERIALIZER;
+}
+```
+
+**Fix:** write the serializer's name as a string.
+
+### `unknown-serializer`
+
+`static [fieldSerializer]` names a serializer the platform has. They are the keys of `serializerMapping` in [`runtime-common/serializers`](../packages/runtime-common/serializers/index.ts). This fails in the browser too, when a card with the field is loaded or saved.
+
+**Allowed**
+
+```ts
+import { primitive } from '@cardstack/base/card-api';
+import { fieldSerializer } from '@cardstack/runtime-common';
+
+export class WeightField extends FieldDef {
+  static [primitive]: number;
+  static [fieldSerializer] = 'number';
+}
+```
+
+**Rejected**
+
+```ts
+import { primitive } from '@cardstack/base/card-api';
+import { fieldSerializer } from '@cardstack/runtime-common';
+
+export class WeightField extends FieldDef {
+  static [primitive]: number;
+  static [fieldSerializer] = 'kilograms';
+}
+```
+
+**Fix:** use a name from the list, or remove the line to store the value as it is.
+
+### `serializer-override`
+
+A realm's class can't define `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]`. Only the base realm may.
+
+**Allowed**
+
+```ts
+import { primitive } from '@cardstack/base/card-api';
+import { fieldSerializer } from '@cardstack/runtime-common';
+
+export class WorkEmailField extends FieldDef {
+  static [primitive]: string;
+  static [fieldSerializer] = 'email';
+}
+```
+
+**Rejected**
+
+```ts
+import { primitive, queryableValue } from '@cardstack/base/card-api';
+
+export class WorkEmailField extends FieldDef {
+  static [primitive]: string;
+  static [queryableValue](value: string) {
+    return value.toLowerCase();
+  }
+}
+```
+
+**Fix:** name a serializer that does what you need. To search or sort by a changed value, add a computed field that holds it.
+
+## Operations
+
+`@operation static name = { … }` declares an operation as data.
+
+### `operation-form`
+
+A declaration is an object literal on a static property. Its values are literals, class names, `params(…)`, `actor()`, `instance(…)`, `realmConfig(…)`, `card(…)`, `linkTo(…)` and the `bxl` tag, all imported from `@cardstack/base/operations`. It may use a constant that the module declares above it, if that constant's value follows the same rules. Any other call or expression is rejected.
+
+**Allowed**
+
+```ts
+import {
+  operation,
+  params,
+  type OperationDeclaration,
+} from '@cardstack/base/operations';
+
+export class Ticket extends CardDef {
+  @field status = contains(StringField);
+
+  @operation static setStatus = {
+    base: 'transform',
+    params: { status: StringField },
+    set: { status: params('status') },
+  } satisfies OperationDeclaration;
+}
+```
+
+**Rejected**
+
+```ts
+import {
+  operation,
+  type OperationDeclaration,
+} from '@cardstack/base/operations';
+import { defaultStatus } from './defaults';
+
+export class Ticket extends CardDef {
+  @field status = contains(StringField);
+
+  @operation static reset = {
+    base: 'transform',
+    set: { status: defaultStatus() },
+  } satisfies OperationDeclaration;
+}
+```
+
+**Fix:** write the value out, or take it as a parameter.

@@ -291,9 +291,11 @@ export { loadAllFormulaExtensions } from './bxl/bridge/lazy-formulas.ts';
 
 export {
   analyzeBxlFormula,
+  BXL_FORMULA_VIOLATION_CODES,
   type BxlFormulaAnalysis,
   type BxlFormulaSource,
   type BxlFormulaViolation,
+  type BxlFormulaViolationCode,
 } from './bxl/analysis/index.ts';
 
 export { createLinkedEvaluationPass } from './bxl/bridge/linked-cards.ts';
