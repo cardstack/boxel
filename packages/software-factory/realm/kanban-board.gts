@@ -18,7 +18,6 @@ import {
   ContextButton,
   KanbanColumnConfigSidebar,
   KanbanPlane,
-  Switch,
   Tooltip,
 } from '@cardstack/boxel-ui/components';
 import type {
@@ -26,6 +25,7 @@ import type {
   KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { Switch } from '@cardstack/pretui/components/switch';
 
 import Settings from '@cardstack/boxel-icons/settings';
 import SquareKanban from '@cardstack/boxel-icons/square-kanban';
@@ -226,8 +226,8 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
             <div class='kanban-column-visibility-toggle'>
               <span class='kanban-header-label'>Hide empty</span>
               <Switch
-                @isEnabled={{this.hideEmpty}}
-                @onChange={{this.toggleHideEmptyColumns}}
+                @checked={{this.hideEmpty}}
+                @onCheckedChange={{this.toggleHideEmptyColumns}}
                 @label='Hide empty columns'
                 data-test-hide-empty-switch
               />

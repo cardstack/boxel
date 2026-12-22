@@ -134,7 +134,7 @@ async function remoteMutation(
       : formatFetchError(error);
     throw new Error(
       `remote ${init.method ?? 'GET'} ${relPath} failed during "${testName}" after ${elapsedMs}ms: ${detail}`,
-      { cause: error instanceof Error ? error : undefined },
+      { cause: error },
     );
   } finally {
     clearTimeout(timeout);

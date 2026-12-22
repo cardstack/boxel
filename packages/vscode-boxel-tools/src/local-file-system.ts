@@ -757,7 +757,9 @@ export class LocalFileSystem {
         console.error(`Error reading file ${localFilePath}:`, fsError);
         const errorMessage =
           fsError instanceof Error ? fsError.message : String(fsError);
-        throw new Error(`Failed to read file: ${errorMessage}`);
+        throw new Error(`Failed to read file: ${errorMessage}`, {
+          cause: fsError,
+        });
       }
 
       // Construct the API URL

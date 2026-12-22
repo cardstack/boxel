@@ -74,3 +74,19 @@ export function describeError(err: unknown): string {
     ? `A ${name} with no message`
     : 'An error with no message';
 }
+
+// The error and every `cause` behind it, which is where the HTTP client puts
+// what actually happened (a body timeout, a reset socket) beneath a generic
+// "terminated" or "fetch failed".
+export function describeErrorChain(error: unknown): string {
+  let parts: string[] = [];
+  let current: any = error;
+  for (let depth = 0; current != null && depth < 5; depth++) {
+    let code = current.code ? ` [${current.code}]` : '';
+    parts.push(
+      `${current.name ?? 'Error'}${code}: ${current.message ?? current}`,
+    );
+    current = current.cause;
+  }
+  return parts.join(' <- ');
+}
