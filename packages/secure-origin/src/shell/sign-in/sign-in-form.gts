@@ -19,6 +19,7 @@ import { Input } from '@cardstack/pretui/components/input';
 import { bool } from '@cardstack/pretui/helpers';
 import SignInScreen from '../../screens/sign-in.gts';
 import { navigation } from '../navigation.js';
+import { submittedForm } from '../submitted-form.ts';
 import { asSentence, signInFailed } from '../sign-in-copy.js';
 import { cliParams, pageURL } from '../urls.js';
 
@@ -230,18 +231,14 @@ export default class SignInForm extends Component<Signature> {
     navigation.assign(pageURL('register', this.pageParams));
   };
 
-  // Sign In reads the fields themselves rather than what their input events
-  // tracked: an autofill or a password manager can fill a field without one,
-  // and what's sent should be what's on screen.
   private submit = async (event: Event) => {
     event.preventDefault();
     if (this.state.submitting) {
       return;
     }
-    let form = event.currentTarget as HTMLFormElement;
-    let data = new FormData(form);
-    let username = String(data.get('username') ?? '');
-    let password = String(data.get('password') ?? '');
+    let form = submittedForm(event);
+    let username = form.value('username');
+    let password = form.value('password');
     this.state.username = username;
     this.state.password = password;
     this.state.usernameError = username.trim()
@@ -254,7 +251,7 @@ export default class SignInForm extends Component<Signature> {
         ? 'password'
         : undefined;
     if (missing) {
-      (form.elements.namedItem(missing) as HTMLInputElement).focus();
+      form.focus(missing);
       return;
     }
     this.state.submitting = true;

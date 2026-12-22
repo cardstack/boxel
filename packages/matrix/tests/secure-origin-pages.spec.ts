@@ -218,8 +218,8 @@ test.describe('The secure origin’s pages', () => {
     await confirm.getByLabel('Re-Enter New Password').fill('short');
     await confirm.getByLabel('Re-Enter New Password').blur();
     await expect(
-      confirm.locator('[data-test-reset-password-btn]'),
-    ).toBeDisabled();
+      confirm.getByText('Password must be at least 8 characters long'),
+    ).toBeVisible();
     await confirm
       .getByLabel('Enter New Password', { exact: true })
       .fill(newPassword);

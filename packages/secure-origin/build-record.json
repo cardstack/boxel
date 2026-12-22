@@ -2254,7 +2254,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 682525,
+      "bytes": 682740,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -3032,7 +3032,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/password-reset/forgot-password.gts",
-          "size": 2471
+          "size": 2546
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3047,7 +3047,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/password-reset/reset-password.gts",
-          "size": 2755
+          "size": 2923
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3122,7 +3122,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-in-form.gts",
-          "size": 6821
+          "size": 6744
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3138,6 +3138,11 @@
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/signed-in.gts",
           "size": 8664
+        },
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/shell/submitted-form.ts",
+          "size": 271
         },
         {
           "package": "@cardstack/secure-origin",
