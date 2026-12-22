@@ -141,6 +141,50 @@ function memoryRealmAccess(
       }
       return { data: { id: url, type: 'directory', relationships } };
     },
+    // A workspace at the caller's own prefix, as the realm server makes one;
+    // an endpoint that holds one already is refused as existing.
+    async createWorkspace(input, caller) {
+      if (!caller.scopes.includes('boxel:write')) {
+        return {
+          refused: 'ceiling-exceeded',
+          message: 'requires write, scopes allow read',
+        };
+      }
+      let { endpoint, name } = input as Partial<typeof input>;
+      if (typeof endpoint !== 'string' || typeof name !== 'string') {
+        return {
+          refused: 'invalid-input',
+          message: 'endpoint and name are required and must be strings',
+        };
+      }
+      if (!/^[a-z0-9-]+$/.test(endpoint)) {
+        return {
+          refused: 'invalid-input',
+          message: `realm endpoint '${endpoint}' contains invalid characters`,
+        };
+      }
+      let owner = caller.user.slice(1).split(':')[0];
+      let url = `${BASE}${owner}/${endpoint}/`;
+      if (files.has(url)) {
+        return {
+          refused: 'already-exists',
+          message: `realm '${url}' already exists on this server`,
+        };
+      }
+      files.set(url, new Map());
+      store.get(caller.user)?.push({
+        url,
+        archived: false,
+        actions: new Set(['read', 'write'] as const),
+      });
+      return {
+        data: {
+          type: 'realm',
+          id: url,
+          attributes: { ...input, status: 'pending' },
+        },
+      };
+    },
     async listWorkspaces(_input, caller) {
       let ceiling = caller.scopes.includes('boxel:write')
         ? 'write'
@@ -366,7 +410,9 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'checkCapabilities',
       'lint',
       'prerenderModule',
+      'createWorkspace',
     ],
+    createsWorkspaces: true,
     async readWorkspace() {
       return {
         url: readWorkspaceURL,
