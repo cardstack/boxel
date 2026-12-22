@@ -168,7 +168,7 @@ export default class AttachedFileDropdownMenu extends Component<{
       <:trigger as |bindings|>
         <ContextButton
           @size='extra-small'
-          @label='file options'
+          @label='File options'
           @icon='context-menu-vertical'
           data-test-attached-file-dropdown-button={{@file.name}}
           data-test-copy-file-content={{this.fileContent}}

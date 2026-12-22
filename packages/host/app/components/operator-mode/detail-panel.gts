@@ -634,8 +634,7 @@ export default class DetailPanel extends Component<Signature> {
                   @size='extra-small'
                   @variant='destructive'
                   {{on 'click' (fn @delete this.fileURL)}}
-                  class='delete-module-button'
-                  @label='Delete Module'
+                  @label='Delete module'
                   data-test-delete-module-button
                 />
               {{/if}}
@@ -665,8 +664,7 @@ export default class DetailPanel extends Component<Signature> {
                   @size='extra-small'
                   @variant='destructive'
                   {{on 'click' (fn @delete this.fileURL)}}
-                  class='delete-module-button'
-                  @label='Delete Module'
+                  @label='Delete module'
                   data-test-delete-module-button
                 />
               {{/if}}
@@ -856,10 +854,6 @@ export default class DetailPanel extends Component<Signature> {
         justify-content: center;
         align-items: center;
         height: 100%;
-      }
-      .delete-module-button:focus:focus-visible:not(:disabled) {
-        outline: 2px solid var(--boxel-danger);
-        outline-offset: 0;
       }
     </style>
   </template>

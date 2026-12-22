@@ -43,7 +43,7 @@ type Members = Partial<
 // unless given.
 function cls(
   head: Pick<ClassIR, 'local' | 'form' | 'extends'> &
-    Partial<Pick<ClassIR, 'marked' | 'displayName'>>,
+    Partial<Pick<ClassIR, 'exportedAs' | 'marked' | 'displayName'>>,
   span: Span,
   members: Members = {},
 ): ClassIR {
@@ -295,6 +295,7 @@ const tests = Object.freeze({
             {
               local: 'Invoice',
               form: 'class',
+              exportedAs: 'Invoice',
               extends: CARD_DEF,
               displayName: 'Invoice',
             },
@@ -331,7 +332,7 @@ const tests = Object.freeze({
                     INVOICE,
                     "@field customer = linksTo(() => Customer, { searchable: 'name' });",
                   ),
-                  { thunk: true, options: { searchable: ['name'] } },
+                  { thunk: true, options: { searchable: 'name' } },
                 ),
                 fieldIR(
                   'total',
@@ -437,6 +438,7 @@ const tests = Object.freeze({
             {
               local: 'Status',
               form: 'enumField',
+              exportedAs: 'Status',
               extends: {
                 kind: 'import',
                 specifier: '@cardstack/base/string',
@@ -453,6 +455,7 @@ const tests = Object.freeze({
             {
               local: 'Ticket',
               form: 'class',
+              exportedAs: 'Ticket',
               extends: unread('non-literal-extends', extendsSpan),
             },
             {
@@ -629,6 +632,7 @@ export class Mine extends CardDef {}
         {
           local: 'Loud',
           form: 'class',
+          exportedAs: 'Loud',
           extends: unread('class-factory', factorySpan),
         },
         at(
@@ -640,6 +644,7 @@ export class Mine extends CardDef {}
         {
           local: 'Mine',
           form: 'class',
+          exportedAs: 'Mine',
           extends: {
             kind: 'import',
             specifier: './my-card-api',
@@ -1012,10 +1017,15 @@ const Plain = class {};
     assert.deepEqual(
       ir.classes.map((c) => [c.local, c.extends]),
       [
-        ['Inline', unread('class-factory', first)],
-        ['default', unread('class-factory', second)],
+        ['Inline', CARD_DEF],
+        ['default', CARD_DEF],
       ],
+      'each keeps its parent',
     );
+    assert.deepEqual(ir.unread, [
+      unread('class-factory', first),
+      unread('class-factory', second),
+    ]);
     assert.deepEqual(ir.exports, [
       { exported: 'Inline', local: 'Inline' },
       { exported: 'default', local: 'default' },
@@ -1856,13 +1866,7 @@ export class FromInline extends Inline {}
           },
         ],
         ['FromEnum', local('Tone')],
-        [
-          'Inline',
-          unread(
-            'class-factory',
-            at(source, 'class extends CardDef {}', 'const Inline'),
-          ),
-        ],
+        ['Inline', CARD_DEF],
         ['FromInline', local('Inline')],
       ],
     );
