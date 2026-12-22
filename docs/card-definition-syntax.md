@@ -60,7 +60,7 @@ export class Invoice extends CardDef {
   static displayName = 'Invoice';
   static icon = InvoiceIcon;
 
-  @field customer = linksTo(() => Customer, { searchable: 'name' });
+  @field customer = linksTo(() => Customer, { searchable: true });
   @field status = contains(InvoiceStatus);
   @field subtotal = contains(NumberField);
   @field taxRate = contains(NumberField, {
@@ -114,11 +114,11 @@ export class Note extends cardApi.CardDef {
 }
 ```
 
-Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
+Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A field declared with one gets no reason code: the parser misses it. For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
 
 ### `platform-name-not-static`
 
-Use a platform function only where it does its work: `@field` and `@operation` as decorators, the field functions and `enumField` called where the field or class is defined, and `bxl`, `fx` and `jq` as tags or calls. Don't assign one to another name, pass it to a function, wrap it in a function of your own, or reach it with a computed key such as `cardApi['contains']`.
+Use a platform function only where it does its work: `@field` and `@operation` as decorators, the field functions and `enumField` called where the field or class is defined, and `bxl`, `fx` and `jq` as tags or calls. Don't assign one to another name, pass it to a function, wrap it in a function of your own, or reach it with a computed key such as `cardApi['field']`.
 
 **Allowed**
 
@@ -145,6 +145,8 @@ export class Contact extends CardDef {
 A module may export any number of definitions, and a class doesn't have to be exported to be used as a field type or a parent in the same module. `export { A, B as C }`, `export { A } from './a'` and `export *` all work.
 
 The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
+
+The second argument of `enumField` is an object literal with no spread. Its `displayName` and `icon` follow the same rules as a class's, and its `options` may be any JavaScript.
 
 ```ts
 export const Priority = markDefinition(
@@ -236,7 +238,7 @@ export class Order extends CardDef {
 
 ### `non-literal-display-name`
 
-`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's.
+`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName`.
 
 **Allowed**
 
@@ -256,11 +258,11 @@ export class Invoice extends CardDef {
 }
 ```
 
-**Fix:** write the whole name as one string.
+**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable.
 
 ### `non-literal-icon`
 
-`static icon` is the name of a component. The best custom icon is a template in the module that holds one `<svg>` of fixed markup, because its markup can be read without rendering it. An icon imported from `@cardstack/boxel-icons` is written the same way. A string, a call or a component written inline isn't a name, so it is rejected.
+`static icon` is the name of a component. The best custom icon is a template in the module that holds one `<svg>` of fixed markup, because its markup can be read without rendering it. An icon imported from `@cardstack/boxel-icons` is written the same way. A template written inline or a call isn't a name, so it is rejected. So is a string, which doesn't work as an icon in the browser either.
 
 **Allowed**
 
@@ -276,13 +278,15 @@ export class Ticket extends CardDef {
 
 **Rejected**
 
-```ts
+```gts
 export class Ticket extends CardDef {
-  static icon = '<svg viewBox="0 0 24 24"><path d="M3 7h18v10H3z"/></svg>';
+  static icon = <template>
+    <svg viewBox='0 0 24 24' ...attributes><path d='M3 7h18v10H3z' /></svg>
+  </template>;
 }
 ```
 
-**Fix:** put the `<svg>` in a `<template>` assigned to a constant, add `...attributes` to it, and set `static icon` to the constant's name.
+**Fix:** assign the `<template>` to a constant, with `...attributes` on its `<svg>`, and set `static icon` to the constant's name.
 
 ## Fields
 
@@ -290,7 +294,7 @@ A field is `@field name = contains(Type, options)`, or the same with `containsMa
 
 ### `field-initializer`
 
-The value of a `@field` is a call to `contains`, `containsMany`, `linksTo` or `linksToMany`, written there.
+The value of a `@field` is a call to `contains`, `containsMany`, `linksTo` or `linksToMany`, written there by name. `cardApi.contains(…)` works, and `cardApi['contains'](…)` doesn't.
 
 **Allowed**
 
@@ -310,11 +314,11 @@ export class Person extends CardDef {
 }
 ```
 
-**Fix:** replace the helper call with the field call it returns.
+**Fix:** write the field call itself in place of the function that returns it.
 
 ### `non-reference-type`
 
-A field's type is the name of a class, a member of a namespace import such as `money.MoneyField`, or an `enumField(…)` call. `linksTo` and `linksToMany` also take a function that returns the name, for a card that links to itself or to a card declared later.
+A field's type is the name of a class, a member of a namespace import such as `money.MoneyField`, or an `enumField(…)` call. `linksTo` and `linksToMany` also take an arrow function with no braces, `() => Name`, for a card that links to itself or to a card declared later.
 
 **Allowed**
 
@@ -336,7 +340,7 @@ export class Employee extends CardDef {
 }
 ```
 
-**Fix:** import the class and use its name. For a choice between values, use `enumField`.
+**Fix:** import the class and use its name. Change `() => { return Name; }` to `() => Name`. For a choice between values, use `enumField`.
 
 ### `options-not-literal`
 
@@ -398,7 +402,7 @@ export class Product extends CardDef {
 
 ### `non-literal-option`
 
-The values of `searchable`, `query`, `description` and `eager` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field.
+The values of `searchable`, `query`, `description` and `eager` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field. `searchable` says which linked cards are searched along with this one. To leave one out, leave the option out: `false` is rejected.
 
 **Allowed**
 
@@ -468,7 +472,7 @@ export class Order extends CardDef {
 
 ### `js-compute`
 
-`computeVia` is a BXL formula. A JavaScript function, or the name of one, is rejected.
+`computeVia` is a BXL formula. A JavaScript function is rejected, and so is the name of a function or of a formula kept in a constant.
 
 **Allowed**
 
@@ -496,7 +500,7 @@ export class Person extends CardDef {
 }
 ```
 
-**Fix:** rewrite the function as a formula. Joining text with `&` writes an empty field as `null`, so use `TEXTJOIN` or `CONCAT` when a field may be empty. If the value is only displayed, never searched or read by another field, compute it in a getter or a template instead.
+**Fix:** rewrite the function as a formula. Joining text with `&` writes an empty field as `null`, so use `TEXTJOIN` or `CONCAT` when a field may be empty. If the value is only displayed, never searched or read by another field, compute it in a getter or a template instead. If the value is already a formula, write it here, with its `bxl`: `` fx`…` `` alone isn't one.
 
 ### `bxl-string-form`
 
@@ -526,7 +530,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``.
+**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
 
 ### `bxl-interpolation`
 
@@ -590,7 +594,7 @@ export class Survey extends CardDef {
 }
 ```
 
-**Fix:** remove every option but `as`.
+**Fix:** remove every option but `as`. If you remove `schema`, first change each quoted field name to PascalCase, since without `schema` a quoted name is text.
 
 ### `bxl-syntax`
 
@@ -616,7 +620,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** correct the formula at the position the message gives.
+**Fix:** correct the error the message describes.
 
 ## Sharing formulas with helpers
 
@@ -689,7 +693,7 @@ export class Order extends CardDef {
 
 ### `unknown-helper`
 
-A formula can call BXL's built-in functions and the helpers passed to `bxl.with`, and nothing else. Importing a helper isn't enough. When one helper calls another, pass both.
+A formula can call BXL's built-in functions and the helpers passed to `bxl.with`, and nothing else. Importing a helper isn't enough. In a readable formula, a field written in lowercase, such as `price`, looks like a call and gets this code too. When one helper calls another, pass both.
 
 **Allowed**
 
@@ -721,7 +725,7 @@ export class Order extends CardDef {
 }
 ```
 
-**Fix:** import the helper and add it to `bxl.with({ … })`, or correct the function's name or its number of arguments.
+**Fix:** import the helper and add it to `bxl.with({ … })`, or correct the function's name or its number of arguments. If the name is a field, write it in PascalCase, as in `Price`, or with a dot, as in `.price`.
 
 ### `with-key-mismatch`
 
@@ -882,7 +886,7 @@ export class Trip extends CardDef {
 
 ### `recursive-helper`
 
-A helper can't call itself, directly or through other helpers, so every formula is sure to finish.
+A helper can't call itself, directly or through other helpers.
 
 **Allowed**
 
@@ -926,11 +930,11 @@ export class Puzzle extends CardDef {
 
 ## What a formula may do
 
-A formula's value is stored when the card is indexed, so it has to depend on the card alone. It can't read the clock, a random number or who is looking, and it can't change data or hide errors. These rules are BXL's `derive` profile. They apply to every formula and to every helper it reaches, and they fail in the browser too: the module doesn't load.
+A formula's value is stored when the card is indexed, so it can depend only on the card and the cards it links to: `Customer.Name` reads through a link. It can't read the clock, a random number or who is looking, and it can't change data. These rules are BXL's `derive` profile. They apply to every formula and to every helper it reaches, and they fail in the browser too: the module doesn't load.
 
 ### `derive-call-banned`
 
-A formula can't call a function whose answer changes from one run to the next, such as `NOW()`, `TODAY()` or `RAND()`. It also can't call one that reads or acts outside the card, such as `env`, `input` or `error`.
+A formula can't call a function whose answer changes from one run to the next, such as `NOW()`, `TODAY()` or `RAND()`. That includes `isAfter` and others that use the current time when you leave out a date, even if you pass both. It also can't call one that reads or acts outside the card, such as `env`, `input` or `error`.
 
 **Allowed**
 
@@ -952,7 +956,7 @@ export class Person extends CardDef {
 }
 ```
 
-**Fix:** store the date itself, and work out an age or "3 days ago" in the template that shows it.
+**Fix:** store the date itself, and work out an age or "3 days ago" in the template that shows it. Compare two dates with `<` or `>`. For a random value, set a field when the card is created and read that. In place of `error`, return `null`.
 
 ### `derive-context-banned`
 
@@ -963,7 +967,9 @@ A formula can't read who is making a request, or the card before and after a cha
 ```ts
 export class Task extends CardDef {
   @field owner = contains(StringField);
-  @field label = contains(StringField, { computeVia: bxl`"For " & Owner` });
+  @field label = contains(StringField, {
+    computeVia: bxl`CONCAT("For ", Owner)`,
+  });
 }
 ```
 
@@ -1198,7 +1204,7 @@ export class DueDateField extends FieldDef {
 
 ### `unknown-serializer`
 
-`static [fieldSerializer]` names a serializer the platform has. They are the keys of `serializerMapping` in [`runtime-common/serializers`](../packages/runtime-common/serializers/index.ts). This fails in the browser too, when a card with the field is loaded or saved.
+`static [fieldSerializer]` names a serializer the platform has. They are `absolute-code-ref`, `big-integer`, `boolean`, `code-ref`, `date`, `datetime`, `email`, `ethereum-address`, `image-size`, `json`, `number`, `path-specifier`, `phone`, `policy-predicate`, `route-json` and `string-to-content`. This fails in the browser too, when a card with the field is loaded or saved.
 
 **Allowed**
 

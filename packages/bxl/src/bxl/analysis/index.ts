@@ -17,7 +17,6 @@ import {
   callsOutOfScope,
   parseWithHelpers,
   programUnits,
-  type HelperErrorCode,
   type HelperSource,
   type ParsedWithHelpers,
   type ProgramUnits,
@@ -38,12 +37,6 @@ export interface BxlFormulaSource {
   schema?: ReadableSchema;
 }
 
-export type BxlFormulaViolationCode =
-  | HelperErrorCode
-  | 'recursive-helper'
-  | 'unknown-helper'
-  | BxlDeriveIssueCode;
-
 /** Every code a violation can have. */
 export const BXL_FORMULA_VIOLATION_CODES = [
   'bxl-syntax',
@@ -53,7 +46,10 @@ export const BXL_FORMULA_VIOLATION_CODES = [
   'unknown-helper',
   'with-key-mismatch',
   ...BXL_DERIVE_ISSUE_CODES,
-] as const satisfies readonly BxlFormulaViolationCode[];
+] as const;
+
+export type BxlFormulaViolationCode =
+  (typeof BXL_FORMULA_VIOLATION_CODES)[number];
 
 export interface BxlFormulaViolation {
   code: BxlFormulaViolationCode;

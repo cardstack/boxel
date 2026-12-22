@@ -48,7 +48,7 @@ interface Entry {
   code: string;
   allowed: Example[];
   rejected: Example[];
-  hasFix: boolean;
+  fix: string;
 }
 
 // The doc's first code block holds the imports every example starts with. An
@@ -77,16 +77,20 @@ function readDoc(markdown: string) {
           others.push(example);
         }
         let name = /^\/\/ (\S+)\.gts$/.exec(block.text[0])?.[1] ?? 'example';
+        if (example.modules.has(name)) {
+          throw new Error(`line ${block.line}: a second ${name} module`);
+        }
         example.modules.set(name, `${imports}\n${source}\n`);
       }
       block = undefined;
-    } else if (/^```g?ts$/.test(line)) {
+    } else if (line.startsWith('```')) {
+      if (!/^```g?ts$/.test(line)) {
+        throw new Error(`line ${i + 1}: a code block must be ts or gts`);
+      }
       block = { line: i + 1, text: [] };
     } else if (line.startsWith('#')) {
       let code = /^### `(.+)`$/.exec(line)?.[1];
-      entry = code
-        ? { code, allowed: [], rejected: [], hasFix: false }
-        : undefined;
+      entry = code ? { code, allowed: [], rejected: [], fix: '' } : undefined;
       if (entry) {
         entries.push(entry);
       }
@@ -95,7 +99,7 @@ function readDoc(markdown: string) {
       example = { line: i + 1, modules: new Map() };
       entry![line === '**Allowed**' ? 'allowed' : 'rejected'].push(example);
     } else if (line.startsWith('**Fix:**')) {
-      entry!.hasFix = true;
+      entry!.fix = line.slice('**Fix:**'.length).trim();
       example = undefined;
     } else if (line !== '') {
       example = undefined;
@@ -106,9 +110,13 @@ function readDoc(markdown: string) {
 
 const { entries, others } = readDoc(doc);
 
-// The codes an example gives, from the parser, the analysis of each formula
-// with the helpers it names, and what the resolver checks on the parsed form.
-async function codesIn({ modules }: Example): Promise<string[]> {
+// The codes an example gives, from the parser, the analysis of its helpers and
+// of each formula with the helpers it names, and what the resolver checks on
+// the parsed form.
+async function codesIn({ line, modules }: Example): Promise<string[]> {
+  if (modules.size === 0) {
+    throw new Error(`line ${line}: an example with no code block`);
+  }
   let irs = new Map<string, ModuleIR>();
   for (let [name, source] of modules) {
     let ir = await parseModuleIR(`https://realm.example/${name}.gts`, source);
@@ -121,6 +129,17 @@ async function codesIn({ modules }: Example): Promise<string[]> {
   for (let ir of irs.values()) {
     ir.unread.forEach(({ reason }) => codes.add(reason));
     resolverCodes(ir).forEach((code) => codes.add(code));
+    // A module's helpers may call each other, so they are checked together.
+    analyzeBxlFormula({
+      mode: 'jq',
+      source: '.',
+      with: Object.fromEntries(
+        ir.helpers.map(({ defName, mode, source }) => [
+          defName,
+          { mode, source },
+        ]),
+      ),
+    }).violations.forEach(({ code }) => codes.add(code));
     for (let { fields } of ir.classes) {
       for (let { options } of fields) {
         if (options.computeVia && 'source' in options.computeVia) {
@@ -195,11 +214,11 @@ module(basename(import.meta.filename), function () {
     }
   });
 
-  for (let { code, allowed, rejected, hasFix } of entries) {
+  for (let { code, allowed, rejected, fix } of entries) {
     test(`the ${code} entry's examples do what it says`, async function (assert) {
       assert.true(allowed.length > 0, 'has an allowed example');
       assert.true(rejected.length > 0, 'has a rejected example');
-      assert.true(hasFix, 'has a fix');
+      assert.notStrictEqual(fix, '', 'has a fix');
       for (let example of allowed) {
         assert.deepEqual(await codesIn(example), [], `line ${example.line}`);
       }
