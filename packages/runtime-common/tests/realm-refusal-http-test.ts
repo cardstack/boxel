@@ -95,6 +95,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'invalid-input': { code: 'invalid-input' },
   'not-found': { code: 'not-found', id: `${REALM}missing/` },
   conflict: { code: 'conflict' },
+  'already-exists': { code: 'already-exists', id: `${REALM}` },
   unprocessable: { code: 'unprocessable' },
   'too-early': { code: 'too-early' },
   'card-write-refused': {
@@ -130,6 +131,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       detail: 'the request body is not valid JSON',
     },
   },
+  'empty-lint-source': { code: 'empty-lint-source' },
   'connect-session-dead': {
     code: 'connect-session-dead',
     connectStatus: 'sign-in-again',
@@ -155,7 +157,8 @@ void noRefusalCarriesAResponse;
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
 // the call, worded as the route words its own 409, 422 and 425, a card
-// write's own refusal, worded as the card routes word theirs, a run
+// write's own refusal, worded as the card routes word theirs, an empty
+// lint source, worded as the lint route's own 400, a run
 // refused a report for what it staged, worded as the route's own 406, and the
 // index being unavailable, worded as any failure's 500, which the inverse
 // cannot tell from a route's answer.
@@ -163,6 +166,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
   'conflict',
+  'already-exists',
   'unprocessable',
   'too-early',
   'card-write-refused',
@@ -172,6 +176,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'operation-refused',
   'invalid-query',
   'invalid-capability-check',
+  'empty-lint-source',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -374,6 +379,7 @@ const tests = Object.freeze({
         | 'invalid-input'
         | 'not-found'
         | 'conflict'
+        | 'already-exists'
         | 'unprocessable'
         | 'too-early'
         | 'card-write-refused'
@@ -385,6 +391,7 @@ const tests = Object.freeze({
         | 'operation-refused'
         | 'invalid-query'
         | 'invalid-capability-check'
+        | 'empty-lint-source'
         | 'connect-session-dead'
         | 'render-credential-unavailable'
       >]: { status: number; error: string; challenge: string | null };
@@ -496,12 +503,13 @@ const tests = Object.freeze({
   'what the work refuses of the call is the realm’s own error, at its status':
     async (assert) => {
       let requestContext = context();
-      for (let [code, status, title] of [
-        ['conflict', 409, 'Conflict'],
-        ['unprocessable', 422, 'Unprocessable Entity'],
-        ['too-early', 425, 'Too Early'],
+      for (let [reason, status, title] of [
+        [{ code: 'conflict' }, 409, 'Conflict'],
+        [{ code: 'unprocessable' }, 422, 'Unprocessable Entity'],
+        [{ code: 'too-early' }, 425, 'Too Early'],
       ] as const) {
-        let response = httpResponseFor(refusal({ code }, `refused: ${code}`), {
+        let { code } = reason;
+        let response = httpResponseFor(refusal(reason, `refused: ${code}`), {
           requestContext,
         });
         assert.strictEqual(response.status, status, `${code}: status`);
@@ -517,6 +525,31 @@ const tests = Object.freeze({
         );
       }
     },
+
+  'a create of what is already there is the realm’s 409, naming it': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let id = `${REALM}notes/`;
+    let response = httpResponseFor(
+      refusal({ code: 'already-exists', id }, `${id} already exists`),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 409);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        responseWithError(
+          new CardError(`${id} already exists`, {
+            status: 409,
+            title: 'Resource already exists',
+            id,
+          }),
+          requestContext,
+        ),
+      ),
+    );
+  },
 
   'a run refused a report for what it staged is the route’s own 406': async (
     assert,
@@ -741,6 +774,21 @@ const tests = Object.freeze({
         2,
       ),
       'the error, whole, as the capability check route words its answers',
+    );
+
+    let empty = httpResponseFor(
+      refusal(SAMPLES['empty-lint-source'], 'Empty source code provided'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(empty.status, 400);
+    assert.strictEqual(
+      empty.headers.get('content-type'),
+      SupportedMimeType.JSON,
+    );
+    assert.strictEqual(
+      await empty.text(),
+      JSON.stringify({ error: 'Empty source code provided' }),
+      'the message as the error, as the lint route words its answers',
     );
   },
 

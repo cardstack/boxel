@@ -96,6 +96,7 @@ import {
   setWorkspaceListOf,
 } from './helpers/workspace-list.ts';
 import { registerServedRealm } from './helpers/capture-route.ts';
+import { warmLintThread } from './helpers/lint-thread.ts';
 
 // ============================================================================
 // The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
@@ -265,6 +266,8 @@ function refusalIn(outcome: unknown): RealmRefusal {
 }
 
 module(basename(import.meta.filename), function (hooks) {
+  // The contract's lint cases run a real lint.
+  warmLintThread(hooks);
   let db: PgAdapter;
   let readRealm: Realm;
   let readRealmPath: string;
@@ -303,9 +306,11 @@ module(basename(import.meta.filename), function (hooks) {
       'indexingErrors',
       'readFile',
       'checkCapabilities',
+      'lint',
       'prerenderModule',
       'capture',
       'readDefinition',
+      'createWorkspace',
     ],
     async readWorkspace() {
       await registerReadRealm(db);
@@ -730,6 +735,7 @@ module(basename(import.meta.filename), function (hooks) {
       'invalid-input': 'invalid-input',
       'not-found': 'not-found',
       conflict: 'version-conflict',
+      'already-exists': 'already-exists',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
       'card-write-refused': 'version-conflict',
@@ -741,6 +747,7 @@ module(basename(import.meta.filename), function (hooks) {
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
+      'empty-lint-source': 'invalid-input',
       'connect-session-dead': 'authentication-required',
       'render-credential-unavailable': 'render-credential-unavailable',
     };
@@ -764,7 +771,9 @@ module(basename(import.meta.filename), function (hooks) {
                   }
                 : code === 'run-staged'
                   ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                  : { code }
+                  : code === 'already-exists'
+                    ? { code, id: 'http://127.0.0.1:4444/mango/notes/' }
+                    : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,

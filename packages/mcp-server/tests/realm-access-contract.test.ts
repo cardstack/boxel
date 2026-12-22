@@ -141,6 +141,50 @@ function memoryRealmAccess(
       }
       return { data: { id: url, type: 'directory', relationships } };
     },
+    // A workspace at the caller's own prefix, as the realm server makes one;
+    // an endpoint that holds one already is refused as existing.
+    async createWorkspace(input, caller) {
+      if (!caller.scopes.includes('boxel:write')) {
+        return {
+          refused: 'ceiling-exceeded',
+          message: 'requires write, scopes allow read',
+        };
+      }
+      let { endpoint, name } = input as Partial<typeof input>;
+      if (typeof endpoint !== 'string' || typeof name !== 'string') {
+        return {
+          refused: 'invalid-input',
+          message: 'endpoint and name are required and must be strings',
+        };
+      }
+      if (!/^[a-z0-9-]+$/.test(endpoint)) {
+        return {
+          refused: 'invalid-input',
+          message: `realm endpoint '${endpoint}' contains invalid characters`,
+        };
+      }
+      let owner = caller.user.slice(1).split(':')[0];
+      let url = `${BASE}${owner}/${endpoint}/`;
+      if (files.has(url)) {
+        return {
+          refused: 'already-exists',
+          message: `realm '${url}' already exists on this server`,
+        };
+      }
+      files.set(url, new Map());
+      store.get(caller.user)?.push({
+        url,
+        archived: false,
+        actions: new Set(['read', 'write'] as const),
+      });
+      return {
+        data: {
+          type: 'realm',
+          id: url,
+          attributes: { ...input, status: 'pending' },
+        },
+      };
+    },
     async listWorkspaces(_input, caller) {
       let ceiling = caller.scopes.includes('boxel:write')
         ? 'write'
@@ -228,6 +272,18 @@ function memoryRealmAccess(
         refused: 'render-credential-unavailable',
         message: 'a module check runs code you chose in a render',
       };
+    },
+    // A lint that leaves every source as it was, with nothing to report,
+    // once the caller may read the workspace and the source isn't empty.
+    async lint({ realm, source }, caller) {
+      let found = workspaceOf(store, files, realm, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      if (source.trim() === '') {
+        return { refused: 'invalid-input', message: 'the source is empty' };
+      }
+      return { output: source, fixed: false, messages: [], passed: true };
     },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
@@ -352,8 +408,11 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'readFile',
       'listDirectory',
       'checkCapabilities',
+      'lint',
       'prerenderModule',
+      'createWorkspace',
     ],
+    createsWorkspaces: true,
     async readWorkspace() {
       return {
         url: readWorkspaceURL,

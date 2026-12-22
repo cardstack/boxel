@@ -10,7 +10,11 @@ import supertest from 'supertest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { PgAdapter } from '@cardstack/postgres';
-import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
+import type {
+  QueuePublisher,
+  QueueRunner,
+  Realm,
+} from '@cardstack/runtime-common';
 import {
   createVirtualNetwork,
   fixtureDir,
@@ -89,6 +93,7 @@ export async function startOAuthProviderServer(
   },
   name: string,
   {
+    onRealm,
     tokenLimit,
     authorizationLimit,
     deviceCodeLimit,
@@ -99,6 +104,9 @@ export async function startOAuthProviderServer(
     loopbackNetworkCheck,
     mcpTools,
   }: {
+    // Handed the realm the server mounts at its root, for a test that writes
+    // to it directly.
+    onRealm?: (realm: Realm) => void;
     tokenLimit?: TokenLimit;
     authorizationLimit?: CallerLimit;
     deviceCodeLimit?: DeviceCodeLimit;
@@ -124,7 +132,7 @@ export async function startOAuthProviderServer(
   let testRealmDir = join(realmsRootPath, 'root');
   ensureDirSync(testRealmDir);
   copySync(fixtureDir('simple'), testRealmDir);
-  let { testRealmHttpServer } = await runTestRealmServer({
+  let { testRealm, testRealmHttpServer } = await runTestRealmServer({
     virtualNetwork: createVirtualNetwork(),
     testRealmDir,
     realmsRootPath,
@@ -147,6 +155,7 @@ export async function startOAuthProviderServer(
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
     ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
   });
+  onRealm?.(testRealm);
   return testRealmHttpServer;
 }
 

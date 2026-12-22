@@ -34,6 +34,7 @@ import {
   skipsPrerenderHtml,
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
+import { enqueueShadowIndexJob } from '../jobs/shadow-index.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
@@ -733,6 +734,41 @@ function spawningIndexPassFor(
   return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
 }
 
+// Enqueue the shadow check of the URLs a pass indexed, once its commit has
+// published them. Enqueued only after the commit, so a shadow worker never
+// claims a job whose pass is still running and holds the lane waiting on it.
+// The pass's indexed URLs only: render-only dependents, whose index rows the
+// pass leaves alone, are not checked, and a deleted URL has no live row to
+// check. Fire-and-forget: the enqueue never throws, the pass never waits on
+// it, and with the shadow off it does nothing (see jobs/shadow-index.ts).
+function spawnShadowIndex(
+  queuePublisher: TaskArgs['queuePublisher'],
+  log: TaskArgs['log'],
+  {
+    realmURL,
+    jobInfo,
+    run,
+    invalidations,
+  }: {
+    realmURL: string;
+    jobInfo: JobInfo | undefined;
+    run: IndexRunner;
+    invalidations: string[];
+  },
+): void {
+  let { passId } = run;
+  if (run.committedAt === undefined || passId === undefined) {
+    return;
+  }
+  void enqueueShadowIndexJob(queuePublisher, {
+    realmURL,
+    urls: invalidations,
+    spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
+    jobInfo,
+    log,
+  });
+}
+
 // The args of the follow-up job a pass's commit enqueues when peer commits
 // keep leaving its rows stale (see `CommitValidation.followUpJobArgs`). No
 // publisher waits on it, so it carries no callers, and it announces its own
@@ -887,6 +923,12 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     let fromScratch = await IndexRunner.fromScratch(currentRun);
     let { stats, ignoreData, invalidations, generation, baseGeneration } =
       fromScratch;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
     let phaseTimings = withEnqueueToCommit(fromScratch.phaseTimings, {
       jobInfo,
       startedAt,
@@ -1179,6 +1221,12 @@ const incrementalIndex: Task<
       generation,
       baseGeneration,
     } = pass;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
     let phaseTimings = withEnqueueToCommit(pass.phaseTimings, {
       jobInfo,
       startedAt,

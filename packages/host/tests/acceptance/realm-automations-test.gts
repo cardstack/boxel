@@ -130,6 +130,58 @@ const PAUSED = summary(WEEKLY, {
   monthlyCredits: 80,
 });
 
+const automationAt = (i: number) => `${testRealmURL}automations/a${i}`;
+
+// Twelve automations, so the console lists them on two pages. Each one ran an
+// hour after the one before it, is due an hour before it, and changed in the
+// name order.
+function twelveAutomations() {
+  return Array.from({ length: 12 }, (_, i) =>
+    summary(automationAt(i), {
+      title: `Automation ${String(i).padStart(2, '0')}`,
+      switchedOn: true,
+      state: 'active',
+      nextRun: new Date(Date.UTC(2030, 0, 2) - i * 3_600_000).toISOString(),
+      lastResult: 'complete',
+      lastFinishedAt: new Date(
+        Date.UTC(2030, 0, 1) + i * 3_600_000,
+      ).toISOString(),
+      lastChangedAt: new Date(
+        Date.UTC(2029, 0, 1) + ((i * 5) % 12) * 3_600_000,
+      ).toISOString(),
+    }),
+  );
+}
+
+// The automations the console lists, in its order.
+function listedIds() {
+  return [...document.querySelectorAll('[data-test-realm-automation]')].map(
+    (el) => el.getAttribute('data-test-realm-automation'),
+  );
+}
+
+// Picks `value` in the console's Show, from its chips or, when the section is
+// too narrow to list every chip, from the menu behind +N.
+async function chooseShow(value: string, label: string) {
+  let chip = document.querySelector(
+    `[data-test-realm-automations-show] input[value="${value}"]`,
+  );
+  if (chip) {
+    await click(chip);
+    return;
+  }
+  await click(
+    '[data-test-realm-automations-show] [data-test-pretui-filter-chips-more]',
+  );
+  let item = findAll('[role="menuitemradio"]').find(
+    (el) => el.textContent?.trim() === label,
+  );
+  if (!item) {
+    throw new Error(`no Show option ${label}`);
+  }
+  await click(item);
+}
+
 // Picks `label` in the console's Sort.
 async function chooseSort(label: string) {
   await click(
@@ -325,28 +377,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
     });
 
     test('the console filters, sorts and pages the automations', async function (assert) {
-      let ids = (selector = '[data-test-realm-automation]') =>
-        [...document.querySelectorAll(selector)].map((el) =>
-          el.getAttribute('data-test-realm-automation'),
-        );
-      // Twelve automations, so the console lists them on two pages. Each one
-      // ran an hour after the one before it, is due an hour before it, and
-      // changed in the name order.
-      let many = Array.from({ length: 12 }, (_, i) =>
-        summary(`${testRealmURL}automations/a${i}`, {
-          title: `Automation ${String(i).padStart(2, '0')}`,
-          switchedOn: true,
-          state: 'active',
-          nextRun: new Date(Date.UTC(2030, 0, 2) - i * 3_600_000).toISOString(),
-          lastResult: 'complete',
-          lastFinishedAt: new Date(
-            Date.UTC(2030, 0, 1) + i * 3_600_000,
-          ).toISOString(),
-          lastChangedAt: new Date(
-            Date.UTC(2029, 0, 1) + ((i * 5) % 12) * 3_600_000,
-          ).toISOString(),
-        }),
-      );
+      let many = twelveAutomations();
       let failed = summary(`${testRealmURL}automations/failed`, {
         title: 'Failed import',
         switchedOn: true,
@@ -358,12 +389,12 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitConfig();
       await waitFor('[data-test-realm-automation]');
 
-      let a = (i: number) => `${testRealmURL}automations/a${i}`;
+      let a = automationAt;
       assert
         .dom('[data-test-realm-automations-range]')
         .hasText('1–10 of 14, most recently run first');
       assert.deepEqual(
-        ids(),
+        listedIds(),
         [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a),
         'the most recent run leads',
       );
@@ -371,22 +402,220 @@ module('Acceptance | realm config | Automations', function (hooks) {
         '[data-test-realm-automations-pagination] [aria-label="Page 2"]',
       );
       assert.deepEqual(
-        ids(),
+        listedIds(),
         [a(1), a(0), `${testRealmURL}automations/failed`, WEEKLY],
         'the automations that never ran go last',
       );
 
-      await click('[data-test-realm-automations-show] input[value="failed"]');
-      assert.deepEqual(ids(), [`${testRealmURL}automations/failed`]);
+      await chooseShow('failed', 'Failed');
+      assert.deepEqual(listedIds(), [`${testRealmURL}automations/failed`]);
       assert
         .dom('[data-test-realm-automations-pagination]')
         .doesNotExist('one page needs no paging');
-      await click('[data-test-realm-automations-show] input[value="paused"]');
-      assert.deepEqual(ids(), [WEEKLY], 'Paused lists the paused automation');
+      await chooseShow('paused', 'Paused');
+      assert.deepEqual(
+        listedIds(),
+        [WEEKLY],
+        'Paused lists the paused automation',
+      );
       await click('[data-test-realm-automations-clear-filter]');
       assert
         .dom('[data-test-realm-automations-range]')
         .hasText('1–10 of 14, most recently run first');
+    });
+
+    test('the first page follows the order, and a later page keeps the order the reader is paging through until the reader goes back to the first page', async function (assert) {
+      let a = automationAt;
+      let many = twelveAutomations();
+      answer = { status: 200, data: many };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation]');
+      assert.deepEqual(listedIds(), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a));
+
+      let running = (ids: Record<string, string>) =>
+        many.map((automation) => {
+          let id = automation.id as string;
+          return ids[id]
+            ? summary(id, {
+                ...(automation.attributes as Record<string, unknown>),
+                currentRun: {
+                  runId: `run-${id}`,
+                  startedAt: ids[id],
+                  milestone: null,
+                  task: null,
+                },
+              })
+            : automation;
+        });
+      let runningCount = (n: number) =>
+        waitUntil(() =>
+          document
+            .querySelector(
+              '[data-test-realm-automations-show] input[value="running"]',
+            )
+            ?.closest('label')
+            ?.textContent?.includes(String(n)),
+        );
+
+      // On the first page, the automation listed last starts a run, which
+      // makes it the most recently run.
+      answer = {
+        status: 200,
+        data: running({ [a(0)]: '2031-01-01T00:00:00.000Z' }),
+      };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: `run-${a(0)}`,
+        automation: a(0),
+        state: 'running',
+        step: 'script',
+      });
+      await runningCount(1);
+      await waitUntil(() => listedIds()[0] === a(0));
+      assert.deepEqual(
+        listedIds(),
+        [0, 11, 10, 9, 8, 7, 6, 5, 4, 3].map(a),
+        'the first page sorts again on every read',
+      );
+
+      await click(
+        '[data-test-realm-automations-pagination] [aria-label="Page 2"]',
+      );
+      assert.deepEqual(
+        listedIds(),
+        [a(2), a(1)],
+        'the next page lists the rows that followed the first page',
+      );
+
+      // On the second page, another automation starts a run.
+      answer = {
+        status: 200,
+        data: running({
+          [a(0)]: '2031-01-01T00:00:00.000Z',
+          [a(1)]: '2031-01-02T00:00:00.000Z',
+        }),
+      };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: `run-${a(1)}`,
+        automation: a(1),
+        state: 'running',
+        step: 'script',
+      });
+      await runningCount(2);
+      assert.deepEqual(
+        listedIds(),
+        [a(2), a(1)],
+        'the page the reader reads keeps its rows',
+      );
+      assert
+        .dom(
+          `[data-test-realm-automation="${a(1)}"] [data-test-realm-automation-state="Running"]`,
+        )
+        .exists();
+
+      await click(
+        '[data-test-realm-automations-pagination] [aria-label="Page 1"]',
+      );
+      assert.deepEqual(
+        listedIds(),
+        [1, 0, 11, 10, 9, 8, 7, 6, 5, 4].map(a),
+        'back on the first page, the latest run leads',
+      );
+    });
+
+    test('a list that fits on one page moves an automation whose run starts to the top', async function (assert) {
+      let many = twelveAutomations().slice(0, 3);
+      let a = automationAt;
+      answer = { status: 200, data: many };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation]');
+      assert.deepEqual(listedIds(), [a(2), a(1), a(0)]);
+
+      answer = {
+        status: 200,
+        data: many.map((automation) =>
+          automation.id === a(0)
+            ? summary(a(0), {
+                ...(automation.attributes as Record<string, unknown>),
+                currentRun: {
+                  runId: 'run-a0',
+                  startedAt: '2031-01-01T00:00:00.000Z',
+                  milestone: null,
+                  task: null,
+                },
+              })
+            : automation,
+        ),
+      };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: 'run-a0',
+        automation: a(0),
+        state: 'running',
+        step: 'script',
+      });
+      await waitUntil(() => listedIds()[0] === a(0));
+      assert.deepEqual(listedIds(), [a(0), a(2), a(1)]);
+    });
+
+    test('on a narrow card, Show keeps its first chips and the chosen one on one line, and lists the rest behind +N', async function (assert) {
+      let failed = summary(`${testRealmURL}automations/failed`, {
+        title: 'Failed import',
+        switchedOn: true,
+        state: 'active',
+        lastResult: 'error',
+        lastFinishedAt: '2020-01-01T00:00:00.000Z',
+      });
+      answer = { status: 200, data: [ACTIVE, PAUSED, failed] };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-controls]');
+      let controls = document.querySelector(
+        '[data-test-realm-automations-controls]',
+      ) as HTMLElement;
+      controls.style.inlineSize = '60rem';
+      await waitFor('[data-test-realm-automations-show] input[value="failed"]');
+      assert
+        .dom('[data-test-pretui-filter-chips-more]')
+        .doesNotExist('a wide card lists every chip');
+
+      controls.style.inlineSize = '30rem';
+      await waitFor('[data-test-pretui-filter-chips-more]');
+      let chips = [
+        ...controls.querySelectorAll(
+          '[data-test-realm-automations-show] label, [data-test-pretui-filter-chips-more]',
+        ),
+      ].map((chip) => chip.getBoundingClientRect());
+      assert.ok(
+        Math.max(...chips.map((r) => r.top)) <
+          Math.min(...chips.map((r) => r.bottom)),
+        'the chips sit on one line',
+      );
+      assert.ok(
+        controls.scrollWidth <= controls.clientWidth,
+        'the row fits the card',
+      );
+      assert
+        .dom('[data-test-realm-automations-show] input[value="failed"]')
+        .doesNotExist('Failed is behind +N');
+
+      await chooseShow('failed', 'Failed');
+      assert.deepEqual(listedIds(), [`${testRealmURL}automations/failed`]);
+      assert
+        .dom('[data-test-realm-automations-show] input[value="failed"]')
+        .isChecked('the chosen chip joins the row');
+      // The chosen chip makes Show wider, so the row fits itself again.
+      await waitUntil(() => controls.scrollWidth <= controls.clientWidth);
+      let chipsAfter = [
+        ...controls.querySelectorAll(
+          '[data-test-realm-automations-show] label, [data-test-pretui-filter-chips-more]',
+        ),
+      ].map((chip) => chip.getBoundingClientRect());
+      assert.ok(
+        Math.max(...chipsAfter.map((r) => r.top)) <
+          Math.min(...chipsAfter.map((r) => r.bottom)),
+        'with the chosen chip, the chips still sit on one line',
+      );
     });
 
     test('Soonest next run and Most recently changed order the automations', async function (assert) {
@@ -477,7 +706,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         )
         .doesNotExist('an automation with no notice for the viewer is not');
 
-      await click('[data-test-realm-automations-show] input[value="paused"]');
+      await chooseShow('paused', 'Paused');
       assert
         .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
         .doesNotExist('the Paused filter hides the automation');
@@ -507,6 +736,80 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert
         .dom('[data-test-realm-automations-notices]')
         .doesNotExist('the notice ends once the automation runs again');
+    });
+
+    test('a notice’s Show on a later page turns to the page that holds the automation in the order the reader is paging through', async function (assert) {
+      let a = automationAt;
+      let notice = {
+        reason: 'repeated-failures',
+        audience: 'payer',
+        forViewer: true,
+        run: null,
+        operation: null,
+        shareId: null,
+        credential: null,
+      };
+      let list = (runningA0: boolean) =>
+        twelveAutomations().map((automation) => {
+          let id = automation.id as string;
+          let attributes = automation.attributes as Record<string, unknown>;
+          if (id === a(2)) {
+            return summary(id, { ...attributes, notice });
+          }
+          if (id === a(0) && runningA0) {
+            return summary(id, {
+              ...attributes,
+              currentRun: {
+                runId: 'run-a0',
+                startedAt: '2031-01-01T00:00:00.000Z',
+                milestone: null,
+                task: null,
+              },
+            });
+          }
+          return automation;
+        });
+      answer = { status: 200, data: list(false) };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-notices]');
+      await click(
+        '[data-test-realm-automations-pagination] [aria-label="Page 2"]',
+      );
+      assert.deepEqual(listedIds(), [a(1), a(0)]);
+
+      // A run that starts while the reader is on the second page: sorted
+      // afresh, the noticed automation would move to the second page, but
+      // in the order the reader is paging through it ends the first.
+      answer = { status: 200, data: list(true) };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: 'run-a0',
+        automation: a(0),
+        state: 'running',
+        step: 'script',
+      });
+      await waitFor(
+        `[data-test-realm-automation="${a(0)}"] [data-test-realm-automation-state="Running"]`,
+      );
+      assert.deepEqual(listedIds(), [a(1), a(0)]);
+
+      await click(
+        `[data-test-realm-automations-notices] [data-test-automation-notice-show="${a(2)}"]`,
+      );
+      await waitFor('[data-test-automation-slot-focused="true"]');
+      // The reveal has ended once the row is focused, so this is the page
+      // that stays.
+      assert.deepEqual(
+        listedIds(),
+        [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a),
+        'Show turns to the page that holds the automation, and it stays',
+      );
+      assert
+        .dom('[data-test-realm-automations-range]')
+        .hasText('1–10 of 12, most recently run first');
+      assert
+        .dom(`[data-test-automation-slot="${a(2)}"]`)
+        .hasAttribute('aria-current', 'true', 'Show marks the automation');
     });
 
     test('automations waiting for the viewer’s key approval are one approval, whose button opens the popup once for all of them', async function (assert) {

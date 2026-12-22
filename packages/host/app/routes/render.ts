@@ -9,7 +9,7 @@ import { service } from '@ember/service';
 
 import { isTesting } from '@embroider/macros';
 
-import RSVP from 'rsvp';
+import { on as onRSVP, off as offRSVP } from 'rsvp';
 
 import { TrackedMap } from 'tracked-built-ins';
 
@@ -2139,7 +2139,7 @@ export default class RenderRoute extends Route<Model> {
     }
     window.addEventListener('error', this.errorHandler);
     window.addEventListener('unhandledrejection', this.errorHandler);
-    RSVP.on('error', this.#handleUnhandledError);
+    onRSVP('error', this.#handleUnhandledError);
     this.#windowListenersAttached = true;
   }
 
@@ -2149,7 +2149,7 @@ export default class RenderRoute extends Route<Model> {
     }
     window.removeEventListener('error', this.errorHandler);
     window.removeEventListener('unhandledrejection', this.errorHandler);
-    RSVP.off('error', this.#handleUnhandledError);
+    offRSVP('error', this.#handleUnhandledError);
     this.#windowListenersAttached = false;
   }
 

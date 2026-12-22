@@ -52,30 +52,38 @@ reaches it from that definition.
 The parser MUST treat a local binding as a platform name only when the module
 imports it from the module that exports it:
 
-| Names                                                                    | Module                            |
-| ------------------------------------------------------------------------ | --------------------------------- |
-| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`            | `@cardstack/base/card-api`        |
-| `primitive`, `serialize`, `deserialize`, `queryableValue`, `formatQuery` | `@cardstack/base/card-api`        |
-| `fieldSerializer`                                                        | `@cardstack/runtime-common`       |
-| `operation`                                                              | `@cardstack/base/operations`      |
-| `enumField`, the default export                                          | `@cardstack/base/enum`            |
-| `markDefinition`                                                         | `@cardstack/base/mark-definition` |
-| `bxl`, `fx`, `jq`, and `bxl`'s aliases `expression` and `expr`           | `@cardstack/bxl`                  |
+| Names                                                          | Module                                                    |
+| -------------------------------------------------------------- | --------------------------------------------------------- |
+| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`  | `@cardstack/base/card-api`                                |
+| `serialize`, `deserialize`, `queryableValue`, `formatQuery`    | `@cardstack/base/card-api`                                |
+| `primitive`                                                    | `@cardstack/base/card-api` or `@cardstack/runtime-common` |
+| `fieldSerializer`                                              | `@cardstack/runtime-common`                               |
+| `operation`                                                    | `@cardstack/base/operations`                              |
+| `enumField`, the default export                                | `@cardstack/base/enum`                                    |
+| `markDefinition`                                               | `@cardstack/base/mark-definition`                         |
+| `bxl`, `fx`, `jq`, and `bxl`'s aliases `expression` and `expr` | `@cardstack/bxl`                                          |
 
 No other export is a platform name. The parser MUST treat any other import
 from these modules as an address only. A class the base realm exports, such
 as `CardDef`, `FieldDef` or `StringField`, is not a platform name: the
-resolver reads it as a base realm definition (§1.4). `fieldSerializer` is
-recognized as a symbol only; the parser reads nothing else from
-`@cardstack/runtime-common`.
+resolver reads it as a base realm definition (§1.4). `primitive` and
+`fieldSerializer` are recognized as symbols only. `@cardstack/runtime-common`
+defines `primitive` and the card API re-exports it; the parser reads nothing
+else from `@cardstack/runtime-common`.
 
 A base realm module counts under its `@cardstack/base/` prefix and under its
 `https://cardstack.com/base/` URL. `markDefinition` counts only under the
-prefix, as the compiler requires. An aliased import and `ns.name` on a
-namespace import of one of these modules MUST be recognized. A local binding
+prefix, as the compiler requires. In a module the base realm serves, a
+relative specifier names the module it resolves to. An aliased import and
+`ns.name` on a namespace import of one of these modules MUST be recognized. A local binding
 that only shares a platform name, and a platform name re-exported through a
 realm module, MUST be treated as ordinary code, because the parser never
 follows an import.
+
+A platform module defines its platform names rather than importing them. When
+the module parsed is one, its own top-level declaration of one of its
+platform names MUST count as that name, so `card-api.gts` reads its own
+`@field title = contains(StringField)`.
 
 ### 1.3. Platform functions appear only in static forms
 

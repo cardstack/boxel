@@ -83,6 +83,11 @@ export type RefusalReason =
   // has submitted all the batches it may, or whose last batch no pass has
   // read. Answered 409.
   | { code: 'conflict' }
+  // What the call asked to create is already there: a workspace at an
+  // endpoint that exists. `id` names what exists. A retry whose first
+  // attempt landed is refused so, which is what makes it safe. Answered by
+  // each server's own wording: the realm server's `400`, a realm's `409`.
+  | { code: 'already-exists'; id: string }
   // What the call asked is well formed but can't be done as asked: a batch
   // whose cost can't be estimated, a request over a run's caps. Answered
   // 422.
@@ -131,6 +136,9 @@ export type RefusalReason =
   // refused whole: answered at the error's status with the error, as the
   // capability check route words its own answers.
   | { code: 'invalid-capability-check'; error: OperationError }
+  // A lint whose source is empty, or only whitespace: there is nothing to
+  // lint. Answered 400, as the lint route words its own answers.
+  | { code: 'empty-lint-source' }
   // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
   // tells the site whether the visitor signs in again or is signed out.
   | {
@@ -175,6 +183,7 @@ export const REFUSAL_REASON_CODES = [
   'invalid-input',
   'not-found',
   'conflict',
+  'already-exists',
   'unprocessable',
   'too-early',
   'card-write-refused',
@@ -186,6 +195,7 @@ export const REFUSAL_REASON_CODES = [
   'operation-refused',
   'invalid-query',
   'invalid-capability-check',
+  'empty-lint-source',
   'connect-session-dead',
   'render-credential-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];

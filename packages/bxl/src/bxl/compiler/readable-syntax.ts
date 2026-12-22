@@ -32,6 +32,12 @@ export interface ReadableField {
 export interface ReadableSyntaxOptions {
   schema?: ReadableSchema;
   mode?: 'schema-free' | 'schema-aware';
+  /**
+   * Zero-arity helpers defined outside the source, such as those
+   * `bxl.with` passes in. Each is bound like a `def` in the source, so its
+   * bare name calls the helper instead of reading a field spelled like it.
+   */
+  boundHelpers?: readonly string[];
 }
 
 export interface ReadableSyntaxWarning {
@@ -418,6 +424,26 @@ export const BXL_FORMULA_FUNCTIONS = FORMULA_FUNCTIONS;
 const LOWERCASE_BXL_HELPERS = new Set([
   'between',
   'implies',
+  // The JavaScript-semantics helpers (`bridge/js-semantics-native.ts`).
+  'js_abs',
+  'js_add',
+  'js_ceil',
+  'js_div',
+  'js_floor',
+  'js_index',
+  'js_le',
+  'js_lt',
+  'js_max',
+  'js_min',
+  'js_mod',
+  'js_mul',
+  'js_neg',
+  'js_number',
+  'js_pow',
+  'js_round',
+  'js_string',
+  'js_sub',
+  'js_truthy',
   'like',
   'nonempty',
   'overlaps',
@@ -4023,7 +4049,10 @@ export function compileReadableSyntax(
   const pre = preprocessReadableSource(source);
   const respelled = respellKeywordFields(pre.source);
   const tokens = tokenize(respelled);
-  const compiler = new Compiler(tokens, { schema: options.schema });
+  const compiler = new Compiler(tokens, {
+    schema: options.schema,
+    bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
+  });
   const compiled = compiler.compile(options.schema);
   const compiledSource = compiled.needsRootBinding
     ? `. as $root | ${compiled.source}`

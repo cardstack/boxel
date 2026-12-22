@@ -39,6 +39,7 @@ import {
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
 import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
+import { enableShadowIndex } from '@cardstack/runtime-common/jobs/shadow-index';
 import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
@@ -57,6 +58,7 @@ import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { createMediaCacheAdapterFromEnv } from './media-cache/index.ts';
 import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-failure.ts';
 import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
+import { initIndexerVersion } from './lib/indexer-version.ts';
 import { getInstanceId } from './lib/instance-id.ts';
 import { matrixServerNameFromEnv } from './utils/matrix-server-name.ts';
 import { checkPricingAtStartup } from './lib/pricing.ts';
@@ -81,6 +83,12 @@ const JOB_HEAP_SAMPLE_INTERVAL_MS = 15_000;
 // See `enableIndexPassHandoff`: off until every realm server publishing index
 // jobs follows a handed-off job to the job it handed its work to.
 enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
+
+// See `enableShadowIndex`: the stage 1 shadow indexer, off unless the
+// environment sets `SHADOW_INDEX=true`. Off, no index pass enqueues a
+// `shadow_index` job. The jobs run only on shadow-index workers
+// (`--shadowIndexCount` on the worker manager).
+enableShadowIndex(process.env.SHADOW_INDEX === 'true');
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -107,6 +115,7 @@ let {
   migrateDB,
   prerendererUrl,
   indexJobsOnly = false,
+  shadowIndexOnly = false,
   skipPrerenderHtmlRealm: skipPrerenderHtmlRealms = [],
 } = yargs(process.argv.slice(2))
   .usage('Start worker')
@@ -146,6 +155,11 @@ let {
         'When set, the worker only registers (and therefore only claims) indexing job types, making it a dedicated index lane that other job types cannot occupy',
       type: 'boolean',
     },
+    shadowIndexOnly: {
+      description:
+        'When set, the worker registers only the shadow_index job type, making it the shadow indexer lane. Every other worker leaves that type out.',
+      type: 'boolean',
+    },
     skipPrerenderHtmlRealm: {
       description:
         'Realm URL whose from-scratch index must not spawn the follow-on prerender_html job. Repeatable. A test-harness affordance: the realm ends up indexed but never rendered, so anything reading its prerendered HTML sees nothing at all rather than something late. No deployment sets this.',
@@ -157,12 +171,13 @@ let {
 log.info(
   `starting worker with pid ${process.pid} and priority ${priority}${
     indexJobsOnly ? ' (index jobs only)' : ''
-  }${
+  }${shadowIndexOnly ? ' (shadow index only)' : ''}${
     skipPrerenderHtmlRealms.length
       ? `, not spawning prerender_html for ${skipPrerenderHtmlRealms.join(', ')}`
       : ''
   }`,
 );
+initIndexerVersion();
 
 let prerenderer = createRemotePrerenderer(prerendererUrl);
 if (fromUrls.length !== toUrls.length) {
@@ -307,6 +322,7 @@ let autoMigrate = migrateDB || undefined;
       matrixAdminPassword: process.env.MATRIX_ADMIN_PASSWORD,
     }),
     indexJobsOnly,
+    shadowIndexOnly,
     skipPrerenderHtmlRealms: skipPrerenderHtmlRealms.map(String),
     mediaCacheAdapter: createMediaCacheAdapterFromEnv(),
     meteredCharges: meteredChargesFor(dbAdapter),
