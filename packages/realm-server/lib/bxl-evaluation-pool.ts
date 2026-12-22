@@ -32,8 +32,8 @@
 //
 //   Sampling doesn't contain everything. A stall on this thread delays it, and
 //   a native call that allocates hundreds of megabytes at once, such as
-//   `split("")` on a huge string, finishes before the thread can stop. Either
-//   can still take the heap to V8's limit and abort the process.
+//   `split("")` on a huge string, can't be stopped partway, so it can abort the
+//   process even after its card was answered.
 //
 //   The memos of the passes a thread holds live in the same heap and grow with
 //   every card a pass reads, so a large pass can fill the heap under an
@@ -92,10 +92,20 @@ export const BXL_THREAD_HEAP_LIMIT_MB = 128;
 // far above `heapLimitMb`, because reaching it can abort the process.
 const BXL_THREAD_V8_HEAP_LIMIT_MB = 1024;
 
+// Bounds the space V8 allocates new values in, so that it collects garbage
+// often. A sample counts garbage, and with V8's default a formula that appends
+// to a small list a few thousand times would go over budget on garbage alone.
+const BXL_THREAD_YOUNG_GENERATION_MB = 8;
+
 // How often a working thread's heap is sampled. Most cards finish before the
 // first sample. A formula that doubles a value takes tens of milliseconds to
 // go from the budget to a size that endangers the process.
 const BXL_HEAP_SAMPLE_MS = 5;
+
+// How long a thread must have computed since its last sample to be sampled
+// again. A sample wakes the thread and so counts a little against its card's
+// time budget, which a card waiting on a long read must not be charged for.
+const BXL_HEAP_SAMPLE_MIN_COMPUTE_MS = 0.5;
 
 export const BXL_POOL_REPORT_INTERVAL_MS = 60_000;
 
@@ -405,8 +415,19 @@ export class BxlEvaluationPool implements BxlEvaluator {
   // Samples the thread's heap until a sample finds it idle and within its
   // limit. The last sample comes after the thread's last card, so memos that
   // grow over many cards, each too quick to be sampled, are still caught.
-  #sampleHeap(thread: Thread) {
+  #sampleHeap(thread: Thread, sampledAt?: EventLoopUtilization) {
     setTimeout(async () => {
+      let { performance } = thread.worker;
+      if (
+        thread.job &&
+        sampledAt &&
+        performance.eventLoopUtilization(sampledAt).active <
+          BXL_HEAP_SAMPLE_MIN_COMPUTE_MS
+      ) {
+        this.#sampleHeap(thread, sampledAt);
+        return;
+      }
+      sampledAt = performance.eventLoopUtilization();
       let usedBytes: number;
       try {
         usedBytes = (await thread.worker.getHeapStatistics()).used_heap_size;
@@ -419,7 +440,7 @@ export class BxlEvaluationPool implements BxlEvaluator {
       if (usedBytes > this.heapLimitMb * 1024 * 1024) {
         this.#outOfMemory(thread);
       } else if (thread.job) {
-        this.#sampleHeap(thread);
+        this.#sampleHeap(thread, sampledAt);
       } else {
         thread.sampling = false;
       }
@@ -444,7 +465,10 @@ export class BxlEvaluationPool implements BxlEvaluator {
       new URL('./bxl-evaluation-thread.ts', import.meta.url),
       {
         workerData: { libraries: this.#libraries } satisfies BxlThreadData,
-        resourceLimits: { maxOldGenerationSizeMb: BXL_THREAD_V8_HEAP_LIMIT_MB },
+        resourceLimits: {
+          maxOldGenerationSizeMb: BXL_THREAD_V8_HEAP_LIMIT_MB,
+          maxYoungGenerationSizeMb: BXL_THREAD_YOUNG_GENERATION_MB,
+        },
       },
     );
     worker.unref();
@@ -476,6 +500,9 @@ export class BxlEvaluationPool implements BxlEvaluator {
   #onMessage(thread: Thread, response: BxlThreadResponse) {
     if (response.type === 'ready') {
       thread.ready = true;
+      // Without this, a replacement that never runs a card holds the process
+      // open, although it was unref-ed when it started.
+      thread.worker.unref();
       this.#dispatch();
       return;
     }

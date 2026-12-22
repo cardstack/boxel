@@ -208,6 +208,20 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
+  test('garbage a formula leaves behind does not count as going over the memory budget', async function (assert) {
+    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
+    let pass = pool.beginPass(reader());
+    // Holds one list of 6,000 numbers, and drops a copy of it at every step.
+    let evaluation = await pass.evaluateCard({
+      card: card({
+        count: 'reduce range(0; 6000) as $i ([]; . + [$i]) | length',
+      }),
+      fields: ['count'],
+      definition: 'https://example.test/realm/post/Post',
+    });
+    assert.deepEqual(evaluated(evaluation), { count: 6000 });
+  });
+
   test('the pool recovers: a runaway card fails alone, and later cards evaluate', async function (assert) {
     // The allocation spends a few hundred milliseconds collecting garbage
     // before it reaches the heap limit on a busy runner, so the time budget

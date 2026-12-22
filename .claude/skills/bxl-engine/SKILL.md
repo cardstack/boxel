@@ -655,13 +655,17 @@ So the pool enforces its own budget, by terminating the thread:
   whether a formula does so changes back and forth as the limit rises, so a
   test that passes at one limit says nothing about another. A process started
   with `--max-old-space-size`, as the deployed workers are, also gives that
-  limit to its threads in place of `resourceLimits`. The sample counts garbage
-  not yet collected, so a formula that churns through arrays of tens of
-  megabytes can go over budget while holding little.
-- **Sampling leaves two ways to abort the process:** a native call that
-  allocates hundreds of megabytes at once, such as `split("")` on a string of
-  2^27 characters, and a stall of about a second or more on the worker's own
-  thread while a formula runs away. `docs/adr/remediation/064.md` lists them.
+  limit to its threads in place of `resourceLimits`.
+- **A sample counts garbage not yet collected,** so the pool caps the young
+  generation (`maxYoungGenerationSizeMb`), which V8 honours beside
+  `--max-old-space-size`. Without the cap, a formula that appends to a list
+  6,000 times goes over budget holding tens of KB. One that churns through
+  arrays of tens of megabytes still can.
+- **A sample wakes the thread,** which counts against its card's time budget,
+  so a thread that hasn't computed since its last sample isn't sampled.
+- **Some formulas can still abort the process:** a native call that allocates
+  hundreds of megabytes at once, or a runaway during a stall on the worker's
+  own thread. `docs/adr/remediation/064.md` lists the cases.
 - **The memory budget is the thread's heap, not the card's.** V8 can't meter
   one evaluation's allocation, and the memos of the passes a thread holds
   live in the same heap and grow with every card a pass reads, so a large
