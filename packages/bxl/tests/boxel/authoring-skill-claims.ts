@@ -1025,14 +1025,15 @@ function cardOf(
 
 check('the cardTitle example prefers cardInfo.name, then the headline', () => {
   shows(
-    '\'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, Headline, "Untitled " & cardDisplayName()))\'',
+    '\'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, TRIM(Headline), "Untitled " & cardDisplayName()))\'',
   );
   const title = expression(
-    'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, Headline, "Untitled " & cardDisplayName()))',
+    'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, TRIM(Headline), "Untitled " & cardDisplayName()))',
   );
   const titleOf = (name: string | null, headline: string | null) =>
     title.call(cardOf('Article', { cardInfo: { name }, headline }));
   strictEqual(titleOf('Chosen', 'Headline'), 'Chosen');
+  strictEqual(titleOf(null, ' Headline '), 'Headline');
   for (const blank of [null, '', '  ']) {
     strictEqual(titleOf(blank, 'Headline'), 'Headline');
     strictEqual(titleOf(null, blank), 'Untitled Article');
