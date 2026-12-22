@@ -507,6 +507,17 @@ test('a call that ran out of time before its write was sent says nothing was wri
   });
 });
 
+test('a write whose call has passed its deadline before the save starts is not sent, as its timed-out answer said', async () => {
+  let { result, answer, saved, report } = await write({
+    deadline: Date.now() - 1,
+  });
+  assert.equal(result.isError, true);
+  assert.equal(answer.refused, 'unavailable');
+  assert.match(answer.next, /Nothing was written/);
+  assert.equal(saved.length, 0);
+  assert.equal(report.writeId, undefined);
+});
+
 test('refuses a path no write names before anything is sent', async () => {
   for (let path of [
     '',

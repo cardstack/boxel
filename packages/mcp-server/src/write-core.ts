@@ -116,6 +116,12 @@ export async function saveThenCheck<C extends McpCaller>(
   if (oversize) {
     return refusedResult(oversize, report);
   }
+  if (Date.now() >= deadline) {
+    // The handler has answered this call already, saying nothing was written
+    // and to call the tool again (`writeTimedOut`), so the write is not
+    // started: it would land after the model was told to retry.
+    return refusedResult(NOTHING_WRITTEN, report);
+  }
   let writeId = crypto.randomUUID();
   // Before the save is awaited, so a call still saving at the time limit
   // names its write (`writeTimedOut`).
@@ -190,14 +196,7 @@ export async function saveThenCheck<C extends McpCaller>(
 // tool answers it as its `timedOut`.
 export function writeTimedOut(report: McpCallReport): CallToolResult {
   if (!report.writeId) {
-    return refusedResult(
-      {
-        refused: 'unavailable',
-        message: 'The call ran out of time before anything was written.',
-        next: 'Nothing was written; call the tool again.',
-      },
-      report,
-    );
+    return refusedResult(NOTHING_WRITTEN, report);
   }
   return toolResult(unknownSave(report.writeId));
 }
@@ -233,6 +232,12 @@ function boundedSaved(
 function jsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
+
+const NOTHING_WRITTEN: RealmRefusal = {
+  refused: 'unavailable',
+  message: 'The call ran out of time before anything was written.',
+  next: 'Nothing was written; call the tool again.',
+};
 
 function unknownSave(writeId: string) {
   return { saved: 'unknown', writeId, next: UNKNOWN_NEXT };
