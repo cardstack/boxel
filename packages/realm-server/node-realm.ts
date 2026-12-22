@@ -44,7 +44,6 @@ import sane, { type Watcher } from 'sane';
 import type { Stats } from 'fs-extra';
 import fsExtra from 'fs-extra';
 const {
-  existsSync,
   writeFileSync,
   appendFileSync,
   statSync,
@@ -315,7 +314,12 @@ export class NodeAdapter implements RealmAdapter {
 
   async exists(path: string): Promise<boolean> {
     let absolutePath = this.pathInRealm(path);
-    return existsSync(absolutePath);
+    try {
+      await stat(absolutePath);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async lastModified(path: string): Promise<number | undefined> {

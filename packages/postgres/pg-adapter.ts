@@ -1826,7 +1826,10 @@ export class PgAdapter implements DBAdapter {
   private async migrateDb(enableLogging: boolean) {
     const config = postgresConfig();
     let client = new Client(
-      Object.assign({}, config, { database: 'postgres' }),
+      Object.assign({}, config, {
+        database: 'postgres',
+        connectionTimeoutMillis: this.#connectTimeoutMs,
+      }),
     );
     recordConnectionErrors(
       client,
@@ -1871,6 +1874,7 @@ export class PgAdapter implements DBAdapter {
             database: config.database,
             password: config.password,
             port: config.port,
+            connectionTimeoutMillis: this.#connectTimeoutMs,
           },
           count: Infinity,
           dir: join(import.meta.dirname, 'migrations'),
@@ -1908,7 +1912,10 @@ export class PgAdapter implements DBAdapter {
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '');
 
-    let client = new Client(config);
+    let client = new Client({
+      ...config,
+      connectionTimeoutMillis: this.#connectTimeoutMs,
+    });
     recordConnectionErrors(
       client,
       'the environment-mode permission fixup',
@@ -1955,7 +1962,10 @@ export class PgAdapter implements DBAdapter {
       return;
     }
 
-    let client = new Client(config);
+    let client = new Client({
+      ...config,
+      connectionTimeoutMillis: this.#connectTimeoutMs,
+    });
     recordConnectionErrors(client, 'the migration-rename fixup', 'warn');
     try {
       await client.connect();

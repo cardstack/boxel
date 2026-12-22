@@ -10,9 +10,10 @@
 // wait here, where only other file operations wait behind them.
 //
 // Code that reads or writes realm files asynchronously uses these in place of
-// `node:fs`. The names match. `listDirectory` and `copyDirectory` stand in for
-// `readdir` with `withFileTypes` and fs-extra's `copy`, both of which start an
-// operation for every file in a directory at the same moment.
+// `node:fs`. The names match. `listDirectory`, `copyDirectory` and `remove`
+// stand in for `readdir` with `withFileTypes` and fs-extra's `copy` and
+// `remove`, each of which starts an operation for every file in a directory at
+// the same moment.
 
 import fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
@@ -89,6 +90,8 @@ export const utimes = limited(fsPromises.utimes);
 const lstat = limited((path: string) => fsPromises.lstat(path));
 const copyFile = limited(fsPromises.copyFile);
 const chmod = limited(fsPromises.chmod);
+const unlink = limited(fsPromises.unlink);
+const rmdir = limited(fsPromises.rmdir);
 
 // One of `node:fs`'s callback functions, taking a turn for each call.
 function limitedCall(call: (...args: any[]) => void) {
@@ -202,19 +205,67 @@ export async function copyDirectory(from: string, to: string): Promise<void> {
   await chmod(to, (await stat(from)).mode);
 }
 
+// Removes a file, or a directory and everything in it. A path where nothing
+// exists is left alone.
+export async function remove(path: string): Promise<void> {
+  try {
+    await unlink(path);
+    return;
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') {
+      return;
+    }
+    // Unlinking a directory fails with EISDIR on Linux and EPERM elsewhere.
+    if (
+      (err?.code !== 'EISDIR' && err?.code !== 'EPERM') ||
+      !(await lstat(path)).isDirectory()
+    ) {
+      throw err;
+    }
+  }
+  let directories: string[] = [];
+  await mapWalk(await readdir(path), async (name) => {
+    let entry = join(path, name);
+    try {
+      await unlink(entry);
+    } catch (err: any) {
+      if (err?.code === 'EISDIR' || err?.code === 'EPERM') {
+        directories.push(entry);
+      } else if (err?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  });
+  for (let directory of directories) {
+    await remove(directory);
+  }
+  await rmdir(path);
+}
+
+// Visits each item, a few at a time. Once a visit fails no other starts, and
+// the failure is thrown when the visits already going have ended, so nothing
+// is still at work in the directory when the caller hears of it.
 async function mapWalk<Item, Result>(
   items: Item[],
   visit: (item: Item) => Promise<Result>,
 ): Promise<Result[]> {
   let results = new Array<Result>(items.length);
   let next = 0;
+  let failure: { error: unknown } | undefined;
   await Promise.all(
     Array.from({ length: WALK_CONCURRENCY }, async () => {
-      while (next < items.length) {
+      while (!failure && next < items.length) {
         let index = next++;
-        results[index] = await visit(items[index]);
+        try {
+          results[index] = await visit(items[index]);
+        } catch (error: unknown) {
+          failure ??= { error };
+        }
       }
     }),
   );
+  if (failure) {
+    throw failure.error;
+  }
   return results;
 }

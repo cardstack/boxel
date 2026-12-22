@@ -4,11 +4,13 @@ import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import {
   constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   closeSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   utimesSync,
@@ -24,6 +26,7 @@ import {
   fileOperationLimitFor,
   listDirectory,
   open,
+  remove,
 } from '../lib/limited-fs.ts';
 
 module(basename(import.meta.filename), function (hooks) {
@@ -158,5 +161,32 @@ module(basename(import.meta.filename), function (hooks) {
     let copied = statSync(join(target, 'read-only.json'));
     assert.strictEqual(copied.mtimeMs, 2_000_000, 'the time is kept');
     assert.strictEqual(copied.mode & 0o777, 0o440, 'the mode is kept');
+
+    await remove(target);
+    assert.false(existsSync(target), 'a removed directory is gone');
+    await remove(target);
+    await remove(join(source, 'link.json'));
+    assert.strictEqual(
+      readFileSync(join(source, 'read-only.json'), 'utf8'),
+      'kept',
+      'removing a link leaves the file it names',
+    );
+  });
+
+  test('a copy that fails has stopped working in the target when it says so', async function (assert) {
+    let source = join(dir, 'source');
+    mkdirSync(source);
+    for (let i = 0; i < 500; i++) {
+      writeFileSync(join(source, `${i}.json`), String(i));
+    }
+    let target = join(dir, 'target');
+    // A directory where one of the copied files goes.
+    mkdirSync(join(target, readdirSync(source)[3]), { recursive: true });
+
+    await assert.rejects(copyDirectory(source, target));
+    let copied = readdirSync(target).length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.strictEqual(readdirSync(target).length, copied);
+    assert.true(copied < 500, 'the rest was not copied');
   });
 });

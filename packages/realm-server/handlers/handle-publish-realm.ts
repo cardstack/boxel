@@ -35,20 +35,12 @@ import { effectiveRealmPermissions } from '@cardstack/runtime-common/realm-permi
 
 import { join } from 'path';
 import fsExtra from 'fs-extra';
-import { copyDirectory, listDirectory } from '../lib/limited-fs.ts';
+import { copyDirectory, listDirectory, remove } from '../lib/limited-fs.ts';
 // Async fs ops only: the publish handler runs these inside the request, and a
 // synchronous copy/move of a whole realm directory would freeze the Node event
 // loop, stalling every other concurrent request until it finished.
-const {
-  readJson,
-  writeJson,
-  remove,
-  pathExists,
-  move,
-  readFile,
-  stat,
-  utimes,
-} = fsExtra;
+const { readJson, writeJson, pathExists, move, readFile, stat, utimes } =
+  fsExtra;
 
 import {
   fetchRequestFromContext,
