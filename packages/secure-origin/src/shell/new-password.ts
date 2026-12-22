@@ -47,11 +47,19 @@ export class NewPassword {
     this.state.confirmError = undefined;
   };
 
-  checkPassword = () => {
+  // On blur, read the field itself: an autofill or a password manager can fill
+  // it without an input event, which would leave the tracked value empty.
+  checkPassword = (event?: Event) => {
+    if (event) {
+      this.setPassword((event.target as HTMLInputElement).value);
+    }
     this.state.passwordError = newPasswordError(this.password);
   };
 
-  checkConfirm = () => {
+  checkConfirm = (event?: Event) => {
+    if (event) {
+      this.setConfirm((event.target as HTMLInputElement).value);
+    }
     this.state.confirmError = confirmError(this.password, this.confirm);
   };
 

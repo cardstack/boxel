@@ -22,12 +22,13 @@ export function decodedSegments(pathname: string): string[] {
   });
 }
 
-// Whether any way the realm could read the URL `refuses`. The realm reads a URL's path by decoding it and parsing it
-// again, which turns `\` into `/`, drops tabs and newlines, and resolves the
-// dot segments that decoding exposes (`RealmPaths.local`), and some routes do
-// that more than once. So `notes\..\.history`, `.his%09tory` and
-// `%252Ehistory` all name `.history/` once read. The URL is read that way
-// until a reading changes nothing, and every reading is checked.
+// Whether any way the realm could read the URL `refuses`. The realm reads a
+// URL's path by decoding it and parsing it again, which turns `\` into `/`,
+// drops tabs and newlines, and resolves the dot segments that decoding exposes
+// (`RealmPaths.local`), and some routes do that more than once. So
+// `notes\..\.history`, `.his%09tory` and `%252Ehistory` all name `.history/`
+// once read. The URL is read that way until a reading changes nothing, and
+// every reading is checked.
 export function anyReading(
   url: URL,
   refuses: (reading: URL) => boolean,

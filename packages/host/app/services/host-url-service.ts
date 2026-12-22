@@ -79,6 +79,15 @@ export default class HostURLService extends Service {
     });
   }
 
+  // Reads the realm's host URLs again when `load` has read them, as after the
+  // realm's `host_urls` event says they changed. Does nothing for a realm
+  // nothing has shown the host URLs of.
+  async refreshIfLoaded(realmURL: string): Promise<void> {
+    if (this.loaded.has(ensureTrailingSlash(realmURL))) {
+      await this.refresh(realmURL);
+    }
+  }
+
   // Reads the realm's host URLs again. Throws when the read fails.
   async refresh(realmURL: string): Promise<HostURLState> {
     let key = ensureTrailingSlash(realmURL);

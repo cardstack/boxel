@@ -252,9 +252,11 @@ test("cuts the check's budget to what is left of the call's time limit after a s
     },
   });
   // 10 s, less the 0.5 s save, the 2 s kept to answer and the check's own
-  // 1 s margin: well under the source budget's 19 s.
+  // 1 s margin: well under the source budget's 19 s. A timer may fire a
+  // millisecond early by the clock, so the bound leaves room for it, and
+  // stays well below the 7 s the check would get had the save taken no time.
   let waitMs = asked[0].waitMs!;
-  assert.ok(waitMs <= 6_500 && waitMs > 6_000, `waitMs ${waitMs}`);
+  assert.ok(waitMs < 6_600 && waitMs > 6_000, `waitMs ${waitMs}`);
 });
 
 test("cuts the check's budget to what is left before the call's deadline, which the tool's own work before the write has used", async () => {
@@ -396,6 +398,20 @@ test('a save the access could not complete may have landed, so the model is told
     message: 'The file could not be written.',
     next: UNKNOWN_NEXT,
   });
+
+  // An access that also says when to call again (an overloaded realm) still
+  // has the model read first.
+  let overloaded = await write({
+    save: async () => ({
+      refused: 'unavailable',
+      message: 'The realm is busy.',
+      next: 'Wait 3 seconds, then call this tool again.',
+    }),
+  });
+  assert.equal(
+    overloaded.answer.next,
+    `${UNKNOWN_NEXT} Wait 3 seconds, then call this tool again.`,
+  );
 });
 
 test('a refusal that says what to do next keeps its own next', async () => {
@@ -505,6 +521,17 @@ test('a call that ran out of time before its write was sent says nothing was wri
     message: 'The call ran out of time before anything was written.',
     next: 'Nothing was written; call the tool again.',
   });
+});
+
+test('a write whose call has passed its deadline before the save starts is not sent, as its timed-out answer said', async () => {
+  let { result, answer, saved, report } = await write({
+    deadline: Date.now() - 1,
+  });
+  assert.equal(result.isError, true);
+  assert.equal(answer.refused, 'unavailable');
+  assert.match(answer.next, /Nothing was written/);
+  assert.equal(saved.length, 0);
+  assert.equal(report.writeId, undefined);
 });
 
 test('refuses a path no write names before anything is sent', async () => {

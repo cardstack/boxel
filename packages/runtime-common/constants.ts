@@ -134,7 +134,7 @@ export const CREDITS_PER_USD = 1000;
 // The title of the 409 a realm answers a create of a path that already holds
 // a card or file with. A client tells it apart from a version conflict, the
 // other 409, by this title: the MCP connector tells a model whose retried
-// create was refused so that its first attempt landed (ADR 070 §1.5).
+// create was refused so that its first attempt landed (ADR 070 §1.7).
 export const RESOURCE_ALREADY_EXISTS_TITLE = 'Resource already exists';
 
 // Default max card payload size, in bytes.
