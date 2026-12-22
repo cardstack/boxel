@@ -18,9 +18,14 @@ import { refusalWithNext } from '../write-core.ts';
 
 export const CREATE_WORKSPACE_TOOL_NAME = 'boxel_create_workspace';
 
-// What the model is told when the workspace may or may not have been made.
+// What the model is told when the workspace may or may not have been made. A
+// workspace joins the list only once its first index finishes, so one made by
+// a call that failed or ran out of time can be missing from it; calling again
+// is safe, and its `already-exists` path puts that workspace on the list.
 export const CREATE_UNKNOWN_NEXT =
-  'Call `boxel_list_workspaces` before trying again; the workspace may have been created.';
+  'The workspace may have been created. Call `boxel_list_workspaces`; if it ' +
+  "isn't there, call this tool again with the same `name` and `endpoint`, " +
+  'which is safe and puts a workspace already made on the list.';
 
 // What the model is told when the endpoint is taken: by a retry whose first
 // attempt landed, or by another workspace of the user's.
@@ -205,17 +210,19 @@ function inputOf(
   if (endpoint !== undefined && typeof endpoint !== 'string') {
     return invalid("endpoint must be the last segment of the workspace's URL.");
   }
-  let from = endpoint?.trim() || name.trim();
-  let derived = deriveEndpoint(from);
+  // The messages below leave out the text they were given, which can be long
+  // enough to push the refusal over the result's size limit.
+  let from = endpoint?.trim() ? 'endpoint' : 'name';
+  let derived = deriveEndpoint(endpoint?.trim() || name.trim());
   if (derived === '') {
     return invalid(
-      `No endpoint can be made from ${JSON.stringify(from)}.`,
+      `No endpoint can be made from the given ${from}: it has no letters or digits.`,
       'Call again with an `endpoint` of lowercase letters, digits and hyphens, such as `team-notes`.',
     );
   }
   if (derived.length > MAX_ENDPOINT_LENGTH) {
     return invalid(
-      `The endpoint made from ${JSON.stringify(from)} is ${derived.length} characters, over the limit of ${MAX_ENDPOINT_LENGTH}.`,
+      `The endpoint made from the given ${from} is ${derived.length} characters, over the limit of ${MAX_ENDPOINT_LENGTH}.`,
       'Call again with a shorter `endpoint`, such as `team-notes`.',
     );
   }

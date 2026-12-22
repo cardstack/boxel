@@ -127,11 +127,16 @@ test('refuses input it can make no endpoint or name from, before any realm call'
     { name: 'Notes', endpoint: 7 },
     { name: 'Notes', icon: 'x' },
     { name: 'Notes', endpoint: 'a'.repeat(MAX_ENDPOINT_LENGTH + 1) },
+    { name: 'Notes', endpoint: 'a'.repeat(70_000) },
+    { name: 'Notes', endpoint: '!'.repeat(70_000) },
     { name: 'n'.repeat(MAX_NAME_LENGTH + 1), endpoint: 'notes' },
   ]) {
     let { result, sent, report, answer } = await create(args);
-    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.equal(result.isError, true, JSON.stringify(args).slice(0, 80));
     assert.equal(answer.refused, 'invalid-input');
+    // The refusal leaves the given text out, so a long one can't push it
+    // over the result's size limit.
+    assert.ok(JSON.stringify(answer).length < 1000, 'the refusal stays short');
     assert.equal(report.refused, 'invalid-input');
     assert.deepEqual(sent, [], 'nothing is sent');
   }
