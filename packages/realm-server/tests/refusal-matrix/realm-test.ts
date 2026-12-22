@@ -11,6 +11,7 @@ import {
   runMatrix,
   setupMatrixServer,
   type Probe,
+  MATRIX_FILE_SIZE_LIMIT_BYTES,
 } from './harness.ts';
 
 // The refusal matrix for the realm's own routes: one sample route for each
@@ -64,6 +65,16 @@ const REALM_PROBES: RealmProbe[] = [
     path: '/_search',
     accept: SupportedMimeType.CardJson,
     body: 'not json',
+  },
+  {
+    // Whitespace only, so a caller the realm admits is answered with the
+    // route's own refusal of an empty source and no lint runs.
+    label: 'QUERY /_lint',
+    lands: `QUERY ${SupportedMimeType.JSON} /_lint`,
+    method: 'QUERY',
+    path: '/_lint',
+    accept: SupportedMimeType.JSON,
+    body: '  ',
   },
   {
     label: 'GET /_automations',
@@ -336,6 +347,26 @@ const REALM_PROBES: RealmProbe[] = [
     accept: SupportedMimeType.CardJson,
   },
   {
+    // One byte more than the realm takes for a file, so a caller the realm
+    // clears is refused for its size and writes nothing.
+    label: 'POST card+source',
+    lands: `POST ${SupportedMimeType.CardSource} /.*`,
+    method: 'POST',
+    path: '/sample.md',
+    accept: SupportedMimeType.CardSource,
+    contentType: 'text/markdown',
+    body: 'x'.repeat(MATRIX_FILE_SIZE_LIMIT_BYTES + 1),
+  },
+  {
+    label: 'POST octet-stream',
+    lands: `POST ${SupportedMimeType.OctetStream} /.*`,
+    method: 'POST',
+    path: '/sample.md',
+    accept: SupportedMimeType.OctetStream,
+    contentType: SupportedMimeType.OctetStream,
+    body: 'x'.repeat(MATRIX_FILE_SIZE_LIMIT_BYTES + 1),
+  },
+  {
     label: 'POST /_operations',
     lands: `POST ${SupportedMimeType.BoxelOperations} /_operations`,
     method: 'POST',
@@ -426,6 +457,7 @@ function postureOf(description: DispatchDescription): string {
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',
+      'admitsOnlyModuleWriters',
     ] as const
   ).filter((flag) => description[flag]);
   // What a route admits a caller who isn't signed in for, in full: routes that

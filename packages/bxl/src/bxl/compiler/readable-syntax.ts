@@ -2713,7 +2713,7 @@ class Compiler {
   ): PathCompileResult | null {
     const start = this.index;
     const first = this.tokens[this.index];
-    let out = '';
+    let out: string;
     let changed = false;
     const warnings: ReadableSyntaxWarning[] = [];
     let valueScope: ReadableSchema | undefined;
@@ -2764,7 +2764,6 @@ class Compiler {
           Boolean(fallbackKey);
       }
     } else if (first?.type === 'op' && first.value === '?.') {
-      out = '.';
       this.index++;
       const label = this.readLabelToken(dotScope);
       if (!label) {
@@ -2860,7 +2859,6 @@ class Compiler {
           out = `[${out}[]`;
           materialized = true;
           changed = true;
-          pendingImplicitArray = false;
         }
         this.index++;
         const label = this.readLabelToken(valueScope);

@@ -28,7 +28,7 @@ import type {
   ModuleDefinitionResult,
 } from '../index.ts';
 import type { Clearance } from './clearance.ts';
-import type { Procedure, ProcedureCall } from './contract.ts';
+import type { Procedure, ProcedureCall, ProcedureFailure } from './contract.ts';
 import type {
   CardHeadersRead,
   CardJsonAssembly,
@@ -61,6 +61,12 @@ import type {
   CardWritten,
   WriteCall,
 } from './procedures/card-write.ts';
+import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
+import type {
+  BatchResults,
+  RunOperationsInput,
+} from './procedures/run-operations.ts';
+import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -359,6 +365,50 @@ export interface RealmProcedureHost {
       timings: RequestTimings;
     },
   ): Promise<CardWritten | Refusal>;
+  // The card+source write of the bytes `write.body` holds, read as text, to
+  // the file `write.url` names, as the call the clearance was granted to:
+  // judged by the policy gate where the caller needs it, sealed where the
+  // realm is archived, carried out as the type's own `create` or `update`
+  // where the path is a card's document whose type declares one, and
+  // committed, or staged in its overlay for a run. A refusal is returned; a
+  // failure (a 5xx) is thrown.
+  writeSource(
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal>;
+  // The octet-stream write of the same: as `writeSource`, except that bytes
+  // which are no card's document are streamed to disk, under the realm's
+  // size limit for the file's kind, only once the gate has admitted the
+  // write.
+  writeBinary(
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal>;
+  // The operations envelope `batch.body` holds, as the call the clearance
+  // was granted to: every entry resolved, judged by the policy gate where
+  // the caller needs it, the reads run, the writes committed (staged in its
+  // overlay for a run), sealed where the realm is archived. A batch cleared
+  // at read refuses an entry that writes. A batch's own refusal is returned
+  // as `operations-refused`; one the server or an upstream failed (a 5xx) is
+  // thrown as an `OperationsFailure`. A sealed realm
+  // returns `archived`, a `callApi` through `/mcp` `forbidden`, and a commit
+  // `/mcp` refused `card-write-refused`. Anything else that fails is
+  // thrown.
+  runOperations(
+    clearance: Clearance,
+    batch: RunOperationsInput,
+  ): Promise<BatchResults | Refusal>;
+  // An atomic batch (`POST /_atomic`), its shape already checked, as the call
+  // the clearance was granted to, with what the batch reads of that call
+  // (`write.call`): judged by the policy gate where the caller needs it,
+  // sealed where the realm is archived, each card's declared `create` or
+  // `update` carried out, checked and written under the locks on every path
+  // it names, all or nothing (staged in its overlay for a run). A refusal is
+  // returned; a failure (a 5xx) is thrown as a `ProcedureFailure`.
+  atomicWrite(
+    clearance: Clearance,
+    write: AtomicWrite,
+  ): Promise<AtomicWritten | Refusal>;
 }
 
 // An index row as a dependency report reads it.
@@ -416,6 +466,15 @@ export interface RealmCodec<I, O> {
       clearance: Clearance;
     },
   ): Response | Promise<Response>;
+  // The response for a failure the work worded (`ProcedureFailure`), for a
+  // route that answers its failures in an error document of its own;
+  // undefined leaves it to the realm's. The status stays the work's (ADR 055
+  // §1.3). Every other transport answers the failure in its own message, so
+  // what the server said reaches only this route's document.
+  failed?(
+    failure: ProcedureFailure,
+    answering: { request: Request; requestContext: RequestContext },
+  ): Response | undefined;
   // Called once for every request the route is handed, however it ends: a
   // result encoded, a refusal, or a throw. It runs before the answer is
   // charged or a throw is answered, for what the route does at the end of each

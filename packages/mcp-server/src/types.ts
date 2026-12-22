@@ -8,7 +8,7 @@
 // (`docs.ts`); the other collaborators are empty until a tool needs one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { RealmAccess, RealmRefusal } from './realm-access.ts';
+import type { Outcome, RealmAccess, RealmRefusal } from './realm-access.ts';
 import type { Docs } from './docs.ts';
 
 export type { Docs } from './docs.ts';
@@ -34,10 +34,23 @@ export interface Limits {
   // How long a tool call may run before the handler answers it: with what
   // the tool knows (`McpTool.timedOut`), or as `timed-out`.
   callTimeoutMs: number;
+  // The realm's size limits for one file a write sends, in bytes: a card's
+  // JSON, and any other file by its kind, audio and video having their own,
+  // which are a floor over `file`'s, as the realm reads them. The write core
+  // refuses a file over its limit before sending it (`write-core.ts`).
+  // Whoever mounts the handler sets them to the realm's own.
+  writeBytes: WriteByteLimits;
   // Each rate bucket's size, per OAuth grant: every tool call takes one
   // token from `call`, once, before the tool runs (`takeCall`); a procedure
   // that reaches the prerender pool takes from its own bucket as well.
   rate: Record<RateBucket, TokenBucket>;
+}
+
+export interface WriteByteLimits {
+  card: number;
+  file: number;
+  audio: number;
+  video: number;
 }
 
 // A rate bucket a call takes from (see `Limits.rate`).
@@ -76,12 +89,52 @@ export interface McpCaller {
 // documentation, and another collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // How a tool fetches a file from outside Boxel (`boxel_upload_file`'s
+  // `url`). None when whoever mounts the handler gives none: a tool that
+  // needs it refuses `not-implemented`.
+  downloads?: Downloads;
   // The limits the handler holds the call to, so a tool sizes its result
   // (`boundedResult`).
   limits: Limits;
   // The documentation `boxel_docs` serves (`docs.ts`), which no realm call
   // reaches.
   docs: Docs;
+  // When the call's time limit passes, in milliseconds since the epoch: the
+  // handler answers then whatever the tool is doing, so a tool that waits
+  // (the write core's check) waits no longer than this.
+  deadline: number;
+}
+
+// Fetching a file from a public URL, for a tool that stores what the model
+// names by URL. The server can't reach outside Boxel itself (ADR 053 §1.2), so
+// whoever mounts the handler gives it: the realm server fetches through its
+// outbound client, which refuses any address that isn't public, before
+// connecting and after every redirect.
+//
+// A download sends no credential, reads at most `maxBytes` of the body and
+// gives up after `timeoutMs`. `open` answers once the response's headers
+// arrive: the body as a stream, with the response's media type, or a
+// refusal: `invalid-input` for a URL it won't fetch (not https, an address
+// that isn't public), a declared length over `maxBytes` or an answer that
+// isn't a success; `unavailable` for a fetch that couldn't connect, or while
+// too many downloads are open. A body that runs past `maxBytes` or
+// `timeoutMs`, or is cut off, errors its stream with a `BodyRefused`
+// carrying the same kind of refusal. Whoever opens a download reads its
+// stream to the end or cancels it.
+export interface Downloads {
+  open(input: DownloadInput): Promise<Outcome<Download>>;
+}
+
+export interface DownloadInput {
+  url: string;
+  maxBytes: number;
+  timeoutMs: number;
+}
+
+export interface Download {
+  stream: ReadableStream<Uint8Array>;
+  // The response's `Content-Type`, where it sent one.
+  contentType?: string;
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
@@ -174,6 +227,8 @@ export interface McpToolCallRecord {
 
 export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // See `ToolContext.downloads`.
+  downloads?: Downloads;
   outcomes: RequestOutcomes;
   limits: Limits;
   telemetry: Telemetry<C>;

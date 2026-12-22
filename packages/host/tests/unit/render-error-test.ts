@@ -2,7 +2,15 @@ import { module, test } from 'qunit';
 
 import type { RenderError } from '@cardstack/runtime-common';
 
-import { normalizeRenderError } from '@cardstack/host/utils/render-error';
+import {
+  authErrorEventMiddleware,
+  createAuthErrorGuard,
+} from '@cardstack/host/utils/auth-error-guard';
+import { buildFileExtractError } from '@cardstack/host/utils/file-extract-runner';
+import {
+  coerceRenderError,
+  normalizeRenderError,
+} from '@cardstack/host/utils/render-error';
 
 module('Unit | render-error', function () {
   test('coerces missing authorization header message', function (assert) {
@@ -169,6 +177,48 @@ module('Unit | render-error', function () {
       normalized.error.message,
       'Gateway or network failure while fetching the card document for http://test-realm/test/mango.json',
       'a gateway failure is not treated as a missing link, so its message stands',
+    );
+  });
+
+  test('a fetch refused for an expired session reaches the render error marked as such', async function (assert) {
+    // The indexer keeps a card's last good row over a failure of the render's
+    // own session, and tells one by this marker. It has to survive every step
+    // from the response the render's fetch met to the error the page reports.
+    let target = new EventTarget();
+    let guard = createAuthErrorGuard(target);
+    guard.register();
+    let error: unknown;
+    try {
+      await guard.race(() =>
+        authErrorEventMiddleware(target)(
+          new Request('http://test-realm/test/schema/person'),
+          async () => new Response('Token expired', { status: 401 }),
+        ),
+      );
+    } catch (e) {
+      error = e;
+    } finally {
+      guard.unregister();
+    }
+
+    let normalized = normalizeRenderError(coerceRenderError(error)!);
+
+    assert.true(normalized.error.sessionExpired);
+    assert.strictEqual(normalized.error.status, 401);
+    assert.strictEqual(
+      normalized.error.message,
+      'unable to fetch http://test-realm/test/schema/person: Token expired',
+    );
+
+    // As the page hands a file extract's error to the prerender server.
+    let extractError = JSON.parse(
+      JSON.stringify(
+        buildFileExtractError('http://test-realm/test/log.jsonl', error),
+      ),
+    ) as RenderError;
+    assert.true(
+      extractError.error.sessionExpired,
+      "a file extract's error is marked too",
     );
   });
 });

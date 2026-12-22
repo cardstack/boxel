@@ -196,6 +196,12 @@ function policyCard(realmURL: string) {
   });
 }
 
+// The most bytes a file the matrix realms take may hold: more than any body
+// the write probes send to be written, so a probe that sends one byte more is
+// refused for its size by every caller its realm clears, automation runs
+// included, and writes nothing that another cell would see.
+export const MATRIX_FILE_SIZE_LIMIT_BYTES = 1024;
+
 function fileSystemOf(kind: RealmKind): Record<string, string> {
   let realmURL = realmURLOf(kind);
   return {
@@ -250,6 +256,7 @@ export function setupMatrixServer(
         realmURL: new URL(realmURLOf(kind)),
         fileSystem: fileSystemOf(kind),
         permissions: permissionsOf(kind),
+        fileSizeLimitBytes: MATRIX_FILE_SIZE_LIMIT_BYTES,
       })),
       dbAdapter,
       publisher,
@@ -1166,7 +1173,7 @@ export async function sendCell(
   let status = 0;
   let responseHeaders: Record<string, string> = {};
   let text = '';
-  let lines: { channel: string; level: string; message: string }[] = [];
+  let lines: { channel: string; level: string; message: string }[];
   let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>

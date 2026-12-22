@@ -614,6 +614,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           realmAccess: access,
           limits: DEFAULT_LIMITS,
           docs: NO_DOCS,
+          deadline: Infinity,
         },
       );
       return { result, report };
