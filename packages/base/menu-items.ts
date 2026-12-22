@@ -15,6 +15,7 @@ import PopulateWithSampleDataTool from '@cardstack/boxel-host/commands/populate-
 import SetWorkspacePinTool from '@cardstack/boxel-host/commands/set-workspace-pin';
 import ShowCardTool from '@cardstack/boxel-host/commands/show-card';
 import SwitchSubmodeTool from '@cardstack/boxel-host/commands/switch-submode';
+import UpdateCodePathWithSelectionTool from '@cardstack/boxel-host/commands/update-code-path-with-selection';
 import type {
   ToolContext,
   Format,
@@ -252,16 +253,16 @@ export function getDefaultCardMenuItems(
     });
   }
   if (params.menuContext === 'code-mode-preview') {
-    // Opens the module that defines the previewed instance.
+    // Opens the module that defines the previewed instance, with the card's
+    // class selected so a module declaring several things inspects the right one.
     let definition = resolveAdoptsFrom(card);
     if (definition && params.canOpenInCodeMode) {
       menuItems.push({
         label: 'Open in Code Mode',
         action: async () => {
-          await new SwitchSubmodeTool(params.toolContext).execute({
-            submode: 'code',
-            codePath: definition.module,
-          });
+          await new UpdateCodePathWithSelectionTool(params.toolContext).execute(
+            { codeRef: definition },
+          );
         },
         icon: CodeIcon,
       });

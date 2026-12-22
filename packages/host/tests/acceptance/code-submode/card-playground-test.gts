@@ -938,6 +938,11 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         ),
         'code mode shows the definition module',
       );
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Author',
+        "the card's class is selected in the module",
+      );
     });
 
     test('can use the header context menu to open instance in interact mode', async function (assert) {
