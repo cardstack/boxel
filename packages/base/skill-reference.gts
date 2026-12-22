@@ -2,7 +2,7 @@ import { on } from '@ember/modifier';
 
 import ExternalLink from '@cardstack/boxel-icons/external-link';
 
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 

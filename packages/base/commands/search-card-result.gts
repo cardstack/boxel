@@ -1,4 +1,4 @@
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { IconSearchThick } from '@cardstack/boxel-ui/icons';
 import { Field } from '@cardstack/pretui/components/field';
 import { type Query, primitive } from '@cardstack/runtime-common';

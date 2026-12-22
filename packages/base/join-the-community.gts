@@ -7,8 +7,8 @@ import {
   containsMany,
 } from './card-api';
 import StringField from './string';
-import { eq } from '@cardstack/boxel-ui/helpers';
-import { Button } from '@cardstack/pretui/components/button';
+import { Card } from '@cardstack/pretui/components/card';
+import { eq } from '@cardstack/pretui/helpers';
 
 export class SocialMediaLink extends FieldDef {
   static displayName = 'Social Media Link';
@@ -47,16 +47,14 @@ export class SocialMediaLink extends FieldDef {
     }
 
     <template>
-      <Button
-        @tone='neutral'
-        @appearance='outlined'
-        @href={{this.href}}
-        target='_blank'
-        rel='noopener noreferrer'
+      <Card
+        @size='l'
+        @orientation='horizontal'
+        @interactive={{if this.href true false}}
         class='community-card'
         data-test-community-card={{@model.platform}}
       >
-        <div class='community-card-body'>
+        <:media>
           <div
             class='community-icon {{@model.platform}}-icon'
             data-test-community-icon={{@model.platform}}
@@ -98,44 +96,54 @@ export class SocialMediaLink extends FieldDef {
               </svg>
             {{/if}}
           </div>
-          <div class='community-content'>
-            <h4
-              class='community-title'
+        </:media>
+        <:title>
+          {{#if this.href}}
+            <a
+              href={{this.href}}
+              target='_blank'
+              rel='noopener noreferrer'
+              class='community-title-link'
               data-test-community-title={{@model.platform}}
-            >{{@model.platform}}</h4>
-            <p
-              class='community-description'
-              data-test-community-description={{@model.platform}}
-            >{{@model.cardDescription}}</p>
+            >{{@model.platform}}</a>
+          {{else}}
             <span
-              class='community-link'
-              data-test-community-link={{@model.platform}}
-            >{{@model.url}}</span>
-          </div>
-        </div>
-      </Button>
+              data-test-community-title={{@model.platform}}
+            >{{@model.platform}}</span>
+          {{/if}}
+        </:title>
+        <:description>
+          <span
+            data-test-community-description={{@model.platform}}
+          >{{@model.cardDescription}}</span>
+        </:description>
+        <:default>
+          <span
+            class='community-link'
+            data-test-community-link={{@model.platform}}
+          >{{@model.url}}</span>
+        </:default>
+      </Card>
 
       <style scoped>
-        /* The card is one link Button. As a grid that stretches its one
-           column, its label box spans the card's width, so the row below lays
-           out across the whole card. Button has no knob for its block padding,
-           which a card of text needs. */
+        /* The icon sits on the start edge at its own size. The title link
+           stretches over the card, so the whole card is one click target, as
+           Card leaves a whole-card link to its caller. */
         .community-card {
-          --pretui-button-px: var(--boxel-sp);
-          /* a card surface on the tray, in either scheme */
-          --pretui-button-secondary-bg: var(--card);
-          display: grid;
-          justify-content: stretch;
-          width: 100%;
-          padding-block: var(--boxel-sp);
-          text-align: start;
-          white-space: normal;
+          --pretui-card-media-size: auto;
+          position: relative;
         }
 
-        .community-card-body {
-          display: flex;
-          align-items: center;
-          gap: var(--boxel-sp);
+        .community-title-link {
+          color: inherit;
+          text-decoration: none;
+        }
+
+        .community-title-link::after {
+          content: '';
+          position: absolute;
+          inset: 0;
+          border-radius: inherit;
         }
 
         /* the platforms' own brand colors, which no theme sets */
@@ -145,8 +153,9 @@ export class SocialMediaLink extends FieldDef {
           justify-content: center;
           width: 2.5rem;
           height: 2.5rem;
+          margin-block-start: var(--pretui-card-pad, 1.1em);
+          margin-inline-start: var(--pretui-card-pad, 1.1em);
           border-radius: var(--boxel-border-radius);
-          flex-shrink: 0;
           color: var(--boxel-light);
         }
 
@@ -164,27 +173,6 @@ export class SocialMediaLink extends FieldDef {
 
         .Reddit-icon {
           background-color: #ff4500;
-        }
-
-        .community-content {
-          flex: 1;
-          min-width: 0;
-          display: flex;
-          flex-direction: column;
-          gap: var(--boxel-sp-xs);
-        }
-
-        .community-title {
-          font-size: var(--boxel-font-size);
-          font-weight: 600;
-          line-height: var(--boxel-line-height);
-        }
-
-        .community-description {
-          font-size: var(--boxel-font-size-sm);
-          font-weight: 400;
-          line-height: var(--boxel-line-height-sm);
-          color: var(--muted-foreground);
         }
 
         .community-link {

@@ -56,7 +56,7 @@ import {
   LoadingIndicator,
   Pill,
 } from '@cardstack/boxel-ui/components';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
 import { IconMinusCircle } from '@cardstack/boxel-ui/icons';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import TrashIcon from '@cardstack/boxel-icons/trash-2';
