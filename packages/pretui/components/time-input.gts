@@ -175,6 +175,11 @@ export class TimeInput extends Component<TimeInputSignature> {
   // A null value is empty, as card fields hand an unset time in, not a value
   // set from outside: read as one, it would repaint over the hour being typed.
   @tracked emitted: string | undefined = this.args.value ?? undefined;
+  // Once an outside value is on screen it stays there until the next edit,
+  // even if @value later returns to the last emitted string: the segments
+  // still hold the edit it replaced. A plain field, set while reading
+  // `effective`, and cleared by commit.
+  private outsideShown = false;
 
   // two-digit type-through buffer; plain fields — display rides the
   // tracked segment values, the buffer only shapes the next keystroke
@@ -198,10 +203,15 @@ export class TimeInput extends Component<TimeInputSignature> {
   }
   get effective(): TimeSegs {
     let external = this.args.value === null ? '' : this.args.value;
-    if (external !== undefined && external !== (this.emitted ?? '')) {
+    // read on every path, so the next commit repaints even while an outside
+    // value is showing
+    let internal = { hh: this.hh, mm: this.mm, ss: this.ss, dp: this.dp };
+    let emitted = this.emitted ?? '';
+    if (external !== undefined && (this.outsideShown || external !== emitted)) {
+      this.outsideShown = true;
       return parseWire(external);
     }
-    return { hh: this.hh, mm: this.mm, ss: this.ss, dp: this.dp };
+    return internal;
   }
   private isComplete(s: TimeSegs) {
     return (
@@ -287,11 +297,13 @@ export class TimeInput extends Component<TimeInputSignature> {
     let wire = this.wireOf(next);
     // compared with the value the owner holds, not the last one reported,
     // so a value a controlled owner turned down is reported again when it
-    // is chosen again
-    if (wire !== (this.args.value ?? this.emitted ?? '')) {
+    // is chosen again. A null value is empty here too, as `effective` reads it.
+    let held = this.args.value === null ? '' : this.args.value;
+    if (wire !== (held ?? this.emitted ?? '')) {
       this.args.onValueChange?.(wire);
     }
     this.emitted = wire;
+    this.outsideShown = false;
   }
   private clearBufferState() {
     this.buffer = '';

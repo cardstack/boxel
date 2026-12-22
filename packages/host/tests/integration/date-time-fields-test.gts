@@ -1,4 +1,4 @@
-import { click } from '@ember/test-helpers';
+import { click, fillIn, settled, triggerKeyEvent } from '@ember/test-helpers';
 
 import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import DateField from '@cardstack/base/date';
@@ -358,6 +358,86 @@ module('Integration | date-time fields', function (hooks) {
     assert.dom('[data-test-field-container]').hasTextContaining('Seconds');
   });
 
+  test('edit mode interactions: time controls show a value cleared from outside the form', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Schedule extends CardDef {
+      @field startsAt = contains(TimeField);
+      @field appointment = contains(DateTimeField);
+    }
+    let card = new Schedule({
+      startsAt: new TimeField({ value: '09:30' }),
+      appointment: new Date(2024, 11, 1, 13, 0),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    const segments = (selector: string) =>
+      Array.from(
+        document.querySelectorAll(`${selector} [data-segment]`),
+        (segment) => segment.textContent?.trim(),
+      );
+    assert.deepEqual(segments('[data-test-time-input]'), ['09', '30', 'AM']);
+
+    card.startsAt = new TimeField();
+    await settled();
+    assert.deepEqual(
+      segments('[data-test-time-input]'),
+      ['––', '––', '––'],
+      'an unset time shows empty',
+    );
+
+    card.startsAt = new TimeField({ value: '09:30' });
+    await settled();
+    await triggerKeyEvent(
+      '[data-test-time-input] [data-segment="hour"]',
+      'keydown',
+      'Backspace',
+    );
+    assert.deepEqual(segments('[data-test-time-input]'), ['––', '30', 'AM']);
+    card.startsAt = new TimeField({ value: '10:00' });
+    await settled();
+    assert.deepEqual(segments('[data-test-time-input]'), ['10', '00', 'AM']);
+    card.startsAt = new TimeField();
+    await settled();
+    assert.deepEqual(
+      segments('[data-test-time-input]'),
+      ['––', '––', '––'],
+      'a clear after an outside value drops the earlier half-typed time',
+    );
+
+    const hour = '[data-test-datetime-field-time] [data-segment="hour"]';
+    (document.querySelector(hour) as HTMLElement).focus();
+    await triggerKeyEvent(hour, 'keydown', '3');
+    assert.deepEqual(segments('[data-test-datetime-field-time]'), [
+      '03',
+      '00',
+      'PM',
+    ]);
+    assert.ok(
+      document.activeElement?.closest('[data-test-datetime-field-time]'),
+      'focus stays in the time control while the form stores the time',
+    );
+
+    await triggerKeyEvent(hour, 'keydown', 'Backspace');
+    assert.deepEqual(segments('[data-test-datetime-field-time]'), [
+      '––',
+      '00',
+      'PM',
+    ]);
+    card.appointment = new Date(2024, 11, 2, 17, 0);
+    await settled();
+    assert.deepEqual(segments('[data-test-datetime-field-time]'), [
+      '05',
+      '00',
+      'PM',
+    ]);
+    card.appointment = null as unknown as Date;
+    await settled();
+    assert.deepEqual(
+      segments('[data-test-datetime-field-time]'),
+      ['––', '––', '––'],
+      'a clear after an outside value drops the earlier half-typed time',
+    );
+  });
+
   test('edit mode interactions: month/day selects store numbers', async function (assert) {
     provideConsumeContext(PermissionsContextName, { canWrite: true });
     class Birthday extends CardDef {
@@ -516,6 +596,43 @@ module('Integration | date-time fields', function (hooks) {
       buildField(RelativeTimeField, { amount: 30, unit: 'minutes' }),
     );
     assert.dom('[data-test-relative-time-embedded]').hasText('In 30 minutes');
+  });
+
+  test('edit mode interactions: relative time keeps its amount while the entry is not a number yet', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Reminder extends CardDef {
+      @field offset = contains(RelativeTimeField);
+    }
+    let card = new Reminder({
+      offset: new RelativeTimeField({ amount: 5, unit: 'days' }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    let input = document.querySelector(
+      'input[data-test-relative-amount]',
+    ) as HTMLInputElement;
+
+    // A number input holding `-` reports an empty value and badInput; setting
+    // the value in a test can't produce that state, so it is stood in for.
+    Object.defineProperty(input, 'validity', {
+      configurable: true,
+      value: { badInput: true },
+    });
+    await fillIn(input, '');
+    assert.strictEqual(
+      card.offset.amount,
+      5,
+      'a partial entry keeps the amount',
+    );
+
+    delete (input as { validity?: unknown }).validity;
+    await fillIn(input, '-3');
+    assert.strictEqual(card.offset.amount, -3);
+    await fillIn(input, '');
+    assert.strictEqual(
+      card.offset.amount,
+      undefined,
+      'clearing the entry clears the amount',
+    );
   });
 
   test('date range edit calendar disables days outside configured minDate/maxDate', async function (assert) {

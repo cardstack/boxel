@@ -5,7 +5,7 @@
 // not applied).
 import { module, test } from 'qunit';
 import { tracked } from '@glimmer/tracking';
-import { click, fillIn, render, triggerKeyEvent } from '@ember/test-helpers';
+import { click, fillIn, render, settled, triggerKeyEvent } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { TimeInput } from './time-input';
 
@@ -259,6 +259,48 @@ module('Pretui | components/time-input', function (hooks) {
     }
     assert.strictEqual(timeText(), '14|30');
     assert.strictEqual(owner.value, '14:30');
+  });
+
+  test('TimeInput keeps an outside value as its own, so a later outside clear shows empty', async function (assert) {
+    class Owner {
+      @tracked value: string | null = '09:30';
+      set = (value: string) => (this.value = value);
+    }
+    let owner = new Owner();
+    await render(
+      <template><TimeInput @value={{owner.value}} @onValueChange={{owner.set}} /></template>,
+    );
+    await triggerKeyEvent(timeSegs()[0] as HTMLElement, 'keydown', 'Backspace');
+    assert.strictEqual(timeText(), '––|30', 'the half-typed time shows');
+
+    owner.value = '10:00';
+    await settled();
+    assert.strictEqual(timeText(), '10|00', 'an outside value replaces it');
+
+    owner.value = '';
+    await settled();
+    assert.strictEqual(timeText(), '––|––', 'and an outside clear shows empty, not the half-typed time');
+
+    await triggerKeyEvent(timeSegs()[1] as HTMLElement, 'keydown', 'ArrowUp');
+    assert.strictEqual(timeText(), '––|00', 'editing starts from what is shown');
+  });
+
+  test('TimeInput reports a native pick of its last time after the owner clears it to null', async function (assert) {
+    class Owner {
+      @tracked value: string | null = '09:30';
+      set = (value: string) => (this.value = value);
+    }
+    let owner = new Owner();
+    await render(
+      <template><TimeInput @value={{owner.value}} @onValueChange={{owner.set}} /></template>,
+    );
+    owner.value = null;
+    await settled();
+    assert.strictEqual(timeText(), '––|––');
+
+    await fillIn(nativeInput(), '09:30');
+    assert.strictEqual(owner.value, '09:30', 'the pick reaches the owner');
+    assert.strictEqual(timeText(), '09|30');
   });
 
 });

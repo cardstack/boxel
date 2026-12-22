@@ -2,6 +2,7 @@ import { FieldDef, Component, field, contains } from '../card-api';
 import StringField from '../string';
 import NumberField from '../number';
 import { action } from '@ember/object';
+import { on } from '@ember/modifier';
 import ClockIcon from '@cardstack/boxel-icons/clock';
 import { fieldLabel } from '../helpers/field-label';
 import { not } from '@cardstack/pretui/helpers';
@@ -33,8 +34,23 @@ class RelativeTimeFieldEdit extends Component<typeof RelativeTimeField> {
     return UNIT_OPTIONS.some((opt) => opt.value === unit) ? unit : 'hours';
   }
 
+  // A number input reports text it can't parse yet, such as `-`, as empty, the
+  // same as a cleared one. Storing that would wipe the entry, so its validity
+  // is read in the capture phase, before NumberInput reports the value, and
+  // such an entry isn't stored.
+  private badInput = false;
+
+  @action
+  noteValidity(event: Event) {
+    this.badInput =
+      (event.target as HTMLInputElement).validity?.badInput ?? false;
+  }
+
   @action
   updateAmount(value: number | null) {
+    if (value == null && this.badInput) {
+      return;
+    }
     this.args.model.amount = value ?? undefined;
   }
 
@@ -45,7 +61,11 @@ class RelativeTimeFieldEdit extends Component<typeof RelativeTimeField> {
 
   <template>
     <div class='relative-time-inputs'>
-      <Field @reserveMessage={{false}} class='amount-field'>
+      <Field
+        @reserveMessage={{false}}
+        class='amount-field'
+        {{on 'input' this.noteValidity capture=true}}
+      >
         <:default as |controlId|>
           <VisuallyHidden>
             <label for={{controlId}}>{{this.label}} amount</label>

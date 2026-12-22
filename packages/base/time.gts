@@ -33,6 +33,12 @@ class TimeFieldEdit extends Component<typeof TimeField> {
     return hourCycle === 'h23' || hourCycle === 'h24' ? '24' : '12';
   }
 
+  // An unset time is null, which TimeInput reads as empty; undefined would
+  // leave it showing the last time it had
+  get value() {
+    return this.args.model?.value ?? null;
+  }
+
   // A stored time with seconds keeps them, read once so clearing a segment
   // mid-edit doesn't drop the seconds segment
   withSeconds = /^\d{2}:\d{2}:\d{2}$/.test(this.args.model?.value ?? '');
@@ -47,7 +53,7 @@ class TimeFieldEdit extends Component<typeof TimeField> {
   <template>
     <Field @reserveMessage={{false}} class='time-field-edit'>
       <TimeInput
-        @value={{@model.value}}
+        @value={{this.value}}
         @onValueChange={{this.updateTime}}
         @label={{this.label}}
         @hourCycle={{this.hourCycle}}
