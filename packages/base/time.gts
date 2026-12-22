@@ -39,9 +39,17 @@ class TimeFieldEdit extends Component<typeof TimeField> {
     return this.args.model?.value ?? null;
   }
 
-  // A stored time with seconds keeps them, read once so clearing a segment
-  // mid-edit doesn't drop the seconds segment
-  withSeconds = /^\d{2}:\d{2}:\d{2}$/.test(this.args.model?.value ?? '');
+  // A stored time with seconds shows them. While the time is empty the last
+  // answer holds, so clearing a segment keeps the seconds segment. The answer
+  // is a plain field, which the getter updates as it reads.
+  private secondsShown = false;
+  get withSeconds() {
+    let value = this.args.model?.value;
+    if (value) {
+      this.secondsShown = /^\d{2}:\d{2}:\d{2}$/.test(value);
+    }
+    return this.secondsShown;
+  }
 
   // An incomplete time reports '', which clears the stored value as a
   // cleared native time input did.

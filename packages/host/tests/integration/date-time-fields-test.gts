@@ -438,6 +438,44 @@ module('Integration | date-time fields', function (hooks) {
     );
   });
 
+  test('edit mode interactions: a time set from outside the form shows seconds only when it has them', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Schedule extends CardDef {
+      @field startsAt = contains(TimeField);
+    }
+    let card = new Schedule({
+      startsAt: new TimeField({ value: '09:30:15' }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    const hour = '[data-test-time-input] [data-segment="hour"]';
+    assert.dom('[data-test-time-input] [data-segment="second"]').exists();
+
+    card.startsAt = new TimeField({ value: '10:00' });
+    await settled();
+    assert.dom('[data-test-time-input] [data-segment="second"]').doesNotExist();
+    await triggerKeyEvent(hour, 'keydown', 'ArrowUp');
+    assert.strictEqual(card.startsAt.value, '11:00');
+
+    card.startsAt = new TimeField({ value: '08:15:45' });
+    await settled();
+    await triggerKeyEvent(hour, 'keydown', 'ArrowUp');
+    assert.strictEqual(
+      card.startsAt.value,
+      '09:15:45',
+      'an outside time with seconds keeps them on the next edit',
+    );
+
+    await triggerKeyEvent(
+      '[data-test-time-input] [data-segment="second"]',
+      'keydown',
+      'Backspace',
+    );
+    assert.strictEqual(card.startsAt.value, '');
+    assert
+      .dom('[data-test-time-input] [data-segment="second"]')
+      .exists('clearing a segment keeps the seconds segment');
+  });
+
   test('edit mode interactions: month/day selects store numbers', async function (assert) {
     provideConsumeContext(PermissionsContextName, { canWrite: true });
     class Birthday extends CardDef {
