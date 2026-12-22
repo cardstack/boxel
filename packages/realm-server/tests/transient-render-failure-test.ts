@@ -17,6 +17,7 @@ import {
   genuineError,
   idsWithout,
   legacyRenderTimeout,
+  legacySessionExpiry,
   renderTimeout,
   setupTransientRenderFixture,
   type Outcome,
@@ -51,7 +52,7 @@ const requestRefused: Outcome = {
 module(basename(import.meta.filename), function (hooks) {
   let fixture = setupTransientRenderFixture(hooks);
 
-  test('the classifier reads markers, and the title or message only of a legacy timeout', function (assert) {
+  test('the classifier reads markers, and the wording only of a legacy failure', function (assert) {
     assert.true(isTransientRenderError(renderTimeout), 'a render timeout');
     assert.true(
       isTransientRenderError(legacyRenderTimeout),
@@ -64,6 +65,21 @@ module(basename(import.meta.filename), function (hooks) {
         additionalErrors: null,
       }),
       'a timeout stored before the marker, by its message',
+    );
+    assert.true(
+      isTransientRenderError(legacySessionExpiry),
+      'an expired session stored before the marker, by its status and message',
+    );
+    assert.false(
+      isTransientRenderError({ ...legacySessionExpiry, status: 500 }),
+      'a card that throws an error with that wording',
+    );
+    assert.false(
+      isTransientRenderError({
+        ...legacySessionExpiry,
+        message: 'unable to fetch http://x/: Missing Authorization header',
+      }),
+      'a 401 that says something else',
     );
     assert.true(
       isTransientRenderError({
@@ -457,23 +473,28 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a legacy row’s stored timeout does not gate search, and is re-rendered once', async function (assert) {
-    await fixture.storeRenderError('n1', legacyRenderTimeout);
-    assert.deepEqual((await fixture.search()).ids, allIds);
-    assert.deepEqual(
-      await fixture.sweepFinds(),
-      [cardURL('n1')],
-      'the reconcile sweep re-renders it',
-    );
+  for (let [failure, error] of [
+    ['timeout', legacyRenderTimeout],
+    ['expired session', legacySessionExpiry],
+  ] as const) {
+    test(`a legacy row’s stored ${failure} does not gate search, and is re-rendered once`, async function (assert) {
+      await fixture.storeRenderError('n1', error);
+      assert.deepEqual((await fixture.search()).ids, allIds);
+      assert.deepEqual(
+        await fixture.sweepFinds(),
+        [cardURL('n1')],
+        'the reconcile sweep re-renders it',
+      );
 
-    await fixture.htmlPass(new Map());
-    assert.strictEqual(
-      (await fixture.htmlRow('n1')).error_doc,
-      null,
-      'the re-render replaced the stored timeout',
-    );
-    assert.deepEqual(await fixture.sweepFinds(), []);
-  });
+      await fixture.htmlPass(new Map());
+      assert.strictEqual(
+        (await fixture.htmlRow('n1')).error_doc,
+        null,
+        'the re-render replaced the stored error',
+      );
+      assert.deepEqual(await fixture.sweepFinds(), []);
+    });
+  }
 
   test('a request failure with no render to keep is retried by the transient lane alone', async function (assert) {
     await fixture.dropRenderings('n3');

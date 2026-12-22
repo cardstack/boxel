@@ -681,38 +681,48 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('the hourly sweep re-indexes a legacy row’s stored timeout once', async function (assert) {
-    await pass(logName, postName);
-    // A timeout an earlier release stored as the log's error, with no verdict.
-    await adapter.execute(
-      `UPDATE boxel_index
+  for (let [failure, error] of [
+    ['timeout', { ...renderTimeout, renderTimeout: undefined }],
+    [
+      'expired session',
+      {
+        status: 401,
+        title: 'Unauthorized',
+        message: 'unable to fetch http://test-realm/test/log: Token expired',
+        additionalErrors: null,
+      },
+    ],
+  ] as const) {
+    test(`the hourly sweep re-indexes a legacy row’s stored ${failure} once`, async function (assert) {
+      await pass(logName, postName);
+      // A failure an earlier release stored as the log's error, with no verdict.
+      await adapter.execute(
+        `UPDATE boxel_index
           SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
         WHERE url = $2 AND type = 'file'`,
-      {
-        bind: [
-          JSON.stringify({ ...renderTimeout, renderTimeout: undefined }),
-          url(logName),
-        ],
-      },
-    );
-    assert.deepEqual(
-      await retriesDue(),
-      [],
-      'the every-minute sweep leaves errored rows alone',
-    );
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [url(logName)],
-      'the hourly sweep re-indexes it',
-    );
+        {
+          bind: [JSON.stringify(error), url(logName)],
+        },
+      );
+      assert.deepEqual(
+        await retriesDue(),
+        [],
+        'the every-minute sweep leaves errored rows alone',
+      );
+      assert.deepEqual(
+        await retriesDue({ includeLegacy: true }),
+        [url(logName)],
+        'the hourly sweep re-indexes it',
+      );
 
-    await retryDied(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [],
-      'once: after a re-index that died, it is left as it is',
-    );
-  });
+      await retryDied(logName, 60);
+      assert.deepEqual(
+        await retriesDue({ includeLegacy: true }),
+        [],
+        'once: after a re-index that died, it is left as it is',
+      );
+    });
+  }
 
   test('the hourly sweep is not put off a legacy row by a pass that handed its work off', async function (assert) {
     await pass(logName, postName);

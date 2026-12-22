@@ -173,7 +173,8 @@ export function isTransientRenderError(
     error.visitRequestFailure === true ||
     error.gatewayFailure === true ||
     error.sessionExpired === true ||
-    isLegacyRenderTimeout(error)
+    isLegacyRenderTimeout(error) ||
+    isLegacySessionExpiry(error)
   );
 }
 
@@ -187,6 +188,25 @@ function isLegacyRenderTimeout(error: SerializedError): boolean {
       error.message.startsWith(RENDER_TIMEOUT_MESSAGE_PREFIX))
   );
 }
+
+// LEGACY READER, delete once no stored row predates the `sessionExpired`
+// marker: a refusal of the render's expired session recorded before
+// `CardError.fromFetchResponse` stamped it, recognized by its status and the
+// realm's wording at the end of its message. Only a render's own session can
+// be refused in these words, so it is never the card's error. Mirrored in
+// `transientRenderErrorSQL`.
+function isLegacySessionExpiry(error: SerializedError): boolean {
+  return (
+    error.status === 401 &&
+    typeof error.message === 'string' &&
+    error.message.endsWith(TOKEN_EXPIRED_MESSAGE_SUFFIX)
+  );
+}
+
+// `AuthenticationErrorMessages.TokenExpired`, repeated because router.ts
+// imports this module.
+const TOKEN_EXPIRED = 'Token expired';
+const TOKEN_EXPIRED_MESSAGE_SUFFIX = `: ${TOKEN_EXPIRED}`;
 
 export const RENDER_TIMEOUT_TITLE = 'Render timeout';
 // The prerender server's message for a render timeout:
@@ -294,6 +314,9 @@ export function transientRenderErrorSQL(alias: string): string {
   return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${flag('sessionExpired')} OR ${
     // LEGACY READER (see `isLegacyRenderTimeout`): delete with it.
     `${doc} ->> 'title' = '${RENDER_TIMEOUT_TITLE}' OR ${doc} ->> 'message' LIKE '${RENDER_TIMEOUT_MESSAGE_PREFIX}%'`
+  } OR ${
+    // LEGACY READER (see `isLegacySessionExpiry`): delete with it.
+    `(CAST(${doc} ->> 'status' AS TEXT) = '401' AND ${doc} ->> 'message' LIKE '%${TOKEN_EXPIRED_MESSAGE_SUFFIX}')`
   }), FALSE)`;
 }
 
@@ -738,9 +761,6 @@ export function formattedError(
 
 // The refusal of an expired session, as a realm words it (plain text) and as
 // the realm server does (`{"errors":["Token expired"]}`).
-// `AuthenticationErrorMessages.TokenExpired`, repeated because router.ts
-// imports this module.
-const TOKEN_EXPIRED = 'Token expired';
 function saysTokenExpired(text: string, json: any): boolean {
   return (
     text === TOKEN_EXPIRED ||
