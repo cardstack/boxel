@@ -304,10 +304,6 @@ export function httpResponseFor(
   }
 }
 
-// A card write's refusal as the `CardError` the card routes answer it with:
-// at its status and title, naming the card it is about. A
-// refusal about a side-loaded card carries that card's resource in its
-// `meta.included`, and names it rather than the card being written.
 // An operations batch's refusal or failure, as the envelope answers it: its
 // error document at its status. A batch is never HTTP-cached, and a refusal
 // for a limit says when to come back as the header a client's backoff reads,
@@ -334,6 +330,10 @@ export function operationsErrorResponse(
   });
 }
 
+// A card write's refusal as the `CardError` the card routes answer it with:
+// at its status and title, naming the card it is about. A
+// refusal about a side-loaded card carries that card's resource in its
+// `meta.included`, and names it rather than the card being written.
 export function cardWriteCardError({
   status,
   title,

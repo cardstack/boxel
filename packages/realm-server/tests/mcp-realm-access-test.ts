@@ -20,7 +20,11 @@ import {
 import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import { ri, rri } from '@cardstack/runtime-common/realm-identifiers';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { requestDefinitionLookup } from '@cardstack/runtime-common/card-operations';
+import {
+  requestDefinitionLookup,
+  WRITE_LOCK_RETRY_AFTER_SECONDS,
+  WriteLockTimeoutError,
+} from '@cardstack/runtime-common/card-operations';
 import { FilterRefersToNonexistentTypeError } from '@cardstack/runtime-common/definition-lookup';
 import {
   REFUSAL_REASON_CODES,
@@ -586,6 +590,57 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(refused.refused, 'forbidden', refused.message);
     assert.ok(refused.message.includes('through /mcp'), refused.message);
+  });
+
+  // A batch the server fails rather than refuses (a 5xx) is unavailable,
+  // tells the model its writes may have landed, and says when to call again.
+  test('a batch that could not take its write locks is unavailable, and says when to call again', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    readRealm.__testOnlySetBeforeBatchLock(async () => {
+      throw new WriteLockTimeoutError(readRealm.url, 100);
+    });
+    let outcome;
+    try {
+      outcome = await access.runOperations(
+        {
+          realm: READ_REALM,
+          mode: 'write',
+          body: {
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'create',
+                'boxel:creationPath': 'lock-timeout/person',
+                data: {
+                  type: 'card',
+                  attributes: { firstName: 'Van' },
+                  meta: {
+                    adoptsFrom: {
+                      module: `${READ_REALM}${READ_WORKSPACE.typeModule}`,
+                      name: READ_WORKSPACE.typeName,
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+        writer,
+      );
+    } finally {
+      readRealm.__testOnlySetBeforeBatchLock(undefined);
+    }
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'unavailable', refused.message);
+    assert.true(
+      refused.message.includes('its writes may have landed'),
+      refused.message,
+    );
+    assert.strictEqual(
+      refused.next,
+      `Wait ${WRITE_LOCK_RETRY_AFTER_SECONDS} seconds, then call this tool again.`,
+    );
   });
 
   test("a batch's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {

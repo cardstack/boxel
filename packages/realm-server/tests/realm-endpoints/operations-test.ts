@@ -29,6 +29,10 @@ import {
   makeIncrementalArgsWithCallerMetadata,
   mapIncrementalDoneResult,
 } from '@cardstack/runtime-common/jobs/indexing';
+import {
+  WRITE_LOCK_RETRY_AFTER_SECONDS,
+  WriteLockTimeoutError,
+} from '@cardstack/runtime-common/card-operations';
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import type {
   IncrementalIndexEventContent,
@@ -382,6 +386,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         'report-deleted',
         'report-relative',
         'report-uncached',
+        'report-lock-timeout',
         'report-canonical',
         'report-query',
         'report-restated',
@@ -1384,6 +1389,42 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(read.status, 200, 'HTTP 200 status');
         assert.strictEqual(read.get('Cache-Control'), 'no-store');
         assert.strictEqual(read.get('ETag'), undefined);
+      });
+
+      // A batch the server fails rather than refuses (a 5xx) is thrown by the
+      // work and answered by the route in the envelope's own error document,
+      // saying when to come back.
+      test('a batch that could not take its write locks answers 503 with Retry-After, and writes nothing', async function (assert) {
+        realm.__testOnlySetBeforeBatchLock(async () => {
+          throw new WriteLockTimeoutError(realm.url, 100);
+        });
+        let response;
+        try {
+          response = await post(
+            envelope(invoke('escalate', { href: '/report-lock-timeout' })),
+          );
+        } finally {
+          realm.__testOnlySetBeforeBatchLock(undefined);
+        }
+        assert.strictEqual(response.status, 503, 'HTTP 503 status');
+        assert.strictEqual(
+          response.get('Retry-After'),
+          String(WRITE_LOCK_RETRY_AFTER_SECONDS),
+        );
+        assert.strictEqual(response.get('Content-Type'), OPERATIONS);
+        assert.strictEqual(response.get('Cache-Control'), 'no-store');
+        let [error, ...others] = JSON.parse(response.text).errors;
+        assert.strictEqual(others.length, 0, 'one error');
+        assert.strictEqual(error.code, 'write-lock-timeout');
+        assert.strictEqual(error.status, 503);
+        assert.deepEqual(error.meta, {
+          retryAfterSeconds: WRITE_LOCK_RETRY_AFTER_SECONDS,
+        });
+        assert.notStrictEqual(
+          storedCard('report-lock-timeout.json').data.attributes?.status,
+          'escalated',
+          'nothing was written',
+        );
       });
     });
 

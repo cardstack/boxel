@@ -740,7 +740,8 @@ const OPERATIONS_FAILURE = {
 // it from the route's request, for the headers an `/mcp` write has an answer
 // for. The write is made through `/mcp`, which the realm's history records,
 // sends the version the caller read as `If-Match` and the write's id as its
-// client request id. It never asks to skip its index wait (W1).
+// client request id. It never asks to skip its index wait, so a read
+// after it sees what it wrote.
 function mcpWriteCall(
   method: string,
   url: string,
