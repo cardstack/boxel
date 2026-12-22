@@ -20,6 +20,7 @@ import {
 import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import { ri, rri } from '@cardstack/runtime-common/realm-identifiers';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import { OperationsFailure } from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
 import {
   requestDefinitionLookup,
   WRITE_LOCK_RETRY_AFTER_SECONDS,
@@ -592,8 +593,8 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(refused.message.includes('through /mcp'), refused.message);
   });
 
-  // A batch the server fails rather than refuses (a 5xx) is unavailable,
-  // tells the model its writes may have landed, and says when to call again.
+  // A batch turned away before it wrote, at a 5xx, is unavailable, says
+  // nothing was written, and says when to call again.
   test('a batch that could not take its write locks is unavailable, and says when to call again', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
@@ -634,13 +635,38 @@ module(basename(import.meta.filename), function (hooks) {
     let refused = refusalIn(outcome);
     assert.strictEqual(refused.refused, 'unavailable', refused.message);
     assert.true(
-      refused.message.includes('its writes may have landed'),
+      refused.message.startsWith(
+        'The batch was not run, and nothing was written:',
+      ),
       refused.message,
+    );
+    assert.false(
+      refused.message.includes('may have landed'),
+      'a batch turned away before it wrote does not say it may have written',
     );
     assert.strictEqual(
       refused.next,
       `Wait ${WRITE_LOCK_RETRY_AFTER_SECONDS} seconds, then call this tool again.`,
     );
+  });
+
+  // Any other 5xx may have come after a write committed, so it says the
+  // writes may have landed, and names where in the batch it failed.
+  test('a batch that failed for another reason says its writes may have landed', function (assert) {
+    for (let code of ['internal-error', 'upstream-timeout'] as const) {
+      let { message } = new OperationsFailure({
+        ...operationError(code === 'internal-error' ? 500 : 504, code),
+        meta: { entry: 1 },
+      });
+      assert.true(
+        message.includes('its writes may have landed'),
+        `${code}: ${message}`,
+      );
+      assert.true(
+        message.includes('(entry 1 of the batch, counting from 0)'),
+        `${code}: ${message}`,
+      );
+    }
   });
 
   test("a batch's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
@@ -1641,8 +1667,8 @@ module(basename(import.meta.filename), function (hooks) {
         `operation-refused at ${status}`,
       );
     }
-    // A batch's own refusal too, and one turned away for a definition not
-    // built yet says when to send it again.
+    // A batch's own refusal too, naming the entry it refused and its card,
+    // and one turned away for a limit says when to send it again.
     for (let [status, code, refused] of [
       [400, 'wrong-entry-point', 'invalid-input'],
       [401, 'actor-required', 'authentication-required'],
@@ -1659,25 +1685,25 @@ module(basename(import.meta.filename), function (hooks) {
         `operations-refused at ${status}`,
       );
     }
-    let notReady = connectorRefusal(
+    let limited = connectorRefusal(
       refusalWith({
         code: 'operations-refused',
         error: {
-          ...operationError(503, 'definition-not-ready'),
+          ...operationError(429, 'rate-limited'),
           id: 'http://realm.test/pets/mango',
           meta: { retryAfterSeconds: 3, entry: 2 },
         },
       }),
     );
     assert.deepEqual(
-      [notReady.refused, notReady.next],
-      ['unavailable', 'Wait 3 seconds, then call this tool again.'],
+      [limited.refused, limited.next],
+      ['rate-limited', 'Wait 3 seconds, then call this tool again.'],
     );
     assert.true(
-      notReady.message.endsWith(
+      limited.message.endsWith(
         '(entry 2 of the batch, counting from 0; card http://realm.test/pets/mango)',
       ),
-      `the refused entry and its card are named: ${notReady.message}`,
+      `the refused entry and its card are named: ${limited.message}`,
     );
     // An atomic batch's other refusals are named by the status the batch
     // answered with: an `update` of a missing path, a malformed batch, a card

@@ -28,6 +28,7 @@ import { ANONYMOUS_OPERATIONS } from '../../anonymous-admission.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure, ProcedureFailure } from '../contract.ts';
 import type { OperationError } from '../../card-operations/types.ts';
+import { DEFINITION_NOT_READY_CODE } from '../../definition-not-ready.ts';
 import type { Refusal } from '../refusal.ts';
 import type {
   RealmDescriptor,
@@ -80,19 +81,48 @@ export interface BatchResults {
   'atomic:results': unknown[];
 }
 
+// The 5xx errors that turn a batch away before it does anything, each
+// documented as "Nothing was done": a type's definition not built yet, a
+// write lock never acquired, a key's limit counters that couldn't be read.
+const NOTHING_DONE: ReadonlySet<string> = new Set([
+  DEFINITION_NOT_READY_CODE,
+  'write-lock-timeout',
+  'rate-limit-unavailable',
+]);
+
+// Where in the batch an error is: the entry it names (`meta.entry`) and the
+// card it ran against (`id`), for a caller reading prose rather than the
+// error document, such as a model over `/mcp`. Undefined where it names
+// neither.
+export function whereInBatch(error: OperationError): string | undefined {
+  let entry = error.meta?.entry;
+  let where = [
+    typeof entry === 'number' || typeof entry === 'string'
+      ? `entry ${entry} of the batch, counting from 0`
+      : undefined,
+    error.id !== undefined ? `card ${error.id}` : undefined,
+  ].filter(Boolean);
+  return where.length > 0 ? where.join('; ') : undefined;
+}
+
 // A batch the server or an upstream failed (ADR 055 §1.3): an entry's error
-// at a 5xx status, such as an upstream timeout or a write lock never
-// acquired. Its message is what `/mcp` answers with, as `unavailable`, and
-// says the batch's writes may have landed. The route's codec answers the
-// error itself (`error`), in the envelope's error document.
+// at a 5xx status. Its message is what `/mcp` answers with, as
+// `unavailable`. A batch turned away before it did anything says nothing was
+// written; any other failure (an upstream timeout, an internal error) may
+// have come after a write committed, so it says the writes may have landed.
+// The route's codec answers the error itself (`error`), in the envelope's
+// error document.
 export class OperationsFailure extends ProcedureFailure {
   error: OperationError;
   constructor(error: OperationError) {
+    let where = whereInBatch(error);
+    let detail = `${error.detail.replace(/\.?$/, '')}${where ? ` (${where})` : ''}.`;
     super(
       error.status,
-      `The batch could not be run: ${error.detail.replace(/\.?$/, '.')} ` +
-        `Read the cards it names ` +
-        `before sending it again: its writes may have landed.`,
+      NOTHING_DONE.has(error.code)
+        ? `The batch was not run, and nothing was written: ${detail}`
+        : `The batch could not be run: ${detail} Read the cards it names ` +
+            `before sending it again: its writes may have landed.`,
       {
         ...(error.id !== undefined ? { id: error.id } : {}),
         meta: { ...error.meta, code: error.code },

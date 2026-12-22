@@ -119,6 +119,7 @@ import type { WriteCall } from '@cardstack/runtime-common/realm-procedures/proce
 import {
   runOperationsRead,
   runOperationsWrite,
+  whereInBatch,
 } from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
@@ -1477,21 +1478,13 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: 'Try again in a few seconds.' };
     // A batch's refusal names the entry it refused and the card it ran
     // against, so the model can find it in a long batch, and one turned
-    // away for something not ready yet (a type's definition still being
-    // built) says when to send it again.
+    // away for a limit says when to send it again.
     case 'operations-refused': {
-      let { meta, id } = reason.error;
-      let entry = meta?.entry;
-      let where = [
-        typeof entry === 'number' || typeof entry === 'string'
-          ? `entry ${entry} of the batch, counting from 0`
-          : undefined,
-        id !== undefined ? `card ${id}` : undefined,
-      ].filter(Boolean);
-      if (where.length > 0) {
-        answer.message = `${answer.message} (${where.join('; ')})`;
+      let where = whereInBatch(reason.error);
+      if (where) {
+        answer.message = `${answer.message} (${where})`;
       }
-      let retryAfterSeconds = meta?.retryAfterSeconds;
+      let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
         ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }
         : answer;
