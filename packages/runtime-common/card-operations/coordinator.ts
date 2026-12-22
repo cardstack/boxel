@@ -1,4 +1,5 @@
 import { isStagedFile } from '../staged-file.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import {
   computeContentHash,
   computeContentHashFromRanges,
@@ -2164,7 +2165,7 @@ async function settleDestinations(
         throw new OperationFailure({
           status: 409,
           code: 'invalid-params',
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           detail:
             `a card is already stored at ${path}; a create mints a card ` +
             `rather than replacing one`,
@@ -2175,7 +2176,7 @@ async function settleDestinations(
       throw new OperationFailure({
         status: 409,
         code: 'invalid-params',
-        title: 'Resource already exists',
+        title: RESOURCE_ALREADY_EXISTS_TITLE,
         detail:
           `the linked card included in this save as "${lid}" would be ` +
           `stored at ${path}, where a card of another type is already ` +
@@ -2542,7 +2543,7 @@ async function commitStaged(
         throw new OperationFailure({
           status: 409,
           code: 'invalid-params',
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           detail:
             `entry ${positions[index]} creates ${write.path}, which entry ` +
             `${positions[owner]} also writes; a create mints a card rather ` +

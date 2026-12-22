@@ -67,6 +67,7 @@ async function write({
   save = async (_writeId, urls) => urls.map((url) => ({ path: url })),
   limits = DEFAULT_LIMITS,
   workspace = NOTES,
+  deadline = Date.now() + limits.callTimeoutMs,
 }: {
   files?: WriteFile[];
   kind?: WriteKind;
@@ -77,6 +78,7 @@ async function write({
   ) => Promise<Outcome<SavedFile[]>>;
   limits?: Limits;
   workspace?: string;
+  deadline?: number;
 } = {}) {
   let asked: IndexingErrorsInput[] = [];
   let saved: Saved[] = [];
@@ -90,6 +92,7 @@ async function write({
     }),
     limits,
     docs: NO_DOCS,
+    deadline,
   };
   let result = await saveThenCheck(context, WRITER, report, {
     workspace,
@@ -252,6 +255,45 @@ test("cuts the check's budget to what is left of the call's time limit after a s
   // 1 s margin: well under the source budget's 19 s.
   let waitMs = asked[0].waitMs!;
   assert.ok(waitMs <= 6_500 && waitMs > 6_000, `waitMs ${waitMs}`);
+});
+
+test("cuts the check's budget to what is left before the call's deadline, which the tool's own work before the write has used", async () => {
+  let { asked } = await write({
+    kind: 'source',
+    deadline: Date.now() + 8_000,
+  });
+  // 8 s, less the 2 s kept to answer and the check's own 1 s margin.
+  let waitMs = asked[0].waitMs!;
+  assert.ok(waitMs <= 5_000 && waitMs > 4_500, `waitMs ${waitMs}`);
+});
+
+test('a write of more files than its answer can list still answers with its writeId and what to do next', async () => {
+  let files = Array.from({ length: 2_000 }, (_, index) => ({
+    path: `Person/someone-with-a-long-name-${index}.json`,
+    bytes: 100,
+  }));
+  let { result, answer, report } = await write({
+    files,
+    save: async (_writeId, urls) =>
+      urls.map((url, index) => ({ path: files[index].path, etag: url })),
+  });
+  assert.equal(result.isError, undefined);
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(answer)) <= DEFAULT_LIMITS.resultBytes,
+  );
+  assert.match(answer.writeId, /^[0-9a-f-]{36}$/);
+  assert.equal(answer.checks, 'ok');
+  assert.equal(typeof answer.next, 'string');
+  assert.equal(answer.savedCount, 2_000);
+  assert.ok(answer.saved.length > 0 && answer.saved.length < 2_000);
+  assert.deepEqual(answer.saved[0], {
+    path: files[0].path,
+    etag: `${NOTES}${files[0].path}`,
+  });
+  assert.equal(report.truncated, true);
+
+  let few = await write();
+  assert.equal(few.answer.savedCount, undefined);
 });
 
 test('a check the caller may not make still reports the write as saved', async () => {
@@ -465,6 +507,17 @@ test('a call that ran out of time before its write was sent says nothing was wri
   });
 });
 
+test('a write whose call has passed its deadline before the save starts is not sent, as its timed-out answer said', async () => {
+  let { result, answer, saved, report } = await write({
+    deadline: Date.now() - 1,
+  });
+  assert.equal(result.isError, true);
+  assert.equal(answer.refused, 'unavailable');
+  assert.match(answer.next, /Nothing was written/);
+  assert.equal(saved.length, 0);
+  assert.equal(report.writeId, undefined);
+});
+
 test('refuses a path no write names before anything is sent', async () => {
   for (let path of [
     '',
@@ -476,8 +529,10 @@ test('refuses a path no write names before anything is sent', async () => {
     'Person/../../other/a.json',
     './a.json',
     '_atomic',
-    'Person/_search',
+    '_search',
     '_drafts/note.md',
+    // Read the way the realm reads it, this names `_atomic`.
+    'Person/%2E%2E/_atomic',
     '.history/a.json',
     'Person/.git/config',
     // Read the way the realm reads a path, these name `..` or `.history`.
@@ -499,6 +554,16 @@ test('refuses a path no write names before anything is sent', async () => {
     assert.equal(typeof answer.next, 'string');
     assert.equal(saved.length, 0, `${JSON.stringify(path)} was not sent`);
     assert.equal(report.writeId, undefined, 'no write was made');
+  }
+});
+
+test('writes a file whose name starts with `_` below the first segment', async () => {
+  for (let path of ['styles/_variables.scss', 'notes/_drafts/a.md']) {
+    let { saved } = await write({
+      kind: 'source',
+      files: [{ path, bytes: 1 }],
+    });
+    assert.deepEqual(saved[0]?.urls, [`${NOTES}${path}`], path);
   }
 });
 
@@ -524,6 +589,13 @@ test("refuses a file over the realm's size limit for its kind before it is sent,
     ['source', 'clips/intro.mp4', video + 1, false],
     ['source', 'sounds/a.mp3', 20 * 1024 * 1024 + 1, false],
     ['source', 'sounds/a.mp3', 20 * 1024 * 1024, true],
+    // A file with no extension is a file to the realm; one with an extension
+    // the connector doesn't know may be audio or video to the realm, so only
+    // the largest limit is applied.
+    ['source', 'LICENSE', file + 1, false],
+    ['source', 'clips/intro.3gp', file + 1, true],
+    ['source', 'clips/intro.3gp', video, true],
+    ['source', 'clips/intro.3gp', video + 1, false],
   ];
   for (let [kind, path, bytes, sent] of cases) {
     let { answer, saved } = await write({ kind, files: [{ path, bytes }] });

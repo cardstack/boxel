@@ -7,7 +7,9 @@ import { cardSchemaTool } from './tools/card-schema.ts';
 import { docsTool } from './tools/docs.ts';
 import { checkTool } from './tools/check.ts';
 import { listFilesTool } from './tools/list-files.ts';
+import { fetchTool } from './tools/fetch.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
+import { readCardTool } from './tools/read-card.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
 import { uploadFileTool } from './tools/upload-file.ts';
@@ -22,6 +24,8 @@ export const MCP_TOOLS: readonly McpTool[] = [
   cardSchemaTool,
   viewTool,
   docsTool,
+  readCardTool,
+  fetchTool,
   checkTool,
   uploadFileTool,
 ];

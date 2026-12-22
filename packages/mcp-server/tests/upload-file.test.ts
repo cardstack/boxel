@@ -75,6 +75,7 @@ async function upload(
         : {}),
       limits: DEFAULT_LIMITS,
       docs: NO_DOCS,
+      deadline: Infinity,
     },
   );
   return {

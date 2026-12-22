@@ -332,6 +332,7 @@ import {
   DEFAULT_CARD_SIZE_LIMIT_BYTES,
   DEFAULT_FILE_SIZE_LIMIT_BYTES,
   DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
+  RESOURCE_ALREADY_EXISTS_TITLE,
 } from './constants.ts';
 import {
   persistFileMeta,
@@ -9728,7 +9729,7 @@ export class Realm {
           )
         ) {
           errors.push({
-            title: 'Resource already exists',
+            title: RESOURCE_ALREADY_EXISTS_TITLE,
             detail: `Resource ${operation.href} already exists`,
             status: 409,
           });
@@ -17570,7 +17571,7 @@ export class Realm {
       if (operation.op === 'add' && exists) {
         return refuse(
           409,
-          'Resource already exists',
+          RESOURCE_ALREADY_EXISTS_TITLE,
           `Resource ${operation.href} already exists`,
           { alreadyExists: operation.href },
         );

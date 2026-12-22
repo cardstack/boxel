@@ -99,6 +99,10 @@ export interface ToolContext<C extends McpCaller = McpCaller> {
   // The documentation `boxel_docs` serves (`docs.ts`), which no realm call
   // reaches.
   docs: Docs;
+  // When the call's time limit passes, in milliseconds since the epoch: the
+  // handler answers then whatever the tool is doing, so a tool that waits
+  // (the write core's check) waits no longer than this.
+  deadline: number;
 }
 
 // Fetching a file from a public URL, for a tool that stores what the model
