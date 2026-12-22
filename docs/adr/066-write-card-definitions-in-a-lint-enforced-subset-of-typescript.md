@@ -104,11 +104,12 @@ other class reference.
 
 The parser MUST read only modules a realm serves, the base realm included. It
 MUST NOT read an npm package or a module the host provides, such as
-`@cardstack/boxel-ui` or `@cardstack/runtime-common`. The one exception is an
-icon module of `@cardstack/boxel-icons` or `@cardstack/boxel-ui`, which it MAY
-read for its icon's markup alone (§1.6). A definition that extends an import
-from one of those packages, or uses one as a field type, is rejecting with
-`non-realm-definition`.
+`@cardstack/boxel-ui` or `@cardstack/runtime-common`. The one exception is the
+platform's icons: it MAY read an icon module of `@cardstack/boxel-icons` or
+`@cardstack/boxel-ui`, and the `@cardstack/boxel-ui/icons` index that
+re-exports them, to find an icon's markup alone (§1.6). A definition that
+extends an import from one of those packages, or uses one as a field type, is
+rejecting with `non-realm-definition`.
 
 The resolver MUST decide which exports are definitions by following each
 `extends` chain to a base realm card or field class. It MUST NOT need a marker
@@ -151,9 +152,10 @@ An `icon` in an `enumField` config is read as `static icon` is.
 The parser MUST lift the markup of a template-literal icon that a class in the
 module names, or that the module exports: a module-level `const`, or the
 default export, whose value is a template holding one `<svg>` of static
-markup, with no expression and no component in it. `...attributes` and
-template comments are left out of the markup. An icon that names anything else
-isn't rejecting. It resolves later, outside the parser.
+markup: SVG's own elements, with no expression, component, HTML, `<style>` or
+`<script>` in it. `...attributes` and template comments are left out of the
+markup. An icon that names anything else isn't rejecting. It resolves later,
+outside the parser.
 
 ### 1.7. Field options
 
@@ -280,8 +282,9 @@ The parser stops at realm modules and the base realm because a module from
 npm or the host is code it can't keep up with, and in a sample of 11,925 realm
 modules no such import was used as a card's parent or a field type [1].
 The platform's icon modules are the exception because they are generated from
-SVG files in one fixed shape, so an icon's markup can be read from its module
-without following any more code [1].
+SVG files in one fixed shape, so an icon's markup can be read from its module,
+reached directly or through one generated index, without following any other
+code [1].
 Primitives follow ADR 065: naming a registered serializer is data, while a
 hook is code [3].
 

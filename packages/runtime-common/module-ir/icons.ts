@@ -44,6 +44,22 @@ export function readIcon(
 
 const ATTRIBUTES = '...attributes';
 
+// SVG's elements, in the case the HTML parser gives them, without
+// `foreignObject`, `script` and `style`, whose content Glimmer and the HTML
+// parser read differently. An icon with any other tag isn't lifted: an HTML tag
+// such as `<span>` ends the `<svg>` when the HTML parser reads the markup back,
+// and makes Glimmer throw.
+const SVG_ELEMENTS = new Set(
+  `a animate animateMotion animateTransform circle clipPath defs desc ellipse
+  feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix
+  feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood
+  feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode
+  feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile
+  feTurbulence filter g image line linearGradient marker mask metadata mpath
+  path pattern polygon polyline radialGradient rect set stop svg switch
+  symbol text textPath title tspan use view`.split(/\s+/),
+);
+
 // The markup of a template-literal icon: a template that is one `<svg>` of
 // static markup, as written, with `...attributes` and template comments
 // removed. Undefined for any other template, whose markup only a render can
@@ -83,8 +99,12 @@ export function liftIcon(template: string, scope: Scope): string | undefined {
   for (let node of pending) {
     if (node.type === 'MustacheCommentStatement') {
       removals.push([node.loc.getStart().offset, node.loc.getEnd().offset]);
+    } else if (node.type === 'TextNode' && node.chars!.includes('<')) {
+      // Glimmer reads all of a `title` as text, tags included; the HTML parser
+      // reads the tags.
+      return undefined;
     } else if (node.type === 'ElementNode') {
-      if (!isPlainElement(node.tag!, scope)) {
+      if (!isStaticElement(node, scope)) {
         return undefined;
       }
       for (let attribute of node.attributes!) {
@@ -115,14 +135,18 @@ export function liftIcon(template: string, scope: Scope): string | undefined {
   return markup.includes('{{') ? undefined : markup;
 }
 
-// An element rather than a component. A lowercase tag is a component too when
-// the module binds its name, as `import path from './path'` does `<path>`.
-// What is inside a `foreignObject` is HTML, where a self-closing tag as
-// written doesn't close, so its markup isn't what the browser renders.
-function isPlainElement(tag: string, scope: Scope): boolean {
+// An SVG element rather than a component. A lowercase tag is a component too
+// when the module binds its name, as `import path from './path'` does
+// `<path>`. What is inside a `desc` is HTML, where a self-closing tag as
+// written doesn't close, so one that holds an element isn't static.
+function isStaticElement(node: TemplateNode, scope: Scope): boolean {
+  let tag = node.tag!;
   return (
-    /^[a-z][\w:-]*$/.test(tag) &&
-    tag !== 'foreignObject' &&
-    !scope.hasBinding(tag, true)
+    SVG_ELEMENTS.has(tag) &&
+    !scope.hasBinding(tag, true) &&
+    !(
+      tag === 'desc' &&
+      node.children!.some((child) => child.type === 'ElementNode')
+    )
   );
 }
