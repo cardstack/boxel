@@ -59,7 +59,7 @@ async function create(
         listed.push(url);
         return reads
           ? { data: [] }
-          : { refused: 'forbidden', message: 'may not read the workspace' };
+          : { refused: 'not-found', message: 'no such folder' };
       },
       async indexingErrors(input) {
         return {
@@ -161,9 +161,10 @@ test('sends one batch creating each card at its path, linked to the others by pa
 });
 
 test('a caller whose cards the realm names gets them at the paths it chose, each with the path it asked for', async () => {
+  // As the realm hides its refusal of a creation path from such a caller.
   let forbidden: Answer = () => ({
-    refused: 'forbidden',
-    message: 'a caller who may not read the realm names no path',
+    refused: 'not-found',
+    message: 'no such target (entry 0 of the batch, counting from 0)',
   });
   let minted: Answer = ({ body, writeId }) => ({
     'atomic:results': (body['boxel:operations'] as any[]).map(
@@ -209,8 +210,8 @@ test('a caller whose cards the realm names gets them at the paths it chose, each
 });
 
 test('a caller refused again without paths is answered the first refusal', async () => {
-  let first: Answer = () => ({ refused: 'forbidden', message: 'first' });
-  let second: Answer = () => ({ refused: 'forbidden', message: 'second' });
+  let first: Answer = () => ({ refused: 'not-found', message: 'first' });
+  let second: Answer = () => ({ refused: 'not-found', message: 'second' });
   let { result, answer, sent } = await create(LINKED, [first, second], false);
   assert.equal(sent.length, 2);
   assert.equal(result.isError, true);

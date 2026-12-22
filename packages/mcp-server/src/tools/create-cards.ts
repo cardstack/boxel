@@ -153,20 +153,20 @@ export const createCardsTool: McpTool = {
           );
         let named = await send(true);
         if (
-          !isRealmRefusal(named) ||
-          named.refused !== 'forbidden' ||
+          !hiddenRefusal(named) ||
           (await mayRead(realmAccess, caller, workspace))
         ) {
           return savedOf(named, cards, workspace, true);
         }
         // Refused before anything was written, from a caller the realm ACL
         // won't let read the workspace, as the realm refuses a batch that
-        // names its cards' paths from a caller whose cards it names itself.
-        // Sent again without them: refused again as `forbidden`, the caller
-        // may not create these cards at all, and the first refusal says so in
-        // the terms of the call they made.
+        // names its cards' paths from a caller whose cards it names itself:
+        // `not-found`, since it tells such a caller nothing of what the
+        // workspace holds. Sent again without them: refused the same way, the
+        // caller may not create these cards at all, and the first refusal
+        // says so in the terms of the call they made.
         let minted = await send(false);
-        if (isRealmRefusal(minted) && minted.refused === 'forbidden') {
+        if (hiddenRefusal(minted)) {
           return named;
         }
         return savedOf(minted, cards, workspace, false);
@@ -250,11 +250,23 @@ function linkedBy(
   );
 }
 
+// A refusal the realm gives a caller it won't tell why: `not-found` to one
+// its ACL won't let read the workspace, `forbidden` to others.
+function hiddenRefusal(
+  outcome: Outcome<OperationsResults>,
+): outcome is RealmRefusal {
+  return (
+    isRealmRefusal(outcome) &&
+    (outcome.refused === 'not-found' || outcome.refused === 'forbidden')
+  );
+}
+
 // Whether the realm ACL lets the caller read the workspace: the realm names
 // the cards it creates only for a caller it doesn't, and keeps its file tree
-// to callers it does, so listing the workspace's top folder tells the two
-// apart. A listing refused for any other reason says nothing, and is read as
-// a caller who names their own paths.
+// to callers it does, refusing anyone else's listing as `not-found` or
+// `forbidden`, so listing the workspace's top folder tells the two apart. A
+// listing refused for any other reason says nothing, and is read as a caller
+// who names their own paths.
 async function mayRead<C extends McpCaller>(
   realmAccess: RealmAccess<C>,
   caller: C,
@@ -264,7 +276,10 @@ async function mayRead<C extends McpCaller>(
     { url: rootOf(workspace) },
     caller,
   );
-  return !isRealmRefusal(listing) || listing.refused !== 'forbidden';
+  return (
+    !isRealmRefusal(listing) ||
+    (listing.refused !== 'not-found' && listing.refused !== 'forbidden')
+  );
 }
 
 // What the batch saved, card by card in the order the call named them. Each
