@@ -125,6 +125,13 @@ export interface McpTool<C extends McpCaller = McpCaller> {
   // that is stopped may still be saved. A tool that names none is answered
   // `timed-out`.
   timedOut?(report: McpCallReport): CallToolResult;
+  // The `realm.*` calls of the app's script runner (`run-realm-code`) this
+  // tool stands in for, by the names the Boxel skills use, such as
+  // `cards.get`, and how it behaves differently from them. Only the
+  // `boxel-mcp` skill's call map reads them (`pnpm build:plugin` writes it);
+  // they are never sent to a client.
+  replaces?: readonly string[];
+  differs?: string;
 }
 
 // What a tool records about one call of it. Each value is an id or a flag,

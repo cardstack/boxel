@@ -452,6 +452,16 @@ test('the boxel-mcp skill names exactly the tools the server serves', () => {
   );
 });
 
+// The skill is read before the tools it names are tried, so it names none
+// the server doesn't serve, in any section.
+test('the boxel-mcp skill names only tools the server serves', () => {
+  let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  for (let name of text.match(/\bboxel_[a-z_]+/g) ?? []) {
+    assert.ok(served.has(name), `${name} is served`);
+  }
+});
+
 test('every tool that writes points to topic boxel-mcp', () => {
   for (let tool of MCP_TOOLS) {
     if (tool.definition.annotations?.readOnlyHint !== true) {

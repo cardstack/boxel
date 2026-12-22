@@ -30,6 +30,8 @@ export interface SchemaField {
 
 export const cardSchemaTool: McpTool = {
   scope: 'boxel:read',
+  differs:
+    "No script call reads a type's fields; a script reads the `.gts`. This answers each field's name, kind and type from the definition the realm built, with no descriptions: read the `.gts` for what a field means.",
   definition: {
     name: CARD_SCHEMA_TOOL_NAME,
     title: TITLE,
