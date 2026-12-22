@@ -42,10 +42,13 @@ const PACKAGES = [
 const SCOPED_CSS_IMPORT = /["']([^"']*\.glimmer-scoped\.css)["']/g;
 
 // Relative specifiers, which inside a bundled package name sibling modules.
-// Stylesheet specifiers are relative too and are collected separately. A
-// string ending in `/` names a directory (`resolveRRIReference('./', id)`),
-// never a module, so it is not taken for one.
-const RELATIVE_IMPORT = /["'](\.\.?\/[^"']*[^"'/])["']/g;
+// Stylesheet specifiers are relative too and are collected separately. Only a
+// string in import position counts (`from './x'`, `import './x'`,
+// `import('./x')`): a module's other strings include relative paths that name
+// no module, such as a field's placeholder (`./module/ExportName`) or a
+// directory (`resolveRRIReference('./', id)`).
+const RELATIVE_IMPORT =
+  /\b(?:from|import)\s*\(?\s*["'](\.\.?\/[^"']*[^"'/])["']/g;
 
 // A module of either bundled package by its full specifier. Only the other
 // package's are taken: a module's own package prefix also appears in code refs
