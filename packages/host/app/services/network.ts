@@ -86,15 +86,44 @@ export default class NetworkService extends Service {
     }
     this.#fetchesStarted++;
     this.#fetchesInFlight++;
+    let response: Response;
     try {
-      return await this.watchFetch(input, init);
-    } finally {
+      response = await this.watchFetch(input, init);
+    } catch (error) {
+      this.#fetchesInFlight--;
+      throw error;
+    }
+    if (this.#bodyCounters > 0 && response.body) {
+      // A copy is read alongside the caller's, so the fetch stays counted
+      // until its body has arrived, whether or not the caller reads it.
+      void response
+        .clone()
+        .arrayBuffer()
+        .catch(() => undefined)
+        .finally(() => this.#fetchesInFlight--);
+    } else {
       this.#fetchesInFlight--;
     }
+    return response;
   };
 
   #fetchesStarted = 0;
   #fetchesInFlight = 0;
+  #bodyCounters = 0;
+
+  // Until the returned function is called, a fetch stays in flight until its
+  // body has arrived rather than only its headers. Only then, since reading a
+  // copy of each body costs memory.
+  countResponseBodies(): () => void {
+    this.#bodyCounters++;
+    let stopped = false;
+    return () => {
+      if (!stopped) {
+        stopped = true;
+        this.#bodyCounters--;
+      }
+    };
+  }
 
   // How many fetches have started, and how many still wait on their answer,
   // so a caller can tell when the app has stopped loading what it shows.

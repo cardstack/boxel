@@ -1882,6 +1882,70 @@ module('Acceptance | host mode tests', function (hooks) {
     }
   });
 
+  test('the stored page stays until the page has loaded, and goes when the visitor leaves', async function (assert) {
+    let start = document.createElement('div');
+    start.id = 'boxel-isolated-start';
+    let end = document.createElement('div');
+    end.id = 'boxel-isolated-end';
+    let storedPage = document.createElement('div');
+    storedPage.innerHTML = '<button data-test-stored-button>Stored</button>';
+    document.body.append(start, storedPage, end);
+
+    // A fetch the page is still waiting on, such as a card's own request.
+    let heldURL = `${testHostModeRealmURL}held-request`;
+    let release = new Deferred<void>();
+    let holdRequest = async (request: Request) => {
+      if (request.url !== heldURL) {
+        return null;
+      }
+      await release.promise;
+      return new Response('{}');
+    };
+    let network = getService('network');
+    network.virtualNetwork.mount(holdRequest, { prepend: true });
+
+    try {
+      let held = network.fetch(heldURL);
+      (
+        document.querySelector('[data-test-stored-button]') as HTMLElement
+      ).focus();
+      let visiting = visit('/test/Whitepaper/index.json');
+      await waitUntil(() =>
+        document.querySelector(
+          '[data-boxel-drawing-behind-stored-page] [data-test-whitepaper]',
+        ),
+      );
+      assert.true(
+        storedPage.isConnected,
+        'the stored page shows while a fetch the page made is unanswered',
+      );
+
+      // The visitor goes to another page while the wait goes on.
+      let leaving = getService('router').transitionTo('/test/Pet/mango.json');
+      assert.false(
+        storedPage.isConnected,
+        'the stored page goes as soon as the visitor leaves',
+      );
+      assert
+        .dom('[data-boxel-drawing-behind-stored-page]')
+        .doesNotExist("the app's draw shows");
+      assert
+        .dom('[data-host-mode-primary-card]')
+        .isFocused('focus on the stored page moves to the page');
+
+      release.fulfill();
+      await held;
+      await leaving;
+      await visiting;
+      assert.dom('[data-test-pet-isolated="Mango"]').exists();
+    } finally {
+      network.virtualNetwork.unmount(holdRequest);
+      start.remove();
+      end.remove();
+      storedPage.remove();
+    }
+  });
+
   module("with a not-found card in the realm's config", function (hooks) {
     hooks.beforeEach(function (this) {
       useHostModeService(this, StubNotFoundCardHostModeService);

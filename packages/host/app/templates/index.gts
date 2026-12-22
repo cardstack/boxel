@@ -43,6 +43,7 @@ import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
+import { focusPage } from '@cardstack/host/services/host-link-navigation';
 import type HostLinkNavigationService from '@cardstack/host/services/host-link-navigation';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -281,8 +282,8 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // pages of the site navigate inside the app.
   followSiteLinks = modifier(() => this.hostLinkNavigation.install());
 
-  // The app draws the page itself rather than taking over the stored HTML the
-  // server sent (CS-9977, rehydration, would let it take that HTML over).
+  // The app draws the page itself; it doesn't take over the stored HTML the
+  // server sent.
   removeIsolatedMarkup = modifier(() => {
     let scrollTop = removeStoredPage();
     // Stash the captured offset in a meta element so HostModeCard can pick it
@@ -305,39 +306,50 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // sight and keeps the stored HTML on screen until everything its draw
   // loads (the card's searches and links) has arrived. Then the two swap in
   // one frame, so a visitor never sees the app's half-loaded draw, such as a
-  // list that is empty until its search returns.
+  // list that is empty until its search returns. A visitor who follows a
+  // link on the stored HTML ends the wait at once: the page they go to shows
+  // its own loading state, from its top.
   replaceStoredPage = modifier((element: HTMLElement) => {
     if (!storedPageRange()) {
       return;
     }
-    let isDestroyed = false;
     element.setAttribute('data-boxel-drawing-behind-stored-page', '');
-    let swap = async () => {
-      try {
-        await Promise.race([
-          waitForLoadsToSettle(this.store, this.network),
-          new Promise((resolve) =>
-            setTimeout(resolve, STORED_PAGE_MAX_WAIT_MS),
-          ),
-        ]);
-      } finally {
-        if (!isDestroyed) {
-          let scrollTop = removeStoredPage();
-          element.removeAttribute('data-boxel-drawing-behind-stored-page');
-          let scrollHost = element.querySelector(
-            '[data-host-mode-primary-card] [data-host-mode-card-scroll-container]',
-          );
-          if (scrollTop && scrollHost) {
-            scrollHost.scrollTop = scrollTop;
-          }
-        }
+    let stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopCountingBodies = this.network.countResponseBodies();
+    let swap = ({ keepScroll }: { keepScroll: boolean }) => {
+      if (stop.signal.aborted) {
+        return;
+      }
+      stop.abort();
+      clearTimeout(timer);
+      stopCountingBodies();
+      this.router.off('routeWillChange', onLeave);
+      let hadFocus = storedPageHasFocus();
+      let scrollTop = removeStoredPage();
+      element.removeAttribute('data-boxel-drawing-behind-stored-page');
+      let page = element.querySelector('[data-host-mode-primary-card]');
+      let scrollHost = page?.querySelector(
+        '[data-host-mode-card-scroll-container]',
+      );
+      if (keepScroll && scrollTop && scrollHost) {
+        scrollHost.scrollTop = scrollTop;
+      }
+      if (hadFocus && page instanceof HTMLElement) {
+        focusPage(page);
       }
     };
-    void waitForPromise(swap());
-    return () => {
-      isDestroyed = true;
-      removeStoredPage();
-    };
+    let onLeave = () => swap({ keepScroll: false });
+    this.router.on('routeWillChange', onLeave);
+    void waitForPromise(
+      Promise.race([
+        waitForLoadsToSettle(this.store, this.network, stop.signal),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STORED_PAGE_MAX_WAIT_MS);
+        }),
+      ]).finally(() => swap({ keepScroll: true })),
+    );
+    return () => swap({ keepScroll: false });
   });
 
   <template>
@@ -424,12 +436,26 @@ function removeStoredPage(): number | undefined {
   return scrollTop;
 }
 
+function storedPageHasFocus() {
+  let range = storedPageRange();
+  let focused = document.activeElement;
+  return Boolean(
+    range &&
+    focused &&
+    range.start.compareDocumentPosition(focused) &
+      Node.DOCUMENT_POSITION_FOLLOWING &&
+    range.end.compareDocumentPosition(focused) &
+      Node.DOCUMENT_POSITION_PRECEDING,
+  );
+}
+
 // Settled means the store holds no load and no fetch waits on an answer, for
 // two frames in a row in which nothing new started: a card's own fetches
 // (such as one that counts the realm's cards) don't go through the store.
 async function waitForLoadsToSettle(
   store: StoreService,
   network: NetworkService,
+  signal: AbortSignal,
 ) {
   let activity = () =>
     `${store.loadGeneration}:${network.fetchActivity.started}`;
@@ -437,11 +463,13 @@ async function waitForLoadsToSettle(
   let settledFrames = 0;
   for (
     let frame = 0;
-    frame < MAX_SETTLE_FRAMES && settledFrames < SETTLED_FRAMES;
+    frame < MAX_SETTLE_FRAMES &&
+    settledFrames < SETTLED_FRAMES &&
+    !signal.aborted;
     frame++
   ) {
     await store.loaded();
-    await networkIdle(network);
+    await networkIdle(network, signal);
     // A paint frame, as the prerenderer counts them; `waitForPromise` around
     // the swap is what lets `settled()` wait for it.
     // eslint-disable-next-line @cardstack/boxel/no-raf-for-state
@@ -455,8 +483,8 @@ async function waitForLoadsToSettle(
   }
 }
 
-async function networkIdle(network: NetworkService) {
-  while (network.fetchActivity.inFlight > 0) {
+async function networkIdle(network: NetworkService, signal: AbortSignal) {
+  while (network.fetchActivity.inFlight > 0 && !signal.aborted) {
     await new Promise((resolve) => setTimeout(resolve, NETWORK_POLL_MS));
   }
 }
