@@ -580,8 +580,11 @@ So the pool enforces its own budget, by terminating the thread:
   pass fills the heap under an ordinary card every few thousand cards. That
   is why a card that runs a thread out of memory gets one more try on a
   fresh thread, whose memos are empty, before it answers `bxl-memory-budget`:
-  the runaway runs out alone, and any other card evaluates. Removing the
-  retry would fail ordinary cards in big passes on the memo's account.
+  the runaway runs out alone, and any other card evaluates. The retry waits
+  for a thread that has run no card yet, even when an older thread is idle:
+  that thread's memos may be what filled the heap. Removing the retry, or
+  letting it run on any idle thread, would fail ordinary cards in big passes
+  on the memo's account.
 - **A result is bounded in depth before it leaves the thread.** Cloning a
   value back to the worker's thread, and serializing it there, recurse on the
   stack, so a value nested deeper than `MAX_RESULT_DEPTH` (256) becomes an

@@ -136,6 +136,8 @@ interface Thread {
   worker: Worker;
   ready: boolean;
   job?: Job;
+  // Set once the thread has run a card, so its memos may hold passes.
+  used?: boolean;
 }
 
 interface ReportWindow {
@@ -307,25 +309,46 @@ export class BxlEvaluationPool implements BxlEvaluator {
 
   #dispatch() {
     while (this.#queue.length > 0) {
-      let idle = [...this.#threads].find((t) => t.ready && !t.job);
-      if (!idle) {
-        // A thread still loading BXL takes the next job once it's ready, so
-        // only start another when the starting ones can't cover the queue.
-        let starting = [...this.#threads].filter((t) => !t.ready).length;
-        if (this.#threads.size < this.size && starting < this.#queue.length) {
-          this.#start();
-          continue;
-        }
-        return;
+      if (this.#assignOne()) {
+        continue;
       }
-      this.#run(idle, this.#queue.shift()!);
+      // A thread still loading BXL takes the next job once it's ready, so
+      // only start another when the starting ones can't cover the queue.
+      let starting = [...this.#threads].filter((t) => !t.ready).length;
+      if (this.#threads.size < this.size && starting < this.#queue.length) {
+        this.#start();
+        continue;
+      }
+      return;
     }
+  }
+
+  // Gives the first job an idle, ready thread can take to that thread. A card
+  // retried for memory waits for a thread that has run no card yet: an older
+  // thread's memos may be what filled the heap, and running the retry there
+  // would fail an ordinary card again.
+  #assignOne(): boolean {
+    for (let thread of this.#threads) {
+      if (!thread.ready || thread.job) {
+        continue;
+      }
+      let index = this.#queue.findIndex(
+        (job) => !job.retriedForMemory || !thread.used,
+      );
+      if (index !== -1) {
+        let [job] = this.#queue.splice(index, 1);
+        this.#run(thread, job);
+        return true;
+      }
+    }
+    return false;
   }
 
   #run(thread: Thread, job: Job) {
     let now = performance.now();
     this.#accrueBusy(now);
     thread.job = job;
+    thread.used = true;
     job.thread = thread;
     job.startedAt = now;
     this.#window.queueWaits.push(now - job.queuedAt);

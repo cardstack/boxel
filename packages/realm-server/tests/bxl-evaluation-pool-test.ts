@@ -419,6 +419,50 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(pool.stats().overBudget, []);
   });
 
+  test('a card retried for memory waits for a fresh thread, not an older idle one', async function (assert) {
+    pool = new BxlEvaluationPool({
+      threads: 2,
+      timeBudgetMs: 30_000,
+      heapLimitMb: 64,
+    });
+    // Each read takes longer than a thread takes to start, so the two
+    // warm-up cards land on different threads, and each thread's memo for
+    // the pass holds the author.
+    let links = reader(300);
+    let pass = pool.beginPass(links);
+    let warm = (n: number) =>
+      pass.evaluateCard({
+        card: card(
+          { byline: '.author.name' },
+          `https://example.test/realm/Post/${n}`,
+        ),
+        fields: ['byline'],
+        definition: 'https://example.test/realm/post/Post',
+      });
+    await Promise.all([warm(1), warm(2)]);
+    assert.strictEqual(links.reads.length, 2, 'each thread read the author');
+
+    // Allocates only once the author has been read. On a thread whose memo
+    // holds the author it runs out of memory with no read; on a fresh thread
+    // it reads the author first.
+    let evaluation = await pass.evaluateCard({
+      card: card(
+        {
+          huge: `if .author.name == null then null else (${RUNAWAY_ALLOCATION}) end`,
+        },
+        HUGE_ID,
+      ),
+      fields: ['huge'],
+      definition: 'https://example.test/realm/post/Huge',
+    });
+    assert.strictEqual(outcome(evaluation), 'bxl-memory-budget');
+    assert.strictEqual(
+      links.reads.length,
+      3,
+      'the retry ran on a fresh thread, which read the author again',
+    );
+  });
+
   test('reports queue wait, busy threads and over-budget cards by definition', async function (assert) {
     pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 300 });
     let pass = pool.beginPass(reader());
