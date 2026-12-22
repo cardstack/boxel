@@ -159,6 +159,13 @@
       #boxel-isolated-start + .boxel-card-container {
         overflow-y: auto;
       }
+      /* The app draws a host-mode page here, out of sight and out of the
+         stored page's flow, until it replaces the stored page. */
+      [data-boxel-drawing-behind-stored-page] {
+        visibility: hidden;
+        position: absolute;
+        inset: 0;
+      }
     </style>
 
     {{content-for "head-footer"}}

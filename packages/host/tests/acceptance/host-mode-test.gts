@@ -1858,6 +1858,13 @@ module('Acceptance | host mode tests', function (hooks) {
       await visit('/test/Whitepaper/index.json');
       await waitFor('[data-test-whitepaper]');
 
+      assert.false(
+        fakeContainer.isConnected,
+        'the stored page is gone once the app has drawn the page',
+      );
+      assert
+        .dom('[data-boxel-drawing-behind-stored-page]')
+        .doesNotExist("the app's draw of the page shows");
       assert.dom('[data-host-mode-card-scroll-container]').exists();
       let cardContainer = document.querySelector(
         '[data-host-mode-card-scroll-container]',

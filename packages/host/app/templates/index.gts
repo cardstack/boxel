@@ -3,6 +3,7 @@ import { getOwner } from '@ember/owner';
 import type RouterService from '@ember/routing/router-service';
 
 import { service } from '@ember/service';
+import { waitForPromise } from '@ember/test-waiters';
 import { isDevelopingApp } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
@@ -45,6 +46,7 @@ import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import type HostLinkNavigationService from '@cardstack/host/services/host-link-navigation';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
+import type NetworkService from '@cardstack/host/services/network';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 
@@ -73,6 +75,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   @service declare private hostModeService: HostModeService;
   @service declare private hostModeStateService: HostModeStateService;
   @service declare private matrixService: MatrixService;
+  @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private router: RouterService;
   @service declare private store: StoreService;
@@ -278,41 +281,14 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // pages of the site navigate inside the app.
   followSiteLinks = modifier(() => this.hostLinkNavigation.install());
 
-  // TODO: remove in CS-9977, with rehydration
+  // The app draws the page itself rather than taking over the stored HTML the
+  // server sent (CS-9977, rehydration, would let it take that HTML over).
   removeIsolatedMarkup = modifier(() => {
-    if (typeof document === 'undefined') {
-      return;
-    }
-    let start = document.getElementById('boxel-isolated-start');
-    let end = document.getElementById('boxel-isolated-end');
-    if (!start || !end) {
-      return;
-    }
-
-    // Before hydration the page scrolls at window level; after hydration the
-    // card container becomes the scroll host. Capture both so we cover
-    // whichever is non-zero.
-    let scrollTop = 0;
-    let prerenderedContainer = start.nextElementSibling;
-    if (
-      prerenderedContainer instanceof HTMLElement &&
-      prerenderedContainer !== end
-    ) {
-      scrollTop = Math.max(scrollTop, prerenderedContainer.scrollTop);
-    }
-    scrollTop = Math.max(scrollTop, window.scrollY);
-
-    let node = start.nextSibling;
-    while (node && node !== end) {
-      let next = node.nextSibling;
-      node.parentNode?.removeChild(node);
-      node = next;
-    }
-
+    let scrollTop = removeStoredPage();
     // Stash the captured offset in a meta element so HostModeCard can pick it
     // up and apply it once the card content has rendered and the container is
     // scrollable.
-    if (scrollTop > 0) {
+    if (scrollTop) {
       let meta = document.head.querySelector(
         'meta[name="boxel-restore-scroll"]',
       );
@@ -323,6 +299,45 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
       }
       meta.setAttribute('content', String(scrollTop));
     }
+  });
+
+  // On a page served with its stored HTML, the app draws the page out of
+  // sight and keeps the stored HTML on screen until everything its draw
+  // loads (the card's searches and links) has arrived. Then the two swap in
+  // one frame, so a visitor never sees the app's half-loaded draw, such as a
+  // list that is empty until its search returns.
+  replaceStoredPage = modifier((element: HTMLElement) => {
+    if (!storedPageRange()) {
+      return;
+    }
+    let isDestroyed = false;
+    element.setAttribute('data-boxel-drawing-behind-stored-page', '');
+    let swap = async () => {
+      try {
+        await Promise.race([
+          waitForLoadsToSettle(this.store, this.network),
+          new Promise((resolve) =>
+            setTimeout(resolve, STORED_PAGE_MAX_WAIT_MS),
+          ),
+        ]);
+      } finally {
+        if (!isDestroyed) {
+          let scrollTop = removeStoredPage();
+          element.removeAttribute('data-boxel-drawing-behind-stored-page');
+          let scrollHost = element.querySelector(
+            '[data-host-mode-primary-card] [data-host-mode-card-scroll-container]',
+          );
+          if (scrollTop && scrollHost) {
+            scrollHost.scrollTop = scrollTop;
+          }
+        }
+      }
+    };
+    void waitForPromise(swap());
+    return () => {
+      isDestroyed = true;
+      removeStoredPage();
+    };
   });
 
   <template>
@@ -337,7 +352,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         @removeCardFromStack={{this.removeCardFromStack}}
         @viewCard={{this.viewCard}}
         @forceWidePrimaryCard={{true}}
-        {{this.removeIsolatedMarkup}}
+        {{this.replaceStoredPage}}
         {{this.followSiteLinks}}
       />
       <BoxelConnectBar />
@@ -355,6 +370,96 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
 }
 
 export default RouteTemplate(IndexComponent);
+
+// How long the stored HTML may stay on screen while the app's draw of the
+// page waits on its loads. A load that never ends then leaves the app's draw
+// showing what it has, instead of a page nobody can use.
+const STORED_PAGE_MAX_WAIT_MS = 10_000;
+
+// Two frames in a row with no new load, as the prerenderer waits for before
+// it stores a page (`routes/render.ts`), and a cap on how many it tries.
+const SETTLED_FRAMES = 2;
+const MAX_SETTLE_FRAMES = 20;
+const NETWORK_POLL_MS = 16;
+
+function storedPageRange() {
+  if (typeof document === 'undefined') {
+    return undefined;
+  }
+  let start = document.getElementById('boxel-isolated-start');
+  let end = document.getElementById('boxel-isolated-end');
+  if (!start || !end || start.nextElementSibling === end) {
+    return undefined;
+  }
+  return { start, end };
+}
+
+// Removes the stored HTML and returns how far the visitor had scrolled it.
+function removeStoredPage(): number | undefined {
+  let range = storedPageRange();
+  if (!range) {
+    return undefined;
+  }
+  let { start, end } = range;
+
+  // Before hydration the page scrolls at window level; after hydration the
+  // card container becomes the scroll host. Capture both so we cover
+  // whichever is non-zero.
+  let scrollTop = 0;
+  let prerenderedContainer = start.nextElementSibling;
+  if (
+    prerenderedContainer instanceof HTMLElement &&
+    prerenderedContainer !== end
+  ) {
+    scrollTop = Math.max(scrollTop, prerenderedContainer.scrollTop);
+  }
+  scrollTop = Math.max(scrollTop, window.scrollY);
+
+  let node = start.nextSibling;
+  while (node && node !== end) {
+    let next = node.nextSibling;
+    node.parentNode?.removeChild(node);
+    node = next;
+  }
+  return scrollTop;
+}
+
+// Settled means the store holds no load and no fetch waits on an answer, for
+// two frames in a row in which nothing new started: a card's own fetches
+// (such as one that counts the realm's cards) don't go through the store.
+async function waitForLoadsToSettle(
+  store: StoreService,
+  network: NetworkService,
+) {
+  let activity = () =>
+    `${store.loadGeneration}:${network.fetchActivity.started}`;
+  let generation = activity();
+  let settledFrames = 0;
+  for (
+    let frame = 0;
+    frame < MAX_SETTLE_FRAMES && settledFrames < SETTLED_FRAMES;
+    frame++
+  ) {
+    await store.loaded();
+    await networkIdle(network);
+    // A paint frame, as the prerenderer counts them; `waitForPromise` around
+    // the swap is what lets `settled()` wait for it.
+    // eslint-disable-next-line @cardstack/boxel/no-raf-for-state
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (activity() === generation) {
+      settledFrames++;
+    } else {
+      generation = activity();
+      settledFrames = 0;
+    }
+  }
+}
+
+async function networkIdle(network: NetworkService) {
+  while (network.fetchActivity.inFlight > 0) {
+    await new Promise((resolve) => setTimeout(resolve, NETWORK_POLL_MS));
+  }
+}
 
 function eventHasValidOrigin(event: MessageEvent) {
   if (isDevelopingApp()) {

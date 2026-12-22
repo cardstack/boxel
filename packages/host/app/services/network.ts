@@ -84,6 +84,28 @@ export default class NetworkService extends Service {
         'This tab was signed out when another tab switched accounts',
       );
     }
+    this.#fetchesStarted++;
+    this.#fetchesInFlight++;
+    try {
+      return await this.watchFetch(input, init);
+    } finally {
+      this.#fetchesInFlight--;
+    }
+  };
+
+  #fetchesStarted = 0;
+  #fetchesInFlight = 0;
+
+  // How many fetches have started, and how many still wait on their answer,
+  // so a caller can tell when the app has stopped loading what it shows.
+  get fetchActivity() {
+    return {
+      started: this.#fetchesStarted,
+      inFlight: this.#fetchesInFlight,
+    };
+  }
+
+  private watchFetch: typeof globalThis.fetch = async (input, init) => {
     if (this.watchers.size === 0) {
       return await this.virtualNetwork.fetch(input, init);
     }
