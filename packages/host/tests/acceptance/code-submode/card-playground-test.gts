@@ -877,7 +877,9 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         .dom('[data-test-boxel-dropdown-content] [data-test-boxel-menu-item]')
         .exists({ count: 6 });
 
-      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+      await click(
+        '[data-test-boxel-menu-item-text="Open Instance in Code Mode"]',
+      );
       assert
         .dom(
           `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"]`,

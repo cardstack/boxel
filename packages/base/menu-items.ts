@@ -75,6 +75,9 @@ export type GetMenuItemParams = {
   workspacePin?: { pinned: boolean };
   // Set by the host when the user may read this card's version history.
   canReadHistory?: boolean;
+  // Set by the host when code mode can open this card's JSON file, which
+  // needs read access to the card's realm.
+  canOpenInCodeMode?: boolean;
 } & MenuContext;
 
 function makeWorkspacePinItem(
@@ -270,17 +273,18 @@ export function getDefaultCardMenuItems(
   if (params.menuContext === 'code-mode-playground') {
     // Opens the previewed instance's own JSON file in place of the module the
     // playground is showing it for.
-    menuItems.push({
-      label: 'Open in Code Mode',
-      action: async () => {
-        await new SwitchSubmodeTool(params.toolContext).execute({
-          submode: 'code',
-          codePath: cardId,
-        });
-      },
-      icon: CodeIcon,
-      disabled: !cardId,
-    });
+    if (cardId && params.canOpenInCodeMode) {
+      menuItems.push({
+        label: 'Open Instance in Code Mode',
+        action: async () => {
+          await new SwitchSubmodeTool(params.toolContext).execute({
+            submode: 'code',
+            codePath: cardId,
+          });
+        },
+        icon: CodeIcon,
+      });
+    }
     menuItems = [...menuItems, ...getSampleDataMenuItems(card, params)];
     if (cardId && !isWorkspaceIndexCard(card)) {
       menuItems.push({

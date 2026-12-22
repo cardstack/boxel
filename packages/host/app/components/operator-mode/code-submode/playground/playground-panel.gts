@@ -229,6 +229,8 @@ export default class PlaygroundPanel extends Component<Signature> {
         toolContext: this.toolService.toolContext,
         format: this.format,
         workspacePin: this.workspacePins.pinStateFor(rri(cardId)),
+        canOpenInCodeMode:
+          this.operatorModeStateService.codeSubmodeOffered(cardId),
       }) || [],
       { subject: this.card?.cardTitle },
     );
