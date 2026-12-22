@@ -21,13 +21,25 @@
 //   `bxl-time-budget`, and the thread, which may be stuck in a regular
 //   expression, is terminated and replaced. A formula run that outlasts BXL's
 //   own `maxMillis` answers the same reason without costing the thread.
-// - **Memory.** Each thread has a heap limit of `heapLimitMb`. A thread that
-//   exceeds it dies with the evaluation running on it, and the pool starts a
-//   replacement. The memos of the passes a thread holds live in the same heap
-//   and grow with every card a pass reads, so a large pass can fill the heap
-//   under an ordinary card. The card that was running then gets one more try
-//   on a fresh thread, whose memos are empty, and answers `bxl-memory-budget`
-//   only if it runs out there too.
+// - **Memory.** A thread may use `heapLimitMb` of heap, garbage not yet
+//   collected included. The pool samples each working thread's heap every few
+//   milliseconds, and terminates and replaces a thread it finds over the
+//   limit. V8's own heap limit can't be the budget. When one allocation
+//   overshoots it by more than the 16 MB Node adds as the limit is reached, V8
+//   aborts the whole process, not the thread. And a process started with
+//   `--max-old-space-size`, as the deployed workers are, gives that limit to
+//   its threads in place of theirs.
+//
+//   Sampling doesn't contain everything. A stall on this thread delays it, and
+//   a native call that allocates hundreds of megabytes at once, such as
+//   `split("")` on a huge string, finishes before the thread can stop. Either
+//   can still take the heap to V8's limit and abort the process.
+//
+//   The memos of the passes a thread holds live in the same heap and grow with
+//   every card a pass reads, so a large pass can fill the heap under an
+//   ordinary card. The card that was running then gets one more try on a fresh
+//   thread, whose memos are empty, and answers `bxl-memory-budget` only if it
+//   runs out there too.
 //
 // A thread runs one card at a time, so terminating it fails only the card
 // that ran out of budget. Each thread keeps one memo per index pass, so a pass
@@ -75,6 +87,15 @@ export const BXL_CARD_TIME_BUDGET_MS = 1_000;
 // which leaves about 110 MB for one card's evaluation and the memos of the
 // passes the thread holds.
 export const BXL_THREAD_HEAP_LIMIT_MB = 128;
+
+// V8's own limit on a thread's heap, which only backs up the sampling. It sits
+// far above `heapLimitMb`, because reaching it can abort the process.
+const BXL_THREAD_V8_HEAP_LIMIT_MB = 1024;
+
+// How often a working thread's heap is sampled. Most cards finish before the
+// first sample. A formula that doubles a value takes tens of milliseconds to
+// go from the budget to a size that endangers the process.
+const BXL_HEAP_SAMPLE_MS = 5;
 
 export const BXL_POOL_REPORT_INTERVAL_MS = 60_000;
 
@@ -138,6 +159,8 @@ interface Thread {
   job?: Job;
   // Set once the thread has run a card, so its memos may hold passes.
   used?: boolean;
+  // Whether the thread's heap is being sampled.
+  sampling?: boolean;
 }
 
 interface ReportWindow {
@@ -373,6 +396,47 @@ export class BxlEvaluationPool implements BxlEvaluator {
       return;
     }
     this.#checkClockIn(job, this.timeBudgetMs);
+    if (!thread.sampling) {
+      thread.sampling = true;
+      this.#sampleHeap(thread);
+    }
+  }
+
+  // Samples the thread's heap until a sample finds it idle and within its
+  // limit. The last sample comes after the thread's last card, so memos that
+  // grow over many cards, each too quick to be sampled, are still caught.
+  #sampleHeap(thread: Thread) {
+    setTimeout(async () => {
+      let usedBytes: number;
+      try {
+        usedBytes = (await thread.worker.getHeapStatistics()).used_heap_size;
+      } catch {
+        return; // the thread has stopped
+      }
+      if (!this.#threads.has(thread)) {
+        return;
+      }
+      if (usedBytes > this.heapLimitMb * 1024 * 1024) {
+        this.#outOfMemory(thread);
+      } else if (thread.job) {
+        this.#sampleHeap(thread);
+      } else {
+        thread.sampling = false;
+      }
+    }, BXL_HEAP_SAMPLE_MS).unref();
+  }
+
+  #outOfMemory(thread: Thread) {
+    let { job } = thread;
+    if (!job) {
+      this.#remove(thread);
+      void thread.worker.terminate();
+      this.#replace();
+    } else if (job.retriedForMemory) {
+      this.#overBudgetStop(job, 'bxl-memory-budget');
+    } else {
+      this.#retryOnFreshThread(job);
+    }
   }
 
   #start() {
@@ -380,7 +444,7 @@ export class BxlEvaluationPool implements BxlEvaluator {
       new URL('./bxl-evaluation-thread.ts', import.meta.url),
       {
         workerData: { libraries: this.#libraries } satisfies BxlThreadData,
-        resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
+        resourceLimits: { maxOldGenerationSizeMb: BXL_THREAD_V8_HEAP_LIMIT_MB },
       },
     );
     worker.unref();
@@ -390,13 +454,8 @@ export class BxlEvaluationPool implements BxlEvaluator {
       this.#onMessage(thread, response),
     );
     worker.on('error', (e: Error & { code?: string }) => {
-      let job = thread.job;
-      if (e.code === 'ERR_WORKER_OUT_OF_MEMORY' && job) {
-        if (job.retriedForMemory) {
-          this.#overBudgetStop(job, 'bxl-memory-budget');
-        } else {
-          this.#retryOnFreshThread(job);
-        }
+      if (e.code === 'ERR_WORKER_OUT_OF_MEMORY' && thread.job) {
+        this.#outOfMemory(thread);
       } else {
         this.#die(thread, e);
       }
@@ -524,7 +583,7 @@ export class BxlEvaluationPool implements BxlEvaluator {
       reason,
       reason === 'bxl-time-budget'
         ? `the card's formulas computed for more than ${this.timeBudgetMs} ms`
-        : `the card's evaluation ran out of its thread's ${this.heapLimitMb} MB heap`,
+        : `the card's evaluation used more than its thread's ${this.heapLimitMb} MB heap limit`,
       computedMs,
     );
     this.#replace();
