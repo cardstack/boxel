@@ -630,6 +630,29 @@ export class Clean extends CardDef {
       );
     });
 
+    test('rejects for a marker over two members until both are declared again', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+import enumField from '@cardstack/base/enum';
+import { config } from './config';
+import Icon from '@cardstack/boxel-icons/flag';
+const Tone = enumField(StringField, { ...config });
+export class Named extends Tone { static displayName = 'Named'; }
+export class Drawn extends Tone { static icon = Icon; }
+export class Both extends Tone { static displayName = 'Both'; static icon = Icon; }
+`,
+        'config.ts': `export const config = {};`,
+      };
+      let codes = async (name: string) =>
+        reasonsOf(await resolveOne(files, 'a.gts', name)).map(
+          ({ code }) => code,
+        );
+      assert.deepEqual(await codes('Named'), ['non-literal-display-name']);
+      assert.deepEqual(await codes('Drawn'), ['non-literal-display-name']);
+      assert.deepEqual(await codes('Both'), []);
+    });
+
     test('gives an error for what cannot be built, and still builds the rest', async function (assert) {
       let files = {
         'a.gts': `
