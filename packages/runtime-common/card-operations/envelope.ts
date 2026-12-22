@@ -228,9 +228,11 @@ export function parseOperationsEnvelope(
 // anything is written (see `CommitBatchOptions.enforceBaseVersions`); without
 // it, such an entry is applied and answers `baseMatched: false`.
 //
-// Anything but a boolean is refused rather than read as off: a caller that
-// asked for enforcement and misspelled the value would otherwise get the
-// writes it was protecting against, with nothing to say so.
+// A value that is not a boolean is refused rather than read as off: a caller
+// that asked for enforcement with a value of the wrong type would otherwise get
+// the writes it was protecting against, with nothing to say so. (A misspelled
+// member name is not caught: the envelope tolerates top-level members it does
+// not read.)
 export function enforcesBaseVersions(body: unknown): boolean {
   let enforce = isPlainRecord(body)
     ? body['boxel:enforceBaseVersions']

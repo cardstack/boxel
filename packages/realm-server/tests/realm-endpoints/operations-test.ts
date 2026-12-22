@@ -3119,6 +3119,31 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      // A read is answered before the batch is staged, so the coordinator sees
+      // only the writes; the refusal still names the entry by the position
+      // the caller sent it under.
+      test('a stale entry after a read is named by the position it was sent under', async function (assert) {
+        let response = await post(
+          enforced(
+            invoke('read', { href: '/report-enforce-batch-1' }),
+            update(
+              '/report-enforce-batch-2',
+              { status: 'escalated' },
+              'a-version-this-card-never-held',
+            ),
+          ),
+        );
+
+        assert.strictEqual(response.status, 412, `HTTP 412: ${response.text}`);
+        let [error] = response.body.errors;
+        assert.strictEqual(error.meta.entry, 1, 'the write is named');
+        assert.deepEqual(
+          error.meta.stale.map((each: { entry: number }) => each.entry),
+          [1],
+          'the stale list names it the same way',
+        );
+      });
+
       test('an enforce option that is not a boolean is refused', async function (assert) {
         let before = readFileSync(
           realmFile('report-enforce-batch-1.json'),

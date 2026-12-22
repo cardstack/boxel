@@ -339,9 +339,10 @@ export interface CommitBatchOptions {
   // Absent, such an entry is applied and answers `baseMatched: false`, which
   // leaves what a moved base means to the caller.
   //
-  // It compares exactly what `baseMatched` reports, so a batch it refuses is
-  // one whose results would have said `false` somewhere. An entry that names
-  // no base version is not checked either way.
+  // It compares what `baseMatched` compares, for every entry that names a
+  // base version — including one whose result reports no `baseMatched`,
+  // because a later entry removed its card. An entry that names no base
+  // version is not checked either way.
   enforceBaseVersions?: boolean;
   // Whether to return only once the batch's index job has landed. Waiting is
   // the default: a caller that reports a version and a generation per entry

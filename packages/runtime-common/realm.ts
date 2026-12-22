@@ -10729,7 +10729,7 @@ export class Realm {
           // place — which is the case the event's authorship naming exists
           // for, and the only front door that produces it.
           reportAuthorship: true,
-          ...(enforceBaseVersions ? { enforceBaseVersions } : {}),
+          enforceBaseVersions,
           // The caller is waiting on this request, and the batch's own index
           // pass waits on the prerender pool. The wait is bounded, or skipped
           // when the caller asks, so a stalled pool costs the caller a
