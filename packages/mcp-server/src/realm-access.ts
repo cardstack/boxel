@@ -244,10 +244,28 @@ export interface ReadDefinitionInput {
 // indexing found.
 
 // `POST`/`QUERY /_operations`: one batch of card operations in the realm at
-// `realm`, as the route's body carries them.
+// `realm`, as the route's body carries them (`boxel:operations`). `mode` is
+// the route's entry mode: `read` is its `QUERY`, which refuses an entry that
+// writes as `invalid-input`, and `write` its `POST`, which a connection
+// without `boxel:write` is refused (`ceiling-exceeded`). A batch is all or
+// nothing over its entries. It waits for its own indexing for at most a few
+// seconds; an entry whose indexing hadn't finished by then says so
+// (`meta.indexPending`). An entry that sends a request outside the realm
+// (`callApi`) is refused `forbidden`: it spends stored credentials, which
+// no OAuth scope covers.
 export interface RunOperationsInput {
   realm: string;
+  mode: 'read' | 'write';
   body: Record<string, unknown>;
+  writeId: string;
+}
+
+// The route's answer: one result per entry, in the shape the batch was sent
+// in (`atomic:results`), and the batch's id, the one `indexingErrors` takes
+// as `touchedBy` to report on what its writes' indexing found. A read
+// batch has an id too, which touched nothing.
+export interface OperationsResults {
+  'atomic:results': unknown[];
   writeId: string;
 }
 
@@ -517,7 +535,7 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
   runOperations(
     input: RunOperationsInput,
     caller: C,
-  ): Promise<Outcome<JsonApiDocument>>;
+  ): Promise<Outcome<OperationsResults>>;
   atomicWrite(
     input: AtomicWriteInput,
     caller: C,

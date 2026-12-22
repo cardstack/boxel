@@ -186,9 +186,9 @@ export async function saveThenCheck<C extends McpCaller>(
 }
 
 // The answer when the call runs past its time limit while it writes: the
-// write may have landed, so it never says it failed (ADR 070 §1.5). A call that ran out
-// of time before its write was sent wrote nothing, and says so. Each write
-// tool answers it as its `timedOut`.
+// write may have landed, so it never says it failed (ADR 070 §1.5). A call
+// that ran out of time before its write was sent wrote nothing, and says so.
+// Each write tool answers it as its `timedOut`.
 export function writeTimedOut(report: McpCallReport): CallToolResult {
   if (!report.writeId) {
     return refusedResult(NOTHING_WRITTEN, report);

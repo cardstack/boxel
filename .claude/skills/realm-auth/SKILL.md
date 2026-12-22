@@ -34,7 +34,7 @@ Boxel tokens are derived credentials with their own, weaker retirement story.
 | delegated            | `POST /_delegate-session`                              | same, plus `delegated: true`, `permissions: ['read']`                                                                                                                     | `DELEGATED_TOKEN_TTL` (30m)                                                |
 | prerender service    | `buildCreatePrerenderAuth` (in-process)                | per-realm session shape (a person's own render)                                                                                                                           | `1d`                                                                       |
 | command session      | `buildCreatePrerenderAuth` with `commandSession`       | per-realm session shape, plus `commandSession: {realms}`                                                                                                                  | `1d`                                                                       |
-| render session       | `buildCreatePrerenderAuth` with `realmAuthority`       | per-realm session shape, plus `realmAuthority: true`, `renderSession: {scope}` (see below)                                                                                | the longest index job's time limit plus five minutes                       |
+| render session       | `buildCreatePrerenderAuth` with `realmAuthority`       | per-realm session shape, plus `realmAuthority: true`, `renderSession: {scope}` (see below)                                                                                | the longest no-progress window plus 5m; a job renews it as it runs         |
 | publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                                                                                                   | `1h`                                                                       |
 | diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']`                                                                               | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
 | run token            | `mintRunToken` (in-process, one per run attempt)       | `{user, realm, run: {id, attempt, readRealms, writesCap}}`, `permissions: []`                                                                                             | the run's time limit                                                       |
@@ -75,9 +75,11 @@ the permission match, and never reads its `permissions` claim, which is only
 what the host reads to decide what it shows. `identifyFederatedCaller` accepts
 it as its user; every other realm-server route refuses it on its signature, so
 it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
-`owner-read-set` (any realm the user may read when it is used). It lasts as
-long as the longest index job (`renderSessionLifetimeSeconds` in
-`prerender/auth.ts`). The tab that holds it never moves to another affinity
+`owner-read-set` (any realm the user may read when it is used). It lasts the
+longest a job may go without progress, plus five minutes
+(`renderSessionLifetimeSeconds` in `prerender/auth.ts`). A job runs for as long
+as it makes progress, so it renews its sessions as it visits files
+(`renewedRenderSessions`). The tab that holds it never moves to another affinity
 (ADR 051 §1.2). `retrieveTokenClaim` refuses a token whose claimed family
 (render or diagnostic) isn't the one its key belongs to. Only a render session
 and a diagnostic session carry `realmAuthority`: any other session carrying it

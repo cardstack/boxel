@@ -489,7 +489,8 @@ export type RealmEventContent =
   | PrerenderHtmlEventContent
   | UpdateRealmEventContent
   | JobEventContent
-  | AutomationEventContent;
+  | AutomationEventContent
+  | HostURLsEventContent;
 
 export type IndexRealmEventContent =
   | IncrementalIndexEventContent
@@ -707,6 +708,16 @@ export interface AutomationEventContent {
   // The automation card, as its identifier in RRI form (ADR 002): the
   // spelling the card's own id has.
   automation: string;
+  realmURL: string;
+}
+
+// A realm's host URLs changed: one was mounted or unmounted, or another one
+// was marked canonical (ADR 033). The realm server sends it after the change
+// is stored, to everyone the realm sends its events to, since anyone who may
+// read the realm's info may see its host URLs (ADR 033 §1.9). It carries no
+// host URLs, so a subscriber reads the realm's info again on it.
+export interface HostURLsEventContent {
+  eventName: 'host_urls';
   realmURL: string;
 }
 
