@@ -9,8 +9,9 @@
 // the operation's base, which says whether the batch is a read (`QUERY`,
 // answered as it came back) or needs the realm's write authority (`POST`),
 // and whether it writes, in which case it goes through the write core (ADR
-// 070 §1.1). A caller who may not read the definition (a policy-only caller)
-// has its batch sent as a write, which the realm judges as it judges any.
+// 070 §1.1). Where the definition can't be read (a policy-only caller), a
+// built-in name keeps its own kind, and any other name is sent as a write,
+// which the realm judges as it judges any.
 //
 // An operation can append, so a retry can write twice: the tool says so and
 // is not annotated idempotent (ADR 070 §1.7). A `callApi` is refused by the
@@ -87,6 +88,9 @@ export const BUILT_IN_OPERATIONS: Readonly<Record<string, readonly string[]>> =
     'file-def': ['read', 'readSource', 'update', 'appendLine'],
   };
 
+// The built-ins that run on a type rather than on a card.
+const TYPE_OPERATIONS: readonly string[] = ['create', 'query'];
+
 // What the tool learned about the target before sending the batch.
 interface Target {
   workspace: string;
@@ -111,7 +115,7 @@ export const invokeOperationTool: McpTool = {
       "Runs one of a card's operations, by its name: an action the card's type declares (such as `addComment` or `archive`), or a built-in one every card has (`read`, `update`, `delete`, …).",
       'Rules:',
       "- Name the target with `card` (its URL), or, for an operation that runs on a type rather than a card (a create, a saved search), with `type` (`{ module, name }`, as a card's `type` gives it) and `workspace`.",
-      "- `payload` holds the operation's params by name. `boxel_card_schema` lists a type's operations with their params.",
+      "- `payload` holds a declared operation's params by name. `boxel_card_schema` lists a type's operations with their params. The built-in `update` and `create` take the card's `{ attributes, relationships }` instead, as a card's document gives them.",
       '- An operation that only reads answers its `result`. One that writes answers what was `saved`, how its check went (`checks`), its `writeId` and what to do `next`, as the other write tools do.',
       "- Refused `not-found` for a name the target doesn't have: `next` lists the operations you may run on it.",
       '- Operations that send a request to a service outside Boxel are refused `forbidden`: no tool runs them.',
@@ -148,7 +152,8 @@ export const invokeOperationTool: McpTool = {
         },
         payload: {
           type: 'object',
-          description: "The operation's params, by name.",
+          description:
+            "A declared operation's params, by name; for the built-in `update` or `create`, the card's `{ attributes, relationships }`.",
         },
       },
       required: ['name'],
@@ -190,6 +195,8 @@ export const invokeOperationTool: McpTool = {
         : outcome;
     };
     if (!kind.writes) {
+      // A batch that writes nothing still carries an id, which the route
+      // requires; it names no write, so no check is made by it.
       let answered = await send(kind.access, crypto.randomUUID());
       if (isRealmRefusal(answered)) {
         return refusedResult(answered, report);
@@ -447,7 +454,10 @@ async function withAvailable<C extends McpCaller>(
   let names = [
     ...new Set([
       ...Object.keys(target.definition?.declared ?? {}),
-      ...(BUILT_IN_OPERATIONS[kind] ?? []),
+      // A type target carries only the built-ins that need no card.
+      ...(BUILT_IN_OPERATIONS[kind] ?? []).filter(
+        (builtIn) => !target.type || TYPE_OPERATIONS.includes(builtIn),
+      ),
     ]),
   ].filter((candidate) => candidate !== name);
   let available = await allowed(realmAccess, caller, target, names);

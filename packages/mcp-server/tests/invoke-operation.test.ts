@@ -323,3 +323,22 @@ test('a target named both ways, or neither, is invalid input, and nothing is sen
     assert.equal(seen.batches.length, 0);
   }
 });
+
+test('an unknown name on a type lists only the operations that run on a type', async () => {
+  let { realmAccess } = access({
+    operations: [{ name: 'adopt', base: 'create' }],
+    batch: () => ({
+      refused: 'not-found',
+      message: 'there is no operation named "fly"',
+      reason: 'unknown-operation',
+    }),
+  });
+  let result = await call(
+    { type: PET, workspace: REALM, name: 'fly' },
+    realmAccess,
+  );
+  assert.equal(
+    (result.structuredContent as { next?: string }).next,
+    'Run one of the operations you may run on it: adopt, create, query.',
+  );
+});
