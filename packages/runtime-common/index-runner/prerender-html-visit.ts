@@ -133,7 +133,9 @@ export interface PrerenderHtmlPassArgs {
   // user id a private realm's cache is keyed on.
   realmOwnerUserId: string;
   prerenderer: Prerenderer;
-  auth: string;
+  // The render sessions to visit with, asked for at each visit (see
+  // `renewedRenderSessions`).
+  auth: () => string;
   jobInfo: JobInfo;
   jobPriority?: number;
   onProgress?: (event: IndexingProgressEvent) => void;
@@ -482,7 +484,7 @@ export async function runPrerenderHtmlPass({
             batch,
             prerenderer,
             virtualNetwork,
-            auth,
+            auth: auth(),
             batchId,
             jobInfo,
             jobPriority,
