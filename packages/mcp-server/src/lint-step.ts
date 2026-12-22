@@ -19,6 +19,14 @@ const LINTED_EXTENSIONS = ['gts', 'gjs', 'ts', 'js'];
 // left. The lint isn't stopped, but it writes nothing.
 export const LINT_DEADLINE_MS = 20_000;
 
+// The most lint errors a refusal names, so it stays within the result's size
+// limit and still says nothing was saved (ADR 057 §1.5); the message gives
+// the count of all of them.
+export const MAX_LINT_ERRORS = 50;
+
+// The most characters of an error's source line a refusal quotes.
+const MAX_SOURCE_LINE = 200;
+
 export function isLinted(path: string): boolean {
   let name = path.slice(path.lastIndexOf('/') + 1);
   let dot = name.lastIndexOf('.');
@@ -90,17 +98,27 @@ export async function lintStep<C extends McpCaller>(
   }
   let errors = report.messages.filter(({ severity }) => severity === 2);
   if (errors.length > 0) {
+    // The lines are those of the text autofix left, which the model never
+    // sees, so each error quotes its line for the model to find it by.
+    let lines = report.output.split('\n');
+    let named = errors.slice(0, MAX_LINT_ERRORS);
     return {
       refused: 'lint-errors',
-      message: `${path} wasn't saved: its lint found ${errors.length} error${errors.length === 1 ? '' : 's'} autofix can't fix.`,
-      next: 'Fix each error at its line, then call the tool again. Nothing was saved.',
-      errors: errors.map(({ line, column, message, ruleId }) => ({
-        path,
-        line,
-        column,
-        message,
-        ...(ruleId ? { rule: ruleId } : {}),
-      })),
+      message: `${path} wasn't saved: its lint found ${errors.length} error${errors.length === 1 ? '' : 's'} autofix can't fix${named.length < errors.length ? `; the first ${named.length} are listed` : ''}.`,
+      next: 'Find each error by its `source` line in your text and fix it, then call the tool again. Nothing was saved.',
+      errors: named.map(({ line, column, message, ruleId }) => {
+        let source = lines[line - 1];
+        return {
+          path,
+          line,
+          column,
+          message,
+          ...(ruleId ? { rule: ruleId } : {}),
+          ...(source !== undefined
+            ? { source: source.slice(0, MAX_SOURCE_LINE) }
+            : {}),
+        };
+      }),
     };
   }
   return { content: report.output, fixed: report.output !== content };

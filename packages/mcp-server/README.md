@@ -110,9 +110,9 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   the write as `lint-errors`, a lint that doesn't answer as
   `lint-unavailable`, and a caller the realm won't lint for (one its policy
   admits) as `lint-unavailable-for-access`; text autofix changed comes back as
-  `lintFixed`. It saves through the write core with `writeSource`, reading the
-  version again just before and sending it as `ifMatch`, as the realm doesn't
-  check `If-Match` on a source write yet.
+  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
+  refused `invalid-input`. It saves through the write core with `writeSource`,
+  sending the version as `ifMatch`, which the realm refuses a stale write by.
 
 ## Writes
 

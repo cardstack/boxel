@@ -5,10 +5,8 @@
 // (`saveThenCheck`, ADR 070 §1.1) with `RealmAccess.writeSource`, which then
 // checks the write within its budget.
 //
-// The realm doesn't check `If-Match` on a source write, so the save reads the
-// file's version again just before it writes, and refuses it as
-// `version-conflict` if it moved. It sends the version as `ifMatch` as well,
-// which a realm that checks it refuses a stale write by.
+// The save sends the version as `ifMatch`, and the realm refuses the write as
+// `version-conflict` when the file has moved since (ADR 057 §1.2).
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
@@ -61,8 +59,9 @@ export const editFileTool: McpTool = {
       'Rules:',
       '- Put every edit to one file in one call. The edits apply in order, each to the text the one before left, and all or none.',
       '- Each `oldText` must appear exactly once in the file: copy it from a fresh read, with enough lines around it to be unique.',
+      '- An edit that leaves a `.json` file unparseable is refused `invalid-input`.',
       "- `etag` is the file's version: `fetch`'s `metadata.etag`, or `saved[].etag` from this tool's last edit of the file, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
-      "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors` with their lines, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
+      "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors`, each with its line's text (`source`) as autofix left it, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
       '- The answer says what was `saved`, with its new `etag`, apart from `checks`: how indexing went, including cards that use the file. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- Safe to retry: a retry after the edit was saved is refused `version-conflict`. Read the file before editing it again.',
       'Create a file with another tool; this one edits files that exist. Read `boxel_docs` topic `boxel-mcp` before the first write.',
@@ -174,6 +173,10 @@ async function editFile<C extends McpCaller>(
   if (isRealmRefusal(edited)) {
     return refusedResult(edited, report);
   }
+  let broken = brokenJson(path, read.content, edited);
+  if (broken) {
+    return refusedResult(broken, report);
+  }
   // The lint never runs past the time the call has left to answer in.
   let linted = await lintStep(
     context,
@@ -201,15 +204,6 @@ async function editFile<C extends McpCaller>(
           message: 'The call ran out of time before anything was written.',
           next: 'Nothing was written; call the tool again.',
         };
-      }
-      // The realm doesn't check `If-Match` on a source write, so the version
-      // is compared here, as close to the write as a read can be.
-      let current = await readWhole(context, caller, target, path);
-      if (isRealmRefusal(current)) {
-        return current;
-      }
-      if (current.version !== etag) {
-        return staleRefusal(path);
       }
       let written = await realmAccess.writeSource(
         { url: target, content, ifMatch: etag, writeId },
@@ -269,6 +263,39 @@ async function readWhole<C extends McpCaller>(
     };
   }
   return read;
+}
+
+// A `.json` file the edits leave unparseable, where it parsed before. The
+// index treats JSON it can't parse as no card, writing no error a check
+// would report, so the card would drop out of search with the write answered
+// as checked. A file that was already broken stays editable in steps.
+function brokenJson(
+  path: string,
+  before: string,
+  after: string,
+): RealmRefusal | undefined {
+  if (!path.toLowerCase().endsWith('.json') || !parses(before)) {
+    return undefined;
+  }
+  try {
+    JSON.parse(after);
+    return undefined;
+  } catch (error) {
+    return {
+      refused: 'invalid-input',
+      message: `The edits leave ${path} as invalid JSON: ${(error as Error).message}`,
+      next: 'Fix the edits, then call the tool again. Nothing was saved.',
+    };
+  }
+}
+
+function parses(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function staleRefusal(path: string): RealmRefusal {

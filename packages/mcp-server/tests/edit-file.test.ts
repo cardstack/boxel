@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 import { NO_DOCS } from '../src/docs.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
-import { lintStep } from '../src/lint-step.ts';
+import { lintStep, MAX_LINT_ERRORS } from '../src/lint-step.ts';
 import {
   realmAccessWith,
   type JsonApiResource,
@@ -33,8 +33,9 @@ function versionOf(content: string): string {
 
 // A workspace's files by path, each read with the hash of its content as its
 // version, as the realm reports one; a name with no extension is read as the
-// `.gts` file it names, as the realm resolves it. `beforeRead` runs before
-// each read, so a test can change a file between the tool's reads.
+// `.gts` file it names, as the realm resolves it. A write naming a version
+// the file is no longer at is refused, as the realm refuses it. `beforeWrite`
+// runs before each write, so a test can change a file after the tool read it.
 function workspace(
   files: Record<string, string>,
   {
@@ -43,20 +44,18 @@ function workspace(
       fixed: false,
       messages: [],
     }),
-    beforeRead = () => {},
+    beforeWrite = () => {},
     findings = [],
   }: {
     lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
-    beforeRead?: (files: Record<string, string>, reads: number) => void;
+    beforeWrite?: (files: Record<string, string>) => void;
     findings?: JsonApiResource[];
   } = {},
 ) {
   let writes: WriteSourceInput[] = [];
   let lints: LintInput[] = [];
-  let reads = 0;
   let realmAccess: RealmAccess = realmAccessWith({
     async readFile({ url }) {
-      beforeRead(files, ++reads);
       let path = url.slice(NOTES.length);
       if (files[path] === undefined && files[`${path}.gts`] !== undefined) {
         path = `${path}.gts`;
@@ -77,6 +76,14 @@ function workspace(
       return await lint(input);
     },
     async writeSource(input) {
+      beforeWrite(files);
+      let current = files[input.url.slice(NOTES.length)];
+      if (
+        input.ifMatch !== undefined &&
+        (current === undefined || versionOf(current) !== input.ifMatch)
+      ) {
+        return { refused: 'version-conflict', message: 'stale If-Match' };
+      }
       writes.push(input);
       files[input.url.slice(NOTES.length)] = input.content;
       return { url: input.url, version: versionOf(input.content) };
@@ -212,15 +219,13 @@ test('a stale etag is refused version-conflict before anything is linted or save
   assert.equal(notes.writes.length, 0);
 });
 
-test('a file that changes between the read and the save is refused version-conflict, and not overwritten', async () => {
+test('a file that changes between the read and the save is refused version-conflict by the realm, and not overwritten', async () => {
   let theirs = 'Someone else saved this.\n';
   let notes = workspace(
     { 'notes.md': NOTE },
     {
-      beforeRead: (files, reads) => {
-        if (reads === 2) {
-          files['notes.md'] = theirs;
-        }
+      beforeWrite: (files) => {
+        files['notes.md'] = theirs;
       },
     },
   );
@@ -233,6 +238,7 @@ test('a file that changes between the read and the save is refused version-confl
     notes.realmAccess,
   );
   assert.equal(answer.refused, 'version-conflict');
+  assert.equal(answer.next, RETRY_NEXT['version-conflict']);
   assert.equal(notes.writes.length, 0);
   assert.equal(notes.files['notes.md'], theirs);
 });
@@ -253,20 +259,22 @@ test('a retry of a saved edit is refused version-conflict, telling the model it 
   assert.equal(notes.files['notes.md'], NOTE.replace('Ada', 'Lovelace'));
 });
 
-test("a module's lint error autofix can't fix refuses the write with its line and message", async () => {
+test("a module's lint error autofix can't fix refuses the write with its line, message and the line's text as autofix left it", async () => {
   let source = 'export const a = 1;\n';
   let notes = workspace(
     { 'person.gts': source },
     {
+      // Autofix added a line above the error, so its line number is not the
+      // model's: the quoted text is how the model finds it.
       lint: async ({ source }) => ({
-        output: source,
+        output: `import b from './b';\n${source}`,
         fixed: false,
         messages: [
           {
             ruleId: 'no-undef',
             severity: 2,
             message: "'b' is not defined.",
-            line: 1,
+            line: 2,
             column: 18,
           },
           {
@@ -294,16 +302,88 @@ test("a module's lint error autofix can't fix refuses the write with its line an
   assert.deepEqual(answer.errors, [
     {
       path: 'person.gts',
-      line: 1,
+      line: 2,
       column: 18,
       message: "'b' is not defined.",
       rule: 'no-undef',
+      source: 'export const a = b;',
     },
   ]);
   assert.equal(notes.lints[0].filename, 'person.gts');
   assert.equal(notes.lints[0].source, 'export const a = b;\n');
   assert.equal(notes.writes.length, 0);
   assert.equal(notes.files['person.gts'], source);
+});
+
+test('a lint with more errors than a refusal names lists the first of them, within the result limit, and counts them all', async () => {
+  let source = 'export const a = 1;\n';
+  let notes = workspace(
+    { 'person.gts': source },
+    {
+      lint: async ({ source }) => ({
+        output: source,
+        fixed: false,
+        messages: Array.from({ length: 500 }, (_, i) => ({
+          ruleId: 'no-unused-vars',
+          severity: 2 as const,
+          message: `'unused${i}' is defined but never used.`,
+          line: 1,
+          column: 1,
+        })),
+      }),
+    },
+  );
+  let { answer, result } = await edit(
+    {
+      path: 'person.gts',
+      etag: versionOf(source),
+      edits: [{ oldText: '1', newText: '2' }],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(answer.refused, 'lint-errors');
+  assert.equal(answer.errors.length, MAX_LINT_ERRORS);
+  assert.match(answer.message, /500 errors/);
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(result.structuredContent), 'utf8') <=
+      DEFAULT_LIMITS.resultBytes,
+  );
+  assert.equal(notes.writes.length, 0);
+});
+
+test('an edit that leaves a .json file that parsed unparseable is refused, with nothing saved', async () => {
+  let card = '{"data":{"attributes":{"name":"Ada"}}}';
+  let notes = workspace({ 'Person/ada.json': card });
+  let { answer } = await edit(
+    {
+      path: 'Person/ada.json',
+      etag: versionOf(card),
+      edits: [{ oldText: '"Ada"}}}', newText: '"Ada"}}' }],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(answer.refused, 'invalid-input');
+  assert.match(answer.message, /invalid JSON/);
+  assert.equal(notes.writes.length, 0);
+  assert.equal(notes.files['Person/ada.json'], card);
+});
+
+test('a .json file that was already unparseable can be edited in steps', async () => {
+  let broken = '{"data":{"attributes":{"name":"Ada",}}';
+  let notes = workspace({ 'Person/ada.json': broken });
+  let { result } = await edit(
+    {
+      path: 'Person/ada.json',
+      etag: versionOf(broken),
+      edits: [{ oldText: '"Ada",', newText: '"Ada"' }],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(result.isError, undefined);
+  assert.equal(
+    notes.files['Person/ada.json'],
+    '{"data":{"attributes":{"name":"Ada"}}',
+  );
 });
 
 test('text autofix changed is the text saved, and comes back as lintFixed', async () => {

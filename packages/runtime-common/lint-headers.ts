@@ -81,6 +81,12 @@ export const LINT_NOT_RUN_RULE_IDS = {
   outOfMemory: 'lint-source/out-of-memory',
 } as const;
 
+// The rule id of the error a `_lint` result carries when the lint itself
+// failed (its thread exited, threw, or never started): unlike the ones above
+// it doesn't pass, but it says nothing of the source either, so a caller can
+// tell it from an error in the code and try again.
+export const LINT_FAILED_RULE_ID = 'lint-source/failed';
+
 export function isLintNotRunRuleId(ruleId: string | null | undefined): boolean {
   return (
     ruleId === LINT_NOT_RUN_RULE_IDS.tooLarge ||
