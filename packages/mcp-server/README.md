@@ -119,10 +119,11 @@ words its refusals through the core's `refusalWithNext`.
 
 `initialize` answers with the server's instructions (`src/instructions.ts`):
 what Boxel holds, where to start, and the `boxel_docs` topic to read first,
-within 512 characters, the most OpenAI advises. They name only tools the
-server serves, and speak of writing only when a served tool can write, which
-a test checks: the first tool that writes into a workspace adds the write,
-check and fix loop.
+within 512 characters, the most OpenAI advises. They are chosen for each
+connection from the tools it is listed: they name only tools it can call, and
+speak of writing only when one of them writes, so a `boxel:read` connection is
+never told of a write tool, which a test checks. The first tool that writes
+into a workspace adds the write, check and fix loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:
