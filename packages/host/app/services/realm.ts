@@ -82,6 +82,7 @@ import {
 import { realmClaimsFromRawToken } from './realm-server';
 
 import type BoxelConnectService from './boxel-connect';
+import type HostURLService from './host-url-service';
 import type MatrixService from './matrix-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
@@ -370,6 +371,12 @@ class RealmResource {
       unsubscribe: this.messageService.subscribe(
         this.realmURL,
         (event: RealmEventContent) => {
+          if (event.eventName === 'host_urls') {
+            // The realm's host URLs changed. The app reads them again from
+            // the realm's info (ADR 033 §1.9).
+            this.realmService.reloadHostURLs(this.realmURL);
+            return;
+          }
           if (!this.info) {
             console.warn(
               `No realm info exists for ${this.realmURL} when trying to set indexing status`,
@@ -905,6 +912,7 @@ export default class RealmService extends Service {
   @service declare private network: NetworkService;
   @service declare private session: SessionService;
   @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
+  @service('host-url-service') declare private hostUrlService: HostURLService;
 
   // This is not a TrackedMap, it's a regular Map. Conceptually, we want it to
   // be tracked, but we're using it as a read-through cache and glimmer/tracking
@@ -917,6 +925,10 @@ export default class RealmService extends Service {
   // Each realm's last sign-in, which its sign-in cooldown is measured from.
   private lastSignIns = new Map<string, LastSignIn>();
   private bulkInfoPromise: Promise<void> | undefined;
+  // The newest read of each realm's host URLs, by realm URL (see
+  // `reloadHostURLs`).
+  private hostURLsReadIds = new Map<string, number>();
+  private lastHostURLsReadId = 0;
   // The `findRealmURLOf` lookups in flight, by lookup URL, so callers asking
   // for the same URL at once share one request.
   private realmLookups = new Map<string, Promise<string | undefined>>();
@@ -966,6 +978,7 @@ export default class RealmService extends Service {
     this.reauthentications.clear();
     this.lastSignIns.clear();
     this.bulkInfoPromise = undefined;
+    this.hostURLsReadIds.clear();
     this.realmLookups.clear();
     this.identifyRealmTracker++;
     this.realmPathsCache.clear();
@@ -1055,6 +1068,43 @@ export default class RealmService extends Service {
         this.bulkInfoPromise = undefined;
       }
     }
+  }
+
+  // Reads a realm's host URLs again, after its `host_urls` event says they
+  // changed (ADR 033 §1.9). They come from the federated `/_info` batch, the
+  // only info that lists them, and replace the ones in the realm's info.
+  // Nothing else in the info changes, so state the app manages, such as
+  // `lastPublishedAt`, stays. The host URL manager's list is read again too,
+  // when it has been read. Only the newest read for a realm writes, so two
+  // changes close together can't leave the older list. A failed read is
+  // logged; the next event or a reload reads them again.
+  reloadHostURLs(realmURL: string): void {
+    let key = ensureTrailingSlash(realmURL);
+    let readId = ++this.lastHostURLsReadId;
+    this.hostURLsReadIds.set(key, readId);
+    let managerRead = this.hostUrlService.refreshIfLoaded(key).catch(() => {
+      // `refresh` keeps the failure in its state.
+    });
+    let infoRead = (async () => {
+      if (!this.realmServer.hasClient) {
+        return;
+      }
+      try {
+        let { data } = await this.realmServer.fetchRealmInfos([key]);
+        if (this.hostURLsReadIds.get(key) !== readId) {
+          return;
+        }
+        let entry = data.find(({ id }) => ensureTrailingSlash(id) === key);
+        let info = this.realms.get(key)?.info;
+        if (!entry || !info) {
+          return;
+        }
+        info.hostURLs = entry.attributes.hostURLs ?? [];
+      } catch (error) {
+        log.warn(`Failed to read the host URLs of ${key} again: ${error}`);
+      }
+    })();
+    void waitForPromise(Promise.all([managerRead, infoRead]));
   }
 
   // Cards / files / definitions for a realm, or `undefined` until they've been
