@@ -20,6 +20,7 @@ import {
   CREATE_EXISTS_NEXT,
   CREATE_UNKNOWN_NEXT,
   CREATE_WORKSPACE_TOOL_NAME,
+  MAX_ENDPOINT_LENGTH,
   createWorkspaceTool,
 } from '../src/tools/create-workspace.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
@@ -101,6 +102,9 @@ test('makes the endpoint from the name, or from a given endpoint, as the host ap
     [{ name: 'Team Notes!' }, 'team-notes'],
     [{ name: '  Café   Ideas  ' }, 'cafe-ideas'],
     [{ name: "Ada's -- _Space_" }, 'adas-space'],
+    [{ name: 'Straße' }, 'strasse'],
+    [{ name: 'Łódź Notes' }, 'lodz-notes'],
+    [{ name: 'Æsir Øresund' }, 'aesir-oresund'],
     [{ name: 'Notes', endpoint: 'My_Notes' }, 'my-notes'],
     [{ name: 'Notes', endpoint: 'notes-2026' }, 'notes-2026'],
     [{ name: 'Notes', endpoint: '   ' }, 'notes'],
@@ -120,6 +124,7 @@ test('refuses input it can make no endpoint or name from, before any realm call'
     {},
     { name: 'Notes', endpoint: 7 },
     { name: 'Notes', icon: 'x' },
+    { name: 'Notes', endpoint: 'a'.repeat(MAX_ENDPOINT_LENGTH + 1) },
   ]) {
     let { result, sent, report, answer } = await create(args);
     assert.equal(result.isError, true, JSON.stringify(args));
@@ -129,6 +134,11 @@ test('refuses input it can make no endpoint or name from, before any realm call'
   }
   let { answer } = await create({ name: '笔记' });
   assert.match(String(answer.next), /`endpoint`/);
+  let longest = await create({
+    name: 'Notes',
+    endpoint: 'a'.repeat(MAX_ENDPOINT_LENGTH),
+  });
+  assert.equal(longest.answer.saved, true, 'an endpoint at the limit is sent');
 });
 
 test('a retry whose first attempt landed is refused as existing, telling the model to look', async () => {

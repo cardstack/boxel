@@ -129,19 +129,59 @@ function unknownCreate(): CallToolResult {
   return toolResult({ saved: 'unknown', next: CREATE_UNKNOWN_NEXT });
 }
 
-// The endpoint made from a name or a given endpoint, as the host app's New
-// Workspace makes it (`toWorkspaceEndpoint`): lowercase, accents dropped,
-// each run of anything but a letter or digit one `-`, and no `-` at either
-// end. The same input always gives the same endpoint.
+// The endpoint made from a name or a given endpoint, exactly as the host
+// app's New Workspace makes it (`toWorkspaceEndpoint`), so a workspace made
+// here is refused as existing where one made there has its endpoint: the
+// text lowercased, its Latin letters' accents removed as lodash's `deburr`
+// removes them, each run of anything but a letter or digit made one `-`, and
+// no `-` at either end. The same input always gives the same endpoint.
 export function deriveEndpoint(value: string): string {
   return value
     .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u00c0-\u017f]/g, (letter) => DEBURRED[letter] ?? letter)
+    .replace(/[\u0300-\u036f\ufe20-\ufe2f\u20d0-\u20ff]/g, '')
     .replace(/'/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
 }
+
+// The longest endpoint a workspace can have: the realm server stores the
+// workspace in a folder named by it, and a file system names nothing longer.
+export const MAX_ENDPOINT_LENGTH = 255;
+
+// `deburr`'s table, for the letters that are left after lowercasing: each
+// plain spelling, and the letters spelled so.
+const DEBURRED: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    a: 'àáâãäåāăą',
+    ae: 'æ',
+    c: 'çćĉċč',
+    d: 'ðďđ',
+    e: 'èéêëēĕėęě',
+    g: 'ĝğġģ',
+    h: 'ĥħ',
+    i: 'ìíîïĩīĭįı',
+    ij: 'ĳ',
+    j: 'ĵ',
+    k: 'ķĸ',
+    l: 'ĺļľŀł',
+    n: 'ñńņňŋ',
+    "'n": 'ŉ',
+    o: 'òóôõöøōŏő',
+    oe: 'œ',
+    r: 'ŕŗř',
+    s: 'śŝşšſ',
+    ss: 'ß',
+    t: 'ţťŧ',
+    th: 'þ',
+    u: 'ùúûüũūŭůűų',
+    w: 'ŵ',
+    y: 'ýÿŷ',
+    z: 'źżž',
+  }).flatMap(([plain, letters]) =>
+    [...letters].map((letter) => [letter, plain]),
+  ),
+);
 
 function inputOf(
   args: Record<string, unknown>,
@@ -167,6 +207,12 @@ function inputOf(
     return invalid(
       `No endpoint can be made from ${JSON.stringify(from)}.`,
       'Call again with an `endpoint` of lowercase letters, digits and hyphens, such as `team-notes`.',
+    );
+  }
+  if (derived.length > MAX_ENDPOINT_LENGTH) {
+    return invalid(
+      `The endpoint made from ${JSON.stringify(from)} is ${derived.length} characters, over the limit of ${MAX_ENDPOINT_LENGTH}.`,
+      'Call again with a shorter `endpoint`, such as `team-notes`.',
     );
   }
   return { name: name.trim(), endpoint: derived };
