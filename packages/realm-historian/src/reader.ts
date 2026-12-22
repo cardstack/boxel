@@ -60,10 +60,10 @@ export const DEFAULT_MAX_DIFF_BYTES_PER_FILE = 64 * 1024;
 export const DEFAULT_DIFF_BUDGET_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_FILE_RESPONSE_BYTES = 5 * 1024 * 1024;
 // The pauses before each new attempt at a read that found an object
-// missing, 6.2 s in all. On staging a reader on another host saw objects
+// missing, 12.6 s in all. On staging a reader on another host saw objects
 // missing 0.3 s and 0.4 s after their commit, and whole 7 s after it.
 export const DEFAULT_MISSING_OBJECT_RETRY_DELAYS_MS = [
-  200, 400, 800, 1600, 3200,
+  200, 400, 800, 1600, 3200, 6400,
 ];
 
 const log = logger('realm-historian:reader');
@@ -110,14 +110,16 @@ export class MissingObjectError extends Error {
   }
 }
 
-// What git prints when it can't find an object it needs: `unable to read
-// tree (<id>)` and `unable to read <id>` from `log` and `diff-tree`, `bad
-// object` from `log`, `Could not read` and `not a tree object` from
-// `ls-tree`, `bad file` from `cat-file blob`, and `Not a valid commit name`
-// from `merge-base` (`object name` for a name that doesn't resolve). A
-// corrupt object fails at once, since it won't mend.
+// The lines git prints when it can't find an object it needs: `unable to
+// read tree (<id>)` and `unable to read <id>` from `log` and `diff-tree`,
+// `bad object <id>` from `log`, `Could not read <id>` and `not a tree
+// object` from `ls-tree`, `git cat-file <id>: bad file` from `cat-file
+// blob`, and `Not a valid commit name <id>` from `merge-base` (`object
+// name` for a name that doesn't resolve). Each is matched as a whole line
+// after git's prefix, so a realm path git echoes elsewhere in a message
+// never matches. A corrupt object fails at once, since it won't mend.
 const MISSING_OBJECT_STDERR =
-  /unable to read|bad object|could not read|not a tree object|bad file|not a valid (object|commit) name/i;
+  /^(fatal|error): (unable to read (tree \()?[0-9a-f]{40}\)?|bad object [0-9a-f]{40}|could not read [0-9a-f]{40}|not a tree object|git cat-file [0-9a-f]{40}: bad file|not a valid (object|commit) name [0-9a-f]{40})$/im;
 // How far back `#recentCommitsReadable` reads: well past the seconds
 // another host's file system client can take to show a new object.
 const RECENT_COMMITS_WINDOW_SECONDS = 60;
@@ -448,11 +450,10 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     if (withinMarker(target)) {
       return { kind: 'path-not-found-at-revision' };
     }
-    let [object, ...enclosing] = await this.#describe(gitDir, [
+    let [object] = await this.#describe(gitDir, [
       target === '' ? `${commit}^{tree}` : `${commit}:${target}`,
-      ...ancestorMarkers(commit, target),
     ]);
-    if (enclosing.some(Boolean)) {
+    if (await this.#underSizeOnlyEntry(gitDir, commit, target)) {
       // Under a size-only entry, which is a file.
       return { kind: 'path-not-found-at-revision' };
     }
@@ -550,9 +551,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     }
     if (
       withinMarker(target) ||
-      (await this.#describe(gitDir, ancestorMarkers(commit, target))).some(
-        Boolean,
-      )
+      (await this.#underSizeOnlyEntry(gitDir, commit, target))
     ) {
       // A marker, or a path under a size-only entry, which is a file.
       return { kind: 'path-not-found-at-revision' };
@@ -698,6 +697,19 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   async #recentCommitsReadable(gitDir: string, tips: string[]): Promise<void> {
     let since = Math.floor(Date.now() / 1000) - RECENT_COMMITS_WINDOW_SECONDS;
     await this.#git.run(gitDir, ['rev-list', `--since=${since}`, ...tips]);
+  }
+
+  // Whether a directory above `path` at `commit` is a size-only entry,
+  // which is a file. Read with `#entries`, so a marker whose blob isn't
+  // visible yet still counts.
+  async #underSizeOnlyEntry(
+    gitDir: string,
+    commit: string,
+    path: string,
+  ): Promise<boolean> {
+    return (
+      (await this.#entries(gitDir, commit, ancestorMarkers(path))).size > 0
+    );
   }
 
   // The entries at `paths` under the tree `treeish` names, by path. Unlike
@@ -1781,15 +1793,14 @@ function withinMarker(path: string): boolean {
   return path.split('/').includes(SIZE_ONLY_MARKER_NAME);
 }
 
-// The object names of the markers a size-only entry above `path` would
-// hold at `commit`, one per directory above it.
-function ancestorMarkers(commit: string, path: string): string[] {
+// The paths of the markers a size-only entry above `path` would hold, one
+// per directory above it.
+function ancestorMarkers(path: string): string[] {
   let segments = path.split('/');
   return segments
     .slice(0, -1)
     .map(
-      (_, index) =>
-        `${commit}:${segments.slice(0, index + 1).join('/')}${MARKER_SUFFIX}`,
+      (_, index) => `${segments.slice(0, index + 1).join('/')}${MARKER_SUFFIX}`,
     );
 }
 

@@ -1360,6 +1360,21 @@ module('reader', (hooks) => {
       { kind: 'revision-not-found' },
     );
     assert.ok(Date.now() - began < 5000, 'an unknown revision is not retried');
+
+    // An object that never turns up fails the read after the last pause.
+    let head = (await readMain(gitDir))!;
+    await rename(store.pathOf(head), join(hiddenDir, head));
+    try {
+      await assert.rejects(
+        reader({ missingObjectRetryDelaysMs: [10, 10] }).readHistory(
+          realm.id,
+          {},
+        ),
+        /bad object/,
+      );
+    } finally {
+      await rename(join(hiddenDir, head), store.pathOf(head));
+    }
   });
 });
 
@@ -1488,7 +1503,11 @@ module('reader: git processes', (hooks) => {
     await chmod(object, 0o644);
     await writeFile(object, 'not a git object');
 
-    let reader = new GitRealmHistoryReader({ historyRoot });
+    let reader = new GitRealmHistoryReader({
+      historyRoot,
+      missingObjectRetryDelaysMs: [10_000],
+    });
+    let began = Date.now();
     await assert.rejects(
       reader.readAtRevision(realmId, first, 'card.json'),
       GitCommandError,
@@ -1497,6 +1516,7 @@ module('reader: git processes', (hooks) => {
       reader.readHistory(realmId, { before: first }),
       GitCommandError,
     );
+    assert.ok(Date.now() - began < 5000, 'a corrupt object is not retried');
   });
 });
 
