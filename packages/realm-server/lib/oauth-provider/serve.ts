@@ -2,16 +2,10 @@ import type { IncomingMessage } from 'http';
 import type { Realm } from '@cardstack/runtime-common';
 import type Koa from 'koa';
 import type Router from '@koa/router';
-import {
-  CLIENT_IP_HEADER,
-  DBRateLimitStore,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-} from '@cardstack/runtime-common';
+import { CLIENT_IP_HEADER, DBRateLimitStore } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { fullRequestURL } from '../../middleware/index.ts';
+import { sizeLimitsFromEnv } from '../size-limits.ts';
 import { checksItself } from '../route-guards.ts';
 import {
   handleMCPMethodNotAllowed,
@@ -165,20 +159,7 @@ export function registerOAuthProviderRoutes(
     // reads them, so the connector refuses what the realm would.
     let limits = {
       ...DEFAULT_LIMITS,
-      writeBytes: {
-        card: Number(
-          process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-        ),
-        file: Number(
-          process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-        ),
-        audio: Number(
-          process.env.AUDIO_SIZE_LIMIT_BYTES ?? DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-        ),
-        video: Number(
-          process.env.VIDEO_SIZE_LIMIT_BYTES ?? DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-        ),
-      },
+      writeBytes: sizeLimitsFromEnv(),
     };
     let mcpLimits = {
       rate: limits.rate,

@@ -113,6 +113,7 @@ async function call(
     realmAccess: realmAccessWith({}),
     limits,
     docs,
+    deadline: Infinity,
   });
   return { result, value: result.structuredContent, report };
 }

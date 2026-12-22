@@ -29,8 +29,10 @@ model to read before writing again.
 Every connector tool that writes MUST make its write through the write core
 (`saveThenCheck`, `packages/mcp-server/src/write-core.ts`). The core MUST
 mint the write's id (its writeId) before the write is sent, and every
-`RealmAccess` call that writes MUST take it and send it as the route's client
-request id. An implementation MUST NOT mint a writeId of its own.
+`RealmAccess` call that writes a workspace's cards or files MUST take it and
+send it as the route's client request id. An implementation MUST NOT mint a
+writeId of its own. Creating a workspace indexes nothing the check could find
+by a writeId, so it takes none.
 
 This covers the tools that write into a workspace. A tool that makes a
 workspace (`boxel_create_workspace`) writes nothing that a writeId could name,
@@ -51,7 +53,8 @@ without its index wait, `/_atomic` without `waitForIndex`, and
 
 The core MUST check a saved write by its workspace and writeId, as
 `boxel_check` does (ADR 057 §1.8), waiting at most 5 s for card data and 20 s
-for source files, and never past the call's time limit. A write not indexed
+for source files, and never past the call's time limit, counted from when the
+call started. A write not indexed
 within its budget MUST be answered `pending`, telling the model to call
 `boxel_check` and not to write again.
 
@@ -60,6 +63,8 @@ within its budget MUST be answered `pending`, telling the model to call
 A saved write MUST be answered as
 `{ saved, indexed, checks, errors?, writeId, next }`, where `saved` never
 depends on `checks` and `next` is one sentence telling the model what to do.
+The result's size limit MUST NOT cost the answer its `writeId` or `next`: a
+`saved` list too long for it is cut, with the number of files saved.
 A check the realm refuses MUST NOT turn a saved write into a refusal: a
 caller who may not read the workspace's indexing errors is answered
 `unavailable`, and any other refused check `pending`. A write the realm
@@ -78,10 +83,14 @@ abort a write in flight.
 ### 1.6. Paths and sizes checked before sending
 
 The core MUST refuse, before anything is sent, a path that resolves outside
-the workspace, names a folder, has a segment starting with `_`, or is inside
-`.history/` or `.git/`, however the realm would read it. It MUST refuse a
-file over the realm's size limit for its kind (`Limits.writeBytes`), which
-whoever mounts the server SHOULD set to the realm's own.
+the workspace, names a folder, starts with a segment starting with `_` (a
+workspace's endpoint, such as `_atomic`), or is inside `.history/` or
+`.git/`, however the realm would read it. A `_` segment deeper in the path
+names an ordinary file. The core MUST refuse a file over the realm's size
+limit for its kind (`Limits.writeBytes`), which whoever mounts the server
+SHOULD set to the realm's own. A file the connector can't tell is not audio
+or video, as the realm reads its extension, MUST be held only to the largest
+limit, so the connector never refuses a file the realm would accept.
 
 ### 1.7. Retries safe by construction, or the tool says they aren't
 
@@ -116,8 +125,8 @@ would run past the clients' tool timeouts (Codex's is 60 s). Separating
 saved but isn't checked yet is not one to send again. A write the model is
 told failed when it landed is written twice, which is why a lost or refused
 answer is never "failed". Minting the writeId in the connector is what lets a
-write that never answered name itself. The realm already refuses the repeats
-that matter, so a retry needs only the right words, not a store of request
+write that never answered name itself. The realm refuses the repeats that
+matter, so a retry needs only the right words, not a store of request
 keys that only the connector could see.
 
 ## 3. Considered options
@@ -131,7 +140,7 @@ keys that only the connector could see.
   write still commits.
 - **Request keys in the connector, a table only `/mcp` uses.** Rejected: it
   holds state the realm's other callers can't share, and the realm's own
-  refusals already prevent the duplicate writes. Its one gain, replaying a
+  refusals prevent the duplicate writes. Its one gain, replaying a
   lost answer, is a convenience.
 - **Request keys per realm route.** Rejected: it changes every write route,
   and still can't commit files and the key's row together. If models repeat

@@ -53,6 +53,7 @@ async function create(
     }),
     limits: DEFAULT_LIMITS,
     docs: NO_DOCS,
+    deadline: Infinity,
   });
   return { result, sent, report, answer: answerOf(result) };
 }

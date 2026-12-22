@@ -91,15 +91,7 @@ export const createWorkspaceTool: McpTool = {
       return unknownCreate();
     }
     if (isRealmRefusal(created)) {
-      return refusedResult(
-        refusalWithNext({
-          ...created,
-          ...(created.next === undefined && CREATE_NEXT[created.refused]
-            ? { next: CREATE_NEXT[created.refused] }
-            : {}),
-        }),
-        report,
-      );
+      return refusedResult(refusalWithNext(created, CREATE_NEXT), report);
     }
     let resource = Array.isArray(created.data) ? undefined : created.data;
     let url = resource?.id;
