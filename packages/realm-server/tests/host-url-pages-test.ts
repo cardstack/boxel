@@ -21,7 +21,6 @@ import type {
   QueueRunner,
   Realm,
   RealmPermissions,
-  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
@@ -560,7 +559,7 @@ module(basename(import.meta.filename), function (hooks) {
       indexWriter: null as unknown as IndexWriter,
       prerenderer: null as unknown as Prerenderer,
       definitionLookup: null as unknown as DefinitionLookup,
-      virtualNetwork: null as unknown as VirtualNetwork,
+      virtualNetwork: createVirtualNetwork(),
       matrixURL: matrixURL.href,
       matrixServerName: 'localhost',
       getReader: () => {
@@ -877,6 +876,36 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       after.text.includes('Front page'),
       'the page renders in the browser until its markup is rendered again',
+    );
+  });
+
+  test('a policy change whose epoch move the index pass missed is made by the reconcile sweep', async function (assert) {
+    let epoch = async () => {
+      let [row] = (await query(db, [
+        `SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =`,
+        param(GOVERNED),
+      ])) as { epoch: number | string }[];
+      return Number(row.epoch);
+    };
+    let before = await epoch();
+
+    // What the realm's epoch row holds when a pass committed a policy change
+    // and its check after the commit failed: the fingerprint of the policy
+    // before it.
+    await query(db, [
+      `UPDATE realm_publicly_readable_prerender_epoch SET policy_fingerprint = 'before the change' WHERE realm_url =`,
+      param(GOVERNED),
+    ]);
+
+    await reconcilePrerenderedHtml(db, queuePublisher);
+
+    assert.true((await epoch()) > before, 'the sweep moves the epoch');
+    let after = await epoch();
+    await reconcilePrerenderedHtml(db, queuePublisher);
+    assert.strictEqual(
+      await epoch(),
+      after,
+      'and records the fingerprint, so the next sweep moves nothing',
     );
   });
 

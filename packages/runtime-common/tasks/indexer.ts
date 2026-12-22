@@ -13,7 +13,13 @@ import {
   type RealmPermissions,
 } from '../index.ts';
 import { notePubliclyReadablePrerenderPolicyFingerprint } from '../publicly-readable-prerender.ts';
-import { param, query } from '../expression.ts';
+import {
+  addExplicitParens,
+  param,
+  query,
+  separatedByCommas,
+  type Expression,
+} from '../expression.ts';
 import type { DBAdapter } from '../db.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import {
@@ -1556,8 +1562,11 @@ export function ensureRealmOwnerPermissions(
 // they already had, as a from-scratch pass does, bumps nothing. The realm's
 // public permission row is followed by a database trigger instead.
 //
-// Best-effort: a failure is logged and the pass's result stands.
-async function notePubliclyReadablePrerenderAccessChanges({
+// Best-effort: a failure is logged and the pass's result stands. So the
+// every-minute reconcile sweep runs this too, with no `invalidations`, over
+// every hosted realm: a change a pass committed but whose check here failed,
+// or never ran because the worker stopped, moves the epoch within a minute.
+export async function notePubliclyReadablePrerenderAccessChanges({
   dbAdapter,
   virtualNetwork,
   invalidations,
@@ -1565,16 +1574,18 @@ async function notePubliclyReadablePrerenderAccessChanges({
 }: {
   dbAdapter: DBAdapter;
   virtualNetwork: VirtualNetwork;
-  invalidations: string[];
+  invalidations?: string[];
   log: { warn: (message: string) => void; info: (message: string) => void };
 }): Promise<void> {
-  if (dbAdapter.kind !== 'pg' || invalidations.length === 0) {
+  if (dbAdapter.kind !== 'pg' || invalidations?.length === 0) {
     return;
   }
   try {
-    let indexed = new Set(
-      invalidations.flatMap((url) => [url, url.replace(/\.json$/, '')]),
-    );
+    let indexed = invalidations
+      ? new Set(
+          invalidations.flatMap((url) => [url, url.replace(/\.json$/, '')]),
+        )
+      : undefined;
     let hosted = (await query(dbAdapter, [
       `SELECT hosted.realm_url, i.pristine_doc, i.source_content_hash
          FROM (
@@ -1592,31 +1603,51 @@ async function notePubliclyReadablePrerenderAccessChanges({
       pristine_doc: { attributes?: { policy?: unknown } } | null;
       source_content_hash: string | null;
     }[];
-    for (let { realm_url, pristine_doc, source_content_hash } of hosted) {
-      let configURL = new URL('realm.json', realm_url).href;
-      let policyCard = realmPolicyCardNamed(
-        pristine_doc?.attributes?.policy,
-        virtualNetwork,
-      );
-      if (
-        !indexed.has(configURL) &&
-        (policyCard === undefined || !indexed.has(policyCard))
-      ) {
-        continue;
+    let checked = hosted.flatMap(
+      ({ realm_url, pristine_doc, source_content_hash }) => {
+        let configURL = new URL('realm.json', realm_url).href;
+        let policyCard = realmPolicyCardNamed(
+          pristine_doc?.attributes?.policy,
+          virtualNetwork,
+        );
+        if (
+          indexed &&
+          !indexed.has(configURL) &&
+          (policyCard === undefined || !indexed.has(policyCard))
+        ) {
+          return [];
+        }
+        return [{ realm_url, source_content_hash, policyCard }];
+      },
+    );
+    let policyCards = [
+      ...new Set(
+        checked.flatMap(({ policyCard }) =>
+          policyCard === undefined ? [] : [`${policyCard}.json`],
+        ),
+      ),
+    ];
+    let policyHashes = new Map<string, string | null>();
+    if (policyCards.length > 0) {
+      let rows = (await query(dbAdapter, [
+        `SELECT url, source_content_hash FROM boxel_index WHERE type = 'instance' AND is_deleted IS NOT TRUE AND url IN`,
+        ...(addExplicitParens(
+          separatedByCommas(
+            policyCards.map((url) => [param(url)]),
+          ) as Expression,
+        ) as Expression),
+      ])) as { url: string; source_content_hash: string | null }[];
+      for (let row of rows) {
+        policyHashes.set(row.url, row.source_content_hash);
       }
-      let policyHash: string | null = null;
-      if (policyCard !== undefined) {
-        let [row] = (await query(dbAdapter, [
-          `SELECT source_content_hash FROM boxel_index WHERE url =`,
-          param(`${policyCard}.json`),
-          `AND type = 'instance' AND is_deleted IS NOT TRUE`,
-        ])) as { source_content_hash: string | null }[];
-        policyHash = row?.source_content_hash ?? null;
-      }
+    }
+    for (let { realm_url, source_content_hash, policyCard } of checked) {
       let fingerprint = JSON.stringify([
         source_content_hash,
         policyCard ?? null,
-        policyHash,
+        policyCard === undefined
+          ? null
+          : (policyHashes.get(`${policyCard}.json`) ?? null),
       ]);
       if (
         await notePubliclyReadablePrerenderPolicyFingerprint(
