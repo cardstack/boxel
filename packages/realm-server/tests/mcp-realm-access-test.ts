@@ -1,11 +1,13 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
+import type { Dirent } from 'fs';
 import fsExtra from 'fs-extra';
-const { writeFileSync } = fsExtra;
+const { existsSync, readdirSync, readFileSync, writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import {
   DBRateLimitStore,
+  DEFAULT_CARD_SIZE_LIMIT_BYTES,
   DEFAULT_FILE_SIZE_LIMIT_BYTES,
   getOrCreateUser,
   param,
@@ -90,6 +92,7 @@ import {
   ensureMatrixAdminUser,
   realmSecretSeed,
   setupPermissionedRealmCached,
+  realmConfigCardJSON,
 } from './helpers/index.ts';
 import {
   inProcessHostFor,
@@ -186,6 +189,16 @@ const BROKEN_MODULE = `
     @field title = contains(NoSuchField);
   }
 `;
+
+// Every file under `dir`, by its path there, sorted.
+function filesIn(dir: string): string[] {
+  return (
+    readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[]
+  )
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
+    .sort();
+}
 
 // The test server mounts the read workspace without the `realm_registry` row
 // a deployment gives it; a realm-server procedure that names it as its target
@@ -313,7 +326,17 @@ module(basename(import.meta.filename), function (hooks) {
       'createWorkspace',
       'writeSource',
       'writeBinary',
+      'atomicWrite',
     ],
+    async writeWorkspace() {
+      await registerReadRealm(db);
+      return {
+        url: READ_REALM,
+        writer: callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
+        reader: callerOf(READ_REALM_READER, ['boxel:read', 'boxel:write']),
+        readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
+      };
+    },
     async readWorkspace() {
       await registerReadRealm(db);
       return {
@@ -517,6 +540,207 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       refused.next,
       'Wait 1 second, then call this tool again.',
+    );
+  });
+
+  // An OAuth caller's batch is held to the policy-change guard (ADR 021
+  // §1.6): one that would change what the realm's policy admits is refused
+  // whole, as a forbidden write, and leaves the realm as it was.
+  test("a batch that would change the realm's policy is refused forbidden, and nothing is written", async function (assert) {
+    await registerReadRealm(db);
+    let configPath = join(readRealmPath, 'realm.json');
+    let before = existsSync(configPath)
+      ? readFileSync(configPath, 'utf8')
+      : undefined;
+    let outcome = await inProcessRealmAccess(
+      mcpHost(db, readRealm),
+    ).atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-1',
+        operations: [
+          {
+            op: 'add',
+            href: 'notes/beside-the-policy.md',
+            data: { type: 'source', attributes: { content: '# Beside\n' } },
+          },
+          {
+            op: before === undefined ? 'add' : 'update',
+            href: 'realm.json',
+            data: JSON.parse(
+              realmConfigCardJSON({
+                name: 'Renamed',
+                policy: `${READ_REALM}policy`,
+              }),
+            ).data,
+          },
+        ],
+      },
+      callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
+    );
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'forbidden', refused.message);
+    assert.ok(
+      refused.message.includes('may not change'),
+      `the guard's words: ${refused.message}`,
+    );
+    assert.false(
+      existsSync(join(readRealmPath, 'notes/beside-the-policy.md')),
+      'the rest of the batch was not written',
+    );
+    assert.strictEqual(
+      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
+      before,
+      'the realm config is as it was',
+    );
+  });
+
+  // A card over the realm's size limit refuses the batch as input the realm
+  // won't take, saying so, and nothing in it is written.
+  test('a batch with a card over the size limit is refused invalid-input, and nothing is written', async function (assert) {
+    await registerReadRealm(db);
+    let outcome = await inProcessRealmAccess(
+      mcpHost(db, readRealm),
+    ).atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-2',
+        operations: [
+          {
+            op: 'add',
+            href: 'sizes/small.md',
+            data: { type: 'source', attributes: { content: '# Small\n' } },
+          },
+          {
+            op: 'add',
+            href: 'sizes/large.json',
+            data: {
+              type: 'card',
+              attributes: {
+                firstName: 'a'.repeat(DEFAULT_CARD_SIZE_LIMIT_BYTES + 1),
+              },
+              meta: { adoptsFrom: { module: './person', name: 'Person' } },
+            },
+          },
+        ],
+      },
+      callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
+    );
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'invalid-input', refused.message);
+    assert.ok(
+      /too large|size|exceed/i.test(refused.message),
+      `says why: ${refused.message}`,
+    );
+    for (let path of ['sizes/small.md', 'sizes/large.json']) {
+      assert.false(
+        existsSync(join(readRealmPath, path)),
+        `${path}: not written`,
+      );
+    }
+  });
+
+  // A card whose type declares its own `create` is written through that
+  // declaration, on a path of its own: the guard holds there too.
+  test('a batch that creates a card its type declares a create for, beside a policy change, is refused forbidden, and nothing is written', async function (assert) {
+    await registerReadRealm(db);
+    writeFileSync(
+      join(readRealmPath, 'memo.gts'),
+      `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { operation } from "@cardstack/base/operations";
+        export class Memo extends CardDef {
+          @field body = contains(StringField);
+          @field stamp = contains(StringField);
+          @operation static create = {
+            base: 'create',
+            of: () => Memo,
+            fill: { stamp: 'created' },
+          };
+        }
+      `,
+    );
+    let memo = (body: string) => ({
+      type: 'card',
+      attributes: { body },
+      meta: { adoptsFrom: { module: `${READ_REALM}memo`, name: 'Memo' } },
+    });
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+
+    // The type's create carries the memo out: it stamps what it mints.
+    let alone = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-alone',
+        operations: [
+          { op: 'add', href: 'memos/alone.json', data: memo('Alone') },
+        ],
+      },
+      writer,
+    );
+    assert.false(isRealmRefusal(alone), JSON.stringify(alone));
+    // The create mints the memo where it chooses; the batch answers where.
+    let [{ data: minted }] = (
+      alone as { 'atomic:results': { data: { id: string } }[] }
+    )['atomic:results'];
+    let mintedPath = minted.id.slice(READ_REALM.length);
+    let stamped = JSON.parse(
+      readFileSync(
+        join(
+          readRealmPath,
+          mintedPath.endsWith('.json') ? mintedPath : `${mintedPath}.json`,
+        ),
+        'utf8',
+      ),
+    ) as { data: { attributes: { stamp?: string } } };
+    assert.strictEqual(
+      stamped.data.attributes.stamp,
+      'created',
+      "the memo was written through its type's create",
+    );
+
+    let configPath = join(readRealmPath, 'realm.json');
+    let before = existsSync(configPath)
+      ? readFileSync(configPath, 'utf8')
+      : undefined;
+    let filesBefore = filesIn(readRealmPath);
+    let outcome = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId: 'w-atomic-beside',
+        operations: [
+          { op: 'add', href: 'memos/beside.json', data: memo('Beside') },
+          {
+            op: before === undefined ? 'add' : 'update',
+            href: 'realm.json',
+            data: JSON.parse(
+              realmConfigCardJSON({
+                name: 'Renamed',
+                policy: `${READ_REALM}policy`,
+              }),
+            ).data,
+          },
+        ],
+      },
+      writer,
+    );
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'forbidden', refused.message);
+    assert.ok(
+      refused.message.includes('may not change'),
+      `the guard's words: ${refused.message}`,
+    );
+    assert.deepEqual(
+      filesIn(readRealmPath),
+      filesBefore,
+      'no memo was written, wherever its create would have put it',
+    );
+    assert.strictEqual(
+      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
+      before,
+      'the realm config is as it was',
     );
   });
 
@@ -883,6 +1107,7 @@ module(basename(import.meta.filename), function (hooks) {
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
       'card-write-refused': 'version-conflict',
+      'atomic-write-refused': 'already-exists',
       'file-write-refused': 'forbidden',
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
@@ -932,7 +1157,23 @@ module(basename(import.meta.filename), function (hooks) {
                       }
                     : code === 'already-exists'
                       ? { code, id: 'http://127.0.0.1:4444/mango/notes/' }
-                      : { code }
+                      : code === 'atomic-write-refused'
+                        ? {
+                            code,
+                            refused: {
+                              as: 'errors',
+                              status: 409,
+                              errors: [
+                                {
+                                  title: 'Resource already exists',
+                                  detail: 'Resource a.md already exists',
+                                  status: 409,
+                                },
+                              ],
+                              alreadyExists: ['a.md'],
+                            },
+                          }
+                        : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
@@ -956,6 +1197,56 @@ module(basename(import.meta.filename), function (hooks) {
         ).refused,
         refused,
         `operation-refused at ${status}`,
+      );
+    }
+    // An atomic batch's other refusals are named by the status the batch
+    // answered with: an `update` of a missing path, a malformed batch, a card
+    // error the write raised (an OAuth caller's policy change, say).
+    for (let [refused, code] of [
+      [
+        {
+          as: 'errors',
+          status: 404,
+          errors: [{ title: 'Resource does not exist', status: 404 }],
+        },
+        'not-found',
+      ],
+      // A path that holds a file and one that holds none: named for the
+      // lowest status, which the route answers with.
+      [
+        {
+          as: 'errors',
+          status: 404,
+          errors: [
+            { title: 'Resource already exists', status: 409 },
+            { title: 'Resource does not exist', status: 404 },
+          ],
+          alreadyExists: ['a.md'],
+        },
+        'not-found',
+      ],
+      [
+        { as: 'errors', status: 400, errors: [{ title: 'Invalid' }] },
+        'invalid-input',
+      ],
+      [
+        { as: 'card-error', status: 403, title: 'Forbidden', body: {} },
+        'forbidden',
+      ],
+      [{ as: 'card-error', status: 422, body: {} }, 'invalid-input'],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(
+          refusalWith({
+            code: 'atomic-write-refused',
+            refused: refused as Extract<
+              RefusalReason,
+              { code: 'atomic-write-refused' }
+            >['refused'],
+          }),
+        ).refused,
+        code,
+        `atomic-write-refused as ${refused.as} at ${refused.status}`,
       );
     }
     assert.strictEqual(

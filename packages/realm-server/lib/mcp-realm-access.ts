@@ -69,6 +69,12 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/procedure';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import {
+  ATOMIC_WRITE,
+  ATOMIC_WRITE_FAILED,
+  atomicWrite,
+  type AtomicWriteCall,
+} from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
+import {
   readCard,
   type CardRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-card';
@@ -379,6 +385,26 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The source could not be linted. Try again.',
           log: 'lint a source',
+        },
+      }),
+    // Through the realm's own `execute`, as `POST /_atomic` is served, in the
+    // workspace the call names: the batch reaches the procedure as the
+    // route's body carries it, so a batch the route would refuse is refused
+    // here, all or nothing. It never waits for its index pass; a tool reads
+    // how indexing went separately (`indexingErrors`). An `/mcp` caller is
+    // always a signed-in OAuth caller, so the write is held to the
+    // policy-change guard (ADR 021 §1.6), and no confirmation or history
+    // header goes with it.
+    atomicWrite: ({ realm, operations, writeId }, caller) =>
+      runInRealm(host, realm, atomicWrite, caller, {
+        input: ({ url }) => ({
+          body: JSON.stringify({ 'atomic:operations': operations }),
+          call: mcpAtomicCall(url, writeId),
+        }),
+        answer: ({ results }) => ({ 'atomic:results': results }),
+        failure: {
+          answer: ATOMIC_WRITE_FAILED,
+          log: 'write files',
         },
       }),
     // Through the realm's own `execute`, as the card+source route is served,
@@ -702,6 +728,35 @@ function writeResultOf(written: FileWritten, url: string): WriteResult {
   return {
     url: written.minted ?? url,
     ...(written.contentHash ? { version: written.contentHash } : {}),
+  };
+}
+
+// What an atomic batch through `/mcp` reads of its call, where the route
+// reads the request: no conditional and no confirmation, and the write's id
+// as its client request id. The anonymous source is never read, since an `/mcp` caller is always
+// signed in. It never waits for its index pass (`waitForIndex`;
+// `skipsIndexWait` is the card routes' own switch, which a batch doesn't
+// read), broadcasts its realm events as every write does, and is recorded in
+// the realm's history as the connector's.
+function mcpAtomicCall(url: string, writeId: string): AtomicWriteCall {
+  return {
+    method: 'POST',
+    url,
+    accept: null,
+    ifMatch: null,
+    clientRequestId: writeId,
+    skipsIndexWait: false,
+    writeContext: { channel: 'mcp' },
+    policyAuditConfirmation: null,
+    anonymousSource: {
+      authorization: true,
+      clientIP: null,
+      infra: false,
+      loggedRoute: `MCP ${ATOMIC_WRITE.name}`,
+      correlationId: null,
+    },
+    waitForIndex: false,
+    broadcastRealmEvents: true,
   };
 }
 
@@ -1388,12 +1443,32 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return isAlreadyExists(reason.error)
         ? 'already-exists'
         : codeOfStatus(reason.error.status);
+    // An atomic batch's refusal: an `add` of a path that already holds a file
+    // is named for what the caller should do instead (edit it); the rest by
+    // the status the batch answered with. A run whose row stopped it is a
+    // run's refusal, which `/mcp` never makes.
+    case 'atomic-write-refused': {
+      let { refused } = reason;
+      switch (refused.as) {
+        // By the status the route answers the batch with, its lowest: a
+        // batch refused for an existing path and for something else too is
+        // named for the other, as HTTP answers it.
+        case 'errors':
+          return refused.status === 409 && refused.alreadyExists?.length
+            ? 'already-exists'
+            : codeOfStatus(refused.status);
+        case 'card-error':
+          return codeOfStatus(refused.status);
+        case 'run-not-running':
+          return 'authentication-required';
+      }
+    }
   }
 }
 
-// The realm's answer to a create, or an `/_atomic` `add`, at a path that
-// holds a file: a 409 titled so, told apart from a version conflict only by
-// its title. A retry whose first attempt landed is refused so, and the model
+// The realm's answer to a create through `/_operations`, or a card write, at
+// a path that holds a file: a 409 titled so, told apart from a version
+// conflict only by its title. A retry whose first attempt landed is refused so, and the model
 // is told to read rather than write again, not to reconcile versions.
 function isAlreadyExists(error: { status: number; title?: string }): boolean {
   return error.status === 409 && error.title === 'Resource already exists';
