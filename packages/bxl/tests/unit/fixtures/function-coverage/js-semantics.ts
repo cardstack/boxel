@@ -321,6 +321,39 @@ export const jsSemanticsCases: CoverageCase[] = [
       throws: /js_index takes a non-negative integer index/,
     }),
   ),
+  ...[
+    [],
+    ['a'],
+    ['a', 'b', 'c'],
+    ['a', null, ''],
+    [1.5, true, 10n, NaN],
+    [[1, 2], [3], { a: 1 }],
+  ].flatMap((value) =>
+    [', ', '', ',', null, 0].map(
+      (separator): CoverageCase => ({
+        covers: 'js_join/2',
+        source: 'js_join(.value; .separator)',
+        input: { value, separator },
+        expected: value.join(separator as any),
+      }),
+    ),
+  ),
+  ...[null, 'ab', { '0': 'a' }].map(
+    (value): CoverageCase => ({
+      covers: 'js_join/2',
+      // None of these has a `join` to call in JavaScript.
+      source: 'js_join(.value; ",")',
+      input: { value },
+      throws: /js_join takes an array/,
+    }),
+  ),
+  {
+    covers: 'js_join/2',
+    // A date's string form depends on the host zone, inside a list as well.
+    source: 'js_join(.value; ",")',
+    input: { value: ['a', date] },
+    throws: /host time zone/,
+  },
   {
     covers: 'js_sub/2',
     // Two dates subtract as their epoch milliseconds, as JavaScript does.
