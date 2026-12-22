@@ -520,6 +520,7 @@ import {
   atEntry,
   batchEntryFor,
   carriesOperationsExt,
+  enforcesBaseVersions,
   errorsDocument,
   invocationsIn,
   needsActor,
@@ -10247,6 +10248,7 @@ export class Realm {
       resolveIdentifier: (href: string) => this.#resolveAtomicHref(href),
     };
     let parsed = parseOperationsEnvelope(body, this.url, envelopeOptions);
+    let enforceBaseVersions = enforcesBaseVersions(body);
     // One row peek per target for the whole request: entries often name the
     // same card, and which behavior a name resolves to is read off the
     // target's stored type.
@@ -10257,6 +10259,21 @@ export class Realm {
     // `#runOperationCore`), and its writes stage in its overlay (see
     // `#runBatchCore`).
     let run = this.#runOverlay(requestContext);
+    if (run && enforceBaseVersions) {
+      // Refused for the reason a run's `If-Match` is (see
+      // `#runConditionalWrite`): the batch stages into the run's overlay, and
+      // the realm's files can move before the run commits, so a check made
+      // here would promise a lost-update guard the commit doesn't keep.
+      throw new OperationFailure({
+        status: 412,
+        code: 'version-conflict',
+        title: 'Precondition Failed',
+        detail:
+          `the batch asks for its base versions to be enforced, and an ` +
+          `automation run's writes are staged until the run commits, so ` +
+          `they can't be made conditional on a card's version`,
+      });
+    }
     let readKey = this.#runReadKey(requestContext);
     let core = readKey
       ? this.#runOperationCore(readKey, requestContext.automationRun!)
@@ -10648,6 +10665,7 @@ export class Realm {
           // place — which is the case the event's authorship naming exists
           // for, and the only front door that produces it.
           reportAuthorship: true,
+          enforceBaseVersions,
           // The caller is waiting on this request, and the batch's own index
           // pass waits on the prerender pool. The wait is bounded, or skipped
           // when the caller asks, so a stalled pool costs the caller a
