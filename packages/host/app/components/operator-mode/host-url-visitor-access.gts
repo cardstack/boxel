@@ -462,6 +462,32 @@ export default class HostURLVisitorAccess extends Component<Signature> {
                 {{/let}}
               </ul>
             {{/if}}
+            {{#if this.preview.foundCount}}
+              <Alert
+                @tone='warning'
+                @title='A search on a page shows some of these cards'
+                data-test-visitor-access-found
+              >
+                No card links to these cards, but a search in a card’s template
+                shows them on a page, so visitors will see them too. Check that
+                each one belongs on the site:
+                <ul class='cards'>
+                  {{#each (this.listed this.preview.found) as |card|}}
+                    <li data-test-visitor-access-found-card={{card.id}}>
+                      {{this.label card}}
+                    </li>
+                  {{/each}}
+                  {{#let
+                    (this.more this.preview.foundCount this.preview.found)
+                    as |more|
+                  }}
+                    {{#if more}}
+                      <li class='muted'>and {{more}} more</li>
+                    {{/if}}
+                  {{/let}}
+                </ul>
+              </Alert>
+            {{/if}}
             {{#if this.preview.refusedLinks.length}}
               <Alert
                 @tone='warning'

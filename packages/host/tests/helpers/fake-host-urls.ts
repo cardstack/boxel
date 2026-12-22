@@ -71,6 +71,8 @@ export function visitorAccessOptions(): VisitorAccessReport['options'] {
         refusedLinks: [],
         files: [],
         fileCount: 0,
+        found: [],
+        foundCount: 0,
         truncated: false,
         unjudgedGrants: 0,
       },

@@ -438,6 +438,9 @@ export interface VisitorAccessPreview {
   // The files, such as images, the rules open, by their path in the realm.
   files: string[];
   fileCount: number;
+  // The cards above that a search in a card's template shows, not a link.
+  found: VisitorAccessCard[];
+  foundCount: number;
   truncated: boolean;
   unjudgedGrants: number;
 }

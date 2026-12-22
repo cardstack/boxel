@@ -31,6 +31,14 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // load. A type a field-match route serves is opened to a visitor's searches
 // too, since the route finds its card with one.
 //
+// A card's template can also run its own search. The realm renders its cards
+// as itself, so the search finds cards a visitor can't, and the render
+// records them as deps. The walk follows them: a page drawn for a visitor
+// runs the same search, and shows only what the rules open. Their types are
+// opened to a visitor's searches too, and the preview lists these cards on
+// their own, since a search shows whatever it finds and nothing links to
+// them.
+//
 // Nothing narrower is offered. A granted `read` assembles the card's whole
 // link closure, whatever the linked cards' types, so opening only the home
 // card would still show every card it links to.
@@ -116,6 +124,12 @@ export interface VisitorAccessPreview {
   // because a card a visitor sees shows them, by their path in the realm.
   files: string[];
   fileCount: number;
+  // The cards above that a visitor sees because a card's template shows them,
+  // as a search on a page does, and not because a card links to them. A
+  // search shows whatever it finds, so the person opening the site checks
+  // that each of these belongs on it.
+  found: VisitorAccessCard[];
+  foundCount: number;
   // Whether the walk from the home card stopped before it reached every
   // linked card, or the preview stopped before it asked every card a visitor
   // reads for the results of its query-backed fields.
@@ -184,23 +198,25 @@ export async function visitorAccess(
     ? await keptRules(realm, policyCard!)
     : { matchers: [], unjudgedGrants: 0 };
 
-  let targetsByCard = new Map<string, Promise<IndexRow[]>>();
-  let queryTargets = (id: string) => {
-    let targets = targetsByCard.get(id);
-    if (!targets) {
-      targets = queryFieldTargets(realm, rows, id);
-      targetsByCard.set(id, targets);
+  let linksByCard = new Map<string, Promise<CardLinks>>();
+  let linksOf = (id: string) => {
+    let links = linksByCard.get(id);
+    if (!links) {
+      links = cardLinks(realm, rows, id);
+      linksByCard.set(id, links);
     }
-    return targets;
+    return links;
   };
+  let queryTargets = async (id: string) => (await linksOf(id)).queryResults;
 
-  let linkedReach = await reach(
-    realm,
-    rows,
-    [homeCardId, ...routes.cardIds, ...routeServedCards(realm, rows, routes)],
-    queryTargets,
-  );
-  let linkedRules = rulesFor(realm, rows, linkedReach, routes);
+  let seeds = [
+    homeCardId,
+    ...routes.cardIds,
+    ...routeServedCards(realm, rows, routes),
+  ];
+  let linkedReach = await reach(realm, rows, seeds, queryTargets);
+  let found = await foundByTemplates(rows, seeds, linkedReach, linksOf);
+  let linkedRules = rulesFor(realm, rows, linkedReach, routes, found);
 
   return {
     ...base,
@@ -212,6 +228,7 @@ export async function visitorAccess(
           rules: linkedRules,
           kept,
           files: linkedReach.files,
+          found,
           truncated: linkedReach.truncated,
           policyCard,
           queryTargets,
@@ -544,50 +561,95 @@ async function reach(
   return result;
 }
 
-// The cards in this realm that the query-backed fields of the card `id` name,
-// as a read of the card answers them. The read sends them with the card, but
-// no index dep records them, because they change whenever the query's
-// matches do. Only the read's own card has its query-backed fields answered:
-// a card linked into the read is sent without them.
-async function queryFieldTargets(
+interface CardLinks {
+  // The cards in this realm the card links to.
+  links: IndexRow[];
+  // The cards in this realm its query-backed fields name, as a read of the
+  // card answers them. The read sends them with the card, but no index dep
+  // records them, because they change whenever the query's matches do. Only
+  // the read's own card has its query-backed fields answered: a card linked
+  // into the read is sent without them.
+  queryResults: IndexRow[];
+}
+
+// The cards in this realm the card `id` links to and its query-backed fields
+// name, from one read of the card.
+async function cardLinks(
   realm: Realm,
   rows: Map<string, IndexRow>,
   id: string,
-): Promise<IndexRow[]> {
+): Promise<CardLinks> {
   let result = await realm.realmIndexQueryEngine.cardDocument(new URL(id), {
     loadLinks: true,
     resolveLinksOnly: true,
   });
+  let targets: CardLinks = { links: [], queryResults: [] };
   if (result?.type !== 'doc') {
-    return [];
+    return targets;
   }
-  let targets: IndexRow[] = [];
   for (let relationship of Object.values(result.doc.data.relationships ?? {})) {
     let { links, data } = relationship as {
-      links?: { search?: string | null };
+      links?: { self?: string | null; search?: string | null };
       data?: { id?: string } | { id?: string }[] | null;
     };
     // A query-backed field is the one whose relationship names its search.
-    if (!links?.search || !data) {
-      continue;
-    }
-    for (let { id: target } of Array.isArray(data) ? data : [data]) {
+    // A link names its card in `data` when the read resolved it, and
+    // otherwise only in `links.self`.
+    let list = links?.search ? targets.queryResults : targets.links;
+    let ids = data
+      ? (Array.isArray(data) ? data : [data]).map(({ id: target }) => target)
+      : links?.search
+        ? []
+        : [links?.self];
+    for (let target of ids) {
+      if (!target) {
+        continue;
+      }
       let url: URL;
       try {
         // The document names a card in this realm relative to `id`.
-        url = /^\.{0,2}\//.test(target ?? '')
-          ? new URL(target!, id)
-          : realm.virtualNetwork.toURL(target!);
+        url = /^\.{0,2}\//.test(target)
+          ? new URL(target, id)
+          : realm.virtualNetwork.toURL(target);
       } catch {
         continue;
       }
       let row = realm.paths.inRealm(url) ? rowFor(rows, url) : undefined;
       if (row?.kind === 'instance') {
-        targets.push(row);
+        list.push(row);
       }
     }
   }
   return targets;
+}
+
+// The cards the walk reached that no link and no query-backed field leads to
+// from the seeds. A card's render deps name every card its template loaded,
+// and a template that runs its own search loads the cards the search found.
+// The render runs as the realm, which reads every card, so these are cards a
+// search in a template found, or that other template code loaded.
+async function foundByTemplates(
+  rows: Map<string, IndexRow>,
+  seeds: string[],
+  reached: Reach,
+  linksOf: (id: string) => Promise<CardLinks>,
+): Promise<Set<string>> {
+  let linked = new Set<string>();
+  let queue = seeds.filter((id) => reached.cards.has(id));
+  while (queue.length > 0) {
+    let id = queue.shift()!;
+    if (linked.has(id)) {
+      continue;
+    }
+    linked.add(id);
+    let { links, queryResults } = await linksOf(id);
+    for (let row of [...links, ...queryResults]) {
+      if (reached.cards.has(row.url.href) && rows.has(row.url.href)) {
+        queue.push(row.url.href);
+      }
+    }
+  }
+  return new Set([...reached.cards].filter((id) => !linked.has(id)));
 }
 
 // The row a dep names. A card's `.json` file has a file row as well as the
@@ -638,6 +700,7 @@ function rulesFor(
   rows: Map<string, IndexRow>,
   reached: Reach,
   { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
+  found: Set<string>,
 ): VisitorAccessRule[] {
   let grant = (operation: 'read' | 'query' | 'readSource') => [
     { operation, where: ANONYMOUS_VISITOR },
@@ -667,6 +730,12 @@ function rulesFor(
       }
     }
   }
+  // A search runs only under a `query` grant, so a type whose cards a search
+  // in a template found can be searched too. Without it, the template's
+  // search finds nothing when the page is drawn for a visitor.
+  let searchedTypes = new Set(
+    [...found].flatMap((id) => rows.get(id)?.typeKey ?? []),
+  );
   let rules: VisitorAccessRule[] = [];
   for (let [typeKey, paths] of [...pathsByType].sort(([a], [b]) =>
     a.localeCompare(b),
@@ -678,9 +747,10 @@ function rulesFor(
     rules.push({
       targetType: { module: ref.module, name: ref.name },
       paths: sortedPaths(paths),
-      grants: routeTypes.includes(typeKey)
-        ? [...grant('read'), ...grant('query')]
-        : grant('read'),
+      grants:
+        routeTypes.includes(typeKey) || searchedTypes.has(typeKey)
+          ? [...grant('read'), ...grant('query')]
+          : grant('read'),
       source: VISITOR_RULE_SOURCE,
     });
   }
@@ -758,6 +828,7 @@ async function preview(
     rules,
     kept,
     files,
+    found,
     truncated,
     policyCard,
     queryTargets,
@@ -765,6 +836,7 @@ async function preview(
     rules: VisitorAccessRule[];
     kept: KeptRules;
     files: Set<string>;
+    found: Set<string>;
     truncated: boolean;
     policyCard: string | undefined;
     queryTargets: (id: string) => Promise<IndexRow[]>;
@@ -881,6 +953,11 @@ async function preview(
       .sort()
       .slice(0, MAX_CARDS_LISTED),
     fileCount: files.size,
+    found: opened
+      .filter((row) => found.has(row.url.href))
+      .slice(0, MAX_CARDS_LISTED)
+      .map(card),
+    foundCount: opened.filter((row) => found.has(row.url.href)).length,
     truncated,
     unjudgedGrants: kept.unjudgedGrants,
   };

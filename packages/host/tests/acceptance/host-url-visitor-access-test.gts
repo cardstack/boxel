@@ -77,6 +77,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert
       .dom(`[data-test-visitor-access-private-card="${testRealmURL}Drafts/1"]`)
       .exists();
+    assert.dom('[data-test-visitor-access-found]').doesNotExist();
     assert.dom('[data-test-visitor-access-refused-links]').doesNotExist();
     assert.dom('[data-test-visitor-access-unjudged]').doesNotExist();
     assert
@@ -151,8 +152,10 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
   });
 
-  test('the preview names links a visitor sees only inside a card, and rules it can not judge', async function (assert) {
+  test('the preview names cards a search shows, links a visitor sees only inside a card, and rules it can not judge', async function (assert) {
     let { preview } = fake.visitorAccessOptions.linked!;
+    preview.found = [{ id: `${testRealmURL}Person/1`, title: 'A' }];
+    preview.foundCount = 1;
     preview.refusedLinks = [
       { from: `${testRealmURL}Person/1`, to: `${testRealmURL}Drafts/1` },
     ];
@@ -160,6 +163,12 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await openManager();
     await waitFor('[data-test-visitor-access-preview]');
 
+    assert
+      .dom(`[data-test-visitor-access-found-card="${testRealmURL}Person/1"]`)
+      .containsText('A (Person/1)');
+    assert
+      .dom('[data-test-visitor-access-found]')
+      .containsText('a search in a card’s template shows them on a page');
     assert
       .dom(`[data-test-visitor-access-refused-link="${testRealmURL}Drafts/1"]`)
       .containsText('Person/1 → Drafts/1');
