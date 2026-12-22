@@ -7,7 +7,7 @@
 // what a template did.
 
 import { module, test } from 'qunit';
-import { render, click, settled, fillIn, blur } from '@ember/test-helpers';
+import { render, click, settled, fillIn, blur, focus, triggerEvent } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 
@@ -706,6 +706,31 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.ok(seed, 'the paste box is back');
     assert.strictEqual(document.activeElement, seed, 'and focus followed into it');
     assert.strictEqual(state.lastJson, '{}', 'the empty document is emitted');
+  });
+
+  test('emptying one editor never pulls focus out of another editor on the page', async function (assert) {
+    const a = new Harness();
+    a.json = '{"a":1}';
+    const b = new Harness();
+    await render(
+      <template>
+        <div data-test-editor-a><JsonEditor @json={{a.json}} @expandAll={{true}} @onChange={{a.onChange}} /></div>
+        <div data-test-editor-b><JsonEditor @json={{b.json}} @expandAll={{true}} /></div>
+      </template>,
+    );
+    // Empty A, then put it back, so A's undo empties it again.
+    await click('[data-test-editor-a] [data-json-action="remove"]');
+    await click('[data-test-editor-a] [data-test-pretui-json-undo]');
+    await click('[data-test-editor-a] [data-test-pretui-json-redo]');
+    await click('[data-test-editor-a] [data-test-pretui-json-undo]');
+    assert.ok(document.querySelector('[data-test-editor-a] [role="treegrid"]'), 'A has its grid back');
+
+    const rowInB = document.querySelector('[data-test-editor-b] [role="row"]') as HTMLElement;
+    await focus(rowInB);
+    // A click that leaves focus where it was, as Safari does for buttons.
+    await triggerEvent('[data-test-editor-a] [data-test-pretui-json-redo]', 'click');
+    assert.ok(document.querySelector('[data-test-editor-a] [data-test-pretui-json-seed]'), 'A is empty again');
+    assert.strictEqual(document.activeElement, rowInB, 'focus stays in B');
   });
 
   test('a scalar in the paste box waits for blur instead of committing on the first digit', async function (assert) {

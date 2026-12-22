@@ -1,5 +1,6 @@
 // Pretui — JsonEditor: a structural JSON editor (APG treegrid).
 import { tracked } from '@glimmer/tracking';
+import { modifier } from 'ember-modifier';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { Button } from './button';
@@ -58,6 +59,14 @@ export interface JsonEditorSignature {
 }
 
 /** `{}` and `[]` parse cleanly but render no rows. */
+/** Hands the element to `sink`, and `null` on teardown. */
+const captureElement = modifier(
+  (el: HTMLElement, [sink]: [(el: HTMLElement | null) => void]) => {
+    sink(el);
+    return () => sink(null);
+  },
+);
+
 function isEmptyContainer(node: JsonNode): boolean {
   if (node.kind === 'object') {
     return node.entries.length === 0;
@@ -172,6 +181,12 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   /** An edit emptied the document while focus was in the grid, which is
    * about to unmount; focus follows to the paste box. */
   @tracked focusSeed = false;
+  /** This editor's own grid, so focus in another treegrid on the page never
+   * counts as focus here. Not tracked: only read inside event handlers. */
+  private grid: HTMLElement | null = null;
+  takeGrid = (el: HTMLElement | null): void => {
+    this.grid = el;
+  };
 
   /** Editable and unfiltered: show the input. A no-match search or a
    * read-only document still wants a notice, because in those cases the
@@ -242,7 +257,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   private followFocusToSeed(next: JsonNode): void {
     this.focusSeed =
       isEmptyContainer(next) &&
-      document.activeElement?.closest('[role="treegrid"]') != null;
+      this.grid?.contains(document.activeElement) === true;
   }
 
   get cannotUndo(): boolean {
@@ -626,6 +641,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           {{listen 'click' this.onClick}}
           {{listen 'keydown' this.onKeydown}}
           {{listen 'focusin' this.onFocusIn}}
+          {{captureElement this.takeGrid}}
         >
           {{#each this.rows key='id' as |row|}}
             <div
