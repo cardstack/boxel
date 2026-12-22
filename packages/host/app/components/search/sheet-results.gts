@@ -301,6 +301,11 @@ export default class SheetResults extends Component<Signature> {
     return true;
   }
 
+  // A typed URL still waiting to be looked up hasn't been found missing yet.
+  private get showUrlEmptyState(): boolean {
+    return this.args.isCardResourceLoaded && !this.args.isSearchPending;
+  }
+
   private get hasNoResults(): boolean {
     return (
       this.sections.length === 0 &&
@@ -380,7 +385,7 @@ export default class SheetResults extends Component<Signature> {
 
     {{! Handle empty URL search state — only after loading completes }}
     {{#if @searchKeyIsURL}}
-      {{#if @isCardResourceLoaded}}
+      {{#if this.showUrlEmptyState}}
         {{#unless this.urlSection}}
           <div class='empty-state' data-test-search-sheet-empty>
             {{#if @resolvedCard}}

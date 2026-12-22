@@ -473,7 +473,10 @@ export default class CardChooserModal extends Component<Signature> {
   // results to show they are searching.
   private debouncedSetSearchKey = restartableTask(
     async (state: State, searchKey: string) => {
-      await timeout(SEARCH_KEY_DEBOUNCE_MS);
+      // Clearing the field drops the selection at once; only text waits.
+      if (searchKey) {
+        await timeout(SEARCH_KEY_DEBOUNCE_MS);
+      }
       state.searchKey = searchKey;
       if (!searchKey) {
         state.selectedCards = [];
