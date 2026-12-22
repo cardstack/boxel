@@ -33,9 +33,10 @@ const KEYWORDS_BEFORE_EXPRESSION = new Set([
   'default',
 ]);
 
-// `{ text, inCode, unclosed }`: `text` is the source with its comments blanked to spaces,
-// keeping newlines, so every offset still lines up with the real source.
-// `inCode[i]` is 1 when character `i` is executable code.
+// `{ text, inCode, unclosed }`: `text` is the source with its comments
+// blanked to spaces, keeping newlines, so every offset still lines up with the
+// real source. `inCode[i]` is 1 when character `i` is executable code.
+// `unclosed` is true when a string or template literal is never closed.
 function scanSource(code) {
   let n = code.length;
   let text = code.split('');
@@ -65,9 +66,14 @@ function scanSource(code) {
       // A postfix `++` or `--` ends a value.
       return false;
     }
-    if (c === '!' && /[\p{ID_Continue}$)\]]/u.test(text[k - 1] ?? '')) {
-      // TypeScript's non-null `!` ends a value; a negating `!` never follows one.
-      return false;
+    if (c === '!') {
+      // TypeScript's non-null `!` ends a value only when what precedes it
+      // does; after `return`, `=` or a block it negates.
+      let j = k - 1;
+      while (j >= 0 && /\s/.test(text[j])) {
+        j--;
+      }
+      return text[j] === '}' || regexAllowed(k);
     }
     if (IDENTIFIER_CHAR.test(c)) {
       let start = k;
@@ -88,11 +94,16 @@ function scanSource(code) {
     let quote = code[i];
     for (i++; i < n; i++) {
       if (code[i] === '\\') {
-        i++;
-      } else if (code[i] === quote || code[i] === '\n') {
+        // A line continuation over CRLF escapes both characters.
+        i += code.startsWith('\r\n', i + 1) ? 2 : 1;
+      } else if (code[i] === quote) {
+        return i + 1;
+      } else if (code[i] === '\n') {
+        unclosed = true;
         return i + 1;
       }
     }
+    unclosed = true;
     return n;
   };
 
@@ -162,7 +173,13 @@ function scanSource(code) {
         /[\s>]/.test(code[i + 9] ?? '')
       ) {
         let close = code.indexOf('</template>', i);
-        i = close === -1 ? n : close + '</template>'.length;
+        if (close === -1) {
+          // A real `<template>` always closes, so this `<` is a less-than.
+          inCode[i] = 1;
+          i++;
+        } else {
+          i = close + '</template>'.length;
+        }
       } else {
         inCode[i] = 1;
         i++;
@@ -182,18 +199,19 @@ function scanSource(code) {
   return { text: text.join(''), inCode, unclosed };
 }
 
-// A template literal that runs to the end of the file almost always means a
-// regular expression holding a backtick was read as division: after `)` or
-// `}` the preceding character can't tell them apart. Everything after it would
-// be skipped, so the lints fail loudly instead of passing.
+// A string left open at the end of its line, or a template literal that runs
+// to the end of the file, almost always means a regular expression holding a
+// quote or backtick was read as division: after `)` or `}` the preceding
+// character can't tell them apart. The code after it would be skipped, so the
+// lints fail loudly instead of passing.
 function scanCode(code, file) {
   let scanned = scanSource(code);
   if (scanned.unclosed) {
     throw new Error(
-      `${file ?? 'source'}: a template literal runs to the end of the file, so ` +
+      `${file ?? 'source'}: a string or template literal is never closed, so ` +
         `the code after it can't be checked. A regular expression holding a ` +
-        `backtick right after \`)\` or \`}\` reads as one; write the ` +
-        `backtick in it as \\x60.`,
+        `quote or backtick right after \`)\` or \`}\` reads as one; write ` +
+        `the quote in it as \\x22, \\x27 or \\x60.`,
     );
   }
   return scanned;

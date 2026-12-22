@@ -90,6 +90,7 @@ test('a regular expression it cannot tell from division fails loudly', () => {
   for (let code of [
     'if (s) /`/.test(s);\nreturn fetch(s);',
     'function f() {}\n/`/.test(s);\nfetch(s);',
+    "if (s) /'/.test(s) && fetch(s);\nfetch(t);",
   ]) {
     assert.throws(() => loaderOnlyUses(code, 'example.ts'), /example\.ts/);
     assert.throws(() => runtimeImports(code, 'example.ts'), /example\.ts/);
@@ -97,6 +98,33 @@ test('a regular expression it cannot tell from division fails loudly', () => {
   assert.deepEqual(runtimeImports("export default /`/;\nimport('./y');"), [
     './y',
   ]);
+});
+
+test('a regular expression after a negating `!` is read as one', () => {
+  assert.deepEqual(
+    loaderOnlyUses(
+      "function f(s){return!/'/.test(s)&&fetch(s)}\nfunction g() {}\n!/'/.test(s) && go();\nfetch(x);",
+    ).map((use) => use.line),
+    [1, 4],
+  );
+});
+
+test('a less-than before an identifier named template is code', () => {
+  assert.deepEqual(
+    loaderOnlyUses('let c = i <template ? 1 : 2;\nfetch(a);').map(
+      (use) => use.line,
+    ),
+    [2],
+  );
+});
+
+test('a line continuation over CRLF does not leave a string open', () => {
+  assert.deepEqual(
+    loaderOnlyUses("let s = 'a\\\r\nb';\r\nfetch(x);\r\n").map(
+      (use) => use.line,
+    ),
+    [3],
+  );
 });
 
 test('an apostrophe in a .gts template does not hide what follows', () => {
