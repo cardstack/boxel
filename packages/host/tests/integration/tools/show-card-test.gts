@@ -49,6 +49,7 @@ class MockOperatorModeStateService extends Service {
     submode: 'interact' as 'interact' | 'code',
     codeSelection: undefined as string | undefined,
   };
+  isMobileViewport = false;
   addedStackItems: StackItem[] = [];
   trimmedStackItems: StackItem[] = [];
   replacedStackItems: { item: StackItem; newItem: StackItem }[] = [];
@@ -101,6 +102,7 @@ class MockOperatorModeStateService extends Service {
     this.trimmedStackItems = [];
     this.replacedStackItems = [];
     this.updatedCodePaths = [];
+    this.isMobileViewport = false;
     this.state = { submode: 'interact', codeSelection: undefined };
   }
 
@@ -565,6 +567,19 @@ module('Integration | Command | show-card', function (hooks) {
         mockOperatorModeStateService.addedStackItems[0].stackIndex,
         1,
         'Stack index is 1 when numberOfStacks returns 3 (minimum of 3 and 1)',
+      );
+    });
+
+    test('opens the card in the first stack on a phone-width viewport', async function (assert) {
+      const cardId = `${testRealmURL}Person/alice`;
+      mockOperatorModeStateService.isMobileViewport = true;
+
+      await command.execute({ cardId });
+
+      assert.strictEqual(
+        mockOperatorModeStateService.addedStackItems[0].stackIndex,
+        0,
+        'only the first stack is shown at this width',
       );
     });
 

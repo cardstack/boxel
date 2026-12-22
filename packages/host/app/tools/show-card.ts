@@ -52,10 +52,11 @@ export default class ShowCardTool extends HostBaseTool<
       operatorModeStateService.closeWorkspaceChooser();
     }
     if (operatorModeStateService.state?.submode === 'interact') {
-      let newStackIndex = Math.min(
-        operatorModeStateService.numberOfStacks(),
-        1,
-      );
+      // A phone-width viewport shows only the first stack, so a card opened
+      // beside it would be out of sight.
+      let newStackIndex = operatorModeStateService.isMobileViewport
+        ? 0
+        : Math.min(operatorModeStateService.numberOfStacks(), 1);
       let format = (input.format as 'isolated' | 'edit') || 'isolated';
       let newStackItem = await operatorModeStateService.createStackItem(
         input.cardId,
