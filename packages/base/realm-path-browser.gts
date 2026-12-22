@@ -58,7 +58,10 @@ type Listing =
 
 // Fetches as the author. `url` is a URL, or an identifier in prefix form,
 // which the loader resolves.
-function fetchAsAuthor(url: string, init: RequestInit): Promise<Response> {
+export function fetchAsAuthor(
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
   // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
   return import.meta.loader.fetch(url, init);
 }
@@ -257,77 +260,47 @@ interface RealmPathBrowserSignature {
   };
 }
 
-export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature> {
-  @tracked private realmInput = this.args.realm ?? '';
-  @tracked private status:
-    | 'idle'
-    | 'loading'
-    | 'loaded'
-    | 'failed'
-    | 'bad-url' = this.args.realm ? 'loading' : 'idle';
+// A realm's directories and files as a tree, listed as the author one
+// directory at a time as the author opens them. A browser holds one and draws
+// its `nodes` with a Tree. `showFile` decides which files are listed;
+// directories are always listed.
+export class RealmTree {
+  @tracked status: 'idle' | 'loading' | 'loaded' | 'failed' | 'bad-url' =
+    'idle';
   // The root of the realm being browsed.
-  @tracked private root: string | undefined;
+  @tracked root: string | undefined;
   // Each listed directory's entries, by the directory's path. A Map, so a
   // directory named like an object's own property, such as `constructor`, is
   // looked up like any other.
   @tracked private listings: Map<string, Listing> = new Map();
-  @tracked private expanded: string[] = [];
-  @tracked private selectedId: string | undefined;
-  @tracked private added: string | undefined;
+  @tracked expanded: string[] = [];
   // Counts the realms browsed, so a listing that lands after the author has
   // moved to another realm is dropped.
   private generation = 0;
+  // Whether the browser holding the tree is gone, so nothing lands on it.
+  private isGone: () => boolean;
+  private showFile: (name: string) => boolean;
 
-  constructor(owner: Owner, args: RealmPathBrowserSignature['Args']) {
-    super(owner, args);
-    if (this.args.realm) {
-      void this.browse(this.args.realm);
-    }
+  constructor(
+    isGone: () => boolean,
+    showFile: (name: string) => boolean = () => true,
+  ) {
+    this.isGone = isGone;
+    this.showFile = showFile;
   }
 
-  private get gone() {
-    return isDestroying(this) || isDestroyed(this);
-  }
-
-  private get isIdle() {
-    return this.status === 'idle';
-  }
-
-  private get isLoading() {
-    return this.status === 'loading';
-  }
-
-  private get isLoaded() {
-    return this.status === 'loaded';
-  }
-
-  private get isFailed() {
-    return this.status === 'failed';
-  }
-
-  private get isBadURL() {
-    return this.status === 'bad-url';
-  }
-
-  // The specifier, parsed, or undefined when a prefix in it is invalid.
-  private get specifier(): PathSpecifier | undefined {
-    let result = parsePathSpecifier(this.args.prefixes);
-    return result.ok ? result.specifier : undefined;
-  }
-
-  private get isInvalid() {
-    return this.specifier === undefined;
-  }
-
-  private get hasNoLimit() {
-    return this.specifier?.prefixes.length === 0;
+  // Whether a step of the browse that `generation` counts should still land.
+  isCurrent(generation: number): boolean {
+    return !this.isGone() && generation === this.generation;
   }
 
   // Browses the realm that holds a URL, or an identifier in prefix form, such
   // as a card's in a realm registered under a prefix. The URL can be the
   // realm's own, or that of a directory, a card or a file inside it; the
-  // realm is browsed from its root.
-  private browse = async (typed: string) => {
+  // realm is browsed from its root. Answers the browse's generation once its
+  // root is listed, or undefined when it failed or another browse overtook
+  // it.
+  async browse(typed: string): Promise<number | undefined> {
     let generation = ++this.generation;
     let url = typed.trim();
     if (!isPrefixForm(url)) {
@@ -335,71 +308,39 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         url = new URL(url).href;
       } catch {
         this.status = 'bad-url';
-        return;
+        return undefined;
       }
     }
     this.status = 'loading';
     this.root = undefined;
     this.listings = new Map();
     this.expanded = [];
-    this.selectedId = undefined;
-    this.added = undefined;
 
     let root = await realmOf(url);
     let entries = root ? await listDirectory(root, root) : undefined;
-    if (this.gone || generation !== this.generation) {
-      return;
+    if (!this.isCurrent(generation)) {
+      return undefined;
     }
     if (!root || !entries) {
       this.status = 'failed';
-      return;
+      return undefined;
     }
     this.root = root;
     this.listings = new Map([['', { state: 'loaded', entries }]]);
     this.expanded = [ROOT_ID];
     this.status = 'loaded';
-    await this.revealPrefixes(generation);
-  };
+    return generation;
+  }
 
   private setListing(path: string, listing: Listing) {
     this.listings = new Map(this.listings).set(path, listing);
-  }
-
-  // Opens the directories that lead to each prefix, so what it covers shows
-  // without the author opening them one by one.
-  private async revealPrefixes(generation: number) {
-    let specifier = this.specifier;
-    if (!specifier) {
-      return;
-    }
-    let toOpen = new Set<string>();
-    for (let prefix of specifier.prefixes) {
-      for (let ancestor of ancestorsOf(prefix.segments)) {
-        toOpen.add(ancestor);
-      }
-    }
-    // Shorter paths first, so each directory's parent is listed before it.
-    let ordered = [...toOpen].sort(
-      (a, b) => a.split('/').length - b.split('/').length,
-    );
-    for (let path of ordered) {
-      let entry = this.findDirectory(path);
-      if (!entry) {
-        continue;
-      }
-      await this.load(entry, generation);
-      if (this.gone || generation !== this.generation) {
-        return;
-      }
-      this.expanded = [...new Set([...this.expanded, nodeIdFor(entry)])];
-    }
   }
 
   // Lists a directory once, and settles when its listing has landed. A
   // caller that finds the listing loading waits for that same request. A
   // listing that failed is asked for again, so opening the directory again
   // retries it.
-  private load(entry: RealmEntry, generation: number): Promise<void> {
+  load(entry: RealmEntry, generation: number): Promise<void> {
     let cached = this.listings.get(entry.path);
     if (cached?.state === 'loading') {
       return cached.done;
@@ -419,7 +360,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     generation: number,
   ) {
     let entries = await listDirectory(entry.url, root);
-    if (this.gone || generation !== this.generation) {
+    if (!this.isCurrent(generation)) {
       return;
     }
     this.setListing(
@@ -429,15 +370,31 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
   }
 
   // The directory at `path`, once its parent has been listed.
-  private findDirectory(path: string): RealmEntry | undefined {
+  findDirectory(path: string): RealmEntry | undefined {
     let parent = this.listings.get(parentOf(path));
     return parent?.state === 'loaded'
       ? parent.entries.find((e) => e.path === path && e.kind === 'directory')
       : undefined;
   }
 
+  // The listed file a tree node stands for.
+  fileFor(nodeId: string): RealmEntry | undefined {
+    let target = entryFor(nodeId);
+    if (!target || target.kind !== 'file') {
+      return undefined;
+    }
+    let parent = this.listings.get(parentOf(target.path));
+    return parent?.state === 'loaded'
+      ? parent.entries.find((e) => e.path === target.path && e.kind === 'file')
+      : undefined;
+  }
+
+  expand(entry: Pick<RealmEntry, 'path' | 'kind'>) {
+    this.expanded = [...new Set([...this.expanded, nodeIdFor(entry)])];
+  }
+
   // Opening a directory lists it, unless it is listed already.
-  private changeExpanded = (ids: string[]) => {
+  changeExpanded = (ids: string[]) => {
     let opened = ids.filter((id) => !this.expanded.includes(id));
     this.expanded = ids;
     for (let id of opened) {
@@ -452,7 +409,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     }
   };
 
-  private get nodes(): TreeNode[] {
+  get nodes(): TreeNode[] {
     if (!this.root || this.listings.get('')?.state !== 'loaded') {
       return [];
     }
@@ -482,16 +439,23 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         },
       ];
     }
-    if (listing.entries.length === 0) {
+    let entries = listing.entries.filter(
+      (entry) => entry.kind === 'directory' || this.showFile(entry.name),
+    );
+    if (entries.length === 0) {
       return undefined;
     }
-    return listing.entries.map((entry) => {
+    return entries.map((entry) => {
       let entryId = nodeIdFor(entry);
       if (entry.kind === 'file') {
         return { id: entryId, label: entry.name, icon: 'file-text' };
       }
       let inner = this.listings.get(entry.path);
-      let empty = inner?.state === 'loaded' && inner.entries.length === 0;
+      let empty =
+        inner?.state === 'loaded' &&
+        !inner.entries.some(
+          (e) => e.kind === 'directory' || this.showFile(e.name),
+        );
       return {
         id: entryId,
         label: entry.name,
@@ -500,6 +464,98 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         children: empty ? undefined : this.childNodes(entry.path, entryId),
       };
     });
+  }
+}
+
+export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature> {
+  @tracked private realmInput = this.args.realm ?? '';
+  private tree = new RealmTree(() => this.gone);
+  @tracked private selectedId: string | undefined;
+  @tracked private added: string | undefined;
+
+  constructor(owner: Owner, args: RealmPathBrowserSignature['Args']) {
+    super(owner, args);
+    if (this.args.realm) {
+      this.tree.status = 'loading';
+      void this.browse(this.args.realm);
+    }
+  }
+
+  private get gone() {
+    return isDestroying(this) || isDestroyed(this);
+  }
+
+  private get isIdle() {
+    return this.tree.status === 'idle';
+  }
+
+  private get isLoading() {
+    return this.tree.status === 'loading';
+  }
+
+  private get isLoaded() {
+    return this.tree.status === 'loaded';
+  }
+
+  private get isFailed() {
+    return this.tree.status === 'failed';
+  }
+
+  private get isBadURL() {
+    return this.tree.status === 'bad-url';
+  }
+
+  // The specifier, parsed, or undefined when a prefix in it is invalid.
+  private get specifier(): PathSpecifier | undefined {
+    let result = parsePathSpecifier(this.args.prefixes);
+    return result.ok ? result.specifier : undefined;
+  }
+
+  private get isInvalid() {
+    return this.specifier === undefined;
+  }
+
+  private get hasNoLimit() {
+    return this.specifier?.prefixes.length === 0;
+  }
+
+  private browse = async (typed: string) => {
+    this.selectedId = undefined;
+    this.added = undefined;
+    let generation = await this.tree.browse(typed);
+    if (generation !== undefined) {
+      await this.revealPrefixes(generation);
+    }
+  };
+
+  // Opens the directories that lead to each prefix, so what it covers shows
+  // without the author opening them one by one.
+  private async revealPrefixes(generation: number) {
+    let specifier = this.specifier;
+    if (!specifier) {
+      return;
+    }
+    let toOpen = new Set<string>();
+    for (let prefix of specifier.prefixes) {
+      for (let ancestor of ancestorsOf(prefix.segments)) {
+        toOpen.add(ancestor);
+      }
+    }
+    // Shorter paths first, so each directory's parent is listed before it.
+    let ordered = [...toOpen].sort(
+      (a, b) => a.split('/').length - b.split('/').length,
+    );
+    for (let path of ordered) {
+      let entry = this.tree.findDirectory(path);
+      if (!entry) {
+        continue;
+      }
+      await this.tree.load(entry, generation);
+      if (!this.tree.isCurrent(generation)) {
+        return;
+      }
+      this.tree.expand(entry);
+    }
   }
 
   // Whether the matcher matches the entry a row shows, and for a directory
@@ -668,7 +724,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
       {{else if this.isLoaded}}
         <p class='labelled' data-test-realm-path-browser-root>
           <span class='label'>Realm</span>
-          <code class='value'>{{this.root}}</code>
+          <code class='value'>{{this.tree.root}}</code>
         </p>
         {{#if this.isInvalid}}
           <p class='note' data-test-realm-path-browser-invalid>
@@ -682,10 +738,10 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
           </p>
         {{/if}}
         <Tree
-          @nodes={{this.nodes}}
+          @nodes={{this.tree.nodes}}
           @label='Directories and files in the realm'
-          @expanded={{this.expanded}}
-          @onExpandedChange={{this.changeExpanded}}
+          @expanded={{this.tree.expanded}}
+          @onExpandedChange={{this.tree.changeExpanded}}
           @selected={{this.treeSelected}}
           @onSelect={{this.select}}
           class='tree'
@@ -876,7 +932,7 @@ interface BrowseDialogSignature {
 // leave edit mode or close the card instead of closing the dialog, and a click
 // would open a linked card that holds the field. The dialog's own Escape is
 // the native `cancel`, which stopping propagation leaves alone.
-const ownEvents = modifier((element: HTMLElement) => {
+export const ownEvents = modifier((element: HTMLElement) => {
   let stop = (event: Event) => event.stopPropagation();
   element.addEventListener('keydown', stop);
   element.addEventListener('click', stop);
