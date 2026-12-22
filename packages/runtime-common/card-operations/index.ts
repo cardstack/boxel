@@ -221,6 +221,7 @@ export {
   atEntry,
   batchEntryFor,
   carriesOperationsExt,
+  enforcesBaseVersions,
   entryWithPayload,
   errorsDocument,
   invocationsIn,
