@@ -8,7 +8,6 @@ import { consume } from 'ember-provide-consume-context';
 
 import {
   BoxelDropdown,
-  ContextButton,
   Menu,
   Pill,
   RealmIcon,
@@ -18,6 +17,8 @@ import {
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { type getCard, GetCardContextName } from '@cardstack/runtime-common';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import consumeContext from '@cardstack/host/helpers/consume-context';
