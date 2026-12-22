@@ -3,66 +3,99 @@ import StringField from '../string';
 import NumberField from '../number';
 import { action } from '@ember/object';
 import ClockIcon from '@cardstack/boxel-icons/clock';
-import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { fieldLabel } from '../helpers/field-label';
+import { not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { NumberInput } from '@cardstack/pretui/components/number-input';
+import { Select } from '@cardstack/pretui/components/select';
+import type { SelectOption } from '@cardstack/pretui/components/select';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
+import { ignoredByPasswordManagers } from '../components/password-managers';
+
+const UNIT_OPTIONS: SelectOption[] = [
+  { value: 'minutes', label: 'Minutes' },
+  { value: 'hours', label: 'Hours' },
+  { value: 'days', label: 'Days' },
+  { value: 'weeks', label: 'Weeks' },
+  { value: 'months', label: 'Months' },
+];
 
 class RelativeTimeFieldEdit extends Component<typeof RelativeTimeField> {
-  unitOptions = [
-    { value: 'minutes', label: 'Minutes' },
-    { value: 'hours', label: 'Hours' },
-    { value: 'days', label: 'Days' },
-    { value: 'weeks', label: 'Weeks' },
-    { value: 'months', label: 'Months' },
-  ];
+  // The form labels the field with an element that names no control, so each
+  // control gets a hidden label in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Relative Time');
+  }
 
+  // A field with no unit yet shows hours, the unit it reads as.
   get selectedUnit() {
-    const unit = this.args.model?.unit;
-    return (
-      this.unitOptions.find((opt) => opt.value === unit) || this.unitOptions[1]
-    );
+    let unit = this.args.model?.unit;
+    return UNIT_OPTIONS.some((opt) => opt.value === unit) ? unit : 'hours';
   }
 
   @action
-  updateUnit(selected: { value: string; label: string } | null) {
-    if (!selected) return;
-    this.args.model.unit = selected.value;
+  updateAmount(value: number | null) {
+    this.args.model.amount = value ?? undefined;
+  }
+
+  @action
+  updateUnit(value: string) {
+    this.args.model.unit = value;
   }
 
   <template>
-    <div class='relative-time-edit'>
-      <div class='relative-time-inputs'>
-        <div class='amount-field'>
-          <@fields.amount @format='edit' />
-        </div>
-        <BoxelSelect
-          @selected={{this.selectedUnit}}
-          @options={{this.unitOptions}}
-          @onChange={{this.updateUnit}}
-          @placeholder='Select unit'
-          @disabled={{not @canEdit}}
-          data-test-relative-unit
-          as |option|
-        >
-          {{option.label}}
-        </BoxelSelect>
-      </div>
+    <div class='relative-time-inputs'>
+      <Field @reserveMessage={{false}} class='amount-field'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}} amount</label>
+          </VisuallyHidden>
+          <NumberInput
+            @controlId={{controlId}}
+            @value={{@model.amount}}
+            @onInput={{this.updateAmount}}
+            @disabled={{not @canEdit}}
+            {{ignoredByPasswordManagers}}
+            data-test-relative-amount
+          />
+        </:default>
+      </Field>
+      <Field @reserveMessage={{false}} class='unit-field'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}} unit</label>
+          </VisuallyHidden>
+          <Select
+            @controlId={{controlId}}
+            @options={{UNIT_OPTIONS}}
+            @value={{this.selectedUnit}}
+            @onValueChange={{this.updateUnit}}
+            @placeholder='Select unit'
+            @disabled={{not @canEdit}}
+            data-test-relative-unit
+          />
+        </:default>
+      </Field>
     </div>
 
     <style scoped>
-      .relative-time-edit {
-        display: flex;
-        flex-direction: column;
-        gap: 0.5rem;
-      }
-
       .relative-time-inputs {
         display: flex;
-        gap: 0.5rem;
+        gap: var(--boxel-sp-xs);
         align-items: flex-start;
       }
-
+      /* the app's full control size, beside the edit form's other inputs */
+      .amount-field,
+      .unit-field {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
       .amount-field {
         width: 6rem;
+        flex-shrink: 0;
+      }
+      .unit-field {
+        flex: 1;
       }
     </style>
   </template>

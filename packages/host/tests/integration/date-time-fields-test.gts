@@ -1,5 +1,6 @@
 import { click } from '@ember/test-helpers';
 
+import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import DateField from '@cardstack/base/date';
 import DayField from '@cardstack/base/date/day';
 import MonthField from '@cardstack/base/date/month';
@@ -15,6 +16,10 @@ import DurationField from '@cardstack/base/time/duration';
 import RelativeTimeField from '@cardstack/base/time/relative-time';
 import { module, test } from 'qunit';
 
+import { PermissionsContextName } from '@cardstack/runtime-common';
+
+import { provideConsumeContext } from '../helpers';
+
 import {
   setupBaseRealm,
   DateRangeField,
@@ -24,7 +29,9 @@ import {
   renderField,
   renderConfiguredField,
   buildField,
+  getLoader,
 } from '../helpers/field-test-helpers';
+import { renderCard } from '../helpers/render-component';
 import { setupRenderingTest } from '../helpers/setup';
 import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
 
@@ -351,14 +358,45 @@ module('Integration | date-time fields', function (hooks) {
     assert.dom('[data-test-field-container]').hasTextContaining('Seconds');
   });
 
-  test('edit mode interactions: month/day selects update preview', async function (assert) {
-    await renderField(
-      MonthDayField,
-      buildField(MonthDayField, { month: 5, day: 15 }),
-      'edit',
-    );
-    assert.dom('[data-test-month-select]').exists();
-    assert.dom('[data-test-day-select]').exists();
+  test('edit mode interactions: month/day selects store numbers', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Birthday extends CardDef {
+      @field birthday = contains(MonthDayField);
+      @field year = contains(YearField);
+      static edit = class Edit extends Component<typeof this> {
+        <template>
+          <@fields.birthday />
+          <@fields.year />
+          <div data-test-birthday-output>
+            <@fields.birthday @format='embedded' />
+          </div>
+        </template>
+      };
+    }
+    let pick = async (select: string, label: string) => {
+      await click(`${select} [data-test-pretui-select-trigger]`);
+      let option = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((o) => o.textContent?.trim() === label);
+      await click(option!);
+    };
+    let card = new Birthday({
+      birthday: new MonthDayField({ month: 5, day: 15 }),
+      year: new YearField({ value: 2010 }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    assert.dom('[data-test-birthday-output]').hasText('May 15');
+    assert
+      .dom('[data-test-year-select] [data-test-pretui-select-trigger]')
+      .hasTextContaining('2010', 'a year outside the list still shows');
+
+    await pick('[data-test-month-select]', 'July');
+    await pick('[data-test-day-select]', '4');
+    assert.dom('[data-test-birthday-output]').hasText('July 4');
+    assert.strictEqual(card.birthday.month, 7);
+    assert.strictEqual(card.birthday.day, 4);
   });
 
   test('presentation content reflects configuration', async function (assert) {
@@ -481,11 +519,18 @@ module('Integration | date-time fields', function (hooks) {
   });
 
   test('date range edit calendar disables days outside configured minDate/maxDate', async function (assert) {
-    let pad = (n: number) => String(n).padStart(2, '0');
-    let toDataDate = (d: Date) =>
-      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    // Anchor on mid-month days so all asserted cells are guaranteed to be
-    // rendered in the calendar pane that centers on the current month.
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    // A day button is named by its full date, as the calendar labels it.
+    let dayName = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    let dayCell = (d: Date) =>
+      `[data-test-date-range-calendar] button[aria-label="${dayName.format(d)}"]:not([data-outside])`;
+    // Anchor on mid-month days so all asserted cells are rendered in the
+    // month the calendar opens on.
     // The same instant the calendar measures from: the field reads the clock
     // through the seam, so a test that asked the real clock what "today" is
     // would be asserting against a different day than the component rendered.
@@ -500,16 +545,12 @@ module('Integration | date-time fields', function (hooks) {
       { minDate: day15 },
       'edit',
     );
-    await click('[data-test-field-container] button');
+    await click('[data-test-date-range-trigger]');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day14)}"]`)
+      .dom(dayCell(day14))
       .isDisabled('day before minDate is not selectable');
-    assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day15)}"]`)
-      .isNotDisabled('minDate itself is selectable');
-    assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day16)}"]`)
-      .isNotDisabled('day after minDate is selectable');
+    assert.dom(dayCell(day15)).isNotDisabled('minDate itself is selectable');
+    assert.dom(dayCell(day16)).isNotDisabled('day after minDate is selectable');
 
     await renderConfiguredField(
       DateRangeField,
@@ -517,12 +558,12 @@ module('Integration | date-time fields', function (hooks) {
       { maxDate: day15 },
       'edit',
     );
-    await click('[data-test-field-container] button');
+    await click('[data-test-date-range-trigger]');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day16)}"]`)
+      .dom(dayCell(day16))
       .isDisabled('day after maxDate is not selectable');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day14)}"]`)
+      .dom(dayCell(day14))
       .isNotDisabled('day before maxDate is selectable');
 
     await renderConfiguredField(
@@ -531,18 +572,38 @@ module('Integration | date-time fields', function (hooks) {
       { minDate: 'today' },
       'edit',
     );
-    await click('[data-test-field-container] button');
+    await click('[data-test-date-range-trigger]');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(now)}"]`)
+      .dom(dayCell(now))
       .isNotDisabled("'today' sentinel keeps today selectable");
     if (now.getDate() > 1) {
       let firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       assert
-        .dom(
-          `.ember-power-calendar-day[data-date="${toDataDate(firstOfMonth)}"]`,
-        )
+        .dom(dayCell(firstOfMonth))
         .isDisabled("'today' sentinel disables earlier days this month");
     }
+
+    await renderConfiguredField(
+      DateRangeField,
+      buildField(DateRangeField, {}),
+      {},
+      'edit',
+    );
+    await click('[data-test-date-range-trigger]');
+    await click(dayCell(day16));
+    await click(dayCell(day14));
+    await click('[data-test-date-range-save]');
+    let shortDate = new Intl.DateTimeFormat('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+    assert
+      .dom('[data-test-date-range-trigger]')
+      .hasText(
+        `${shortDate.format(day14)} - ${shortDate.format(day16)}`,
+        'a range picked in reverse saves earliest day first',
+      );
   });
 
   test('edit mode for partial calendar fields renders correctly', async function (assert) {
