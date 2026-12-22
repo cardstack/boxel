@@ -1504,6 +1504,16 @@
       ],
       "telemetry": []
     },
+    "05cf1719e1": {
+      "status": 403,
+      "headers": "45e8a1fd6c",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "05fd7cc2f0": {
       "status": 401,
       "headers": "05883076dd",
@@ -1921,6 +1931,18 @@
       ],
       "telemetry": []
     },
+    "0ab38437fc": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "0ac3e48205": {
       "status": 401,
       "headers": "05883076dd",
@@ -2301,6 +2323,17 @@
       ],
       "telemetry": []
     },
+    "0d5ed17df7": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "0da7553cf7": {
       "status": 401,
       "headers": "514117a73b",
@@ -2330,6 +2363,16 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
         "warn realm: auth failed for GET <realm>/person-1.json (accept: application/vnd.card+source), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "0e0d850ae2": {
+      "status": 413,
+      "headers": "005260b2a8",
+      "body": "{\"errors\":[{\"status\":\"413\",\"code\":\"payload-too-large\",\"title\":\"Payload Too Large\",\"detail\":\"File size exceeds maximum allowed size (1024 bytes)\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 413 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2478,6 +2521,17 @@
       ],
       "telemetry": []
     },
+    "10f38155f0": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): jwt malformed",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "110e42b1ae": {
       "status": 401,
       "headers": "891dcf7373",
@@ -2588,6 +2642,18 @@
       ],
       "telemetry": []
     },
+    "13042bc2b4": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "138c07daa8": {
       "status": 401,
       "headers": "514117a73b",
@@ -2687,6 +2753,27 @@
       ],
       "telemetry": []
     },
+    "143e3e2317": {
+      "status": 403,
+      "headers": "5d43bc5889",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "144cc4f640": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "14588cfc40": {
       "status": 401,
       "headers": "6a7729b305",
@@ -2741,6 +2828,16 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/?token=REDACTED",
         "warn realm: auth failed for GET <realm>/?token=REDACTED (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> GET application/vnd.api+json <realm>/?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "14ce2f4150": {
+      "status": 413,
+      "headers": "07d75f3e30",
+      "body": "{\"errors\":[{\"status\":\"413\",\"code\":\"payload-too-large\",\"title\":\"Payload Too Large\",\"detail\":\"File size exceeds maximum allowed size (1024 bytes)\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 413 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2904,6 +3001,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> GET application/vnd.card+source <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1751908a28": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <public>/, not <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3878,6 +3986,17 @@
       ],
       "telemetry": []
     },
+    "20fc5d6bab": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "21327e664d": {
       "status": 401,
       "headers": "a5809e8204",
@@ -3957,6 +4076,17 @@
       ],
       "telemetry": []
     },
+    "21cb86a46e": {
+      "status": 413,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"File size (1025 bytes) exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"meta\":{\"entry\":0},\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File size (1025 bytes) exceeds maximum allowed size (1024 bytes)",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 413 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "21ea909e52": {
       "status": 401,
       "headers": "891dcf7373",
@@ -3965,6 +4095,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/_scoped-css/person.gts.md5-00000000000000000000000000000000.glimmer-scoped.css",
         "warn realm: auth failed for GET <realm>/_scoped-css/person.gts.md5-00000000000000000000000000000000.glimmer-scoped.css (accept: application/vnd.card+source) missing auth header",
         "info realm:requests: --> GET application/vnd.card+source <realm>/_scoped-css/person.gts.md5-00000000000000000000000000000000.glimmer-scoped.css: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2216142fca": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3987,6 +4128,17 @@
         "info realm:requests: <-- GET text/plain <realm>/sample.md",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> GET text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "226800b638": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> is in realm <public>/, not <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4551,6 +4703,28 @@
       ],
       "telemetry": []
     },
+    "2804b973e2": {
+      "status": 413,
+      "headers": "d46356d977",
+      "body": "{\"errors\":[{\"message\":\"File size (1025 bytes) exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File size (1025 bytes) exceeds maximum allowed size (1024 bytes)",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 413 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2809e7c8a3": {
+      "status": 401,
+      "headers": "ba1724bd59",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "28277490e4": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -4770,6 +4944,17 @@
       ],
       "telemetry": []
     },
+    "2a50a1f049": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "2a8b02396c": {
       "status": 404,
       "headers": "f44e996fc9",
@@ -4854,6 +5039,17 @@
         "info realm:requests: <-- HEAD application/json <realm>/_permissions",
         "warn realm: run-token call HEAD <realm>/_permissions refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> HEAD application/json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2b512ab99d": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "An automation run may only read this realm",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> may only read <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5007,6 +5203,17 @@
       ],
       "telemetry": []
     },
+    "2d6af53a91": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): jwt expired, expired at <time>",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "2d8671e34c": {
       "status": 401,
       "headers": "514117a73b",
@@ -5036,6 +5243,18 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.api+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2e2d3d2d0a": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5069,6 +5288,16 @@
         "info realm: OAuth token refused for GET <realm>/_readiness-check, client boxel-cli: it can't assume another user",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"assume-user\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"GET <realm>/_readiness-check\",\"message\":\"token refused: assume user, Boxel API realm route, GET <realm>/_readiness-check, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_readiness-check: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2e74a5ad2a": {
+      "status": 403,
+      "headers": "45e8a1fd6c",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5806,6 +6035,17 @@
       ],
       "telemetry": []
     },
+    "35ce5249b2": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "35f09aafd1": {
       "status": 403,
       "headers": "ec46b0922a",
@@ -6043,6 +6283,17 @@
       ],
       "telemetry": []
     },
+    "381a717915": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "382671dc90": {
       "status": 403,
       "headers": "ca1463a1cd",
@@ -6200,6 +6451,16 @@
       ],
       "telemetry": []
     },
+    "39e7926986": {
+      "status": 403,
+      "headers": "5d43bc5889",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "39fddd8dc0": {
       "status": 403,
       "headers": "c814fa5239",
@@ -6275,6 +6536,17 @@
         "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
         "warn realm: run-token call PATCH <realm>/person-1 refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3ad7eea9c4": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md?token=REDACTED",
+        "warn realm: auth failed for POST <realm>/sample.md?token=REDACTED (accept: application/octet-stream) missing auth header",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6557,6 +6829,17 @@
       ],
       "telemetry": []
     },
+    "3ef6653a53": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "3f066d5c40": {
       "status": 401,
       "headers": "891dcf7373",
@@ -6825,6 +7108,18 @@
       ],
       "telemetry": []
     },
+    "41f41b2906": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "41fe338b86": {
       "status": 401,
       "headers": "891dcf7373",
@@ -6969,6 +7264,18 @@
       ],
       "telemetry": []
     },
+    "43f4fb6e4b": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "43fdb3a181": {
       "status": 401,
       "headers": "891dcf7373",
@@ -7021,6 +7328,17 @@
         "info realm:requests: <-- GET application/vnd.card.file-meta+json <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.card.file-meta+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.card.file-meta+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "449aec9881": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7358,6 +7676,17 @@
       ],
       "telemetry": []
     },
+    "47a3f75dde": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "47d3e78fc7": {
       "status": 403,
       "headers": "0338cf91f0",
@@ -7504,6 +7833,17 @@
       ],
       "telemetry": []
     },
+    "49b41147e4": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md?token=REDACTED",
+        "warn realm: auth failed for POST <realm>/sample.md?token=REDACTED (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "49cd0d4fd6": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -7533,6 +7873,18 @@
         "info realm:requests: <-- GET text/plain <realm>/sample.md",
         "warn realm: auth failed for GET <realm>/sample.md (accept: text/plain), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4a3e4b0670": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7728,6 +8080,15 @@
       ],
       "telemetry": []
     },
+    "4c43b570d0": {
+      "status": 413,
+      "headers": "24e5d3d817",
+      "body": "{\"errors\":[{\"message\":\"File exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File exceeds maximum allowed size (1024 bytes)"
+      ],
+      "telemetry": []
+    },
     "4c4c35f0e1": {
       "status": 403,
       "headers": "07c83f12c8",
@@ -7748,6 +8109,17 @@
         "info realm:requests: <-- POST application/json <realm>/_capabilities",
         "warn realm: auth failed for POST <realm>/_capabilities (accept: application/json), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
         "info realm:requests: --> POST application/json <realm>/_capabilities: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4cc8fb2e04": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): jwt expired, expired at <time>",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8070,6 +8442,17 @@
       ],
       "telemetry": []
     },
+    "4fdd73950e": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "4fefdc0c83": {
       "status": 403,
       "headers": "c814fa5239",
@@ -8298,6 +8681,17 @@
       ],
       "telemetry": []
     },
+    "522d285712": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-stranger:localhost token permissions do not match realm permissions for user. token permissions: [], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5250252dc3": {
       "status": 401,
       "headers": "891dcf7373",
@@ -8499,6 +8893,28 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.card+html <realm>/person-1",
         "info realm:requests: --> GET application/vnd.card+html <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "5548cd7511": {
+      "status": 401,
+      "headers": "07d75f3e30",
+      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md?token=REDACTED",
+        "warn realm: auth failed for POST <realm>/sample.md?token=REDACTED (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "556efdfdab": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): jwt malformed",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8710,6 +9126,18 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
         "warn realm: auth failed for GET <realm>/_mtimes (accept: application/vnd.api+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "57f6ad9f5f": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9013,6 +9441,17 @@
       ],
       "telemetry": []
     },
+    "5a09445c4a": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5a1d3904bf": {
       "status": 401,
       "headers": "514117a73b",
@@ -9143,6 +9582,17 @@
         "info realm:requests: <-- GET text/plain <realm>/sample.md",
         "warn realm: JWT verification failed for GET <realm>/sample.md (accept: text/plain): an operator token is not a realm session",
         "info realm:requests: --> GET text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "5b7d62e892": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md?token=REDACTED",
+        "warn realm: auth failed for POST <realm>/sample.md?token=REDACTED (accept: application/octet-stream) missing auth header",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9344,6 +9794,17 @@
       ],
       "telemetry": []
     },
+    "5d8fc4b0a0": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): an operator token is not a realm session",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5de03e318d": {
       "status": 401,
       "headers": "771bc9b842",
@@ -9433,6 +9894,17 @@
       ],
       "telemetry": []
     },
+    "5e8d66dc2c": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream) missing auth header",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5e9e032d44": {
       "status": 200,
       "headers": "05ed4dd7e7",
@@ -9475,6 +9947,16 @@
         "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "5f294a4dd1": {
+      "status": 413,
+      "headers": "07d75f3e30",
+      "body": "{\"errors\":[{\"status\":\"413\",\"code\":\"payload-too-large\",\"title\":\"Payload Too Large\",\"detail\":\"File size exceeds maximum allowed size (1024 bytes)\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 413 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9757,6 +10239,17 @@
       ],
       "telemetry": []
     },
+    "614b6becb4": {
+      "status": 401,
+      "headers": "07d75f3e30",
+      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream) missing auth header",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "61685aee19": {
       "status": 200,
       "headers": "7a142f18a0",
@@ -9854,6 +10347,17 @@
       ],
       "telemetry": []
     },
+    "62d1a53764": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md?token=REDACTED",
+        "warn realm: auth failed for POST <realm>/sample.md?token=REDACTED (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "62ee89e38e": {
       "status": 403,
       "headers": "c814fa5239",
@@ -9886,6 +10390,20 @@
         "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
       ],
       "telemetry": []
+    },
+    "63a7f19a25": {
+      "status": 403,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"operation \\\"update\\\" is not permitted on <realm>/sample.md\",\"status\":403,\"title\":\"Operation not permitted\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 403): operation \"update\" is not permitted on <realm>/sample.md",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": [
+        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-reader:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"@cardstack/base/markdown-file-def/MarkdownDef\",\"transport\":\"byte-route\",\"route\":\"source\",\"coarseDeclined\":\"writes\",\"decidedAt\":\"gate\",\"outcome\":\"deny\",\"reason\":\"no-grant\",\"rule\":null,\"grant\":null,\"rules\":\"\",\"grants\":\"\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
+      ]
     },
     "63b2db2f53": {
       "status": 403,
@@ -9964,6 +10482,16 @@
       "telemetry": [
         "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-reader:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"<realm>/person/Person\",\"transport\":\"card-json\",\"route\":\"PATCH\",\"coarseDeclined\":\"writes\",\"decidedAt\":\"gate\",\"outcome\":\"pending\",\"reason\":\"pending\",\"rule\":null,\"grant\":null,\"rules\":\"rules[0]\",\"grants\":\"rules[0].grants[3]\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
       ]
+    },
+    "645783c2e9": {
+      "status": 413,
+      "headers": "005260b2a8",
+      "body": "{\"errors\":[{\"status\":\"413\",\"code\":\"payload-too-large\",\"title\":\"Payload Too Large\",\"detail\":\"File size exceeds maximum allowed size (1024 bytes)\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 413 dur=<n>"
+      ],
+      "telemetry": []
     },
     "647ba91652": {
       "status": 403,
@@ -10623,6 +11151,17 @@
       ],
       "telemetry": []
     },
+    "6a47120b1b": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "6a477d6fc1": {
       "status": 401,
       "headers": "514117a73b",
@@ -10826,6 +11365,18 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/_permissions",
         "warn realm: run-token call GET <realm>/_permissions refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> GET application/vnd.card+source <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "6cd192afe6": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11345,6 +11896,17 @@
       ],
       "telemetry": []
     },
+    "72ceed43a5": {
+      "status": 413,
+      "headers": "d46356d977",
+      "body": "{\"errors\":[{\"message\":\"File size (1025 bytes) exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"meta\":{\"entry\":0},\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File size (1025 bytes) exceeds maximum allowed size (1024 bytes)",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 413 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "72d56d1b88": {
       "status": 200,
       "headers": "8503b6a843",
@@ -11428,6 +11990,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/",
         "warn realm: auth failed for GET <realm>/ (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> GET application/vnd.api+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "737ce66b41": {
+      "status": 413,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"File size (1025 bytes) exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File size (1025 bytes) exceeds maximum allowed size (1024 bytes)",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 413 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11689,6 +12262,17 @@
       ],
       "telemetry": []
     },
+    "75e8ff3643": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "75ffcf4e82": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -11745,6 +12329,17 @@
       ],
       "telemetry": []
     },
+    "76a455f2dc": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "An automation run may only read this realm",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> may only read <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "76ca006285": {
       "status": 401,
       "headers": "514117a73b",
@@ -11789,6 +12384,17 @@
       ],
       "telemetry": []
     },
+    "76efedb512": {
+      "status": 401,
+      "headers": "ba1724bd59",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "76ff07a464": {
       "status": 401,
       "headers": "891dcf7373",
@@ -11797,6 +12403,15 @@
         "info realm:requests: <-- GET text/markdown <realm>/person-1",
         "warn realm: auth failed for GET <realm>/person-1 (accept: text/markdown), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET text/markdown <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "770af2ecdf": {
+      "status": 413,
+      "headers": "24e5d3d817",
+      "body": "{\"errors\":[{\"message\":\"File size (1025 bytes) exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"meta\":{\"entry\":0},\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File size (1025 bytes) exceeds maximum allowed size (1024 bytes)"
       ],
       "telemetry": []
     },
@@ -12111,6 +12726,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/_scoped-css/person.gts.md5-00000000000000000000000000000000.glimmer-scoped.css",
         "warn realm: run-token call GET <realm>/_scoped-css/person.gts.md5-00000000000000000000000000000000.glimmer-scoped.css refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.card+source <realm>/_scoped-css/person.gts.md5-00000000000000000000000000000000.glimmer-scoped.css: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "7afc2d76dd": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-stranger:localhost token permissions do not match realm permissions for user. token permissions: [], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12464,6 +13090,17 @@
       ],
       "telemetry": []
     },
+    "7f474fa3b0": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "7f5e14a580": {
       "status": 401,
       "headers": "6a7729b305",
@@ -12711,6 +13348,17 @@
       ],
       "telemetry": []
     },
+    "81bd967d86": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "81e30788ee": {
       "status": 401,
       "headers": "6a7729b305",
@@ -12877,6 +13525,17 @@
       ],
       "telemetry": []
     },
+    "83859e2b38": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "83b849a6da": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -12884,6 +13543,17 @@
       "logs": [
         "info realm:requests: <-- HEAD application/vnd.card+json <realm>/_search",
         "info realm:requests: --> HEAD application/vnd.card+json <realm>/_search: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "83fe1cb87c": {
+      "status": 401,
+      "headers": "07d75f3e30",
+      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12993,6 +13663,17 @@
         "info realm:requests: <-- GET text/markdown <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: text/markdown), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
         "info realm:requests: --> GET text/markdown <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "84aa14d672": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -13320,6 +14001,17 @@
       ],
       "telemetry": []
     },
+    "88c51be0ee": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "88c7ffc700": {
       "status": 401,
       "headers": "514117a73b",
@@ -13504,6 +14196,17 @@
       ],
       "telemetry": []
     },
+    "8a5b217cce": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), delegated session for user @matrix-reader:localhost is scoped to realm <public>/, not <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8a5e835754": {
       "status": 403,
       "headers": "98edc0473a",
@@ -13592,6 +14295,17 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "warn realm: auth failed for POST <realm>/ (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "8b51db3537": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -13747,6 +14461,17 @@
       ],
       "telemetry": []
     },
+    "8cfcb00bd3": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8d00cbb680": {
       "status": 403,
       "headers": "ca1463a1cd",
@@ -13756,6 +14481,17 @@
         "info realm: OAuth token refused for GET <realm>/_permissions, client boxel-cli, capture tab token: requires administer, scopes allow read",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"GET <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, GET <realm>/.*, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.card+html <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "8d0fe5d492": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -14427,6 +15163,17 @@
       "logs": [],
       "telemetry": []
     },
+    "949473bd0c": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> is in realm <public>/, not <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "94aa4b1c84": {
       "status": 401,
       "headers": "891dcf7373",
@@ -14798,6 +15545,17 @@
       ],
       "telemetry": []
     },
+    "995530e4af": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "99782f3210": {
       "status": 401,
       "headers": "11b0f7a611",
@@ -14841,6 +15599,17 @@
       ],
       "telemetry": []
     },
+    "9a51854f54": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Diagnostic sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), diagnostic session a-mint attempted write; diagnostic sessions are read-only",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "9a7351ce29": {
       "status": 401,
       "headers": "891dcf7373",
@@ -14870,6 +15639,28 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "9ac7104b78": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Delegated sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), delegated session for user @matrix-reader:localhost attempted write; delegated sessions are read-only",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "9ae92f7ef7": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -14950,6 +15741,18 @@
         "info realm: OAuth token refused for GET <realm>/_capture/person-1, client boxel-cli, run-command tab token: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"GET <realm> (no route)\",\"message\":\"token refused: route not mapped, Boxel API realm route, GET <realm> (no route), client boxel-cli\"}",
         "info realm:requests: --> GET image/png <realm>/_capture/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "9ba148d07d": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -15107,6 +15910,17 @@
       ],
       "telemetry": []
     },
+    "9cd956ed07": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): invalid token",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "9cf043d6d1": {
       "status": 401,
       "headers": "05883076dd",
@@ -15230,6 +16044,19 @@
       ],
       "telemetry": []
     },
+    "9e5a81a863": {
+      "status": 404,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"Could not find <realm>/sample.md\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/sample.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 404 dur=<n>"
+      ],
+      "telemetry": [
+        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"@cardstack/base/markdown-file-def/MarkdownDef\",\"transport\":\"byte-route\",\"route\":\"source\",\"coarseDeclined\":\"all\",\"decidedAt\":\"gate\",\"outcome\":\"deny\",\"reason\":\"no-grant\",\"rule\":null,\"grant\":null,\"rules\":\"\",\"grants\":\"\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
+      ]
+    },
     "9ea350b65d": {
       "status": 401,
       "headers": "514117a73b",
@@ -15281,6 +16108,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic?token=REDACTED",
         "warn realm: auth failed for POST <realm>/_atomic?token=REDACTED (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "9f087c4a97": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): invalid token",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -15510,6 +16348,17 @@
       ],
       "telemetry": []
     },
+    "a13d68bcbd": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): an operator token is not a realm session",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a15242685a": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -15517,6 +16366,17 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a159b62c95": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -15740,6 +16600,17 @@
       ],
       "telemetry": []
     },
+    "a3e3465f4e": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a409394d80": {
       "status": 401,
       "headers": "514117a73b",
@@ -15935,6 +16806,17 @@
       ],
       "telemetry": []
     },
+    "a6d7d4e327": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a6ec9ddac9": {
       "status": 401,
       "headers": "05883076dd",
@@ -16044,6 +16926,17 @@
         "info realm: OAuth token refused for HEAD <realm>/_permissions, client boxel-cli, run-command tab token: requires administer, scopes allow write",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"HEAD <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, HEAD <realm>/.*, client boxel-cli\"}",
         "info realm:requests: --> HEAD application/json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a83b5f61a0": {
+      "status": 401,
+      "headers": "05883076dd",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -17345,6 +18238,17 @@
       ],
       "telemetry": []
     },
+    "b4da9ba71b": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): an operator token is not a realm session",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b4e0461efd": {
       "status": 401,
       "headers": "891dcf7373",
@@ -17353,6 +18257,17 @@
         "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b56e1b3f9e": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -17798,6 +18713,17 @@
       "logs": [],
       "telemetry": []
     },
+    "ba335ecc43": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): jwt malformed",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "ba59520cc3": {
       "status": 401,
       "headers": "891dcf7373",
@@ -17969,6 +18895,17 @@
         "info realm:requests: <-- GET text/markdown <realm>/person-1",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> GET text/markdown <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "bcd2d8a230": {
+      "status": 401,
+      "headers": "05883076dd",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -18239,6 +19176,17 @@
       ],
       "telemetry": []
     },
+    "bebe4cb316": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream) missing auth header",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "beef1c6264": {
       "status": 401,
       "headers": "514117a73b",
@@ -18300,6 +19248,28 @@
       ],
       "telemetry": []
     },
+    "bf9251b9d1": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "bfa500b3cf": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "bfa548c5c9": {
       "status": 200,
       "headers": "93ce972cc9",
@@ -18318,6 +19288,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/",
         "warn realm: auth failed for GET <realm>/ (accept: application/vnd.api+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.api+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "c036a98235": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): invalid token",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -18985,6 +19966,20 @@
       ],
       "telemetry": []
     },
+    "c72f681a3d": {
+      "status": 403,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"operation \\\"update\\\" is not permitted on <realm>/sample.md\",\"status\":403,\"title\":\"Operation not permitted\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 403): operation \"update\" is not permitted on <realm>/sample.md",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": [
+        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-reader:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"@cardstack/base/markdown-file-def/MarkdownDef\",\"transport\":\"byte-route\",\"route\":\"source\",\"coarseDeclined\":\"writes\",\"decidedAt\":\"gate\",\"outcome\":\"deny\",\"reason\":\"no-grant\",\"rule\":null,\"grant\":null,\"rules\":\"\",\"grants\":\"\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
+      ]
+    },
     "c744f53ba5": {
       "status": 401,
       "headers": "11b0f7a611",
@@ -19255,6 +20250,19 @@
       ],
       "telemetry": []
     },
+    "ca042aff5b": {
+      "status": 404,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"Could not find <realm>/sample.md\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/sample.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 404 dur=<n>"
+      ],
+      "telemetry": [
+        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"@cardstack/base/markdown-file-def/MarkdownDef\",\"transport\":\"byte-route\",\"route\":\"source\",\"coarseDeclined\":\"all\",\"decidedAt\":\"gate\",\"outcome\":\"deny\",\"reason\":\"no-grant\",\"rule\":null,\"grant\":null,\"rules\":\"\",\"grants\":\"\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
+      ]
+    },
     "ca21b3dac9": {
       "status": 403,
       "headers": "0338cf91f0",
@@ -19364,6 +20372,17 @@
         "info realm:requests: <-- GET application/vnd.card+html <realm>/_permissions",
         "warn realm: run-token call GET <realm>/_permissions refused: run <uuid> attempted to administer <realm>/",
         "info realm:requests: --> GET application/vnd.card+html <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "cad72b573f": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -19504,6 +20523,17 @@
       "logs": [
         "info realm:requests: <-- GET application/json <realm>/_types",
         "info realm:requests: --> GET application/json <realm>/_types: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "cd52e8fd0b": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -19711,6 +20741,17 @@
       ],
       "telemetry": []
     },
+    "cef2917fa8": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): an operator token is not a realm session",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "cf0dc4b3e4": {
       "status": 200,
       "headers": "05ed4dd7e7",
@@ -19812,6 +20853,15 @@
       ],
       "telemetry": []
     },
+    "cfe2b6bce3": {
+      "status": 413,
+      "headers": "b90180a154",
+      "body": "{\"errors\":[{\"message\":\"File exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File exceeds maximum allowed size (1024 bytes)"
+      ],
+      "telemetry": []
+    },
     "d040abd8a2": {
       "status": 403,
       "headers": "0338cf91f0",
@@ -19835,6 +20885,17 @@
       ],
       "telemetry": []
     },
+    "d0859ff061": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d089a5053d": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -19843,6 +20904,18 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1",
         "info diagnostic-render: diagnostic session a-mint presented on GET <realm>/person-1 as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> GET application/vnd.card+source <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "d09af7577e": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -20290,6 +21363,17 @@
       ],
       "telemetry": []
     },
+    "d5951a7d4c": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): jwt expired, expired at <time>",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d5b1846810": {
       "status": 401,
       "headers": "514117a73b",
@@ -20367,6 +21451,17 @@
       ],
       "telemetry": []
     },
+    "d6937daff5": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d6c8560ca7": {
       "status": 403,
       "headers": "c814fa5239",
@@ -20408,6 +21503,17 @@
         "info realm:requests: <-- HEAD application/vnd.card+json <realm>/_search",
         "warn realm: run-token call HEAD <realm>/_search refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> HEAD application/vnd.card+json <realm>/_search: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "d7937476ce": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -20476,6 +21582,17 @@
       ],
       "telemetry": []
     },
+    "d84c9510bd": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d8574435ef": {
       "status": 404,
       "headers": "712155664f",
@@ -20538,6 +21655,17 @@
         "info realm:requests: <-- HEAD text/plain <realm>/sample.md",
         "warn realm: run-token call HEAD <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> HEAD text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "d8f944c3b3": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): invalid token",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -20641,6 +21769,18 @@
       ],
       "telemetry": []
     },
+    "da0747b154": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "da11203179": {
       "status": 404,
       "headers": "886fe8402d",
@@ -20700,6 +21840,17 @@
         "info realm:requests: <-- HEAD application/vnd.card+json <realm>/person-1",
         "warn realm: run-token call HEAD <realm>/person-1 refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> HEAD application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "daa1de0208": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -20940,6 +22091,17 @@
         "info realm:requests: <-- GET application/json <realm>/_types",
         "warn realm: run-token call GET <realm>/_types refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/json <realm>/_types: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "dd1280a1e3": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -21197,6 +22359,17 @@
       ],
       "telemetry": []
     },
+    "e01081b8bd": {
+      "status": 401,
+      "headers": "07d75f3e30",
+      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md?token=REDACTED",
+        "warn realm: auth failed for POST <realm>/sample.md?token=REDACTED (accept: application/octet-stream) missing auth header",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e052431914": {
       "status": 401,
       "headers": "891dcf7373",
@@ -21216,6 +22389,17 @@
         "info realm:requests: <-- HEAD application/vnd.card+source <realm>/_permissions",
         "warn realm: JWT verification failed for HEAD <realm>/_permissions (accept: application/vnd.card+source): invalid token",
         "info realm:requests: --> HEAD application/vnd.card+source <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e0a6e0e9d5": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -21456,6 +22640,28 @@
       ],
       "telemetry": []
     },
+    "e30a86b54d": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e30e2f0da5": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/vnd.card+source): jwt expired, expired at <time>",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e35115dff4": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -21549,6 +22755,15 @@
         "info realm: OAuth token refused for HEAD <realm>/_permissions, client boxel-cli: requires administer, scopes allow write",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"HEAD <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, HEAD <realm>/.*, client boxel-cli\"}",
         "info realm:requests: --> HEAD application/json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e4b857f484": {
+      "status": 413,
+      "headers": "b90180a154",
+      "body": "{\"errors\":[{\"message\":\"File size (1025 bytes) exceeds maximum allowed size (1024 bytes)\",\"status\":413,\"title\":\"Payload Too Large\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"meta\":{\"entry\":0},\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "warn realm:router: handler for POST <realm>/sample.md threw CardError (status 413): File size (1025 bytes) exceeds maximum allowed size (1024 bytes)"
       ],
       "telemetry": []
     },
@@ -21798,6 +23013,17 @@
       ],
       "telemetry": []
     },
+    "e79ab87ffa": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e7be46c1da": {
       "status": 403,
       "headers": "3bcb7a3ddd",
@@ -21939,6 +23165,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/no-such-file.gts",
         "warn realm: run-token call GET <realm>/no-such-file.gts refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> GET application/vnd.card+source <realm>/no-such-file.gts: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e9058cf830": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -22096,6 +23333,17 @@
         "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"operation\":\"readSource\",\"base\":\"readSource\",\"targetType\":\"@cardstack/base/markdown-file-def/MarkdownDef\",\"transport\":\"byte-route\",\"route\":\"module\",\"coarseDeclined\":\"all\",\"decidedAt\":\"gate\",\"outcome\":\"deny\",\"reason\":\"no-grant\",\"rule\":null,\"grant\":null,\"rules\":\"\",\"grants\":\"\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
       ]
     },
+    "ea1eefff26": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "ea5f8b729f": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -22184,6 +23432,17 @@
       ],
       "telemetry": []
     },
+    "eb563e9c16": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Delegated sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost attempted write; delegated sessions are read-only",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "eb60902d8d": {
       "status": 401,
       "headers": "891dcf7373",
@@ -22253,6 +23512,17 @@
       "logs": [
         "info realm:requests: <-- HEAD application/vnd.card+source <realm>/",
         "info realm:requests: --> HEAD application/vnd.card+source <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "eca314094b": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -22493,6 +23763,17 @@
       ],
       "telemetry": []
     },
+    "f0948b6653": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "warn realm: JWT verification failed for POST <realm>/sample.md (accept: application/octet-stream): jwt malformed",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "f0c01575b8": {
       "status": 200,
       "headers": "04a648104a",
@@ -22556,6 +23837,18 @@
         "info realm:requests: <-- GET text/plain <realm>/",
         "warn realm: run-token call GET <realm>/ refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> GET text/plain <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f136a7c655": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
+        "info realm: OAuth token refused for POST <realm>/sample.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, POST <realm>/.*, client boxel-cli\"}",
+        "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -23175,6 +24468,17 @@
         "info realm: OAuth token refused for GET <realm>/person-1, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"GET <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, GET <realm>/.*, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f890b812cc": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Diagnostic sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: application/vnd.card+source), diagnostic session a-mint attempted write; diagnostic sessions are read-only",
+        "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -25693,6 +26997,92 @@
         "render session: owner": "d92a60ce95",
         "webhook signature": "2432054a15"
       },
+      "POST card+source": {
+        "assume-user: realm's own user as reader": "2216142fca",
+        "automation run token: acts as a revoked user": "bf9251b9d1",
+        "automation run token: acts as the realm's own user": "a6d7d4e327",
+        "automation run token: another realm": "81bd967d86",
+        "automation run token: finished run": "ea1eefff26",
+        "automation run token: may only read this realm": "2b512ab99d",
+        "automation run token: this realm": "2e74a5ad2a",
+        "capture-URL token: reader": "62d1a53764",
+        "delegated session: reader, another realm": "995530e4af",
+        "delegated session: reader, this realm": "eb563e9c16",
+        "delegation signature": "8b51db3537",
+        "diagnostic session: reader": "f890b812cc",
+        "failed token: JWT-shaped": "9cd956ed07",
+        "failed token: not a JWT": "2809e7c8a3",
+        "Grafana secret": "ba335ecc43",
+        "monitoring token": "2809e7c8a3",
+        "none": "8b51db3537",
+        "OAuth tab token: capture": "43f4fb6e4b",
+        "OAuth tab token: run-command": "2e74a5ad2a",
+        "OAuth tab token: run-command, boxel:spend-credit": "2e74a5ad2a",
+        "OAuth token: boxel:read": "4a3e4b0670",
+        "OAuth token: boxel:read, assuming the reader": "4a3e4b0670",
+        "OAuth token: boxel:spend-credit": "41f41b2906",
+        "OAuth token: boxel:write": "2e74a5ad2a",
+        "operator token: system-keys": "5d8fc4b0a0",
+        "realm session: expired": "4cc8fb2e04",
+        "realm session: owner": "2e74a5ad2a",
+        "realm session: owner, carrying realm authority": "144cc4f640",
+        "realm session: reader": "2216142fca",
+        "realm session: revoked": "0d5ed17df7",
+        "realm session: stale permissions": "88c51be0ee",
+        "realm session: stranger": "35ce5249b2",
+        "realm session: writer": "2e74a5ad2a",
+        "realm-internal": "e4b857f484",
+        "realm-server session: expired": "4cc8fb2e04",
+        "realm-server session: expired over a week ago": "4cc8fb2e04",
+        "realm-server session: owner": "daa1de0208",
+        "realm-server session: revoked": "0d5ed17df7",
+        "realm's own Matrix user": "2e74a5ad2a",
+        "render session: owner": "cad72b573f",
+        "webhook signature": "8b51db3537"
+      },
+      "POST octet-stream": {
+        "assume-user: realm's own user as reader": "3ef6653a53",
+        "automation run token: acts as a revoked user": "47a3f75dde",
+        "automation run token: acts as the realm's own user": "381a717915",
+        "automation run token: another realm": "d7937476ce",
+        "automation run token: finished run": "a3e3465f4e",
+        "automation run token: may only read this realm": "76a455f2dc",
+        "automation run token: this realm": "05cf1719e1",
+        "capture-URL token: reader": "3ad7eea9c4",
+        "delegated session: reader, another realm": "b56e1b3f9e",
+        "delegated session: reader, this realm": "9ac7104b78",
+        "delegation signature": "bebe4cb316",
+        "diagnostic session: reader": "9a51854f54",
+        "failed token: JWT-shaped": "c036a98235",
+        "failed token: not a JWT": "76efedb512",
+        "Grafana secret": "f0948b6653",
+        "monitoring token": "76efedb512",
+        "none": "bebe4cb316",
+        "OAuth tab token: capture": "6cd192afe6",
+        "OAuth tab token: run-command": "05cf1719e1",
+        "OAuth tab token: run-command, boxel:spend-credit": "05cf1719e1",
+        "OAuth token: boxel:read": "57f6ad9f5f",
+        "OAuth token: boxel:read, assuming the reader": "57f6ad9f5f",
+        "OAuth token: boxel:spend-credit": "0ab38437fc",
+        "OAuth token: boxel:write": "05cf1719e1",
+        "operator token: system-keys": "b4da9ba71b",
+        "realm session: expired": "2d6af53a91",
+        "realm session: owner": "05cf1719e1",
+        "realm session: owner, carrying realm authority": "7f474fa3b0",
+        "realm session: reader": "3ef6653a53",
+        "realm session: revoked": "e0a6e0e9d5",
+        "realm session: stale permissions": "20fc5d6bab",
+        "realm session: stranger": "5a09445c4a",
+        "realm session: writer": "05cf1719e1",
+        "realm-internal": "cfe2b6bce3",
+        "realm-server session: expired": "2d6af53a91",
+        "realm-server session: expired over a week ago": "2d6af53a91",
+        "realm-server session: owner": "a159b62c95",
+        "realm-server session: revoked": "e0a6e0e9d5",
+        "realm's own Matrix user": "05cf1719e1",
+        "render session: owner": "d6937daff5",
+        "webhook signature": "bebe4cb316"
+      },
       "POST with no route": {
         "assume-user: realm's own user as reader": "e5a223e2a2",
         "automation run token: acts as a revoked user": "e53c93444c",
@@ -27801,6 +29191,92 @@
         "realm's own Matrix user": "4f00f4059b",
         "render session: owner": "d92a60ce95",
         "webhook signature": "dce20e8935"
+      },
+      "POST card+source": {
+        "assume-user: realm's own user as reader": "2216142fca",
+        "automation run token: acts as a revoked user": "9ae92f7ef7",
+        "automation run token: acts as the realm's own user": "bfa500b3cf",
+        "automation run token: another realm": "e30a86b54d",
+        "automation run token: finished run": "d0859ff061",
+        "automation run token: may only read this realm": "2b512ab99d",
+        "automation run token: this realm": "39e7926986",
+        "capture-URL token: reader": "49b41147e4",
+        "delegated session: reader, another realm": "8d0fe5d492",
+        "delegated session: reader, this realm": "eb563e9c16",
+        "delegation signature": "83859e2b38",
+        "diagnostic session: reader": "f890b812cc",
+        "failed token: JWT-shaped": "9f087c4a97",
+        "failed token: not a JWT": "bcd2d8a230",
+        "Grafana secret": "10f38155f0",
+        "monitoring token": "bcd2d8a230",
+        "none": "83859e2b38",
+        "OAuth tab token: capture": "da0747b154",
+        "OAuth tab token: run-command": "39e7926986",
+        "OAuth tab token: run-command, boxel:spend-credit": "39e7926986",
+        "OAuth token: boxel:read": "2e2d3d2d0a",
+        "OAuth token: boxel:read, assuming the reader": "2e2d3d2d0a",
+        "OAuth token: boxel:spend-credit": "13042bc2b4",
+        "OAuth token: boxel:write": "39e7926986",
+        "operator token: system-keys": "cef2917fa8",
+        "realm session: expired": "e30e2f0da5",
+        "realm session: owner": "39e7926986",
+        "realm session: owner, carrying realm authority": "2a50a1f049",
+        "realm session: reader": "2216142fca",
+        "realm session: revoked": "6a47120b1b",
+        "realm session: stale permissions": "dd1280a1e3",
+        "realm session: stranger": "522d285712",
+        "realm session: writer": "39e7926986",
+        "realm-internal": "770af2ecdf",
+        "realm-server session: expired": "e30e2f0da5",
+        "realm-server session: expired over a week ago": "e30e2f0da5",
+        "realm-server session: owner": "cd52e8fd0b",
+        "realm-server session: revoked": "6a47120b1b",
+        "realm's own Matrix user": "39e7926986",
+        "render session: owner": "cad72b573f",
+        "webhook signature": "83859e2b38"
+      },
+      "POST octet-stream": {
+        "assume-user: realm's own user as reader": "3ef6653a53",
+        "automation run token: acts as a revoked user": "84aa14d672",
+        "automation run token: acts as the realm's own user": "449aec9881",
+        "automation run token: another realm": "75e8ff3643",
+        "automation run token: finished run": "eca314094b",
+        "automation run token: may only read this realm": "76a455f2dc",
+        "automation run token: this realm": "143e3e2317",
+        "capture-URL token: reader": "5b7d62e892",
+        "delegated session: reader, another realm": "e9058cf830",
+        "delegated session: reader, this realm": "9ac7104b78",
+        "delegation signature": "5e8d66dc2c",
+        "diagnostic session: reader": "9a51854f54",
+        "failed token: JWT-shaped": "d8f944c3b3",
+        "failed token: not a JWT": "a83b5f61a0",
+        "Grafana secret": "556efdfdab",
+        "monitoring token": "a83b5f61a0",
+        "none": "5e8d66dc2c",
+        "OAuth tab token: capture": "d09af7577e",
+        "OAuth tab token: run-command": "143e3e2317",
+        "OAuth tab token: run-command, boxel:spend-credit": "143e3e2317",
+        "OAuth token: boxel:read": "9ba148d07d",
+        "OAuth token: boxel:read, assuming the reader": "9ba148d07d",
+        "OAuth token: boxel:spend-credit": "f136a7c655",
+        "OAuth token: boxel:write": "143e3e2317",
+        "operator token: system-keys": "a13d68bcbd",
+        "realm session: expired": "d5951a7d4c",
+        "realm session: owner": "143e3e2317",
+        "realm session: owner, carrying realm authority": "8cfcb00bd3",
+        "realm session: reader": "3ef6653a53",
+        "realm session: revoked": "d84c9510bd",
+        "realm session: stale permissions": "4fdd73950e",
+        "realm session: stranger": "7afc2d76dd",
+        "realm session: writer": "143e3e2317",
+        "realm-internal": "4c43b570d0",
+        "realm-server session: expired": "d5951a7d4c",
+        "realm-server session: expired over a week ago": "d5951a7d4c",
+        "realm-server session: owner": "e79ab87ffa",
+        "realm-server session: revoked": "d84c9510bd",
+        "realm's own Matrix user": "143e3e2317",
+        "render session: owner": "d6937daff5",
+        "webhook signature": "5e8d66dc2c"
       },
       "POST with no route": {
         "assume-user: realm's own user as reader": "e5a223e2a2",
@@ -29911,6 +31387,92 @@
         "render session: owner": "d92a60ce95",
         "webhook signature": "c8f5084901"
       },
+      "POST card+source": {
+        "assume-user: realm's own user as reader": "c72f681a3d",
+        "automation run token: acts as a revoked user": "bf9251b9d1",
+        "automation run token: acts as the realm's own user": "a6d7d4e327",
+        "automation run token: another realm": "81bd967d86",
+        "automation run token: finished run": "ea1eefff26",
+        "automation run token: may only read this realm": "2b512ab99d",
+        "automation run token: this realm": "14ce2f4150",
+        "capture-URL token: reader": "5548cd7511",
+        "delegated session: reader, another realm": "995530e4af",
+        "delegated session: reader, this realm": "eb563e9c16",
+        "delegation signature": "83fe1cb87c",
+        "diagnostic session: reader": "f890b812cc",
+        "failed token: JWT-shaped": "9cd956ed07",
+        "failed token: not a JWT": "2809e7c8a3",
+        "Grafana secret": "ba335ecc43",
+        "monitoring token": "2809e7c8a3",
+        "none": "83fe1cb87c",
+        "OAuth tab token: capture": "43f4fb6e4b",
+        "OAuth tab token: run-command": "21cb86a46e",
+        "OAuth tab token: run-command, boxel:spend-credit": "21cb86a46e",
+        "OAuth token: boxel:read": "4a3e4b0670",
+        "OAuth token: boxel:read, assuming the reader": "4a3e4b0670",
+        "OAuth token: boxel:spend-credit": "41f41b2906",
+        "OAuth token: boxel:write": "21cb86a46e",
+        "operator token: system-keys": "5d8fc4b0a0",
+        "realm session: expired": "4cc8fb2e04",
+        "realm session: owner": "21cb86a46e",
+        "realm session: owner, carrying realm authority": "144cc4f640",
+        "realm session: reader": "c72f681a3d",
+        "realm session: revoked": "0d5ed17df7",
+        "realm session: stale permissions": "88c51be0ee",
+        "realm session: stranger": "9e5a81a863",
+        "realm session: writer": "21cb86a46e",
+        "realm-internal": "e4b857f484",
+        "realm-server session: expired": "4cc8fb2e04",
+        "realm-server session: expired over a week ago": "4cc8fb2e04",
+        "realm-server session: owner": "daa1de0208",
+        "realm-server session: revoked": "0d5ed17df7",
+        "realm's own Matrix user": "21cb86a46e",
+        "render session: owner": "cad72b573f",
+        "webhook signature": "83fe1cb87c"
+      },
+      "POST octet-stream": {
+        "assume-user: realm's own user as reader": "63a7f19a25",
+        "automation run token: acts as a revoked user": "47a3f75dde",
+        "automation run token: acts as the realm's own user": "381a717915",
+        "automation run token: another realm": "d7937476ce",
+        "automation run token: finished run": "a3e3465f4e",
+        "automation run token: may only read this realm": "76a455f2dc",
+        "automation run token: this realm": "5f294a4dd1",
+        "capture-URL token: reader": "e01081b8bd",
+        "delegated session: reader, another realm": "b56e1b3f9e",
+        "delegated session: reader, this realm": "9ac7104b78",
+        "delegation signature": "614b6becb4",
+        "diagnostic session: reader": "9a51854f54",
+        "failed token: JWT-shaped": "c036a98235",
+        "failed token: not a JWT": "76efedb512",
+        "Grafana secret": "f0948b6653",
+        "monitoring token": "76efedb512",
+        "none": "614b6becb4",
+        "OAuth tab token: capture": "6cd192afe6",
+        "OAuth tab token: run-command": "737ce66b41",
+        "OAuth tab token: run-command, boxel:spend-credit": "737ce66b41",
+        "OAuth token: boxel:read": "57f6ad9f5f",
+        "OAuth token: boxel:read, assuming the reader": "57f6ad9f5f",
+        "OAuth token: boxel:spend-credit": "0ab38437fc",
+        "OAuth token: boxel:write": "737ce66b41",
+        "operator token: system-keys": "b4da9ba71b",
+        "realm session: expired": "2d6af53a91",
+        "realm session: owner": "737ce66b41",
+        "realm session: owner, carrying realm authority": "7f474fa3b0",
+        "realm session: reader": "63a7f19a25",
+        "realm session: revoked": "e0a6e0e9d5",
+        "realm session: stale permissions": "20fc5d6bab",
+        "realm session: stranger": "ca042aff5b",
+        "realm session: writer": "737ce66b41",
+        "realm-internal": "cfe2b6bce3",
+        "realm-server session: expired": "2d6af53a91",
+        "realm-server session: expired over a week ago": "2d6af53a91",
+        "realm-server session: owner": "a159b62c95",
+        "realm-server session: revoked": "e0a6e0e9d5",
+        "realm's own Matrix user": "737ce66b41",
+        "render session: owner": "d6937daff5",
+        "webhook signature": "614b6becb4"
+      },
       "POST with no route": {
         "assume-user: realm's own user as reader": "e5a223e2a2",
         "automation run token: acts as a revoked user": "e53c93444c",
@@ -32020,6 +33582,92 @@
         "render session: owner": "d92a60ce95",
         "webhook signature": "2432054a15"
       },
+      "POST card+source": {
+        "assume-user: realm's own user as reader": "2216142fca",
+        "automation run token: acts as a revoked user": "bf9251b9d1",
+        "automation run token: acts as the realm's own user": "a6d7d4e327",
+        "automation run token: another realm": "949473bd0c",
+        "automation run token: finished run": "ea1eefff26",
+        "automation run token: may only read this realm": "2b512ab99d",
+        "automation run token: this realm": "14ce2f4150",
+        "capture-URL token: reader": "62d1a53764",
+        "delegated session: reader, another realm": "1751908a28",
+        "delegated session: reader, this realm": "eb563e9c16",
+        "delegation signature": "8b51db3537",
+        "diagnostic session: reader": "f890b812cc",
+        "failed token: JWT-shaped": "9cd956ed07",
+        "failed token: not a JWT": "2809e7c8a3",
+        "Grafana secret": "ba335ecc43",
+        "monitoring token": "2809e7c8a3",
+        "none": "8b51db3537",
+        "OAuth tab token: capture": "43f4fb6e4b",
+        "OAuth tab token: run-command": "21cb86a46e",
+        "OAuth tab token: run-command, boxel:spend-credit": "21cb86a46e",
+        "OAuth token: boxel:read": "4a3e4b0670",
+        "OAuth token: boxel:read, assuming the reader": "4a3e4b0670",
+        "OAuth token: boxel:spend-credit": "41f41b2906",
+        "OAuth token: boxel:write": "21cb86a46e",
+        "operator token: system-keys": "5d8fc4b0a0",
+        "realm session: expired": "4cc8fb2e04",
+        "realm session: owner": "21cb86a46e",
+        "realm session: owner, carrying realm authority": "144cc4f640",
+        "realm session: reader": "2216142fca",
+        "realm session: revoked": "0d5ed17df7",
+        "realm session: stale permissions": "88c51be0ee",
+        "realm session: stranger": "35ce5249b2",
+        "realm session: writer": "21cb86a46e",
+        "realm-internal": "e4b857f484",
+        "realm-server session: expired": "4cc8fb2e04",
+        "realm-server session: expired over a week ago": "4cc8fb2e04",
+        "realm-server session: owner": "daa1de0208",
+        "realm-server session: revoked": "0d5ed17df7",
+        "realm's own Matrix user": "21cb86a46e",
+        "render session: owner": "cad72b573f",
+        "webhook signature": "8b51db3537"
+      },
+      "POST octet-stream": {
+        "assume-user: realm's own user as reader": "3ef6653a53",
+        "automation run token: acts as a revoked user": "47a3f75dde",
+        "automation run token: acts as the realm's own user": "381a717915",
+        "automation run token: another realm": "226800b638",
+        "automation run token: finished run": "a3e3465f4e",
+        "automation run token: may only read this realm": "76a455f2dc",
+        "automation run token: this realm": "5f294a4dd1",
+        "capture-URL token: reader": "3ad7eea9c4",
+        "delegated session: reader, another realm": "8a5b217cce",
+        "delegated session: reader, this realm": "9ac7104b78",
+        "delegation signature": "bebe4cb316",
+        "diagnostic session: reader": "9a51854f54",
+        "failed token: JWT-shaped": "c036a98235",
+        "failed token: not a JWT": "76efedb512",
+        "Grafana secret": "f0948b6653",
+        "monitoring token": "76efedb512",
+        "none": "bebe4cb316",
+        "OAuth tab token: capture": "6cd192afe6",
+        "OAuth tab token: run-command": "737ce66b41",
+        "OAuth tab token: run-command, boxel:spend-credit": "737ce66b41",
+        "OAuth token: boxel:read": "57f6ad9f5f",
+        "OAuth token: boxel:read, assuming the reader": "57f6ad9f5f",
+        "OAuth token: boxel:spend-credit": "0ab38437fc",
+        "OAuth token: boxel:write": "737ce66b41",
+        "operator token: system-keys": "b4da9ba71b",
+        "realm session: expired": "2d6af53a91",
+        "realm session: owner": "737ce66b41",
+        "realm session: owner, carrying realm authority": "7f474fa3b0",
+        "realm session: reader": "3ef6653a53",
+        "realm session: revoked": "e0a6e0e9d5",
+        "realm session: stale permissions": "20fc5d6bab",
+        "realm session: stranger": "5a09445c4a",
+        "realm session: writer": "737ce66b41",
+        "realm-internal": "cfe2b6bce3",
+        "realm-server session: expired": "2d6af53a91",
+        "realm-server session: expired over a week ago": "2d6af53a91",
+        "realm-server session: owner": "a159b62c95",
+        "realm-server session: revoked": "e0a6e0e9d5",
+        "realm's own Matrix user": "737ce66b41",
+        "render session: owner": "d6937daff5",
+        "webhook signature": "bebe4cb316"
+      },
       "POST with no route": {
         "assume-user: realm's own user as reader": "e5a223e2a2",
         "automation run token: acts as a revoked user": "e53c93444c",
@@ -34128,6 +35776,92 @@
         "realm's own Matrix user": "a5470e8a2d",
         "render session: owner": "d92a60ce95",
         "webhook signature": "dce20e8935"
+      },
+      "POST card+source": {
+        "assume-user: realm's own user as reader": "2216142fca",
+        "automation run token: acts as a revoked user": "9ae92f7ef7",
+        "automation run token: acts as the realm's own user": "bfa500b3cf",
+        "automation run token: another realm": "e30a86b54d",
+        "automation run token: finished run": "d0859ff061",
+        "automation run token: may only read this realm": "2b512ab99d",
+        "automation run token: this realm": "0e0d850ae2",
+        "capture-URL token: reader": "49b41147e4",
+        "delegated session: reader, another realm": "8d0fe5d492",
+        "delegated session: reader, this realm": "eb563e9c16",
+        "delegation signature": "83859e2b38",
+        "diagnostic session: reader": "f890b812cc",
+        "failed token: JWT-shaped": "9f087c4a97",
+        "failed token: not a JWT": "bcd2d8a230",
+        "Grafana secret": "10f38155f0",
+        "monitoring token": "bcd2d8a230",
+        "none": "83859e2b38",
+        "OAuth tab token: capture": "da0747b154",
+        "OAuth tab token: run-command": "72ceed43a5",
+        "OAuth tab token: run-command, boxel:spend-credit": "72ceed43a5",
+        "OAuth token: boxel:read": "2e2d3d2d0a",
+        "OAuth token: boxel:read, assuming the reader": "2e2d3d2d0a",
+        "OAuth token: boxel:spend-credit": "13042bc2b4",
+        "OAuth token: boxel:write": "72ceed43a5",
+        "operator token: system-keys": "cef2917fa8",
+        "realm session: expired": "e30e2f0da5",
+        "realm session: owner": "72ceed43a5",
+        "realm session: owner, carrying realm authority": "2a50a1f049",
+        "realm session: reader": "2216142fca",
+        "realm session: revoked": "6a47120b1b",
+        "realm session: stale permissions": "dd1280a1e3",
+        "realm session: stranger": "522d285712",
+        "realm session: writer": "72ceed43a5",
+        "realm-internal": "770af2ecdf",
+        "realm-server session: expired": "e30e2f0da5",
+        "realm-server session: expired over a week ago": "e30e2f0da5",
+        "realm-server session: owner": "cd52e8fd0b",
+        "realm-server session: revoked": "6a47120b1b",
+        "realm's own Matrix user": "72ceed43a5",
+        "render session: owner": "cad72b573f",
+        "webhook signature": "83859e2b38"
+      },
+      "POST octet-stream": {
+        "assume-user: realm's own user as reader": "3ef6653a53",
+        "automation run token: acts as a revoked user": "84aa14d672",
+        "automation run token: acts as the realm's own user": "449aec9881",
+        "automation run token: another realm": "75e8ff3643",
+        "automation run token: finished run": "eca314094b",
+        "automation run token: may only read this realm": "76a455f2dc",
+        "automation run token: this realm": "645783c2e9",
+        "capture-URL token: reader": "5b7d62e892",
+        "delegated session: reader, another realm": "e9058cf830",
+        "delegated session: reader, this realm": "9ac7104b78",
+        "delegation signature": "5e8d66dc2c",
+        "diagnostic session: reader": "9a51854f54",
+        "failed token: JWT-shaped": "d8f944c3b3",
+        "failed token: not a JWT": "a83b5f61a0",
+        "Grafana secret": "556efdfdab",
+        "monitoring token": "a83b5f61a0",
+        "none": "5e8d66dc2c",
+        "OAuth tab token: capture": "d09af7577e",
+        "OAuth tab token: run-command": "2804b973e2",
+        "OAuth tab token: run-command, boxel:spend-credit": "2804b973e2",
+        "OAuth token: boxel:read": "9ba148d07d",
+        "OAuth token: boxel:read, assuming the reader": "9ba148d07d",
+        "OAuth token: boxel:spend-credit": "f136a7c655",
+        "OAuth token: boxel:write": "2804b973e2",
+        "operator token: system-keys": "a13d68bcbd",
+        "realm session: expired": "d5951a7d4c",
+        "realm session: owner": "2804b973e2",
+        "realm session: owner, carrying realm authority": "8cfcb00bd3",
+        "realm session: reader": "3ef6653a53",
+        "realm session: revoked": "d84c9510bd",
+        "realm session: stale permissions": "4fdd73950e",
+        "realm session: stranger": "7afc2d76dd",
+        "realm session: writer": "2804b973e2",
+        "realm-internal": "4c43b570d0",
+        "realm-server session: expired": "d5951a7d4c",
+        "realm-server session: expired over a week ago": "d5951a7d4c",
+        "realm-server session: owner": "e79ab87ffa",
+        "realm-server session: revoked": "d84c9510bd",
+        "realm's own Matrix user": "2804b973e2",
+        "render session: owner": "d6937daff5",
+        "webhook signature": "5e8d66dc2c"
       },
       "POST with no route": {
         "assume-user: realm's own user as reader": "e5a223e2a2",
