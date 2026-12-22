@@ -14,60 +14,13 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { loaderOnlyUses, runtimeImports } from '../lib/source-scanner.mjs';
+
 const hostDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const baseDir = join(hostDir, '..', 'base');
 const tablePath = join(hostDir, 'app', 'lib', 'bundled-base.ts');
 const SKIP_DIRS = new Set(['node_modules', 'scripts', 'types', 'tests']);
-
-// Read source with comments blanked, so prose that looks like a specifier is
-// not taken for one. A comment is not a regular language — `/*` appears inside
-// line comments here, and `//` inside strings — so this walks rather than
-// matches, holding which of code, comment or string each character is in.
-function withoutComments(code) {
-  let out = '';
-  let i = 0;
-  while (i < code.length) {
-    let c = code[i];
-    let next = code[i + 1];
-    if (c === '/' && next === '/') {
-      while (i < code.length && code[i] !== '\n') {
-        out += ' ';
-        i++;
-      }
-      continue;
-    }
-    if (c === '/' && next === '*') {
-      let close = code.indexOf('*/', i + 2);
-      let stop = close === -1 ? code.length : close + 2;
-      for (; i < stop; i++) {
-        out += code[i] === '\n' ? '\n' : ' ';
-      }
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') {
-      let quote = c;
-      out += c;
-      i++;
-      while (i < code.length) {
-        if (code[i] === '\\') {
-          out += code.slice(i, i + 2);
-          i += 2;
-          continue;
-        }
-        out += code[i];
-        if (code[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
+const PREFIXES = ['@cardstack/base/', 'https://cardstack.com/base/'];
 
 function baseModules() {
   let found = [];
@@ -134,24 +87,6 @@ function readTable() {
   return new Set(names);
 }
 
-// `import { A, B as C } from './x'` and `import D from './x'`, mapping each
-// local name to the base module it came from. Type-only imports are erased
-// before runtime, so they cannot make a class reachable and are skipped.
-const IMPORT_STATEMENT =
-  /(?:^|\n)\s*import\s+(?!type\s)([^;'"]*?)\s*from\s*['"]([^'"]+)['"]/g;
-const RUNTIME_IMPORT =
-  /(?:^|\n)\s*(?:import|export)\s+(?!type\s)(?:[^;'"]*?\sfrom\s*)?['"]([^'"]+)['"]/g;
-
-// Constructs the loader's transform rewrites only in modules it serves. A
-// preceding `.` or identifier character means a method or another name
-// (`loader.fetch(`, `prefetch(`), which the transform leaves alone too. The
-// patterns run over the whole source, so a call split across lines matches.
-const LOADER_ONLY = {
-  'bare fetch': /(^|[^.\w$])fetch\s*\(/g,
-  'dynamic import': /(^|[^.\w$])import\s*\(/g,
-  'import.meta.url': /import\.meta[^;\n]{0,24}\.url\b/g,
-};
-
 // Uses of a loader-only construct a bundled module keeps, each with its
 // reason: one ADR 010 §1.4.2 allows, or a gap its remediation file lists.
 // Keyed by module, then construct, so a new use of a different construct in
@@ -184,49 +119,11 @@ const LOADER_ONLY_ALLOWED = {
   },
 };
 
-// Which base module each imported name comes from, keyed by the local name and
-// carrying the name the declaring module exports it under — `import { X as Y }`
-// is looked up in the declarer as X, not Y.
-function importOrigins(code, file) {
-  let origin = new Map();
-  for (let match of code.matchAll(IMPORT_STATEMENT)) {
-    let target = baseTargetOf(match[2], file);
-    if (!target) {
-      continue;
-    }
-    let named = match[1].match(/\{([\s\S]*?)\}/);
-    if (named) {
-      for (let piece of named[1].split(',')) {
-        let local = piece.trim();
-        if (!local || local.startsWith('type ')) {
-          continue;
-        }
-        let [exported, alias] = local.includes(' as ')
-          ? local.split(' as ').map((part) => part.trim())
-          : [local, local];
-        origin.set(alias, { module: target, name: exported });
-      }
-    }
-    let defaultImport = match[1]
-      .replace(/\{[\s\S]*?\}/, '')
-      .replace(/^\s*,|,\s*$/g, '')
-      .trim();
-    for (let piece of defaultImport.split(',')) {
-      let local = piece.trim();
-      if (/^[A-Za-z_$][\w$]*$/.test(local)) {
-        // A default import is exposed under whatever name the importer chose;
-        // the declaring module's own name for it is `default`.
-        origin.set(local, { module: target, name: 'default' });
-      }
-    }
-  }
-  return origin;
-}
-
 function main() {
   let table = readTable();
   let missing = baseModules().filter((name) => !table.has(name));
   let closureViolations = [];
+  let prefixedViolations = [];
   let loaderOnlyViolations = [];
 
   for (let name of table) {
@@ -235,38 +132,40 @@ function main() {
       closureViolations.push(`${name} — no source file in packages/base`);
       continue;
     }
-    let code = withoutComments(readFileSync(file, 'utf8'));
+    let code = readFileSync(file, 'utf8');
 
-    for (let match of code.matchAll(RUNTIME_IMPORT)) {
-      let target = baseTargetOf(match[1], file);
-      if (!target || table.has(target)) {
-        continue;
+    for (let specifier of runtimeImports(code)) {
+      if (PREFIXES.some((prefix) => specifier.startsWith(prefix))) {
+        prefixedViolations.push(`${name} imports ${specifier}`);
       }
-      closureViolations.push(`${name} imports ${target}`);
+      let target = baseTargetOf(specifier, file);
+      if (target && !table.has(target)) {
+        closureViolations.push(`${name} imports ${target}`);
+      }
     }
 
-    let lines = code.split('\n');
-    for (let [construct, pattern] of Object.entries(LOADER_ONLY)) {
-      if (LOADER_ONLY_ALLOWED[name]?.[construct]) {
-        continue;
-      }
-      for (let match of code.matchAll(pattern)) {
-        let offset = match.index + (match[1]?.length ?? 0);
-        let line = code.slice(0, offset).split('\n').length;
+    for (let { construct, line, source } of loaderOnlyUses(code)) {
+      if (!LOADER_ONLY_ALLOWED[name]?.[construct]) {
         loaderOnlyViolations.push(
-          `${name}:${line} uses ${construct}: ${lines[line - 1].trim()}`,
+          `${name}:${line} uses ${construct}: ${source}`,
         );
       }
     }
   }
 
   let closure = [...new Set(closureViolations)].sort();
+  let prefixed = [...new Set(prefixedViolations)].sort();
   let loaderOnly = loaderOnlyViolations.sort();
 
-  if (missing.length === 0 && closure.length === 0 && loaderOnly.length === 0) {
+  if (
+    missing.length === 0 &&
+    closure.length === 0 &&
+    prefixed.length === 0 &&
+    loaderOnly.length === 0
+  ) {
     console.log(
       `ok: all ${table.size} base modules are bundled, closed under imports, ` +
-        `and use nothing only the loader provides`,
+        `import base by relative path, and use nothing only the loader provides`,
     );
     return;
   }
@@ -292,6 +191,20 @@ function main() {
         `Add it to the table.\n`,
     );
     for (let line of closure) {
+      console.error(`  ${line}`);
+    }
+  }
+
+  if (prefixed.length > 0) {
+    console.error(
+      `\n${prefixed.length} import(s) of a base module by its ${PREFIXES[0]} ` +
+        `or ${PREFIXES[1]} specifier, in a bundled module.\n` +
+        `The scoped-CSS registry records only relative imports inside the ` +
+        `package, so the imported module's stylesheet never reaches the ` +
+        `prerendered deps of a card that renders it.\n` +
+        `Import it by relative path.\n`,
+    );
+    for (let line of prefixed) {
       console.error(`  ${line}`);
     }
   }
