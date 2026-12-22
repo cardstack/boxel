@@ -70,6 +70,8 @@ on:
       - "packages/realm-historian/**"
       - "packages/observability/scripts/**"
       - "traefik/**"
+      - "docker-compose.traefik*.yml"
+      - "scripts/start-traefik.sh"
   # Two PRs that each pass alone can still break the run together.
   push:
     branches: [main]
@@ -87,6 +89,8 @@ on:
       - "packages/realm-historian/**"
       - "packages/observability/scripts/**"
       - "traefik/**"
+      - "docker-compose.traefik*.yml"
+      - "scripts/start-traefik.sh"
 
 # Concurrency groups belong to the repository a run is in, so a boxel-catalog
 # run of this workflow never shares one with a boxel PR's, even when the paired

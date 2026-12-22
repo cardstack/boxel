@@ -135,7 +135,7 @@ export async function checkAnonymousHomePage(
   let homeCardStatus = await read(homeCardId, SupportedMimeType.CardJson);
 
   let unloadableModules: AnonymousHomePageModule[] = [];
-  for (let url of await homeCardModules(realm, homeCardId)) {
+  for (let url of await cardModules(realm, homeCardId)) {
     // A browser loading a card imports its modules with a plain `fetch`,
     // which asks for `*/*`: the realm's module serve answers it, and a
     // `readSource` grant is what opens that serve to a visitor who isn't
@@ -164,7 +164,7 @@ export async function checkAnonymousHomePage(
 // only ever name cards in the realm they belong to. The routing map holds only
 // the fixed rules, but no dynamic route can answer `/`: each has a `:name`
 // segment, and a `:name` segment matches one non-empty path segment.
-async function homePage(
+export async function homePage(
   realm: Realm,
 ): Promise<{ cardId: string } | { redirectTo: string }> {
   let rule = hostRoutingRuleFor(await realm.getHostRoutingMap(), '/');
@@ -189,7 +189,7 @@ async function homePage(
 // cards and files are left out, as the check covers only the home card and its
 // code. Deps in other realms are left out too: their own realm's access
 // decides them.
-async function homeCardModules(
+export async function cardModules(
   realm: Realm,
   cardId: string,
 ): Promise<string[]> {

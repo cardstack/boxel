@@ -15,11 +15,13 @@
 import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
-// §1.2). The first ten are the refusals a realm or the realm server makes,
-// named as the connector names them (`render-credential-unavailable`: the call
-// would run code the caller chose in a render, which nothing the connection's
-// grant could limit exists for yet); `rate-limit-unavailable` is for a call
-// whose connection's rate could not be counted, so it was not made;
+// §1.2). The first eleven are the refusals a realm or the realm server makes,
+// named as the connector names them (`already-exists`: what a create or an
+// add would make is there already, as it is for a retry whose first attempt
+// landed; `render-credential-unavailable`: the call would run code the caller
+// chose in a render, which nothing the connection's grant could limit exists
+// for yet); `rate-limit-unavailable` is for a call whose connection's rate
+// could not be counted, so it was not made;
 // `render-failed` is a capture whose source was found and may be read but
 // could not be drawn (its template threw, say, or the render could not read
 // what it shows), which trying again won't change until the source does;
@@ -35,6 +37,7 @@ export const REALM_REFUSAL_CODES = [
   'archived',
   'rate-limited',
   'version-conflict',
+  'already-exists',
   'invalid-input',
   'render-credential-unavailable',
   'rate-limit-unavailable',
@@ -129,9 +132,61 @@ export interface SearchEntriesInput {
   realms?: readonly string[];
 }
 
-// Card `GET`, by the card's URL.
+// Card `GET`, by the card's URL. A `.json` spelling names the card the file
+// holds.
 export interface ReadCardInput {
   url: string;
+}
+
+// What card `GET` answers: the card's document, as its body carries it, and
+// the validator its `ETag` header carries, which a later card write names in
+// `ifMatch`. The route folds a digest of its reader into the header, which a
+// conditional write takes off again; the validator here is the card's alone.
+// The route sends none where a validator would be unsafe (the card reads
+// another realm, say), and none for a path that holds a file rather than a
+// card, which is answered with the file's metadata document. The document's
+// `data.meta.version` is the content hash of the stored file, which an
+// `/_operations` write names as its base version.
+//
+// The realm says which of these it answered, so a reader never tells them
+// apart by the document's shape: `file` marks a file's metadata document, and
+// `projected` a card document a `read` operation's `output` reshaped, which
+// is held only to a `data` object and may lack a card's `id`, `type` or
+// members. A projected read still carries the card's validator.
+export interface CardDocument extends ReadWhere {
+  document: JsonApiDocument;
+  etag?: string;
+  file?: true;
+  projected?: true;
+}
+
+// Where a card read was answered: the card's URL as the realm that holds it
+// names it (the URL the call gave, in that realm's scheme, with no `.json`),
+// which a file's metadata leaves out, and that realm's URL. A reader names the card and asks what it may do to it by these,
+// rather than by the spelling the call sent or by what the document claims
+// (ADR 057 §1.6), which a reshaped document may leave out or change.
+export interface ReadWhere {
+  url?: string;
+  realm?: string;
+}
+
+// A card whose own index row records an error, because it failed to index:
+// the route answers the error, with its status, title and message, rather
+// than the card. It is a result, not a refusal, since it says what is wrong
+// with the card, which a fix to its source changes. A read refused with no
+// row behind it is a refusal.
+export interface CardError extends ReadWhere {
+  cardError: {
+    status: number;
+    title?: string;
+    message: string;
+  };
+}
+
+export type CardRead = CardDocument | CardError;
+
+export function isCardError(read: CardRead): read is CardError {
+  return 'cardError' in read;
 }
 
 // Source `GET`, by the file's URL. `maxBytes`, a positive whole number,
@@ -173,8 +228,9 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// The definition route: a card or field definition by its module URL
-// and exported name.
+// `GET <realm>/_definition`: a card, field or file type's definition, by its
+// module, as an absolute URL or in prefix form (`@cardstack/base/string`, as a
+// definition names a field's type), and the name the module exports it under.
 export interface ReadDefinitionInput {
   module: string;
   name: string;
@@ -187,16 +243,24 @@ export interface RunOperationsInput {
   body: Record<string, unknown>;
 }
 
-// `POST /_atomic` with `add` operations only.
-export interface AtomicAddOperation {
-  op: 'add';
+// `POST /_atomic`: one batch of files, each added (`add`, refused
+// `already-exists` where the path holds other content; an `add` of what the
+// path already holds changes nothing and succeeds, so a caller may retry one
+// it never heard back from) or replaced (`update`, refused `not-found` where
+// the path holds nothing), written all or nothing in the
+// realm at `realm`. `href` is the file's path in the realm, or its URL; `data`
+// is a card resource (`type: 'card'`) or a source resource (`type: 'source'`,
+// its text in `attributes.content`). An `update` carries no version, so it
+// replaces whatever the path holds: `writeSource` is the write that checks one.
+export interface AtomicWriteOperation {
+  op: 'add' | 'update';
   href: string;
   data?: JsonApiResource;
 }
 
-export interface AddFilesInput {
+export interface AtomicWriteInput {
   realm: string;
-  operations: readonly AtomicAddOperation[];
+  operations: readonly AtomicWriteOperation[];
 }
 
 export interface AtomicResult {
@@ -208,15 +272,19 @@ export interface AtomicResults {
   'atomic:results': AtomicResult[];
 }
 
-// Source `POST`: the file's new text. `ifMatch` is the version the caller
-// read, so a write over a newer file is refused `version-conflict`.
+// Source `POST`: the file's new text, which creates the file where there is
+// none. `ifMatch` is the version the caller read, sent as the route's
+// `If-Match`. The realm doesn't check `If-Match` on these writes: a write
+// replaces the file whatever version it is at, so `ifMatch` protects nothing
+// yet, and a tool must not tell the model it does.
 export interface WriteSourceInput {
   url: string;
   content: string;
   ifMatch?: string;
 }
 
-// Binary `POST`.
+// Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
+// realm stores them under the media type the file's name implies.
 export interface WriteBinaryInput {
   url: string;
   contentType: string;
@@ -224,10 +292,15 @@ export interface WriteBinaryInput {
   ifMatch?: string;
 }
 
-// What a write answers: the written file's URL and its new version.
+// What a write answers: the written file's URL (where the card's type
+// declares its own `create`, where that put the card), its new version, the
+// one a read of the file reports, and the write's id, the one
+// `indexingErrors` takes as `touchedBy` to report on what this write's
+// indexing found.
 export interface WriteResult {
   url: string;
   version?: string;
+  writeId?: string;
 }
 
 // Card `DELETE` and source `DELETE`, by URL.
@@ -239,15 +312,37 @@ export interface DeleteInput {
 // A call that answers nothing beyond having been done.
 export type Done = Record<string, never>;
 
-// `QUERY _lint`: the file's text under its name, which picks the rules.
+// `QUERY _lint`: the file's text under its name, which picks the parser and
+// the rules. A source that is empty, or only whitespace, is refused
+// `invalid-input`.
 export interface LintInput {
   realm: string;
   filename: string;
   source: string;
 }
 
-// `_lint`'s report, as the route answers it.
-export type LintReport = Record<string, unknown>;
+// One finding of a lint, as the route reports it: ESLint's severity (1 a
+// warning, 2 an error) and where in the file it is.
+export interface LintMessage {
+  ruleId: string | null;
+  severity: 1 | 2;
+  message: string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  source?: 'eslint' | 'template-lint';
+}
+
+// `_lint`'s report, as the route answers it: the source as autofix left it
+// (`output`), whether autofix changed it (`fixed`), what is left to report,
+// and whether none of that is an error (`passed`).
+export interface LintReport {
+  output: string;
+  fixed: boolean;
+  messages: LintMessage[];
+  passed?: boolean;
+}
 
 // `POST /_capabilities`: what the caller may do in the workspace, asked
 // ahead of the calls, as the route's body asks it. `checks` are
@@ -319,9 +414,18 @@ export interface GrantedPathsAnswer {
 }
 
 // `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
-// (a write's client request id) narrows it to what that write's index pass
-// touched, waiting on the pass for at most `waitMs`; an implementation that
-// doesn't filter refuses either `not-implemented`.
+// (a write's client request id) narrows it to what that write's indexing
+// rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
+// 50 000; 10 000 when absent). The answer then carries `meta.write`:
+// `{ touchedBy, outcome, indexedURLs?, complete?, failure? }`, where
+// `outcome` is `clean`, `errors` (the findings are in `data`), `incomplete`
+// (the write's indexing took more jobs than one report follows, with no
+// finding in the part it followed; `complete: false` marks such a partial
+// report, `errors` included), `pending` (not indexed within the wait),
+// `index-failed` (`failure` says why) or `no-index-pass`
+// (no indexing carries that id: the write changed nothing, or the id names no
+// write of this workspace). `waitMs` without `touchedBy`, or out of range, is
+// refused `invalid-input`.
 export interface IndexingErrorsInput {
   realm: string;
   touchedBy?: string;
@@ -392,7 +496,7 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
     input: SearchEntriesInput,
     caller: C,
   ): Promise<Outcome<JsonApiDocument>>;
-  readCard(input: ReadCardInput, caller: C): Promise<Outcome<JsonApiDocument>>;
+  readCard(input: ReadCardInput, caller: C): Promise<Outcome<CardRead>>;
   readFile(input: ReadFileInput, caller: C): Promise<Outcome<SourceFile>>;
   listDirectory(
     input: ListDirectoryInput,
@@ -406,7 +510,10 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
     input: RunOperationsInput,
     caller: C,
   ): Promise<Outcome<JsonApiDocument>>;
-  addFiles(input: AddFilesInput, caller: C): Promise<Outcome<AtomicResults>>;
+  atomicWrite(
+    input: AtomicWriteInput,
+    caller: C,
+  ): Promise<Outcome<AtomicResults>>;
   writeSource(
     input: WriteSourceInput,
     caller: C,
@@ -451,7 +558,7 @@ export const REALM_ACCESS_CALLS = [
   'listDirectory',
   'readDefinition',
   'runOperations',
-  'addFiles',
+  'atomicWrite',
   'writeSource',
   'writeBinary',
   'deleteCard',

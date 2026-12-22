@@ -15,7 +15,11 @@ import {
 } from '../expression.ts';
 import type { DBAdapter } from '../db.ts';
 import { baseRealm, baseRealmRRI } from '../constants.ts';
-import { systemInitiatedPriority, userInitiatedPriority } from '../queue.ts';
+import {
+  handedOffTo,
+  systemInitiatedPriority,
+  userInitiatedPriority,
+} from '../queue.ts';
 import { Deferred } from '../deferred.ts';
 import { parseSpawningIndexPasses } from './prerender-html.ts';
 import { parseRunIndexing, type RunIndexing } from '../run-indexing.ts';
@@ -26,9 +30,13 @@ import {
   type Lane,
 } from './lane-family.ts';
 import { v4 as uuidv4 } from '@lukeed/uuid';
+import { logger } from '../log.ts';
+import type { IndexPhaseTimings } from '../worker.ts';
 import { isObjectLike } from 'lodash-es';
 
 export const INCREMENTAL_INDEX_JOB_TIMEOUT_SEC = 10 * 60;
+
+const log = logger('index-jobs');
 
 // The name of a realm's index lane family (see `QueuePublishRequest.laneFamily`),
 // and of the family's exclusive lane. A job published to this group runs with
@@ -571,8 +579,301 @@ export async function awaitRealmIndexSettled(
     return rows.length === 0;
   };
 
-  if (await hasSettled()) {
+  return await waitForJobsFinished(dbAdapter, hasSettled, {
+    timeoutMs,
+    pollIntervalMs,
+  });
+}
+
+// What the realm's index jobs say about one write, found by the client
+// request id the write sent (`X-Boxel-Client-Request-Id`).
+//
+// - `no-index-pass`: no index job of this realm carries the id. Either the
+//   write changed nothing (a commit whose bytes all match what is stored
+//   queues no pass), or the id names no write of this realm.
+// - `pending`: some job the write's indexing takes has not finished.
+// - `index-failed`: one of them was rejected; `message` is its error's
+//   message, never its stack.
+// - `indexed`: every one finished, and `urls` is every index row they
+//   rewrote, spelled as `boxel_index.url` (a card keeps its `.json`, a module
+//   its extension). `writers` is who the write was made by, as its caller
+//   entry records it, so a caller can tell its own write from another's.
+//   They are Matrix user ids, so an answer that carries them to anyone but
+//   their owner is held to ADR 011. `complete` is false when the jobs went
+//   past `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so
+//   `urls` is what they rewrote, and the jobs left out may not have finished.
+//
+// A write to a realm's ignore rules (`.gitignore`, `.boxelignore`) also
+// starts a from-scratch index pass, which carries no caller, so it is not
+// part of the write's indexing here: the write reads as indexed once its own
+// incremental pass lands.
+export type WriteIndexOutcome =
+  | { kind: 'no-index-pass' }
+  | { kind: 'pending'; jobIds: number[] }
+  | { kind: 'index-failed'; jobId: number; message: string }
+  | {
+      kind: 'indexed';
+      jobIds: number[];
+      urls: string[];
+      writers: string[];
+      complete: boolean;
+    };
+
+// How long a report on one write keeps looking for the write's index job
+// before it answers that there is none, and how often it looks meanwhile.
+export const WRITE_ENQUEUE_GRACE_MS = 2_000;
+const WRITE_ENQUEUE_POLL_MS = 200;
+
+// How many jobs one write's indexing is followed across before the rest is
+// left out. A write takes one job, two with a hand-off, and one more for each
+// dependents or follow-up job. A follow-up job can leave a follow-up of its
+// own while other writes keep committing, so a real chain can go past the
+// bound; the answer then says it is not complete.
+const WRITE_INDEX_JOBS_LIMIT = 16;
+
+interface WriteIndexJobRow {
+  id: number | string;
+  status: 'unfulfilled' | 'resolved' | 'rejected';
+  result: PgPrimitive;
+  callers?: PgPrimitive;
+}
+
+// Waits, up to `timeoutMs`, for the indexing of the write `clientRequestId`
+// names to finish, and says how it went (`WriteIndexOutcome`). It reads only
+// the `jobs` table, so it answers the same on every replica, whichever one
+// took the write.
+//
+// The write's indexing is every job that carries its id in
+// `args.coalescedCallers`, which a pass that absorbs another merges, plus the
+// jobs those lead to:
+//
+// - a job that handed its work off (`handedOffTo`) is replaced by the job it
+//   handed it to, which carries its callers;
+// - a finished job's dependents job (`dependentsJobId`: a pass in a writer's
+//   own lane indexes only so many dependents and leaves the rest to a job its
+//   commit enqueues) and follow-up job (`followUpJobId`: what a commit's
+//   validation rounds left stale) are part of it, though neither carries the
+//   id.
+//
+// Every job is looked up within the realm's index lane family, so one realm
+// never reads another's.
+export async function awaitWriteIndexed(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  clientRequestId: string,
+  opts: { timeoutMs: number; pollIntervalMs?: number },
+): Promise<WriteIndexOutcome> {
+  if (dbAdapter.kind !== 'pg') {
+    return { kind: 'no-index-pass' };
+  }
+  let timeoutMs = Math.max(0, opts.timeoutMs);
+  let deadline = Date.now() + timeoutMs;
+  let read = () => readWriteIndexOutcome(dbAdapter, realmURL, clientRequestId);
+
+  // A write whose wait for its indexing ran out may have answered before its
+  // job was queued, so finding no job is taken as an answer only once it
+  // holds for `WRITE_ENQUEUE_GRACE_MS` (or the whole wait, when that is
+  // shorter). Polled, since nothing signals a job being queued.
+  let first = await read();
+  let graceEnd = Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs);
+  while (first.kind === 'no-index-pass' && Date.now() < graceEnd) {
+    await new Promise((resolve) =>
+      setTimeout(
+        resolve,
+        Math.min(WRITE_ENQUEUE_POLL_MS, Math.max(0, graceEnd - Date.now())),
+      ),
+    );
+    first = await read();
+  }
+  if (first.kind !== 'pending') {
+    return first;
+  }
+
+  // The answer of the check that settled the wait, or, when the wait ran out,
+  // the latest check's. Kept apart so a check that read the jobs before the
+  // settling one can never replace its answer.
+  let settledOutcome: WriteIndexOutcome | undefined;
+  let latestOutcome: WriteIndexOutcome = first;
+  await waitForJobsFinished(
+    dbAdapter,
+    async () => {
+      let outcome = await read();
+      latestOutcome = outcome;
+      if (outcome.kind === 'pending') {
+        return false;
+      }
+      settledOutcome ??= outcome;
+      return true;
+    },
+    {
+      timeoutMs: Math.max(0, deadline - Date.now()),
+      pollIntervalMs: opts.pollIntervalMs ?? 1000,
+    },
+  );
+  return settledOutcome ?? latestOutcome;
+}
+
+// The realm's index jobs that carry a write's client request id among their
+// callers. The expression and the job type are spelled as the partial index
+// `jobs_incremental_index_client_request_id_idx` is, so the planner uses it.
+export function writeIndexCarriersQuery(
+  realmURL: string,
+  clientRequestId: string,
+): Expression {
+  return [
+    `SELECT id, status, result, args->'coalescedCallers' AS callers FROM jobs`,
+    `WHERE job_type = 'incremental-index'`,
+    `AND args->'coalescedCallers' @> jsonb_build_array(jsonb_build_object('clientRequestId',`,
+    param(clientRequestId),
+    `::text)) AND`,
+    ...laneFamilyPredicate(indexingConcurrencyGroup(realmURL)),
+    `ORDER BY id`,
+  ];
+}
+
+async function readWriteIndexOutcome(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  clientRequestId: string,
+): Promise<WriteIndexOutcome> {
+  let family = indexingConcurrencyGroup(realmURL);
+  let carriers = (await query(
+    dbAdapter,
+    writeIndexCarriersQuery(realmURL, clientRequestId),
+  )) as unknown as WriteIndexJobRow[];
+  if (carriers.length === 0) {
+    return { kind: 'no-index-pass' };
+  }
+  let writers = new Set<string>();
+  for (let row of carriers) {
+    if (!Array.isArray(row.callers)) {
+      continue;
+    }
+    for (let caller of parseCoalescedCallers(row.callers)) {
+      if (caller.clientRequestId === clientRequestId && caller.initiatedBy) {
+        writers.add(caller.initiatedBy);
+      }
+    }
+  }
+
+  let seen = new Set<number>();
+  let jobIds: number[] = [];
+  let pending: number[] = [];
+  let urls = new Set<string>();
+  let failed: { jobId: number; message: string } | undefined;
+  let complete = true;
+  let frontier: WriteIndexJobRow[] = carriers;
+  while (frontier.length > 0) {
+    let next: number[] = [];
+    for (let row of frontier) {
+      let id = Number(row.id);
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      if (row.status === 'unfulfilled') {
+        pending.push(id);
+        continue;
+      }
+      if (row.status === 'rejected') {
+        failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
+        continue;
+      }
+      let toJobId = handedOffTo(row.result);
+      if (toJobId !== undefined) {
+        next.push(toJobId);
+        continue;
+      }
+      jobIds.push(id);
+      let result = isObjectLike(row.result)
+        ? (row.result as Record<string, unknown>)
+        : {};
+      if (isStringArray(result.invalidations)) {
+        for (let url of result.invalidations) {
+          urls.add(url);
+        }
+      }
+      let { dependentsJobId, followUpJobId } = (
+        isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
+      ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
+      for (let leftTo of [dependentsJobId, followUpJobId]) {
+        if (typeof leftTo === 'number') {
+          next.push(leftTo);
+        }
+      }
+    }
+    let unseen = [...new Set(next)].filter((id) => !seen.has(id));
+    let room = WRITE_INDEX_JOBS_LIMIT - seen.size;
+    if (unseen.length > Math.max(room, 0)) {
+      complete = false;
+      log.warn(
+        `the indexing of write ${clientRequestId} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
+          .slice(Math.max(room, 0))
+          .join(', ')} are left out of its report`,
+      );
+    }
+    if (unseen.length === 0 || room <= 0) {
+      break;
+    }
+    frontier = (await query(dbAdapter, [
+      `SELECT id, status, result FROM jobs WHERE id IN (`,
+      ...unseen
+        .slice(0, room)
+        .flatMap((id, index) => [...(index > 0 ? [','] : []), param(id)]),
+      `) AND`,
+      ...laneFamilyPredicate(family),
+      `ORDER BY id`,
+    ])) as unknown as WriteIndexJobRow[];
+  }
+
+  if (failed) {
+    return { kind: 'index-failed', ...failed };
+  }
+  if (pending.length > 0) {
+    return { kind: 'pending', jobIds: pending };
+  }
+  return {
+    kind: 'indexed',
+    jobIds,
+    urls: [...urls].sort(),
+    writers: [...writers].sort(),
+    complete,
+  };
+}
+
+// The message a rejected job's result carries: a worker's thrown error
+// flattened, or the `{ status, message }` an abandoned or cancelled job is
+// given. Never its stack, which the caller may not be shown.
+function rejectionMessage(jobId: number, result: PgPrimitive): string {
+  if (
+    isObjectLike(result) &&
+    typeof (result as Record<string, unknown>).message === 'string'
+  ) {
+    return (result as Record<string, unknown>).message as string;
+  }
+  return `index job ${jobId} was rejected`;
+}
+
+// Waits until `check` answers true, or `timeoutMs` passes, and says which. It
+// asks once at once, then again whenever a job finishes anywhere (the
+// `jobs_finished` notification) and on every poll tick. The poll is the
+// guarantee: a slow or failed LISTEN must never block the answer or the
+// timeout. Every waiter shares the adapter's one LISTEN connection, so many
+// concurrent waits cost no extra connections. The notification carries no
+// payload, so any job finishing anywhere wakes every waiter: checks start at
+// least `RECHECK_MIN_GAP_MS` apart, which bounds each waiter's queries while
+// jobs keep finishing elsewhere and delays its answer by at most that gap.
+const RECHECK_MIN_GAP_MS = 250;
+async function waitForJobsFinished(
+  dbAdapter: DBAdapter,
+  check: () => Promise<boolean>,
+  { timeoutMs, pollIntervalMs }: { timeoutMs: number; pollIntervalMs: number },
+): Promise<boolean> {
+  if (await check()) {
     return true;
+  }
+  if (timeoutMs <= 0) {
+    return false;
   }
 
   let ready = new Deferred<boolean>();
@@ -583,27 +884,58 @@ export async function awaitRealmIndexSettled(
       ready.fulfill(value);
     }
   };
+  // One check at a time: a signal that arrives while one runs asks for one
+  // more after it, so a burst of finished jobs costs two checks, not one each.
+  // A signal that comes sooner than the minimum gap after the last check
+  // started waits out the rest of the gap.
+  let checking = false;
+  let checkAgain = false;
+  let lastCheckAt = Date.now();
+  let gapTimer: ReturnType<typeof setTimeout> | undefined;
   let recheck = () => {
-    hasSettled().then(
-      (laneIsClear) => {
-        if (laneIsClear) {
-          settle(true);
+    if (settled) {
+      return;
+    }
+    if (checking) {
+      checkAgain = true;
+      return;
+    }
+    let wait = lastCheckAt + RECHECK_MIN_GAP_MS - Date.now();
+    if (wait > 0) {
+      gapTimer ??= setTimeout(() => {
+        gapTimer = undefined;
+        recheck();
+      }, wait);
+      return;
+    }
+    checking = true;
+    lastCheckAt = Date.now();
+    check()
+      .then(
+        (done) => {
+          if (done) {
+            settle(true);
+          }
+        },
+        () => {
+          // A transient query error just waits for the next signal / poll tick.
+        },
+      )
+      .finally(() => {
+        checking = false;
+        if (checkAgain) {
+          checkAgain = false;
+          recheck();
         }
-      },
-      () => {
-        // A transient query error just waits for the next signal / poll tick.
-      },
-    );
+      });
   };
 
   let subscription: { unsubscribe: () => Promise<void> } | undefined;
   let poll = setInterval(recheck, pollIntervalMs);
   let timer = setTimeout(() => settle(false), timeoutMs);
-  // Subscribe fire-and-forget: the poll is the guarantee, so a slow or failed
-  // LISTEN must never block the result or the timeout. If it comes up after
-  // we've already settled, just tear it down; otherwise re-check once, since
-  // the lane may have drained between the check above and the LISTEN
-  // establishing.
+  // Subscribe fire-and-forget. If it comes up after we've already settled,
+  // just tear it down; otherwise re-check once, since what we wait for may
+  // have finished between the check above and the LISTEN establishing.
   let subscribe = (
     dbAdapter as unknown as {
       subscribe?: (
@@ -632,6 +964,7 @@ export async function awaitRealmIndexSettled(
   } finally {
     clearInterval(poll);
     clearTimeout(timer);
+    clearTimeout(gapTimer);
     await subscription?.unsubscribe();
   }
 }

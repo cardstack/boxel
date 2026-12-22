@@ -50,11 +50,14 @@ cards indexed before its deploy would be wrong or broken for users, such as a
 field no longer rendered, changed data, a layout that breaks, or changed search
 docs. A change whose stale output is only cosmetic SHOULD NOT add one.
 
-### 1.6. A read error doesn't fail the release
+### 1.6. A read or write error doesn't fail the release
 
 When the hook can't read the requests or the record, it MUST still queue the
-reindex a changed boxel-ui checksum asks for. It MUST report the error to Sentry
-and in its response. The read error MUST NOT by itself make the hook answer an
+reindex a changed boxel-ui checksum asks for. The hook MUST write the new record
+before it queues the job, and put it in place only after the queue accepts the
+job. When it can't write the record, the requests MUST wait for a later deploy,
+as they do when it can't read them. It MUST report a read or write error to
+Sentry and in its response. The error MUST NOT by itself make the hook answer an
 error status.
 
 ## 2. Rationale
@@ -82,9 +85,14 @@ a request.
 A failed post-deployment job fails the release, and in production that skips the
 jobs that wait on it, such as the observability apply and the catalog deploy
 after the release. An unreadable record would repeat that on every deploy, so
-the hook reports the error instead of failing. The cost is that a broken record
-holds back every request in that environment until someone repairs it, so the
-deploy workflow shows the error as a warning on the run's summary.
+the hook reports the error instead of failing. A record that can be read but not
+written would queue a full reindex on every deploy, because nothing ever records
+the requests, so the hook writes the record before it queues the job and holds
+the requests back when it can't. The cost is that a broken record holds back
+every request in that environment until someone repairs it, so the deploy
+workflow shows the error as a warning on the run's summary. When the record is
+written but can't be put in place after the job is queued, the next deploy
+queues those requests once more.
 
 ## 3. Considered options
 
@@ -100,6 +108,9 @@ deploy workflow shows the error as a warning on the run's summary.
   state and timing to the hook, and a request held back by the cap leaves wrong
   output in place.
 - **Answer 500 when the requests can't be read.** Fails every deploy's release
+  until someone repairs the record.
+- **Queue the requests when the record can't be written.** Their reindex runs,
+  but nothing records them, so every later deploy queues another full reindex
   until someone repairs the record.
 - **Record existing requests as a baseline on first run.** A request merged
   before an environment's first deploy of the mechanism would be recorded

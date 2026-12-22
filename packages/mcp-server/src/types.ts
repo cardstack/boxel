@@ -4,11 +4,14 @@
 // §1.2).
 //
 // The realm calls are `RealmAccess` (`realm-access.ts`), the whole contract a
-// tool may use, served call by call; the other collaborators are empty until
-// a tool needs one.
+// tool may use, served call by call; the documentation is `Docs`
+// (`docs.ts`); the other collaborators are empty until a tool needs one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RealmAccess, RealmRefusal } from './realm-access.ts';
+import type { Docs } from './docs.ts';
+
+export type { Docs } from './docs.ts';
 
 // The store of each keyed write's outcome, so that a retried write returns the
 // first attempt's result instead of writing again.
@@ -61,9 +64,6 @@ export interface Telemetry<C extends McpCaller = McpCaller> {
   toolThrew(tool: string, error: unknown, caller: C): void;
 }
 
-// The documentation the server serves to the model.
-export type Docs = Record<string, never>;
-
 // What the server knows of a request's caller, from whoever mounted it and
 // verified the caller first. Never a credential.
 export interface McpCaller {
@@ -72,13 +72,16 @@ export interface McpCaller {
 }
 
 // What the handler hands each tool call besides its arguments: the
-// collaborators a tool reaches Boxel through: the realm calls, and another
-// collaborator once a tool needs it.
+// collaborators a tool reaches Boxel through: the realm calls, the
+// documentation, and another collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
   // The limits the handler holds the call to, so a tool sizes its result
   // (`boundedResult`).
   limits: Limits;
+  // The documentation `boxel_docs` serves (`docs.ts`), which no realm call
+  // reaches.
+  docs: Docs;
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
@@ -174,6 +177,8 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   outcomes: RequestOutcomes;
   limits: Limits;
   telemetry: Telemetry<C>;
+  // The documentation `boxel_docs` serves: the server's own skill and the
+  // Boxel skills, read once by whoever mounts the handler (`loadDocs`).
   docs: Docs;
   // The tools served: exactly these when given, else the server's own
   // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.

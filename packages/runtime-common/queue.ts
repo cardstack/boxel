@@ -15,6 +15,7 @@ import type { Deferred } from './deferred.ts';
 //   |  5       | automation runs                                         |
 //   |  1       | system indexing (+ any system job)                      |
 //   |  0       | system prerender-html                                   |
+//   | -1       | shadow index (`shadowIndexPriority`)                    |
 //
 // Prerender-html floors one tier below its initiator. The two initiator tiers
 // mirror each other: user prerender-html (9) is to user indexing (10) as
@@ -172,6 +173,11 @@ export function throwIfJobReleased(reservationId: number | undefined): void {
 
 export const systemInitiatedPriority = 1;
 export const systemInitiatedPrerenderHtmlPriority = 0;
+// The shadow indexer's tier, below every other lane's floor, so no worker but
+// the shadow-index lane's ever claims a `shadow_index` job, and that lane
+// registers no other job type. The shadow therefore never takes a worker from
+// indexing or rendering (see jobs/shadow-index.ts).
+export const shadowIndexPriority = -1;
 
 export interface QueueRunner {
   start: () => Promise<void>;

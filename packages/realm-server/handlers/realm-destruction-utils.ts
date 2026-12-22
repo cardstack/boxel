@@ -18,6 +18,7 @@ import { forgetDeletedReadRealm } from '@cardstack/runtime-common/automations';
 import { forgetDeletedRealmCommits } from '@cardstack/runtime-common/run-overlay';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
+import { shadowIndexConcurrencyGroup } from '@cardstack/runtime-common/jobs/shadow-index';
 import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
 import fsExtra from 'fs-extra';
 const { pathExistsSync, readdirSync, removeSync } = fsExtra;
@@ -95,14 +96,16 @@ export async function removeRealmDatabaseArtifacts(args: {
   let { dbAdapter, realmURL, querier, virtualNetwork } = args;
   let realmId = ri(virtualNetwork.unresolveURL(realmURL));
   let q = querier ?? dbAdapterQuerier(dbAdapter);
-  // Both of the realm's job lane families must be drained, every lane of
+  // Each of the realm's job lane families must be drained, every lane of
   // each: a surviving prerender_html job would run against whatever realm
   // later occupies this URL and stamp this realm's (higher) generation into
   // its prerendered_html rows, silently pinning them against the monotonic
-  // swap guard until the new realm's generation catches up.
+  // swap guard until the new realm's generation catches up. The realm's
+  // shadow_index jobs go too, since nothing is left for them to check.
   for (let laneFamily of [
     indexingConcurrencyGroup(realmURL),
     prerenderHtmlConcurrencyGroup(realmURL),
+    shadowIndexConcurrencyGroup(realmURL),
   ]) {
     let cancelled = await cancelRunningJobsInLaneFamily(
       dbAdapter,
@@ -165,6 +168,7 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM realm_index_commits WHERE realm_url =`,
     param(realmURL),
   ]);
+  await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
   await q([`DELETE FROM realm_file_meta WHERE realm_url =`, param(realmURL)]);
   await q([`DELETE FROM realm_metadata WHERE url =`, param(realmURL)]);
   // A deleted realm's shares serve no one, and kept, they would resume for a

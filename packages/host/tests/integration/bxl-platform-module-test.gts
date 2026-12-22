@@ -116,6 +116,57 @@ module('Integration | bxl platform module', function (hooks) {
     assert.true(searchDoc.contactEmailValid, 'validation');
   });
 
+  test('a computeVia calls helpers imported from another realm module through bxl.with', async function (assert) {
+    await realm.write(
+      'money.gts',
+      `
+        import { fx } from '@cardstack/bxl';
+        export const netOf = fx\`def netOf(amount; pct): amount - amount * pct / 100;\`;
+        export const clampMin = fx\`def clampMin(val; floor): IF(val < floor, floor, val);\`;
+      `,
+    );
+    await realm.write(
+      'invoice.gts',
+      `
+        import { CardDef, field, contains } from '@cardstack/base/card-api';
+        import NumberField from '@cardstack/base/number';
+        import { bxl, jq } from '@cardstack/bxl';
+        import { clampMin, netOf } from './money';
+        import * as money from './money';
+
+        export class Invoice extends CardDef {
+          static displayName = 'Invoice';
+          @field subtotal = contains(NumberField);
+          @field discountPercent = contains(NumberField);
+          @field total = contains(NumberField, {
+            computeVia: bxl.with({ netOf })\`netOf(Subtotal; DiscountPercent)\`,
+          });
+          @field flooredTotal = contains(NumberField, {
+            computeVia: bxl.with({ clampMin, netOf })\`clampMin(netOf(Subtotal; DiscountPercent); 500)\`,
+          });
+          @field halfOff = contains(NumberField, {
+            computeVia: bxl.with({ netOf: money.netOf })(jq\`netOf(.subtotal; 50)\`),
+          });
+        }
+      `,
+    );
+    await realm.write(
+      'Invoice/inv-1.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { subtotal: 200, discountPercent: 10 },
+          meta: { adoptsFrom: { module: '../invoice', name: 'Invoice' } },
+        },
+      }),
+    );
+
+    let searchDoc = await indexedSearchDoc(`${testRealmURL}Invoice/inv-1`);
+    assert.strictEqual(searchDoc.total, 180);
+    assert.strictEqual(searchDoc.flooredTotal, 500);
+    assert.strictEqual(searchDoc.halfOff, 100);
+  });
+
   test('the imported module is served to the realm module through the loader', async function (assert) {
     let mod: Record<string, unknown> = await loader.import(
       `${testRealmURL}tracking`,

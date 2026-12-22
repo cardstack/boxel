@@ -1,6 +1,10 @@
 'use strict';
 
-const { isRestricted } = require('../utils/module-specifiers');
+const {
+  PATTERNS_SCHEMA,
+  isRestricted,
+  patternGroups,
+} = require('../utils/module-specifiers');
 
 const EXEMPTED_RULE = 'no-restricted-imports';
 
@@ -50,12 +54,7 @@ module.exports = {
     schema: [
       {
         type: 'object',
-        properties: {
-          patterns: {
-            type: 'array',
-            items: { type: 'string' },
-          },
-        },
+        properties: { patterns: PATTERNS_SCHEMA },
         required: ['patterns'],
         additionalProperties: false,
       },
@@ -67,7 +66,9 @@ module.exports = {
   },
 
   create(context) {
-    let { patterns } = context.options[0] ?? { patterns: [] };
+    let patterns = patternGroups(context.options[0]?.patterns ?? []).flatMap(
+      ({ group }) => group,
+    );
     let { sourceCode } = context;
     // `no-restricted-imports` reports a declaration on its first line,
     // including one nested in a `declare module` block.

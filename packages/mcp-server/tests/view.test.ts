@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import type { McpCallReport, McpCaller } from '../src/types.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type CaptureInput,
@@ -52,6 +53,7 @@ async function view(
   let result = await viewTool.call(args, READER, report, {
     realmAccess: answering(outcome, seen),
     limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
   });
   return { result, report, seen };
 }

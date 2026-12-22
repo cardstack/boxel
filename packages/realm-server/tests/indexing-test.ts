@@ -592,6 +592,21 @@ module(basename(import.meta.filename), function () {
         undefined,
         'the index job does not record preWarmMs — the sweep runs on the prerender job',
       );
+      // The realm's full-reindex time: from the job's enqueue to its commit.
+      // The visits all run before the commit, and the commit lands before the
+      // job finishes, so it falls between the two.
+      let enqueueToCommitMs = phaseTimings?.enqueueToCommitMs as number;
+      let indexJobWallMs =
+        new Date(indexJob.finished_at as string).getTime() -
+        new Date(indexJob.created_at as string).getTime();
+      assert.true(
+        enqueueToCommitMs >= (phaseTimings?.visitLoopMs as number),
+        `enqueueToCommitMs (${enqueueToCommitMs}) covers the visit loop (${phaseTimings?.visitLoopMs})`,
+      );
+      assert.true(
+        enqueueToCommitMs <= indexJobWallMs + 50,
+        `enqueueToCommitMs (${enqueueToCommitMs}) ends before the job finished (${indexJobWallMs} ms after its enqueue)`,
+      );
 
       assert.strictEqual(
         prerenderJob.job_type,
@@ -678,6 +693,40 @@ module(basename(import.meta.filename), function () {
         prerenderResult?.spawningIndexJobIds,
         [indexJob.id],
         'the prerender job result names the index passes it waited on',
+      );
+      // The HTML channel's lag behind the index: from the spawning pass's
+      // commit to this job's commit of its rows. Every HTML visit runs after
+      // that commit and before this one, one at a time, so the lag covers
+      // their server render times; and it ends before the job finished. A
+      // card's instance and file rows share their visit's diagnostics, so the
+      // renders are summed over the file rows, one per visit.
+      let indexCommitToHtmlMs = (
+        prerenderResult?.phaseTimings as Record<string, unknown> | null
+      )?.indexCommitToHtmlMs as number;
+      let [{ committed_at: indexCommittedAt }] = (await testDbAdapter.execute(
+        `SELECT committed_at FROM realm_index_commits WHERE pass_id = $1`,
+        { bind: [prerenderArgs.spawningIndexPasses[0].passId] },
+      )) as { committed_at: string | number }[];
+      // `finished_at` holds no time zone, so its epoch is read in SQL rather
+      // than parsed in the test's own time zone.
+      let [{ finished_ms: prerenderFinishedMs }] = (await testDbAdapter.execute(
+        `SELECT (extract(epoch FROM finished_at AT TIME ZONE current_setting('TimeZone')) * 1000)::bigint AS finished_ms
+           FROM jobs WHERE id = $1`,
+        { bind: [prerenderJob.id] },
+      )) as { finished_ms: string | number }[];
+      let [{ render_ms: htmlRenderMs }] = (await testDbAdapter.execute(
+        `SELECT coalesce(sum((diagnostics->>'totalElapsedMs')::numeric), 0) AS render_ms
+           FROM prerendered_html WHERE realm_url = $1 AND type = 'file'`,
+        { bind: [realm.url] },
+      )) as { render_ms: string | number }[];
+      assert.true(
+        indexCommitToHtmlMs >= Number(htmlRenderMs),
+        `indexCommitToHtmlMs (${indexCommitToHtmlMs}) covers the HTML visits rendered after the commit (${htmlRenderMs} ms)`,
+      );
+      assert.true(
+        indexCommitToHtmlMs <=
+          Number(prerenderFinishedMs) - Number(indexCommittedAt) + 50,
+        `indexCommitToHtmlMs (${indexCommitToHtmlMs}) ends before the prerender job finished`,
       );
     });
 
@@ -926,6 +975,30 @@ module(basename(import.meta.filename), function () {
           `diagnostics.indexVisitClientMs.${bucket} persists on boxel_index, got: ${JSON.stringify(clientMs?.[bucket])}`,
         );
       }
+      // The browser indexer's per-card cost: the index visit's whole round
+      // trip as the pass waited on it, so it holds the server's own time for
+      // the visit; and on this split pipeline the index visit is the only
+      // visit, so it is the server's time plus the transport at most.
+      let indexVisit = (
+        diagRow?.diagnostics as {
+          indexVisitClientMs?: { indexVisit?: number };
+        } | null
+      )?.indexVisitClientMs?.indexVisit as number;
+      let serverMs = (diagRow?.diagnostics as { totalElapsedMs?: number })
+        ?.totalElapsedMs as number;
+      let renderRpc = clientMs?.renderRpc as number;
+      assert.true(
+        indexVisit > 0,
+        `indexVisitClientMs.indexVisit is measured, got: ${indexVisit}`,
+      );
+      assert.true(
+        indexVisit >= serverMs,
+        `indexVisitClientMs.indexVisit (${indexVisit}) holds the server's time for the visit (${serverMs})`,
+      );
+      assert.true(
+        indexVisit <= serverMs + renderRpc,
+        `indexVisitClientMs.indexVisit (${indexVisit}) is the server render (${serverMs}) plus transport (${renderRpc}) at most`,
+      );
 
       // The model build's four stages ride the same channel. They are the
       // dominant part of a card-instance visit's `indexRoutesMs.card.meta`
@@ -2958,6 +3031,72 @@ module(basename(import.meta.filename), function () {
           realm.realmIndexUpdater.stats.instancesIndexed,
           1,
           'indexed updated instance',
+        );
+      });
+
+      test("an incremental job records its write's time to queryable, queue wait included", async function (assert) {
+        let { blocker, release } = await startIndexingGroupBlocker();
+        let heldMs: number;
+        let jobId: number;
+        try {
+          let update = realm.realmIndexUpdater.update(
+            [new URL(`${testRealm}mango`)],
+            { clientRequestId: 'write-to-queryable' },
+          );
+          jobId = (await waitUntil(
+            async () => {
+              let [row] = (await testDbAdapter.execute(
+                `SELECT id FROM jobs
+                  WHERE job_type = 'incremental-index'
+                    AND (concurrency_group = $1 OR lane_family = $1)
+                    AND status = 'unfulfilled'`,
+                { bind: [`indexing:${realm.url}`] },
+              )) as { id: number }[];
+              return row?.id;
+            },
+            {
+              timeout: 3000,
+              interval: 50,
+              timeoutMessage: 'expected a pending incremental job',
+            },
+          )) as number;
+          // The write's job waits behind the blocker for this long at least.
+          let heldFrom = Date.now();
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          heldMs = Date.now() - heldFrom;
+          release.fulfill();
+          await Promise.all([blocker.done, update]);
+        } finally {
+          release.fulfill();
+        }
+        let [job] = (await testDbAdapter.execute(
+          `SELECT result, created_at, finished_at FROM jobs WHERE id = $1`,
+          { bind: [jobId] },
+        )) as {
+          result: {
+            phaseTimings?: { enqueueToCommitMs?: number; visitLoopMs?: number };
+            queueClaim?: { queueWaitMs?: number };
+          };
+          created_at: string;
+          finished_at: string;
+        }[];
+        let enqueueToCommitMs = job.result.phaseTimings
+          ?.enqueueToCommitMs as number;
+        assert.true(
+          enqueueToCommitMs >=
+            heldMs + (job.result.phaseTimings?.visitLoopMs as number),
+          `enqueueToCommitMs (${enqueueToCommitMs}) counts the ${heldMs} ms the job waited in the queue and its visits (${job.result.phaseTimings?.visitLoopMs} ms)`,
+        );
+        assert.true(
+          enqueueToCommitMs >= (job.result.queueClaim?.queueWaitMs as number),
+          `enqueueToCommitMs (${enqueueToCommitMs}) holds the queue wait the claim measured (${job.result.queueClaim?.queueWaitMs})`,
+        );
+        let jobWallMs =
+          new Date(job.finished_at).getTime() -
+          new Date(job.created_at).getTime();
+        assert.true(
+          enqueueToCommitMs <= jobWallMs + 50,
+          `enqueueToCommitMs (${enqueueToCommitMs}) ends before the job finished (${jobWallMs} ms after its enqueue)`,
         );
       });
 
