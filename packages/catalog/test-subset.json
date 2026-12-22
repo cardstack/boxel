@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "ed568c41d1d3d7f41abd2d4025ea78c2950092a9",
+  "revision": "f1011654dcb99536cba95da2c78d8a83a8b2f824",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
@@ -33,7 +33,8 @@
       "Integration | realm config policy standing",
       "Integration | policy-scoped search",
       "Integration | a realm that checks permissions",
-      "Acceptance | realm config | Automations"
+      "Acceptance | realm config | Automations",
+      "Acceptance | host URL manager | visitor access"
     ],
     "realmServer": [
       "anonymous-home-page-test",
@@ -106,7 +107,8 @@
       "refusal-matrix/realm-server-test",
       "refusal-matrix/realm-test",
       "server-endpoints/delegated-session-federated-endpoints-test",
-      "server-endpoints/policy-scoped-search-test"
+      "server-endpoints/policy-scoped-search-test",
+      "visitor-access-test"
     ]
   }
 }

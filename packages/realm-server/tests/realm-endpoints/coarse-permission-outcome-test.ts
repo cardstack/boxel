@@ -16,6 +16,7 @@ import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { routeFlagsOf } from '@cardstack/runtime-common/router';
 import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import { LINT } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
 import {
   setupPermissionedRealmCached,
   createJWT,
@@ -703,6 +704,33 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    test("the lint route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter((route) => route.method === 'QUERY' && route.path === '/_lint');
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(name, LINT.name, 'name');
+      assert.strictEqual(level, LINT.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(LINT.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_lint`, {
+          method: 'QUERY',
+          headers: { Accept: SupportedMimeType.JSON },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: LINT.name, level: LINT.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
     // The dispatches made on a request's path alone declare descriptors of
     // their own, one per entry mode for the catch-alls, which no router
     // route lists.
@@ -979,6 +1007,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+          `GET ${SupportedMimeType.JSONAPI} /_definition`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,

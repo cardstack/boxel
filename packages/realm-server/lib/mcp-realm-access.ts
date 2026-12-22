@@ -28,16 +28,20 @@ import {
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  rri,
+  isPrefixForm,
   SearchBoundError,
   SearchRequestError,
   type DBAdapter,
   type Expression,
   type Query,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
   isRealmRefusal,
   realmAccessWith,
   type Capabilities,
+  type CaptureInput,
   type CaptureResult,
   type JsonApiDocument,
   type RealmAccess,
@@ -74,6 +78,12 @@ import {
   checkCapabilities,
   type CapabilityCheckResult,
 } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import { lint } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
+import {
+  definitionDocument,
+  readDefinition,
+  type DefinitionRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-definition';
 import {
   connectorReadFor,
   type FileRead,
@@ -107,6 +117,12 @@ import {
   type CaptureInput as CaptureCallInput,
   type CaptureOutcome,
 } from '../realm-procedures/procedures/capture.ts';
+import {
+  CREATE_WORKSPACE_FAILURE,
+  createdWorkspaceDocument,
+  createWorkspace,
+} from '../realm-procedures/procedures/create-workspace.ts';
+import { realmCreationAttributesProblem } from '../handlers/create-realm.ts';
 import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
@@ -149,7 +165,8 @@ export type InProcessRealmAccessHost = ClearHost &
   ProcedureHost<typeof listWorkspaces> &
   ProcedureHost<typeof searchEntries> &
   ProcedureHost<typeof prerenderModule> &
-  ProcedureHost<typeof captureProcedure> & {
+  ProcedureHost<typeof captureProcedure> &
+  ProcedureHost<typeof createWorkspace> & {
     realmFor(url: URL): Promise<Realm | undefined>;
     // The rate buckets every call is held to, and where they are counted.
     mcpLimits: McpLimits;
@@ -250,28 +267,75 @@ export function inProcessRealmAccess(
     // refused `render-credential-unavailable` until the route has a tab-token
     // path (ADR 021 §1.5).
     prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
+    // Through the realm server's `execute`, as `/_create-realm` is served.
+    // The input mirrors the route's attributes, and is checked as the route
+    // checks them once Clear admits the caller, named from the attribute on.
+    // The answer is the route's document. An endpoint that
+    // exists is `already-exists`, so a retry whose first attempt landed makes
+    // no second workspace.
+    createWorkspace: (input, caller) =>
+      runOnServer(
+        host,
+        createWorkspace,
+        caller,
+        {
+          target: { kind: 'caller' },
+          input: async () => {
+            let problem =
+              typeof input === 'object' && input !== null
+                ? realmCreationAttributesProblem(input)
+                : 'the workspace is named by an object';
+            return problem ? invalidInput(caller, problem) : input;
+          },
+        },
+        {
+          failure: CREATE_WORKSPACE_FAILURE,
+          answer: async (created) => createdWorkspaceDocument(created),
+        },
+      ),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
-    // wait does. The filter to one write's pass is not served.
-    indexingErrors: (input, caller) => {
-      let filter = (['touchedBy', 'waitMs'] as const).filter(
-        (key) => input[key] !== undefined,
-      );
-      if (filter.length > 0) {
-        return Promise.resolve({
-          refused: 'not-implemented',
-          message: `indexingErrors does not take ${filter.join(' or ')}`,
-        });
-      }
-      return runInRealm(host, input.realm, indexingErrors, caller, {
-        input: ({ url }) => ({ url, skipIndexWait: false }),
+    // wait does. `touchedBy` and `waitMs` reach the procedure as the route's
+    // query reads them, so the report on one write, and a filter it refuses
+    // `invalid-input`, are the route's.
+    indexingErrors: (input, caller) =>
+      runInRealm(host, input.realm, indexingErrors, caller, {
+        input: ({ url }) => ({
+          url,
+          skipIndexWait: false,
+          ...(input.touchedBy !== undefined
+            ? { touchedBy: input.touchedBy }
+            : {}),
+          ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
+        }),
         answer: reportOf,
         failure: {
           answer: 'The indexing errors could not be read. Try again.',
           log: 'read indexing errors',
         },
-      });
-    },
+      }),
+    // Through the realm's own `execute`, in the realm that holds the module,
+    // as the definition route is served, so that realm's Clear judges whether
+    // the caller may read the type (ADR 057 §1.1). A module in prefix form, as
+    // a definition names a field's type, reaches the procedure as the URL it
+    // resolves to, and is answered in the form the call named it, as the
+    // route answers it (ADR 002 §1.3).
+    readDefinition: (input, caller) =>
+      runInRealm(host, input.module, readDefinition, caller, {
+        input: ({ url }) => ({
+          codeRef: { module: rri(url), name: input.name },
+        }),
+        answer: (read, url) =>
+          definitionDocumentOf(
+            read,
+            isPrefixForm(input.module) ? rri(input.module) : rri(url),
+            input.name,
+          ),
+        failure: {
+          answer: 'The definition could not be read. Try again.',
+          log: 'read a definition',
+        },
+      }),
     // Through the realm's own `execute`, as the capability check route is
     // served, under the clearance Clear grants the call for the workspace
     // the call names (ADR 057 §1.1). The questions reach the check as the
@@ -293,6 +357,20 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The capabilities could not be checked. Try again.',
           log: 'check capabilities',
+        },
+      }),
+    // Through the realm's own `execute`, as the lint route is served, under
+    // the clearance Clear grants the call for the workspace it names. The
+    // source and the file name reach the lint as the route's body and its
+    // `X-Filename` header carry them, so a source the route refuses as empty
+    // is refused here, as invalid input, and the report is the route's.
+    lint: ({ realm, filename, source }, caller) =>
+      runInRealm(host, realm, lint, caller, {
+        input: () => ({ source, filename }),
+        answer: (report) => report,
+        failure: {
+          answer: 'The source could not be linted. Try again.',
+          log: 'lint a source',
         },
       }),
     // Through the realm's own `execute`, as the card+source route is served,
@@ -344,27 +422,24 @@ export function inProcessRealmAccess(
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
     // decoded only once Clear admits the caller, with `format` defaulting to
-    // `isolated` where the call names none. The capture's bytes are the
-    // answer. A render that failed is `not-found` where the index holds no
-    // card or file by the name the call gave, and `render-failed` otherwise,
-    // in the words the route gives that caller. One still running when the
-    // wait ran out is `unavailable`: where the job keeps its capture, a retry
-    // answers from the store, and the model is told when to try again; where
-    // it doesn't (a batch, a crop, a `fitted` capture, a source not yet
-    // indexed), the model is told a retry draws it again from the start.
+    // `isolated` where the call names none. A call that names no realm is
+    // about the realm this server serves that holds its card or file, found
+    // as `runInRealm` finds one, with the card or file named as that realm
+    // names it. The capture's bytes are the answer. A render that failed is
+    // `not-found` where the index holds no card or file by the name the call
+    // gave, and `render-failed` otherwise, in the words the route gives that
+    // caller. One still running when the wait ran out is `unavailable`: where
+    // the job keeps its capture, a retry answers from the store, and the
+    // model is told when to try again; where it doesn't (a batch, a crop, a
+    // `fitted` capture, a source not yet indexed), the model is told a retry
+    // draws it again from the start.
     async capture(input, caller) {
       try {
-        let target = await registeredRealm(host.dbAdapter, input.realm);
-        if ('refused' in target) {
-          return {
-            refused:
-              target.refused.code === 'not-found'
-                ? 'not-found'
-                : 'invalid-input',
-            message: target.message,
-          };
+        let found = await captureTarget(host, input);
+        if (isRealmRefusal(found)) {
+          return found;
         }
-        let { realm: _realm, ...attributes } = input;
+        let { target, attributes } = found;
         let named = undefined as CaptureCallInput | undefined;
         let outcome = await runOnServer(
           host,
@@ -526,29 +601,67 @@ async function runInRealm<I, O, T>(
 
 // The realm this server serves that holds the URL `named`, with the URL as
 // that realm names it: the lookup matches a realm whatever the URL's scheme,
-// so the URL takes the realm's before anything reads it. A name that is no
-// URL is invalid input, and one no realm here holds is not found.
+// so the URL takes the realm's before anything reads it. A name in prefix form
+// (`@cardstack/base/string`) is resolved through the server's realm mappings
+// first (ADR 002 §1.3). A name that is neither is invalid input, and one no
+// realm here holds is not found.
 async function realmHolding(
   host: InProcessRealmAccessHost,
   named: string,
 ): Promise<{ realm: Realm; url: URL } | RealmRefusal> {
   let url: URL;
-  try {
-    url = new URL(named);
-  } catch {
-    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  if (isPrefixForm(named)) {
+    try {
+      url = host.virtualNetwork.toURL(named);
+    } catch {
+      return {
+        refused: 'not-found',
+        message: `no workspace on this server holds ${named}`,
+      };
+    }
+  } else {
+    try {
+      url = new URL(named);
+    } catch {
+      return {
+        refused: 'invalid-input',
+        message: `${named} is not a URL or a prefix-form name`,
+      };
+    }
   }
   let realm = await host.realmFor(url);
   if (realm) {
     url.protocol = new URL(realm.url).protocol;
   }
   if (!realm || !realm.paths.inRealm(url)) {
-    return {
-      refused: 'not-found',
-      message: `no workspace on this server holds ${named}`,
-    };
+    return { refused: 'not-found', message: notHeldHere(named) };
   }
   return { realm, url };
+}
+
+// A URL no realm here holds, in the words every lookup by URL answers it with.
+function notHeldHere(named: string): string {
+  return `no workspace on this server holds ${named}`;
+}
+
+// The registered realm that holds a URL the call named, as the target a
+// realm-server procedure runs against, and the URL as that realm spells it:
+// what a call that names a card, a file or a module and no realm runs on.
+async function serverTargetHolding(
+  host: InProcessRealmAccessHost,
+  named: string,
+): Promise<
+  { target: Extract<Target, { kind: 'realm' }>; url: URL } | RealmRefusal
+> {
+  let holding = await realmHolding(host, named);
+  if ('refused' in holding) {
+    return holding;
+  }
+  let target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+  if (!target) {
+    return { refused: 'not-found', message: notHeldHere(named) };
+  }
+  return { target, url: holding.url };
 }
 
 // Runs a realm-server procedure for a call: the realm server's counterpart of
@@ -633,14 +746,9 @@ async function runModuleCheck(
   named: string,
   caller: RealmServerMcpCaller,
 ): Promise<JsonApiDocument | RealmRefusal> {
-  let holding: Awaited<ReturnType<typeof realmHolding>>;
-  let target: Target | undefined;
+  let held: Awaited<ReturnType<typeof serverTargetHolding>>;
   try {
-    holding = await realmHolding(host, named);
-    if ('refused' in holding) {
-      return holding;
-    }
-    target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+    held = await serverTargetHolding(host, named);
   } catch (e: unknown) {
     reportFailure(
       log,
@@ -649,17 +757,17 @@ async function runModuleCheck(
     );
     return { refused: 'unavailable', message: PRERENDER_MODULE_FAILURE.answer };
   }
-  let notHere = `no workspace on this server holds ${named}`;
-  if (!target) {
-    return { refused: 'not-found', message: notHere };
+  if (isRealmRefusal(held)) {
+    return held;
   }
-  let url = holding.url.href;
+  let { target } = held;
+  let url = held.url.href;
   let checked = await runOnServer(
     host,
     prerenderModule,
     caller,
     { target, input: async () => ({ url }) },
-    { notFound: notHere, failure: PRERENDER_MODULE_FAILURE },
+    { notFound: notHeldHere(named), failure: PRERENDER_MODULE_FAILURE },
   );
   if (isRealmRefusal(checked)) {
     return checked.refused === 'render-credential-unavailable'
@@ -852,6 +960,51 @@ async function realmsToSearch(
   return realms;
 }
 
+// The realm a capture is about, and the rest of its input as the route's
+// attributes: the realm the call names, read as the route reads it; or, where
+// it names none, the realm this server serves that holds the card or file it
+// names, which is then named as that realm names it. A call naming neither a
+// realm nor a card or file is about no realm, so it is invalid input.
+async function captureTarget(
+  host: InProcessRealmAccessHost,
+  { realm, ...attributes }: CaptureInput,
+): Promise<
+  | {
+      target: Extract<Target, { kind: 'realm' }>;
+      attributes: Omit<CaptureInput, 'realm'>;
+    }
+  | RealmRefusal
+> {
+  if (realm !== undefined) {
+    let target = await registeredRealm(host.dbAdapter, realm);
+    if ('refused' in target) {
+      return {
+        refused:
+          target.refused.code === 'not-found' ? 'not-found' : 'invalid-input',
+        message: target.message,
+      };
+    }
+    return { target, attributes };
+  }
+  let field: 'fileURL' | 'cardId' =
+    attributes.fileURL != null ? 'fileURL' : 'cardId';
+  let named = attributes[field];
+  if (typeof named !== 'string' || !named) {
+    return {
+      refused: 'invalid-input',
+      message: 'a capture names a card (cardId) or a file (fileURL)',
+    };
+  }
+  let held = await serverTargetHolding(host, named);
+  if (isRealmRefusal(held)) {
+    return held;
+  }
+  return {
+    target: held.target,
+    attributes: { ...attributes, [field]: held.url.href },
+  };
+}
+
 const CAPTURE_FAILURE = {
   answer: 'The capture could not be made. Try again.',
   log: 'make a capture',
@@ -940,6 +1093,33 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 // never meets that case; no test compares the two on a published realm.
 function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
+}
+
+// A type's definition as the connector's answer: the document the definition
+// route sends, naming the module as `module` spells it. A definition not built
+// in time is `unavailable`, as the card read answers its type's, and says when
+// to call again.
+function definitionDocumentOf(
+  read: DefinitionRead,
+  module: RealmResourceIdentifier,
+  name: string,
+): JsonApiDocument | RealmRefusal {
+  if (!read) {
+    return {
+      refused: 'not-found',
+      message: `${module} exports no card, field or file type named ${name}`,
+    };
+  }
+  if (read.kind === 'not-ready') {
+    return {
+      refused: 'unavailable',
+      message: `${read.title}: ${read.detail}`,
+      ...(read.retryAfterSeconds !== undefined
+        ? { next: `Call again in ${read.retryAfterSeconds} seconds.` }
+        : {}),
+    };
+  }
+  return definitionDocument({ ...read.definition, module });
 }
 
 // A capability check's answer as the connector's: the same answers. A
@@ -1060,6 +1240,9 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     // Named as the connector names the statuses they are answered with.
     case 'conflict':
       return 'version-conflict';
+    // A retry whose first attempt landed is refused so.
+    case 'already-exists':
+      return 'already-exists';
     case 'unprocessable':
       return 'invalid-input';
     case 'too-early':
@@ -1082,6 +1265,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'unavailable';
     case 'invalid-query':
     case 'invalid-capability-check':
+    case 'empty-lint-source':
       return 'invalid-input';
     case 'operation-refused':
     case 'card-write-refused':

@@ -362,7 +362,7 @@ export class RenderRunner {
       `post-render reset of tab ${pageId} for ${affinityKey} ` +
         (outcome.status === 'timed-out'
           ? `did not reach the standby route within ${this.#postRenderResetMs}ms`
-          : `failed: ${outcome.error ?? 'unknown error'}`) +
+          : `failed after ${outcome.elapsedMs}ms: ${outcome.error ?? 'unknown error'}`) +
         `; retiring the tab so its rendered card cannot keep running into the next render`,
     );
     await this.#retireUnresetTab(affinityKey, pageId, 'reset-failed');

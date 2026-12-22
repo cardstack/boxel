@@ -8,6 +8,8 @@ import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
+import type { ResolvedCodeRef } from '../code-ref.ts';
+import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -21,7 +23,10 @@ import type {
   SpentConnectCode,
 } from '../db-queries/connect-session-queries.ts';
 import type { RunOverlayEntry } from '../run-overlay.ts';
-import type { LooseSingleCardDocument } from '../index.ts';
+import type {
+  LooseSingleCardDocument,
+  ModuleDefinitionResult,
+} from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type {
@@ -48,7 +53,9 @@ import type { PrerenderedHtmlFormat } from '../prerendered-html-format.ts';
 import type { HtmlQuery } from '../resource-types.ts';
 import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
+import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
+import type { LintArgs, LintResult } from '../tasks/lint.ts';
 import type {
   CardCreateDocument,
   CardWritten,
@@ -186,11 +193,19 @@ export interface RealmProcedureHost {
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
+  // How the indexing of the write a client request id names went, waiting up
+  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
+  // table, so it answers the same on every replica.
+  writeIndexOutcome(
+    clientRequestId: string,
+    waitMs: number,
+  ): Promise<WriteIndexOutcome>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
-  // ordered by type and URL.
-  indexingErrorRows(): Promise<IndexingErrorRow[]>;
-  staleRenderingRows(): Promise<StaleRenderingRow[]>;
+  // ordered by type and URL. Given `urls` (spelled as `boxel_index.url`),
+  // only the rows at those URLs.
+  indexingErrorRows(urls?: string[]): Promise<IndexingErrorRow[]>;
+  staleRenderingRows(urls?: string[]): Promise<StaleRenderingRow[]>;
   // What a run staged at a path in this realm (ADR 027 §1.3): the file's
   // bytes, its removal, or undefined where it staged nothing there and for a
   // run that may only read the realm.
@@ -226,6 +241,17 @@ export interface RealmProcedureHost {
   // Whether the user's sessions were revoked after a session issued at
   // `issuedAt` (epoch seconds) was minted.
   sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
+  // A type's entry in the realm's definition cache, read without rendering
+  // anything: found, or why not (`CachedDefinitionEntryResult`).
+  cachedDefinitionEntry(
+    codeRef: ResolvedCodeRef,
+  ): Promise<CachedDefinitionEntryResult>;
+  // A type's entry, read through the cache as a request reads it: a miss
+  // renders the module, bounded by the request deadline. It throws as the
+  // request path's lookup does: `definition-not-ready` where the definition
+  // isn't built in time or the lookup failed transiently, and
+  // `FilterRefersToNonexistentTypeError` where there is no such type.
+  definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
@@ -258,6 +284,9 @@ export interface RealmProcedureHost {
   // The modules a card's instance depends on. Throws where the index holds no
   // instance for the URL.
   cardDependencies(url: URL): Promise<string[]>;
+  // Lints and autofixes a module's source under its file name, as the
+  // realm's lint job does, or as the adapter's `lintStub` does in a test.
+  lint(args: Required<LintArgs>): Promise<LintResult>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;

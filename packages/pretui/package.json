@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
+    "lint:eslint-config": "node --test scripts/eslint-config.test.mjs",
     "lint:hbs": "ember-template-lint .",
     "lint:hbs:fix": "ember-template-lint . --fix",
     "lint:js": "eslint . --ext .ts,.gts --cache",

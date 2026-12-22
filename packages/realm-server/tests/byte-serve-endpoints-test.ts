@@ -201,6 +201,35 @@ module(basename(import.meta.filename), function () {
         }
       });
 
+      // A 304 doesn't resend the content type, so a cache holding a file under
+      // a type the realm no longer serves keeps that type until the validator
+      // moves.
+      test('the validator changes when only the content type does', async function (assert) {
+        let pinnedMtime = new Date('2026-01-01T00:00:00Z');
+        let etags: string[] = [];
+        for (let [path, contentType] of [
+          ['same-bytes.wav', 'audio/wav'],
+          ['same-bytes.flac', 'audio/flac'],
+        ]) {
+          await upload(`/${path}`, pngBytes);
+          utimesSync(join(testRealmPath, path), pinnedMtime, pinnedMtime);
+          let response = await request.get(`/${path}`).set('Accept', 'audio/*');
+          assert.strictEqual(response.status, 200, `${path} HTTP 200 status`);
+          assert.strictEqual(
+            response.headers['content-type'],
+            contentType,
+            `${path} is served as ${contentType}`,
+          );
+          etags.push(response.headers['etag']);
+        }
+        assert.ok(etags[0], 'the first file carries a validator');
+        assert.notStrictEqual(
+          etags[0],
+          etags[1],
+          'the same bytes and modification time under another content type get a validator of their own',
+        );
+      });
+
       // A prerender tab revalidates every file a render fetches, so a rewrite
       // in the second it last read has to move the validator it holds, or the
       // render is built from the bytes from before the write.

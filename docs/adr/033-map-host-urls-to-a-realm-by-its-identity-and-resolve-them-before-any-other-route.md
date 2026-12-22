@@ -68,6 +68,9 @@ process. A process that caches host URLs MUST drop a host's entries when a
 change to that host is announced. It MUST NOT keep an entry for longer than a
 fixed time without reading the table again, so a lost announcement cannot keep
 a stale entry. A removed host URL MUST answer 404, and MUST NOT redirect.
+A page on a host that a host URL can be on (§1.6), which names no host URL
+and no realm, MUST answer 404, and MUST NOT be stored by a cache, so that a
+host URL added there later is served when its request returns.
 When a removed host URL's address is also a published realm's URL, removing
 the host URL MUST also remove that published realm, so that the lookup by URL
 cannot serve it. Deleting a realm MUST delete its host URLs.

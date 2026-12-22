@@ -2,8 +2,9 @@
 // real <legend>, so what it controls is that pairing, the native disabled
 // inheritance, the description wiring and the orientation attribute.
 //
-// Run with `boxel test`; deployment leaves `*.test.gts` off the realm. No assertion touches a computed style: the
-// component's own `<style scoped>` is inert in this harness.
+// Run with `boxel test`; deployment leaves `*.test.gts` off the realm. The
+// component's own `<style scoped>` is inert in this harness, so the layout
+// tests fetch fieldset.gts and inject its real rules.
 import { module, test } from 'qunit';
 import { render } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
@@ -16,6 +17,19 @@ function root(): HTMLFieldSetElement {
 }
 function legend(): HTMLLegendElement | null {
   return root().querySelector('legend');
+}
+
+// The <style scoped> block of fieldset.gts, verbatim. Its selectors are plain
+// classes before scoping, so they match the rendered markup as they are. The
+// harness names the workspace it serves in its page's realmURL parameter.
+async function componentCss(): Promise<string> {
+  let realm = new URLSearchParams(location.search).get('realmURL');
+  if (!realm) throw new Error('the harness page has no realmURL parameter');
+  let source = await (await fetch(new URL('components/fieldset.gts', realm))).text();
+  let match = source.match(/<style scoped>([\s\S]*?)<\/style>/);
+  if (!match) throw new Error('fieldset.gts has no <style scoped> block');
+  // the harness serves the template body escaped, so a comment ends `*\/`
+  return match[1]!.replace(/\\\//g, '/');
 }
 
 module('Pretui | components/fieldset', function (hooks) {
@@ -125,6 +139,70 @@ module('Pretui | components/fieldset', function (hooks) {
       </template>,
     );
     assert.strictEqual(root().dataset['orientation'], 'horizontal');
-    assert.strictEqual(root().querySelectorAll('.pretui-fieldset-body > *').length, 2, 'the controls sit in the body');
+    assert.strictEqual(root().querySelectorAll('[data-test-pretui-fieldset-body] > *').length, 2, 'the controls sit in the body');
+  });
+
+  module('layout', function (hooks) {
+    let sheet: HTMLStyleElement;
+    hooks.beforeEach(async function () {
+      sheet = document.head.appendChild(document.createElement('style'));
+      sheet.textContent = `${await componentCss()}
+        [data-test-context] { font-size: 20px; }
+        [data-test-gap] { --pretui-fieldset-gap: 24px; }`;
+    });
+    hooks.afterEach(function () {
+      sheet.remove();
+    });
+    const body = () => root().querySelector('[data-test-pretui-fieldset-body]') as HTMLElement;
+    const px = (el: Element, prop: string) => parseFloat(getComputedStyle(el).getPropertyValue(prop));
+
+    test('the body inherits its type size from where the fieldset sits; the legend and description keep theirs', async function (assert) {
+      await render(
+        <template>
+          <div data-test-context>
+            <Fieldset @legend='Roast profile' @description='Applied to every lot.'>
+              <span data-test-body-text>Lot 7</span>
+            </Fieldset>
+          </div>
+        </template>,
+      );
+      let text = document.querySelector('[data-test-body-text]') as HTMLElement;
+      assert.strictEqual(px(text, 'font-size'), 20, 'body text is the context size');
+      assert.true(px(legend()!, 'font-size') < 20, 'the legend sets its own size');
+      assert.true(px(root().querySelector('[data-test-pretui-fieldset-desc]')!, 'font-size') < 20, 'so does the description');
+    });
+
+    test('--pretui-fieldset-gap sets the gap between parts', async function (assert) {
+      await render(
+        <template>
+          <Fieldset @legend='Roast profile' data-test-gap>
+            <Checkbox @label='Light' />
+            <Checkbox @label='Dark' />
+          </Fieldset>
+        </template>,
+      );
+      assert.strictEqual(px(body(), 'row-gap'), 24, 'between the controls');
+      assert.strictEqual(px(body(), 'margin-block-start'), 18, 'and, at three quarters, under the legend');
+    });
+
+    test('a hidden legend adds no space above the body or the description', async function (assert) {
+      await render(
+        <template>
+          <Fieldset @legend='Roast profile' @hideLegend={{true}}>
+            <Checkbox @label='Light' />
+          </Fieldset>
+        </template>,
+      );
+      assert.strictEqual(px(body(), 'margin-block-start'), 0, 'the body starts at the top');
+
+      await render(
+        <template>
+          <Fieldset @legend='Roast profile' @hideLegend={{true}} @description='Applied to every lot.'>
+            <Checkbox @label='Light' />
+          </Fieldset>
+        </template>,
+      );
+      assert.strictEqual(px(root().querySelector('[data-test-pretui-fieldset-desc]')!, 'margin-block-start'), 0, 'so does the description');
+    });
   });
 });
