@@ -100,7 +100,18 @@ module('Unit | virtual-network shouldRetryFetch', function () {
     });
   });
 
-  test('does not retry non-base realms that share the real CI host', function (assert) {
+  test('retries skills-realm fetches addressed at the real CI *.localhost host', function (assert) {
+    withEnvironment('test', () => {
+      assert.true(
+        shouldRetryFetch(
+          new URL('https://realm-server.ci.localhost/skills/index.md'),
+        ),
+        'the default skill at realm-server.ci.localhost is retryable',
+      );
+    });
+  });
+
+  test('does not retry user realms that share the real CI host', function (assert) {
     withEnvironment('test', () => {
       assert.false(
         shouldRetryFetch(
