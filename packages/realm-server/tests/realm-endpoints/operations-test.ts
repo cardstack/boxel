@@ -410,6 +410,12 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         'report-base-refused',
         'report-base-read',
         'report-base-read-stale',
+        // One per enforced-base-version test, for the same reason.
+        'report-enforce-field',
+        'report-enforce-array',
+        'report-enforce-batch-1',
+        'report-enforce-batch-2',
+        'report-enforce-batch-3',
       ].map((name) => [`${name}.json`, reportFile()]),
     ),
     // The one report that is not open, so an operation asserting that it is
@@ -2589,10 +2595,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     // The comparison is the coordinator's and is made inside the write lock
     // against the bytes it read there; what these are about is the wire — the
     // spelling a caller sends a base version with, and that nothing reaches the
-    // stored file on the way through. A mismatch is reported and not refused:
-    // refusing a write on a stale base is what `If-Match` is for, on the card
-    // verbs, and a batch entry saying so would make the two mean the same
-    // thing.
+    // stored file on the way through. By default a mismatch is reported and
+    // not refused, so a batch that names a base is never refused for it unless
+    // it asks to be: the `enforced base versions` module below is that ask.
     module('base versions', function () {
       // The version a write reports is the token the next write names as its
       // base, so this reads one out of a result and sends it straight back.
@@ -2914,6 +2919,234 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.true(
           error.detail.includes('base version'),
           `the refusal says a create has no base version: ${error.detail}`,
+        );
+      });
+    });
+
+    // A batch that asks for its base versions to be enforced is refused whole,
+    // before anything is written, when any entry's target moved from the base
+    // it names. Without the ask a moved base is applied and reported, which
+    // the `base versions` module above covers.
+    module('enforced base versions', function (hooks) {
+      hooks.afterEach(function () {
+        realm.__testOnlySetBeforeBatchLock(undefined);
+      });
+
+      function enforced(...operations: unknown[]) {
+        return JSON.stringify({
+          'boxel:enforceBaseVersions': true,
+          'boxel:operations': operations,
+        });
+      }
+
+      function update(
+        href: string,
+        attributes: Record<string, unknown>,
+        baseVersion: string,
+      ) {
+        return invoke('update', {
+          href,
+          data: {
+            type: 'card',
+            attributes,
+            meta: { adoptsFrom: EXTERNAL_REPORT, baseVersion },
+          },
+        });
+      }
+
+      async function versionOf(href: string): Promise<string> {
+        let read = await request
+          .get(href)
+          .set('Accept', 'application/vnd.card+json');
+        if (read.status !== 200) {
+          throw new Error(`reading ${href}: ${read.status} ${read.text}`);
+        }
+        return read.body.data.meta.version;
+      }
+
+      // Holds the next batch that reaches the write lock until `change` has
+      // run, so a batch sent from a base can be overtaken by another sent
+      // from the same base.
+      function overtakeNextBatch(change: () => Promise<unknown>) {
+        realm.__testOnlySetBeforeBatchLock(async () => {
+          realm.__testOnlySetBeforeBatchLock(undefined);
+          await change();
+        });
+      }
+
+      // The two concurrent writers the option exists for. Both start from
+      // the same version, so whichever commits second would silently undo
+      // the first; enforced, it is refused instead and the first value stays.
+      for (let [label, path, overtaker, overtaken, field] of [
+        [
+          'the same field',
+          'report-enforce-field',
+          { status: 'escalated' },
+          { status: 'resolved' },
+          'status',
+        ],
+        [
+          'the same array',
+          'report-enforce-array',
+          { comments: [{ body: 'The overtaker’s list.' }] },
+          { comments: [{ body: 'The overtaken list.' }] },
+          'comments',
+        ],
+      ] as const) {
+        test(`of two batches changing ${label} from one base, the second is refused and names both versions`, async function (assert) {
+          let base = await versionOf(`/${path}`);
+          let landed: Awaited<ReturnType<typeof post>> | undefined;
+          overtakeNextBatch(async () => {
+            landed = await post(enforced(update(`/${path}`, overtaker, base)));
+          });
+
+          let refused = await post(
+            enforced(update(`/${path}`, overtaken, base)),
+          );
+
+          assert.strictEqual(
+            landed?.status,
+            200,
+            `the overtaking batch landed: ${landed?.text}`,
+          );
+          assert.strictEqual(
+            refused.status,
+            412,
+            `the overtaken batch was refused: ${refused.text}`,
+          );
+          let [error] = refused.body.errors;
+          assert.strictEqual(error.code, 'version-conflict');
+          assert.deepEqual(
+            error.meta.stale,
+            [
+              {
+                entry: 0,
+                id: `${testRealmHref}${path}`,
+                baseVersion: base,
+                version: landed!.body['atomic:results'][0].data.meta.version,
+              },
+            ],
+            'the refusal names the version sent and the version stored',
+          );
+          let stored = storedCard(`${path}.json`).data.attributes as Record<
+            string,
+            unknown
+          >;
+          assert.deepEqual(
+            field === 'comments'
+              ? (stored.comments as { body: string }[]).map((c) => c.body)
+              : stored[field],
+            field === 'comments'
+              ? ['The overtaker’s list.']
+              : (overtaker as { status: string }).status,
+            'the field holds what the first batch wrote',
+          );
+        });
+      }
+
+      test('a batch with one stale entry among several writes nothing', async function (assert) {
+        let paths = [1, 2, 3].map((n) => `report-enforce-batch-${n}`);
+        let before = paths.map((path) =>
+          readFileSync(realmFile(`${path}.json`), 'utf8'),
+        );
+        let versions = await Promise.all(
+          paths.map((path) => versionOf(`/${path}`)),
+        );
+
+        let response = await post(
+          enforced(
+            update(`/${paths[0]}`, { status: 'escalated' }, versions[0]),
+            update(
+              `/${paths[1]}`,
+              { status: 'escalated' },
+              'a-version-this-card-never-held',
+            ),
+            update(`/${paths[2]}`, { status: 'escalated' }, versions[2]),
+          ),
+        );
+
+        assert.strictEqual(response.status, 412, `HTTP 412: ${response.text}`);
+        let [error] = response.body.errors;
+        assert.strictEqual(error.meta.entry, 1, 'the stale entry is named');
+        assert.deepEqual(
+          error.meta.stale,
+          [
+            {
+              entry: 1,
+              id: `${testRealmHref}${paths[1]}`,
+              baseVersion: 'a-version-this-card-never-held',
+              version: versions[1],
+            },
+          ],
+          'only the stale entry is listed',
+        );
+        assert.deepEqual(
+          paths.map((path) => readFileSync(realmFile(`${path}.json`), 'utf8')),
+          before,
+          'no file changed, the fresh entries included',
+        );
+      });
+
+      test('a refusal names every stale entry', async function (assert) {
+        let paths = [1, 2, 3].map((n) => `report-enforce-batch-${n}`);
+        let versions = await Promise.all(
+          paths.map((path) => versionOf(`/${path}`)),
+        );
+
+        let response = await post(
+          enforced(
+            update(`/${paths[0]}`, { status: 'escalated' }, 'moved-0'),
+            update(`/${paths[1]}`, { status: 'escalated' }, versions[1]),
+            update(`/${paths[2]}`, { status: 'escalated' }, 'moved-2'),
+          ),
+        );
+
+        assert.strictEqual(response.status, 412, `HTTP 412: ${response.text}`);
+        let [error] = response.body.errors;
+        assert.deepEqual(
+          error.meta.stale.map(
+            (each: { entry: number; baseVersion: string; version: string }) => [
+              each.entry,
+              each.baseVersion,
+              each.version,
+            ],
+          ),
+          [
+            [0, 'moved-0', versions[0]],
+            [2, 'moved-2', versions[2]],
+          ],
+          'both stale entries are named with their current versions',
+        );
+      });
+
+      test('an enforce option that is not a boolean is refused', async function (assert) {
+        let before = readFileSync(
+          realmFile('report-enforce-batch-1.json'),
+          'utf8',
+        );
+        let response = await post(
+          JSON.stringify({
+            'boxel:enforceBaseVersions': 'yes',
+            'boxel:operations': [
+              update(
+                '/report-enforce-batch-1',
+                { status: 'escalated' },
+                'a-version-this-card-never-held',
+              ),
+            ],
+          }),
+        );
+
+        assert.strictEqual(response.status, 400, `HTTP 400: ${response.text}`);
+        let [error] = response.body.errors;
+        assert.true(
+          error.detail.includes('boxel:enforceBaseVersions'),
+          `the refusal names the member: ${error.detail}`,
+        );
+        assert.strictEqual(
+          readFileSync(realmFile('report-enforce-batch-1.json'), 'utf8'),
+          before,
+          'nothing was written',
         );
       });
     });

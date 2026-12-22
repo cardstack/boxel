@@ -332,6 +332,17 @@ export interface CommitBatchOptions {
   // isn't signed in is counted against their address's budget: only a batch
   // that would otherwise commit costs them anything.
   beforeCommit?: () => Promise<void>;
+  // Whether an entry's `baseVersion` must still hold for the batch to commit.
+  // Set, a batch with any entry whose base version differs from the version
+  // it staged over is refused whole with 412 `version-conflict`, naming every
+  // such entry and the version its target holds, and nothing is written.
+  // Absent, such an entry is applied and answers `baseMatched: false`, which
+  // leaves what a moved base means to the caller.
+  //
+  // It compares exactly what `baseMatched` reports, so a batch it refuses is
+  // one whose results would have said `false` somewhere. An entry that names
+  // no base version is not checked either way.
+  enforceBaseVersions?: boolean;
   // Whether to return only once the batch's index job has landed. Waiting is
   // the default: a caller that reports a version and a generation per entry
   // needs the generation, and a caller reading the cards back needs the rows.
@@ -635,6 +646,11 @@ export async function commitBatch(
         assertLinkedCardsSurvive(staged, paths, positions);
         assertWritesFit(core, staged, positions);
         await assertRemovalsAllowed(core, paths, staged, positions);
+        // Last, so a stale base is the only thing wrong with a batch it
+        // refuses: a caller that re-reads and resends has nothing else to fix.
+        if (opts.enforceBaseVersions) {
+          assertBaseVersionsHold(entries, staged, baseHashes, positions);
+        }
       } finally {
         timings?.add('stage', Date.now() - stageStart);
       }
@@ -1481,6 +1497,48 @@ function assertVersionable(entry: BatchEntry, position: EntryPosition): void {
     code: 'invalid-params',
     title: 'Invalid base version',
     detail: `entry ${position} is a ${entry.op}, which has no base version`,
+  });
+}
+
+// Refuse the batch when any entry's `baseVersion` differs from the version it
+// staged over (see `CommitBatchOptions.enforceBaseVersions`). One refusal names
+// every stale entry, with the version it sent and the version its target
+// holds, so a caller re-reads all of them at once instead of discovering them
+// one resend at a time.
+function assertBaseVersionsHold(
+  entries: readonly BatchEntry[],
+  staged: readonly StagedChange[],
+  baseHashes: readonly (string | undefined)[],
+  positions: readonly EntryPosition[],
+): void {
+  let stale = entries.flatMap((entry, index) => {
+    let { baseVersion } = entry;
+    if (baseVersion === undefined || baseHashes[index] === baseVersion) {
+      return [];
+    }
+    let version = baseHashes[index];
+    return [
+      {
+        entry: positions[index],
+        id: staged[index].id,
+        baseVersion,
+        ...(version === undefined ? {} : { version }),
+      },
+    ];
+  });
+  if (stale.length === 0) {
+    return;
+  }
+  let named = stale.map((each) => each.entry).join(', ');
+  throw new OperationFailure({
+    status: 412,
+    code: 'version-conflict',
+    title: 'Base version moved',
+    detail:
+      `${stale.length === 1 ? 'entry' : 'entries'} ${named} ` +
+      `${stale.length === 1 ? 'names a base version its target has' : 'name base versions their targets have'} ` +
+      `moved from; nothing was written`,
+    meta: { entry: stale[0].entry, stale },
   });
 }
 
@@ -2751,7 +2809,9 @@ async function commitStaged(
           : {}),
         ...(change.diagnostics ? { diagnostics: change.diagnostics } : {}),
         // Compared against the fingerprint the file carried before the commit,
-        // read inside this same lock. A mismatch is not an error — the write
+        // read inside this same lock. A batch that enforces base versions was
+        // refused before the commit on any mismatch, so it only ever reports
+        // `true` here. Otherwise a mismatch is not an error — the write
         // happened, and what a moved base means is the caller's to decide.
         ...(baseVersion === undefined
           ? {}

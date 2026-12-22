@@ -222,6 +222,31 @@ export function parseOperationsEnvelope(
   return parseMembers(operations, undefined, 0, paths, opts);
 }
 
+// Whether the batch asks for its entries' base versions to be enforced, read
+// from the body's `boxel:enforceBaseVersions`. With it, an entry whose
+// `baseVersion` its target has moved from refuses the whole batch before
+// anything is written (see `CommitBatchOptions.enforceBaseVersions`); without
+// it, such an entry is applied and answers `baseMatched: false`.
+//
+// Anything but a boolean is refused rather than read as off: a caller that
+// asked for enforcement and misspelled the value would otherwise get the
+// writes it was protecting against, with nothing to say so.
+export function enforcesBaseVersions(body: unknown): boolean {
+  let enforce = isPlainRecord(body)
+    ? body['boxel:enforceBaseVersions']
+    : undefined;
+  if (enforce === undefined) {
+    return false;
+  }
+  if (typeof enforce !== 'boolean') {
+    throw refuse(
+      `the request body carries a "boxel:enforceBaseVersions" that is not a ` +
+        `boolean`,
+    );
+  }
+  return enforce;
+}
+
 // How deep the groups in one batch may nest.
 //
 // The grammar itself is unbounded, and so is anything a caller would compose:

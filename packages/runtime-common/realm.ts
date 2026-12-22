@@ -519,6 +519,7 @@ import {
   atEntry,
   batchEntryFor,
   carriesOperationsExt,
+  enforcesBaseVersions,
   errorsDocument,
   invocationsIn,
   needsActor,
@@ -10326,6 +10327,7 @@ export class Realm {
       resolveIdentifier: (href: string) => this.#resolveAtomicHref(href),
     };
     let parsed = parseOperationsEnvelope(body, this.url, envelopeOptions);
+    let enforceBaseVersions = enforcesBaseVersions(body);
     // One row peek per target for the whole request: entries often name the
     // same card, and which behavior a name resolves to is read off the
     // target's stored type.
@@ -10727,6 +10729,7 @@ export class Realm {
           // place — which is the case the event's authorship naming exists
           // for, and the only front door that produces it.
           reportAuthorship: true,
+          ...(enforceBaseVersions ? { enforceBaseVersions } : {}),
           // The caller is waiting on this request, and the batch's own index
           // pass waits on the prerender pool. The wait is bounded, or skipped
           // when the caller asks, so a stalled pool costs the caller a
