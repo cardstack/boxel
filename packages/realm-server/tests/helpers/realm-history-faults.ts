@@ -6,8 +6,8 @@
 //   `Boxel-Journal-Seq` range, so no event was recorded twice or skipped;
 // * once recording is idle, the files on disk are the files at HEAD.
 
-import { join } from 'path';
-import { mkdtemp, readdir, readFile, rm } from 'fs/promises';
+import { dirname, join } from 'path';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import type { Test, SuperTest } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -39,7 +39,7 @@ import {
   SIZE_ONLY_MARKER_NAME,
   type RevisionRecord,
 } from '@cardstack/realm-historian/src/repo-format';
-import { isSweptPath } from '@cardstack/realm-historian/src/sweeper';
+import { isSweptPath, sweepKind } from '@cardstack/realm-historian/src/sweeper';
 import {
   __testOnlyAdvanceClock,
   __testOnlyBefore,
@@ -162,7 +162,9 @@ export class RecordingRealm {
   // `sizeOnlyThresholdBytes` the size above which an appended change is
   // recorded as a size-only entry. `reconcile` runs a reconcile pass when it
   // starts, and `dropWakeups` drops every journal wakeup, so only the poll
-  // every `pollMs` reads new events.
+  // every `pollMs` reads new events. `sweep` runs the sweeps `sweep()` asks
+  // for, and the daily one, which a realm with a HEAD that was never swept is
+  // due at once.
   start(
     controls: {
       before?: Partial<Record<RecorderStep, StepHook>>;
@@ -171,6 +173,7 @@ export class RecordingRealm {
       reconcile?: boolean;
       pollMs?: number;
       dropWakeups?: boolean;
+      sweep?: boolean;
     } = {},
   ): Historian {
     let historian = new Historian({
@@ -197,9 +200,14 @@ export class RecordingRealm {
         sizeOnlyThresholdBytes: controls.sizeOnlyThresholdBytes,
       },
       background: {
-        kinds: controls.reconcile
-          ? [reconcileKind({ db: this.db, everyMs: 60 * 60_000 })]
-          : [],
+        kinds: [
+          ...(controls.reconcile
+            ? [reconcileKind({ db: this.db, everyMs: 60 * 60_000 })]
+            : []),
+          ...(controls.sweep
+            ? [sweepKind({ db: this.db, pollEveryMs: 50 })]
+            : []),
+        ],
       },
       retention: false,
     });
@@ -311,6 +319,40 @@ export class RecordingRealm {
         },
       ],
       { actor: author },
+    );
+  }
+
+  // Writes `content` to `path` in the realm's directory, or deletes it when
+  // `content` is undefined, as an operator editing the volume would: with no
+  // event and no file meta.
+  async editOutOfBand(path: string, content: string | undefined) {
+    let file = join(this.directory, path);
+    if (content === undefined) {
+      await rm(file);
+    } else {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+  }
+
+  // Asks the running historian, started with `sweep`, for a sweep, and waits
+  // for one whose walk started after the request to be recorded.
+  async sweep(): Promise<void> {
+    await query(this.db, [
+      'UPDATE realm_history_state SET sweep_requested_at = clock_timestamp() WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    await waitUntil(
+      async () => {
+        let [row] = await query(this.db, [
+          'SELECT last_swept_at >= sweep_requested_at AS swept FROM realm_history_state WHERE realm_id =',
+          param(this.realmId),
+          '::uuid',
+        ]);
+        return row?.swept === true;
+      },
+      { ...WAIT, timeoutMessage: 'the sweep asked for was never recorded' },
     );
   }
 
