@@ -96,12 +96,17 @@
       "bytes": 1833
     },
     "accounts.js": {
-      "bytes": 3875,
+      "bytes": 6108,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/accounts.js",
-          "size": 6785
+          "size": 7228
+        },
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/security/app-handoff.js",
+          "size": 3038
         }
       ]
     },
@@ -2254,7 +2259,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 682809,
+      "bytes": 682504,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2648,11 +2653,6 @@
           "package": "@cardstack/secure-origin",
           "module": "src/screens/sign-in.gts",
           "size": 4495
-        },
-        {
-          "package": "@cardstack/secure-origin",
-          "module": "src/security/app-handoff.js",
-          "size": 3038
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3077,7 +3077,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/account-switch.gts",
-          "size": 11811
+          "size": 13494
         },
         {
           "package": "@cardstack/secure-origin",
