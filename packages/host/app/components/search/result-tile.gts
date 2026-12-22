@@ -451,24 +451,24 @@ export default class SearchResultTile extends Component<Signature> {
          from the tile's. Pin both to one radius, read here on the tile before
          the card's theme redefines the radius tokens, so the ring hugs the
          card with no gap at the corners. The card sits inside the tile's 1px
-         border, so its radius is 1px smaller to stay concentric. */
+         border, so its radius is 1px smaller to stay concentric. The radius is
+         set directly rather than through the Button's radius variable, which
+         would also reach every Button inside the card. */
       .item-button.adorn {
         --_tile-radius: var(--boxel-border-radius);
-        --boxel-button-border-radius: var(--_tile-radius);
+        border-radius: var(--_tile-radius);
       }
       .item-button.adorn .tile-card {
         border-radius: calc(var(--_tile-radius) - 1px);
       }
       /* Selection ring for adorn catalog items: the tile's own 1px border plus
-         a 2px spread, so the ring starts right at the card's edge. Defined
-         here on the item itself (rather than relying on AdornContext's :deep
-         stroke rule, which the portaled catalog item didn't reliably inherit),
-         darkening on hover to match the rest of the Adorn treatment.
-         `transition: none` makes the ring appear in lockstep with the
-         selection chip (which renders instantly) instead of fading in ~0.2s
-         later — and it's needed on the hover variant too, since a card is
-         normally hovered at the moment it's clicked to select, so that rule
-         governs the ring's first paint. The repeated `.adorn` outranks
+         a 2px spread, so the ring starts right at the card's edge, darkening
+         on hover to match the rest of the Adorn treatment. `transition: none`
+         makes the ring appear in lockstep with the selection chip (which
+         renders instantly) instead of fading in ~0.2s later — and it's needed
+         on the hover variant too, since a card is normally hovered at the
+         moment it's clicked to select, so that rule governs the ring's first
+         paint. The repeated `.adorn` outranks
          AdornContext's stroke rule, which would otherwise paint its own 4px
          ring over this one. */
       .item-button.adorn.adorn.selected,
