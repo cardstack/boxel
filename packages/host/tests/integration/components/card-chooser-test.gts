@@ -543,6 +543,32 @@ module('Integration | card-chooser', function (hooks) {
         'the full typed text is searched',
       );
     });
+
+    test('closing the chooser while typing leaves the next one empty', async function (assert) {
+      await waitFor('[data-test-card-chooser-modal]');
+      await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      await settled();
+      searchWires = [];
+
+      let field = document.querySelector(
+        '[data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'ornith';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await click('[data-test-card-chooser-cancel-button]');
+      await waitFor('[data-test-card-chooser-modal]', { count: 0 });
+
+      await click('[data-test-create-new-card-button]');
+      await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      assert
+        .dom('[data-test-search-field]')
+        .hasValue('', 'the reopened chooser starts with an empty search');
+      assert.deepEqual(
+        searchWires.filter((wire) => wire.includes('ornith')),
+        [],
+        'the text typed before closing was never searched',
+      );
+    });
   });
 
   module('component stability', function () {

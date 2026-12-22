@@ -105,6 +105,8 @@ function selectionEquals(
 }
 
 const DEFAULT_CHOOOSE_CARD_TITLE = 'Choose a Card';
+// Shorter than the search sheet's 300 ms: a chooser should feel quick to
+// narrow, and 150–250 ms still collapses a burst of keystrokes into one search.
 const SEARCH_KEY_DEBOUNCE_MS = 200;
 
 const captureElement = modifier(
@@ -460,6 +462,8 @@ export default class CardChooserModal extends Component<Signature> {
           preselectConsumingRealm: opts.preselectConsumingRealm,
           lockConsumingRealm: opts.lockConsumingRealm,
         });
+        // Text still waiting for the chooser underneath belongs to that one.
+        this.debouncedSetSearchKey.cancelAll();
         this.stateStack.push(cardChooserState);
       } finally {
         openingWaiter.endAsync(opening);
@@ -575,6 +579,7 @@ export default class CardChooserModal extends Component<Signature> {
       (s) => s.id === currentState!.id,
     );
     if (stateIndex >= 0) {
+      this.debouncedSetSearchKey.cancelAll();
       this.stateStack.splice(stateIndex, 1);
     }
   });
@@ -593,6 +598,7 @@ export default class CardChooserModal extends Component<Signature> {
     if (request) {
       request.deferred.fulfill(undefined);
     }
+    this.debouncedSetSearchKey.cancelAll();
     this.stateStack.pop();
   }
 
