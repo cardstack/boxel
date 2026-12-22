@@ -68,6 +68,8 @@ const Fields: TemplateOnlyComponent<{
     password: string;
     onUsername: (value: string) => void;
     onPassword: (value: string) => void;
+    usernameError?: string;
+    passwordError?: string;
     focusUsername: boolean;
     focusPassword: boolean;
   };
@@ -83,6 +85,8 @@ const Fields: TemplateOnlyComponent<{
       autocomplete='username'
       placeholder='Your email address'
       @value={{@username}}
+      @invalid={{if @usernameError true false}}
+      @errorMessage={{@usernameError}}
       @onInput={{@onUsername}}
       name='username'
       data-test-secure-username
@@ -100,6 +104,8 @@ const Fields: TemplateOnlyComponent<{
       autocomplete='current-password'
       placeholder='Your password'
       @value={{@password}}
+      @invalid={{if @passwordError true false}}
+      @errorMessage={{@passwordError}}
       @onInput={{@onPassword}}
       name='password'
       data-test-secure-password
@@ -135,6 +141,8 @@ export default class SignInForm extends Component<Signature> {
             @password={{this.state.password}}
             @onUsername={{this.setUsername}}
             @onPassword={{this.setPassword}}
+            @usernameError={{this.state.usernameError}}
+            @passwordError={{this.state.passwordError}}
             @focusUsername={{this.focusUsername}}
             @focusPassword={{this.focusPassword}}
           />
@@ -161,6 +169,8 @@ export default class SignInForm extends Component<Signature> {
           @password={{this.state.password}}
           @onUsername={{this.setUsername}}
           @onPassword={{this.setPassword}}
+          @usernameError={{this.state.usernameError}}
+          @passwordError={{this.state.passwordError}}
           @focusUsername={{this.focusUsername}}
           @focusPassword={{this.focusPassword}}
         />
@@ -173,6 +183,8 @@ export default class SignInForm extends Component<Signature> {
     password: '',
     submitting: false,
     error: undefined as string | undefined,
+    usernameError: undefined as string | undefined,
+    passwordError: undefined as string | undefined,
     google: undefined as unknown,
     startingGoogle: false,
   });
@@ -201,11 +213,13 @@ export default class SignInForm extends Component<Signature> {
   private setUsername = (value: string) => {
     this.state.username = value;
     this.state.error = undefined;
+    this.state.usernameError = undefined;
   };
 
   private setPassword = (value: string) => {
     this.state.password = value;
     this.state.error = undefined;
+    this.state.passwordError = undefined;
   };
 
   private forgotPassword = () => {
@@ -230,14 +244,17 @@ export default class SignInForm extends Component<Signature> {
     let password = String(data.get('password') ?? '');
     this.state.username = username;
     this.state.password = password;
-    let missing = !username.trim()
-      ? { field: 'username', error: 'Enter your email address or username.' }
-      : !password
-        ? { field: 'password', error: 'Enter your password.' }
+    this.state.usernameError = username.trim()
+      ? undefined
+      : 'Enter your email address or username.';
+    this.state.passwordError = password ? undefined : 'Enter your password.';
+    let missing = this.state.usernameError
+      ? 'username'
+      : this.state.passwordError
+        ? 'password'
         : undefined;
     if (missing) {
-      this.state.error = missing.error;
-      (form.elements.namedItem(missing.field) as HTMLInputElement).focus();
+      (form.elements.namedItem(missing) as HTMLInputElement).focus();
       return;
     }
     this.state.submitting = true;
