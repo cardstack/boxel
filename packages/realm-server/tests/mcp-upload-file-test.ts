@@ -208,6 +208,11 @@ module(basename(import.meta.filename), function (hooks) {
     return response.status === 200 ? (response.body as Buffer) : undefined;
   }
 
+  // A buffer's bytes as numbers, which QUnit compares by value.
+  function bytesOf(buffer: Buffer | undefined): number[] | undefined {
+    return buffer ? [...buffer] : undefined;
+  }
+
   test('is listed for a boxel:write token, as a write that replaces', async function (assert) {
     let { tools } = await (await writerClient()).listTools();
     let tool = tools.find((listed) => listed.name === UPLOAD_FILE_TOOL_NAME);
@@ -233,7 +238,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(saved[0].etag, 'the file version is answered');
     assert.strictEqual(checks, 'ok', JSON.stringify(answer));
     assert.ok(writeId);
-    assert.deepEqual(await stored('images/logo.png'), PNG);
+    assert.deepEqual(bytesOf(await stored('images/logo.png')), [...PNG]);
   });
 
   test('stores a file fetched from a URL', async function (assert) {
@@ -246,7 +251,7 @@ module(basename(import.meta.filename), function (hooks) {
       answer.structuredContent!.saved[0].path,
       'images/fetched.png',
     );
-    assert.deepEqual(await stored('images/fetched.png'), PNG);
+    assert.deepEqual(bytesOf(await stored('images/fetched.png')), [...PNG]);
   });
 
   test('refuses a URL at a private address, by literal or by a name that resolves to one, storing nothing', async function (assert) {
@@ -341,6 +346,6 @@ module(basename(import.meta.filename), function (hooks) {
       second.structuredContent!.saved[0].etag,
       'the same version',
     );
-    assert.deepEqual(await stored(args.path), PNG);
+    assert.deepEqual(bytesOf(await stored(args.path)), [...PNG]);
   });
 });
