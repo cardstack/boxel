@@ -357,6 +357,15 @@ const REALM_PROBES: RealmProbe[] = [
     body: 'x'.repeat(MATRIX_FILE_SIZE_LIMIT_BYTES + 1),
   },
   {
+    // A file that doesn't exist, so a caller who may delete it deletes
+    // nothing.
+    label: 'DELETE card+source',
+    lands: `DELETE ${SupportedMimeType.CardSource} /.+`,
+    method: 'DELETE',
+    path: '/no-such-file.md',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
     label: 'POST /_operations',
     lands: `POST ${SupportedMimeType.BoxelOperations} /_operations`,
     method: 'POST',
