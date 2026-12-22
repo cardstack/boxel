@@ -1199,6 +1199,48 @@ module(basename(import.meta.filename), function (hooks) {
         `operation-refused at ${status}`,
       );
     }
+    // A create through `/_operations`, or a card or file write, at a path
+    // that holds a file is `already-exists`, as a retry whose first attempt
+    // landed is refused; any other 409 stays a version conflict.
+    let alreadyThere = {
+      status: 409,
+      title: 'Resource already exists',
+      detail: 'a card is already stored at Person/ada.json',
+    };
+    for (let [reason, refused] of [
+      [
+        {
+          code: 'operation-refused',
+          error: { ...alreadyThere, code: 'invalid-params' },
+        },
+        'already-exists',
+      ],
+      [{ code: 'card-write-refused', error: alreadyThere }, 'already-exists'],
+      [
+        { code: 'file-write-refused', error: { as: 'error', ...alreadyThere } },
+        'already-exists',
+      ],
+      [
+        {
+          code: 'operation-refused',
+          error: operationError(409, 'invalid-params'),
+        },
+        'version-conflict',
+      ],
+      [
+        {
+          code: 'card-write-refused',
+          error: { status: 409, title: 'Conflict', detail: 'the card moved' },
+        },
+        'version-conflict',
+      ],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(refusalWith(reason as RefusalReason)).refused,
+        refused,
+        `${reason.code} titled ${reason.error.title}`,
+      );
+    }
     // An atomic batch's other refusals are named by the status the batch
     // answered with: an `update` of a missing path, a malformed batch, a card
     // error the write raised (an OAuth caller's policy change, say).

@@ -279,6 +279,22 @@ test('a check the caller may not make still reports the write as saved', async (
   }
 });
 
+test('a check that throws still reports the write as saved, to be checked later', async () => {
+  let { result, answer, saved } = await write({
+    check: () => {
+      throw new Error('the index could not be read');
+    },
+  });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(answer, {
+    saved: [{ path: `${NOTES}Person/ada.json` }],
+    indexed: false,
+    checks: 'pending',
+    writeId: saved[0].writeId,
+    next: CHECK_NEXT.pending,
+  });
+});
+
 test('a save the realm refused is answered as its refusal, never as saved, and not checked', async () => {
   let { result, answer, asked, report } = await write({
     save: async () => ({ refused: 'forbidden', message: 'you may not write' }),
@@ -437,6 +453,16 @@ test("a call whose time limit passes while it saves answers saved: 'unknown' wit
   finishSave();
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(saveFinished, true, 'the save was not stopped');
+});
+
+test('a call that ran out of time before its write was sent says nothing was written', async () => {
+  let result = writeTimedOut({});
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredContent, {
+    refused: 'unavailable',
+    message: 'The call ran out of time before anything was written.',
+    next: 'Nothing was written; call the tool again.',
+  });
 });
 
 test('refuses a path no write names before anything is sent', async () => {

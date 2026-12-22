@@ -11,7 +11,12 @@
 // failed.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { McpCallReport, McpCaller, ToolContext } from './types.ts';
+import type {
+  McpCallReport,
+  McpCaller,
+  ToolContext,
+  WriteByteLimits,
+} from './types.ts';
 import {
   isRealmRefusal,
   type JsonApiResource,
@@ -26,7 +31,12 @@ import {
   encodePathSegment,
   isHttpURL,
 } from './paths.ts';
-import { CHECK_NEXT, checkWrites, type CheckResult } from './write-check.ts';
+import {
+  CHECK_NEXT,
+  checkWrites,
+  type CheckResult,
+  type WriteCheck,
+} from './write-check.ts';
 
 // What a write saves: card data, through the card routes or `/_operations`,
 // or source and other files.
@@ -132,12 +142,18 @@ export async function saveThenCheck<C extends McpCaller>(
       limits.callTimeoutMs - (Date.now() - started) - ANSWER_MARGIN_MS,
     ),
   );
-  let checked = await checkWrites(
-    realmAccess,
-    caller,
-    { workspace: targets.workspace, writeIds: [writeId] },
-    { budgetMs },
-  );
+  let checked: WriteCheck | RealmRefusal;
+  try {
+    checked = await checkWrites(
+      realmAccess,
+      caller,
+      { workspace: targets.workspace, writeIds: [writeId] },
+      { budgetMs },
+    );
+  } catch {
+    // A check that threw says nothing of the save, which landed.
+    checked = { refused: 'unavailable', message: 'the check failed' };
+  }
   let check: {
     indexed: boolean;
     checks: CheckResult;
@@ -165,18 +181,25 @@ export async function saveThenCheck<C extends McpCaller>(
 }
 
 // The answer when the call runs past its time limit while it writes: the
-// write may have landed, so it never says it failed (W6). Each write tool
-// answers it as its `timedOut`.
+// write may have landed, so it never says it failed (W6). A call that ran out
+// of time before its write was sent wrote nothing, and says so. Each write
+// tool answers it as its `timedOut`.
 export function writeTimedOut(report: McpCallReport): CallToolResult {
+  if (!report.writeId) {
+    return refusedResult(
+      {
+        refused: 'unavailable',
+        message: 'The call ran out of time before anything was written.',
+        next: 'Nothing was written; call the tool again.',
+      },
+      report,
+    );
+  }
   return toolResult(unknownSave(report.writeId));
 }
 
-function unknownSave(writeId: string | undefined) {
-  return {
-    saved: 'unknown',
-    ...(writeId ? { writeId } : {}),
-    next: UNKNOWN_NEXT,
-  };
+function unknownSave(writeId: string) {
+  return { saved: 'unknown', writeId, next: UNKNOWN_NEXT };
 }
 
 // The workspace's URL, ending in `/`, and each file's URL in it, or the
@@ -276,7 +299,7 @@ function pathRefusal(message: string): RealmRefusal {
 // (W9), so it isn't sent to be refused there.
 function oversizeRefusal(
   { kind, files }: WriteRequest,
-  limits: { card: number; file: number; audio: number; video: number },
+  limits: WriteByteLimits,
 ): RealmRefusal | undefined {
   for (let { path, bytes } of files) {
     let limit = kind === 'card' ? limits.card : fileLimitFor(path, limits);
@@ -316,10 +339,7 @@ const VIDEO_EXTENSIONS = [
   'webm',
 ];
 
-function fileLimitFor(
-  path: string,
-  limits: { file: number; audio: number; video: number },
-): number {
+function fileLimitFor(path: string, limits: WriteByteLimits): number {
   let extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
   if (AUDIO_EXTENSIONS.includes(extension)) {
     return Math.max(limits.file, limits.audio);
