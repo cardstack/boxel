@@ -508,6 +508,7 @@ check(
       } catch (error) {
         throw new Error(
           `${names} threw instead of evaluating: ${(error as Error).message.split('\n')[0]}`,
+          { cause: error },
         );
       }
       strictEqual(value, expected, `${names} produced the wrong value`);

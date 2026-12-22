@@ -935,6 +935,57 @@ export class MyCard extends CardDef {
       );
     });
 
+    test('of the ESLint 10 recommended rules, only no-unassigned-vars is reported for realm content', async function (assert) {
+      // Host's own source is held to all three. Realm content gets only
+      // no-unassigned-vars: the other two mark no defect in a working card,
+      // and an error fails its submission.
+      let response = await request
+        .post('/_lint')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+        )
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .send(`import { CardDef } from '@cardstack/base/card-api';
+export class MyCard extends CardDef {
+  static overwritten() {
+    let value = 1;
+    value = 2;
+    return value;
+  }
+  static rethrow(source: string) {
+    try {
+      return JSON.parse(source);
+    } catch (e) {
+      throw new Error('could not parse');
+    }
+  }
+  static unassigned() {
+    let neverSet: string | undefined;
+    return neverSet;
+  }
+}
+`);
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      let ruleIds = JSON.parse(response.text).messages.map(
+        (m: any) => m.ruleId,
+      );
+      assert.ok(
+        ruleIds.includes('no-unassigned-vars'),
+        'no-unassigned-vars is reported',
+      );
+      assert.notOk(
+        ruleIds.includes('no-useless-assignment'),
+        'no-useless-assignment is not reported',
+      );
+      assert.notOk(
+        ruleIds.includes('preserve-caught-error'),
+        'preserve-caught-error is not reported',
+      );
+    });
+
     test('other template-lint rules from the extends chain still fire', async function (assert) {
       // The linter is constructed with an inline config object spread from
       // the host's .template-lintrc.js; the real risk in that swap is
