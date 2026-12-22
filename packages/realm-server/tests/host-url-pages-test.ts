@@ -727,6 +727,46 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
 
+    // Asked for only its links' ids, the search side-loads no linked card, so
+    // the relationships alone could name the cards they may not have.
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch()
+          .set('X-Forwarded-For', '203.0.113.9')
+          .set('X-Boxel-Link-Shape', 'links-only')
+          .send(query),
+      ],
+      [
+        'across realms',
+        await request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('X-Forwarded-For', '203.0.113.9')
+          .set('X-Boxel-Link-Shape', 'links-only')
+          .send({ ...query, realms: [GOVERNED] }),
+      ],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.deepEqual(
+        names(visitor.body),
+        ['front', 'outer'],
+        `searching ${route} for ids only, only the rows are sent`,
+      );
+      let links = frontLinks(visitor.body);
+      assert.true(
+        links.includes('kept'),
+        `searching ${route} for ids only, the link to a card they may read stays`,
+      );
+      assert.deepEqual(
+        links.filter((link) => ['pick', 'vaulted'].includes(link)),
+        [],
+        `searching ${route} for ids only, no relationship names a card they may not read or load`,
+      );
+    }
+
     let owner = await realmSearch()
       .set(
         'Authorization',

@@ -24649,18 +24649,31 @@ export class Realm {
     let included = Array.isArray(doc.included) ? doc.included : [];
     let unreadable = new Set(withheldLinks);
     let keep = new Set(kept);
+    // The cards judged are the ones side-loaded and the ones a relationship
+    // names, since a document served with only its links' ids (the `ids` link
+    // shape) names cards it side-loads none of.
     let linked = visitor
       ? [
           ...new Set(
-            included
-              .filter((resource) => resource?.type === 'card')
-              .map((resource) => this.#servedHref(resource.id))
-              .filter(
-                (href): href is string =>
-                  href !== undefined &&
-                  !keep.has(href) &&
-                  this.paths.inRealm(new URL(href)),
+            [
+              ...included
+                .filter((resource) => resource?.type === 'card')
+                .map((resource) => this.#servedHref(resource.id)),
+              ...[
+                ...(Array.isArray(doc.data) ? [] : [doc.data]),
+                ...included,
+              ].flatMap((holder) =>
+                this.#cardsNamedByRelationships(
+                  holder?.relationships,
+                  holder?.id,
+                ),
               ),
+            ].filter(
+              (href): href is string =>
+                href !== undefined &&
+                !keep.has(href) &&
+                this.paths.inRealm(new URL(href)),
+            ),
           ),
         ]
       : [];
@@ -24755,6 +24768,49 @@ export class Realm {
       withoutUnreadable(resource?.relationships, resource?.id);
     }
     return changed;
+  }
+
+  // The cards the relationships of a resource whose id is `holderId` name: each
+  // card a relationship's `data` names, and the target of one that carries only
+  // its `links.self`, which is relative to the holder, unless it names a file.
+  #cardsNamedByRelationships(
+    relationships: unknown,
+    holderId: unknown,
+  ): (string | undefined)[] {
+    if (!relationships || typeof relationships !== 'object') {
+      return [];
+    }
+    let hrefs: (string | undefined)[] = [];
+    for (let relationship of Object.values(
+      relationships as Record<string, unknown>,
+    )) {
+      let { data, links } = (relationship ?? {}) as {
+        data?: unknown;
+        links?: { self?: unknown };
+      };
+      if (data != null) {
+        for (let target of Array.isArray(data) ? data : [data]) {
+          let { type, id } = (target ?? {}) as { type?: unknown; id?: unknown };
+          if (type === 'card') {
+            hrefs.push(this.#servedHref(id));
+          }
+        }
+      } else if (typeof links?.self === 'string') {
+        try {
+          let base =
+            typeof holderId === 'string'
+              ? this.#virtualNetwork.toURL(holderId)
+              : new URL(this.url);
+          let target = this.#virtualNetwork.resolveURL(links.self, base);
+          if (!urlNamesFile(target)) {
+            hrefs.push(target.href);
+          }
+        } catch {
+          // A link that doesn't resolve names no card to judge.
+        }
+      }
+    }
+    return hrefs;
   }
 
   // Of `cardHrefs`, cards in this realm, the ones whose code `visitor`, a
