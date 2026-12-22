@@ -94,13 +94,24 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 
 - **`helpers` holds every helper the formula reaches,** through other helpers
   too, because `bxl.with` puts nothing else in scope. `defined` is the module
-  and the name, and `function` is the JavaScript binding it translates.
+  and the name, and `function` is the JavaScript binding it translates. A
+  helper called only where JavaScript ignores the result, such as in an extra
+  argument or a logging call, isn't in it, but still has to translate.
 - **The `def` name, the export name and the `with` key are one name:** the
   function's own, whatever name the caller imports it by. It is `helper_` and
-  the function's name when BXL can't call a helper by that name (a jq keyword
-  such as `label`, or a name such as `round` that a readable formula turns
-  into Excel's), when it is a builtin a translation calls, or when the module
-  exports something else as it.
+  the function's name when `bxl.with` refuses that name (a jq keyword such as
+  `label`, a name `derive` bans such as `now`, or one such as `round` that a
+  readable formula turns into Excel's), when it is a builtin a translation
+  calls, or when the module exports something else as it. So is a function the
+  module doesn't export when the module has an `export *`, since exporting it
+  could hide a name the `export *` brings in.
+- **An `export *` that may hold the name ends the search.** The last one that
+  holds a name wins, as in the realm's loader, so one that can't be read, such
+  as a package's, makes the call a `helper-call` rather than falling back to an
+  earlier module's function.
+- **A module's own `Math`, `Number` or `NaN` hides JavaScript's.** Using one is
+  a `helper-call`, `callback-reference` or `free-variable`, unless it is a
+  helper.
 - **Parameters are `$` parameters,** which hold a value, so an argument is
   evaluated once, as in JavaScript. A helper can't read the card: a card field
   reaches it only as an argument.

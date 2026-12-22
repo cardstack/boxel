@@ -1,6 +1,6 @@
 import { parse as babelParse } from '@babel/parser';
 import type * as t from '@babel/types';
-import { compileReadableSyntax } from '@cardstack/bxl/compiler';
+import { bxl, jq } from '@cardstack/bxl';
 
 import { getBabelOptions } from '../babel-options.ts';
 import { loadContentTag } from '../content-tag-loader.ts';
@@ -10,12 +10,11 @@ import { unwrap } from '../module-ir/syntax.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import {
   inSourceOrder,
-  JQ_KEYWORDS,
   parameters,
   translateBody,
   translateHelper,
   type ComputeViaTranslation,
-  type FindHelper,
+  type EnclosingModule,
   type HelperFunction,
   type HelperNode,
   type TranslatedFunction,
@@ -100,10 +99,13 @@ export class HelperTranslator {
     home: HelperModule,
     missing: Map<string, MissingImport>,
   ): ComputeViaTranslation {
-    let findIn =
-      (module: HelperModule, missing: Map<string, MissingImport>): FindHelper =>
-      (callee) =>
-        this.#find(callee, module, missing);
+    let findIn = (
+      module: HelperModule,
+      missing: Map<string, MissingImport>,
+    ): EnclosingModule => ({
+      findHelper: (callee) => this.#find(callee, module, missing),
+      binds: (name) => module.bindings.has(name),
+    });
     let translationOf = (helper: HelperFunction): TranslatedFunction => {
       let translated = this.#translated.get(helper);
       if (!translated) {
@@ -154,16 +156,29 @@ export class HelperTranslator {
       return { status: 'rejected', reasons };
     }
     let helpers: Record<string, TranslatedHelper> = {};
-    for (let [name, helper] of reached) {
-      let { code, calls } = translationOf(helper);
-      helpers[name] = {
-        defined: { module: helper.module, name },
-        function: helper.local,
-        mode: 'jq',
-        source: code,
-        calls: [...new Set(calls.map((call) => call.helper.name))],
-      };
-    }
+    let include = ({ calls }: TranslatedFunction): string[] => {
+      let called = new Set<string>();
+      for (let { helper, discarded } of calls) {
+        let { module, name, local } = helper;
+        if (discarded || called.has(name)) {
+          continue;
+        }
+        called.add(name);
+        if (!Object.hasOwn(helpers, name)) {
+          let translated = translationOf(helper);
+          helpers[name] = {
+            defined: { module, name },
+            function: local,
+            mode: 'jq',
+            source: translated.code,
+            calls: [],
+          };
+          helpers[name].calls = include(translated);
+        }
+      }
+      return [...called];
+    };
+    include(body);
     return {
       status: 'translated',
       formula: { mode: 'jq', source: body.code },
@@ -182,7 +197,7 @@ export class HelperTranslator {
     if (callee.type === 'Identifier') {
       let binding = importOf(callee.name);
       return binding
-        ? this.#exportOf(binding, module, missing)
+        ? helperOrNone(this.#exportOf(binding, module, missing))
         : module.functions.get(callee.name);
     }
     if (
@@ -195,29 +210,33 @@ export class HelperTranslator {
       if (binding?.imported === '*') {
         let { specifier } = binding;
         let imported = callee.property.name;
-        return this.#exportOf({ specifier, imported }, module, missing);
+        return helperOrNone(
+          this.#exportOf({ specifier, imported }, module, missing),
+        );
       }
     }
     return undefined;
   }
 
-  // The function a module exports under a name, followed through re-exports.
-  // When two `export *` hold the name the loader installs the last one's.
+  // The function a module exports under a name, followed through re-exports,
+  // or `unreadable` for an export that isn't one, or that may be. Undefined
+  // when the module has no such export. When two `export *` hold the name the
+  // loader installs the last one's.
   #exportOf(
     { specifier, imported }: { specifier: string; imported: string },
     importer: HelperModule,
     missing: Map<string, MissingImport>,
     visited = new Set<string>(),
-  ): HelperFunction | undefined {
+  ): HelperFunction | 'unreadable' | undefined {
     let from = importer.ir.moduleURL;
     let key = JSON.stringify([from, specifier]);
     if (!this.#imports.has(key)) {
       missing.set(key, { specifier, from });
-      return undefined;
+      return 'unreadable';
     }
     let module = this.#imports.get(key);
     if (!module || imported === '*') {
-      return undefined;
+      return 'unreadable';
     }
     let step = JSON.stringify([module.ir.moduleURL, imported]);
     if (visited.has(step)) {
@@ -233,7 +252,8 @@ export class HelperTranslator {
           : imports.find((binding) => binding.local === entry.local);
       return source
         ? this.#exportOf(source, module, missing, visited)
-        : module.functions.get((entry as { local: string }).local);
+        : (module.functions.get((entry as { local: string }).local) ??
+            'unreadable');
     }
     if (imported === 'default') {
       return undefined;
@@ -256,14 +276,22 @@ export class HelperTranslator {
   }
 }
 
+function helperOrNone(
+  found: HelperFunction | 'unreadable' | undefined,
+): HelperFunction | undefined {
+  return found === 'unreadable' ? undefined : found;
+}
+
 interface MissingImport {
   specifier: string;
   from: string;
 }
 
-// A module's top-level functions, by binding.
 interface HelperModule {
   ir: ModuleIR;
+  // Every name the module declares or imports.
+  bindings: ReadonlySet<string>;
+  // Its top-level functions, by binding.
   functions: Map<string, HelperFunction>;
 }
 
@@ -290,9 +318,8 @@ async function readHelperModule({
   ir,
   source,
 }: ModuleSource): Promise<HelperModule> {
-  let module: HelperModule = { ir, functions: new Map() };
   if (ir.parseError) {
-    return module;
+    return { ir, bindings: new Set(), functions: new Map() };
   }
   let js = source;
   if (source.includes('<template')) {
@@ -335,7 +362,12 @@ async function readHelperModule({
       add('default', declaration);
     }
   }
-  let taken = new Set(Object.keys(bindings));
+  let module: HelperModule = {
+    ir,
+    bindings: new Set(Object.keys(bindings)),
+    functions: new Map(),
+  };
+  let taken = new Set(module.bindings);
   for (let [local, node] of found) {
     let name = defName(local, node, ir, taken);
     taken.add(name);
@@ -364,7 +396,12 @@ function defName(
       (entry) =>
         entry.exported === name && !('local' in entry && entry.local === local),
     );
-  if (isFree(local)) {
+  // An `export *` may already export the name of a function the module
+  // doesn't, and a new export would hide it.
+  let mayHide =
+    ir.exports.some(({ exported }) => exported === '*') &&
+    !ir.exports.some(({ exported }) => exported === local);
+  if (!mayHide && isFree(local)) {
     return local;
   }
   let base = `helper_${local.replace(/[^A-Za-z0-9_]/g, '_')}`;
@@ -384,23 +421,42 @@ const TRANSLATION_BUILTINS = new Set([
   'to_entries',
 ]);
 
-// Whether a formula can call a helper by this name. `bxl.with` refuses one
-// that a readable formula's call would turn into a builtin, such as `round`,
-// which becomes Excel's `ROUND`.
+const callable = new Map<string, boolean>();
+
+// Whether a formula can call a helper by this name. `bxl.with` decides: it
+// refuses a jq keyword, a name the `derive` profile bans, and one that a
+// readable formula's call would turn into a builtin, such as `round`, which
+// becomes Excel's `ROUND`.
 function isCallable(name: string, arity: number): boolean {
   if (
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
-    /^(js_.*|null|true|false|default)$/.test(name) ||
-    JQ_KEYWORDS.has(name) ||
+    /^(js_.*|null|true|false|default|__proto__)$/.test(name) ||
     TRANSLATION_BUILTINS.has(name)
   ) {
     return false;
   }
-  if (arity === 0) {
-    return true;
+  let key = `${name}/${arity}`;
+  let known = callable.get(key);
+  if (known === undefined) {
+    known = isAccepted(name, arity);
+    callable.set(key, known);
   }
-  let args = Array.from({ length: arity }, (_, i) => `a${i}`).join('; ');
-  return (
-    compileReadableSyntax(`${name}(${args})`).source === `${name}(${args})`
-  );
+  return known;
+}
+
+function isAccepted(name: string, arity: number): boolean {
+  let literal = (source: string) =>
+    jq(Object.assign([source], { raw: [source] }));
+  let list = (item: (index: number) => string) =>
+    arity === 0
+      ? ''
+      : `(${Array.from({ length: arity }, (_, i) => item(i)).join('; ')})`;
+  try {
+    bxl.with({
+      [name]: literal(`def ${name}${list((i) => `$a${i}`)}: null;`),
+    })(literal(`${name}${list(() => 'null')}`));
+    return true;
+  } catch {
+    return false;
+  }
 }

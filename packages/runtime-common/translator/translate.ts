@@ -79,16 +79,30 @@ export interface HelperFunction {
 
 export type HelperNode = InlineFunction | t.FunctionDeclaration;
 
-// The function an expression names in the module the code being translated is
-// written in, or undefined when it isn't one the translator can read.
-export type FindHelper = (callee: t.Node) => HelperFunction | undefined;
+// The module the code being translated is written in.
+export interface EnclosingModule {
+  // The function an expression names, or undefined when it isn't one the
+  // translator can read.
+  findHelper(callee: t.Node): HelperFunction | undefined;
+  // Whether the module declares or imports a name, which hides a JavaScript
+  // global of that name.
+  binds(name: string): boolean;
+}
 
 // One function's own translation, before the helpers it calls are joined to
 // it. `code` means something only when no reason is found here or in them.
 export interface TranslatedFunction {
   code: string;
   reasons: TranslatorReason[];
-  calls: { helper: HelperFunction; span: Span }[];
+  calls: HelperCall[];
+}
+
+export interface HelperCall {
+  helper: HelperFunction;
+  span: Span;
+  // The call is in code the translation leaves out, such as an argument past
+  // the last parameter. It must still translate, but nothing calls it.
+  discarded: boolean;
 }
 
 // A translation past this many characters is rejected as `too-large`. Only a
@@ -102,7 +116,10 @@ const MAX_SOURCE_LENGTH = 50_000;
 // Only the body is read, so a call to any function the author wrote is
 // rejected; `HelperTranslator` reads the module around it too.
 export function translateComputeVia(source: string): ComputeViaTranslation {
-  let { code, reasons } = translateBody(source, () => undefined);
+  let { code, reasons } = translateBody(source, {
+    findHelper: () => undefined,
+    binds: () => false,
+  });
   return reasons.length > 0
     ? { status: 'rejected', reasons: reasons.sort(inSourceOrder) }
     : {
@@ -114,7 +131,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
 
 export function translateBody(
   source: string,
-  findHelper: FindHelper,
+  module: EnclosingModule,
 ): TranslatedFunction {
   let parsed = parseFunction(source);
   if (!parsed) {
@@ -127,16 +144,16 @@ export function translateBody(
     };
   }
   let { node, offset } = parsed;
-  let translator = new Translator(offset, findHelper);
+  let translator = new Translator(offset, module);
   return translator.run(node, () => translator.translateFunction(node));
 }
 
 // The `def` of a helper. Its spans are offsets into its module's source.
 export function translateHelper(
   helper: HelperFunction,
-  findHelper: FindHelper,
+  module: EnclosingModule,
 ): TranslatedFunction {
-  let translator = new Translator(0, findHelper);
+  let translator = new Translator(0, module);
   return translator.run(helper.node, () => translator.translateHelper(helper));
 }
 
@@ -206,8 +223,6 @@ interface Argument {
 type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
 
 type Scope = ReadonlyMap<string, Out>;
-
-const NO_SCOPE: Scope = new Map();
 
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
 
@@ -280,7 +295,10 @@ const LIST_METHODS = new Set(['map', 'filter', 'reduce', 'join']);
 // refuses to read, or a callback's `var`, which hides an outer constant.
 const UNINITIALIZED: Out = { code: '', kind: 'value', cheap: true };
 
-export const JQ_KEYWORDS = new Set([
+// Marks the name of a JavaScript global that the module binds itself.
+const MODULE_BINDING: Out = { code: '', kind: 'value', cheap: true };
+
+const JQ_KEYWORDS = new Set([
   'and',
   'as',
   'catch',
@@ -302,12 +320,17 @@ export const JQ_KEYWORDS = new Set([
 ]);
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const GLOBAL_VALUES = ['undefined', 'NaN', 'Infinity'];
 const JQ_LITERALS = new Set(['null', 'true', 'false']);
 
 class Translator {
   private reasons: TranslatorReason[] = [];
   private calls: TranslatedFunction['calls'] = [];
-  private findHelper: FindHelper;
+  private module: EnclosingModule;
+  // The globals the module hides, which every scope starts from.
+  private moduleScope: Scope;
+  // Inside code whose translation is left out.
+  private discarding = false;
   private usedNames = new Set<string>();
   private offset: number;
   // An arrow function's `this` is its definition's, not the card.
@@ -323,9 +346,14 @@ class Translator {
   // Inside a rejected loop, whose `break` and `continue` are its own.
   private loopDepth = 0;
 
-  constructor(offset: number, findHelper: FindHelper) {
+  constructor(offset: number, module: EnclosingModule) {
     this.offset = offset;
-    this.findHelper = findHelper;
+    this.module = module;
+    this.moduleScope = new Map(
+      [...JS_GLOBALS, ...GLOBAL_VALUES]
+        .filter((name) => module.binds(name))
+        .map((name) => [name, MODULE_BINDING]),
+    );
   }
 
   // Runs `translate` on `node`, the function it translates.
@@ -358,6 +386,21 @@ class Translator {
   // children still report theirs. The body of a function that is itself a
   // `callback` reason isn't visited.
   private within(scope: Scope, ...nodes: (t.Node | null | undefined)[]): void {
+    this.discard(() => this.visit(scope, nodes));
+  }
+
+  // Runs `translate`, whose result the translation leaves out.
+  private discard<T>(translate: () => T): T {
+    let { discarding } = this;
+    this.discarding = true;
+    try {
+      return translate();
+    } finally {
+      this.discarding = discarding;
+    }
+  }
+
+  private visit(scope: Scope, nodes: (t.Node | null | undefined)[]): void {
     for (let node of nodes) {
       if (!node) {
         continue;
@@ -424,14 +467,18 @@ class Translator {
         this.reject(param, 'has-parameters');
       }
     }
+    let scope =
+      fn.type === 'FunctionExpression' && fn.id
+        ? new Map(this.moduleScope).set(fn.id.name, UNINITIALIZED)
+        : this.moduleScope;
     if (fn.body.type !== 'BlockStatement') {
-      return this.expression(fn.body, new Map()).code;
+      return this.expression(fn.body, scope).code;
     }
     this.topLevel = new Set(fn.body.body);
     return this.statements(
       fn.body.body,
       0,
-      this.enterBlock(fn.body.body, new Map()),
+      this.enterBlock(fn.body.body, scope),
       () => 'null',
     );
   }
@@ -447,7 +494,7 @@ class Translator {
       if (
         param.type === 'AssignmentPattern' &&
         param.left.type === 'Identifier' &&
-        !isEqualityLiteral(param.right, NO_SCOPE)
+        !isEqualityLiteral(param.right, this.moduleScope)
       ) {
         this.reject(param, 'parameter-default');
       }
@@ -458,7 +505,7 @@ class Translator {
         'value',
       ),
     );
-    let body = this.callback(node, values, NO_SCOPE).code;
+    let body = this.callback(node, values, this.moduleScope).code;
     let head = values.length
       ? `${name}(${values.map((value) => value.code).join('; ')})`
       : name;
@@ -520,14 +567,9 @@ class Translator {
         // else is rejected by what it does, such as an assignment, and so is
         // a logged argument.
         if (isConsoleCall(statement.expression, scope)) {
-          for (let arg of statement.expression.arguments) {
-            this.expression(
-              arg.type === 'SpreadElement' ? arg.argument : arg,
-              scope,
-            );
-          }
+          this.within(scope, ...statement.expression.arguments);
         } else {
-          this.expression(statement.expression, scope);
+          this.within(scope, statement.expression);
         }
         return next();
       case 'TSTypeAliasDeclaration':
@@ -940,7 +982,7 @@ class Translator {
 
   private identifier(node: t.Identifier, scope: Scope): Out {
     let bound = scope.get(node.name);
-    if (bound === UNINITIALIZED) {
+    if (bound === UNINITIALIZED || bound === MODULE_BINDING) {
       return this.reject(node, 'free-variable');
     }
     if (bound) {
@@ -1010,14 +1052,21 @@ class Translator {
     // The first `count` arguments, translated. JavaScript evaluates any
     // further ones and ignores their values, so they are translated only for
     // the reasons they hold.
-    let leading = (count: number) =>
-      args.map((arg) => this.expression(arg, scope)).slice(0, count);
+    let leading = (count: number) => {
+      let outs = args.slice(0, count).map((arg) => this.expression(arg, scope));
+      this.within(scope, ...args.slice(count));
+      return outs;
+    };
 
     let helper = this.helper(callee, scope);
     if (helper) {
-      let outs = args.map((arg) =>
-        isUndefined(arg, scope) ? undefined : this.argument(arg, scope),
-      );
+      let count = parameters(helper.node).length;
+      let outs = args
+        .slice(0, count)
+        .map((arg) =>
+          isUndefined(arg, scope) ? undefined : this.argument(arg, scope),
+        );
+      this.within(scope, ...args.slice(count));
       return this.helperCall(helper, node, outs);
     }
 
@@ -1088,6 +1137,12 @@ class Translator {
           JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
         );
       }
+      if (
+        object.type === 'Identifier' &&
+        scope.get(object.name) === MODULE_BINDING
+      ) {
+        return rejectCall('helper-call');
+      }
       // `list.map?.(…)` asks whether the value has the method, which the
       // translation can't.
       if (
@@ -1099,21 +1154,25 @@ class Translator {
       }
       return rejectCall('method-call', object);
     }
-    if (
-      callee.type === 'Identifier' &&
-      scope.get(callee.name) === UNINITIALIZED
-    ) {
-      // A function the body declares.
-      return rejectCall('helper-call');
+    if (callee.type === 'Identifier') {
+      let bound = scope.get(callee.name);
+      if (bound === UNINITIALIZED || bound === MODULE_BINDING) {
+        // A function the body or the module declares.
+        return rejectCall('helper-call');
+      }
     }
     return rejectCall('method-call', callee);
   }
 
-  // The helper `callee` names, unless a name in scope hides it.
+  // The helper `callee` names, unless a name in the function hides it.
   private helper(callee: t.Node, scope: Scope): HelperFunction | undefined {
     let root = callee.type === 'MemberExpression' ? callee.object : callee;
-    return root.type === 'Identifier' && !scope.has(root.name)
-      ? this.findHelper(callee)
+    if (root.type !== 'Identifier') {
+      return undefined;
+    }
+    let bound = scope.get(root.name);
+    return !bound || bound === MODULE_BINDING
+      ? this.module.findHelper(callee)
       : undefined;
   }
 
@@ -1126,21 +1185,24 @@ class Translator {
   }
 
   // A call to a helper, with undefined for an argument that isn't passed.
-  // JavaScript ignores arguments past the last parameter.
   private helperCall(
     helper: HelperFunction,
     node: t.Node,
     args: (Argument | undefined)[],
   ): Out {
-    this.calls.push({ helper, span: this.spanOf(node) });
+    this.calls.push({
+      helper,
+      span: this.spanOf(node),
+      discarded: this.discarding,
+    });
     let values = parameters(helper.node).map((param, index) => {
       let arg = args[index];
       // A default that isn't a literal is a reason of the helper's own.
       let fallback =
         param.type === 'AssignmentPattern' &&
-        !isNullish(param.right, NO_SCOPE) &&
-        isEqualityLiteral(param.right, NO_SCOPE)
-          ? this.expression(param.right, NO_SCOPE)
+        !isNullish(param.right, this.moduleScope) &&
+        isEqualityLiteral(param.right, this.moduleScope)
+          ? this.expression(param.right, this.moduleScope)
           : undefined;
       if (!arg) {
         return fallback ?? NULL;
@@ -1874,6 +1936,9 @@ function call(name: string, ...args: Out[]): Out {
     code: `${name}(${args.map((arg) => arg.code).join('; ')})`,
     kind: 'value',
     cheap: false,
+    // Every js-semantics builtin gives a number, a string or a boolean, but
+    // for an index that isn't there.
+    nonNull: name.startsWith('js_') && name !== 'js_index',
   };
 }
 

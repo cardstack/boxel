@@ -1213,6 +1213,83 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       },
     ],
   },
+  'functions whose own names BXL would share': {
+    modules: {
+      card: `const $a$ = (n) => n + 1;
+        const $a_ = (n) => n + 2;`,
+    },
+    source: 'function () { return $a$(this.n) * $a_(this.n); }',
+    bxl: 'js_mul(helper__a_(.n); helper__a__2(.n))',
+    helpers: {
+      helper__a_: {
+        from: 'card $a$',
+        bxl: 'def helper__a_($n): js_add($n; 1);',
+      },
+      helper__a__2: {
+        from: 'card $a_',
+        bxl: 'def helper__a__2($n): js_add($n; 2);',
+      },
+    },
+    inputs: [{ n: 3 }],
+  },
+  'a helper that a new export would let hide a re-exported one': {
+    modules: {
+      card: "import { twice } from './text'; import { fmt } from './text';",
+      text: "export * from './other'; const fmt = (s) => s + 1; export const twice = (s) => fmt(fmt(s));",
+      other: 'export const fmt = (s) => s + 2;',
+    },
+    source: 'function () { return twice(this.s) + fmt(this.s); }',
+    bxl: 'js_add(twice(.s); fmt(.s))',
+    helpers: {
+      twice: {
+        from: 'text twice',
+        bxl: 'def twice($s): helper_fmt(helper_fmt($s));',
+        calls: ['helper_fmt'],
+      },
+      helper_fmt: {
+        from: 'text fmt',
+        bxl: 'def helper_fmt($s): js_add($s; 1);',
+      },
+      fmt: { from: 'other fmt', bxl: 'def fmt($s): js_add($s; 2);' },
+    },
+    inputs: [{ s: 'x' }],
+  },
+  'values that are never null, given to a parameter with a default': {
+    modules: { card: 'const plus = (n, m = 1) => n + m;' },
+    source:
+      'function () { return [plus(1, Number(this.a)), plus(1, this.a * 2), this.xs.map((x, i) => plus(x, i))]; }',
+    bxl: '[plus(1; js_number(.a)), plus(1; js_mul(.a; 2)), if .xs == null then null else [(.xs | to_entries[]) as {key: $i, value: $x} | plus($x; $i)] end]',
+    helpers: {
+      plus: { from: 'card plus', bxl: 'def plus($n; $m): js_add($n; $m);' },
+    },
+    inputs: [
+      { a: '4', xs: [5, 6] },
+      { a: null, xs: [] },
+    ],
+  },
+  'only the helpers whose results are used': {
+    modules: {
+      card: `const inner = (n) => n + 1;
+        const outer = (n) => inner(n) * 2;
+        const first = (n) => n;`,
+    },
+    source:
+      'function () { outer(1); console.log(outer(2)); return first(this.n, outer(3)); }',
+    bxl: 'first(.n)',
+    helpers: { first: { from: 'card first', bxl: 'def first($n): $n;' } },
+    inputs: [{ n: 4 }],
+  },
+  'a this annotation, which is not a parameter': {
+    modules: {
+      card: 'function minus(this: void, a: number, b = 2) { return a - b; }',
+    },
+    source: 'function () { return minus(this.n); }',
+    bxl: 'minus(.n; 2)',
+    helpers: {
+      minus: { from: 'card minus', bxl: 'def minus($a; $b): js_sub($a; $b);' },
+    },
+    inputs: [{ n: 9 }],
+  },
 };
 
 const rejectsHelpers: Record<
@@ -1283,6 +1360,74 @@ const rejectsHelpers: Record<
     modules: { card: "const show = (s = '-') => s;" },
     source: 'function () { return this.xs.map(show); }',
     reasons: [['nullable-argument', 'show']],
+  },
+  'arguments that may be null, or are rejected already, for a default': {
+    modules: { card: "const show = (s = '-') => s;" },
+    source:
+      'function () { return show(this.xs.map((x) => x)[0]) + show(this.a.length); }',
+    reasons: [
+      ['nullable-argument', 'this.xs.map((x) => x)[0]'],
+      ['builtin-property', 'length'],
+    ],
+  },
+  "names of JavaScript globals that are the module's own": {
+    modules: {
+      card: "import { Number } from 'numbers'; const Math = { round: (n) => 0 }; const NaN = 1; const show = (n) => Math.round(n);",
+    },
+    source:
+      'function () { return [Math.round(this.a), Number(this.a), this.xs.map(Number), NaN, show(this.a)]; }',
+    reasons: [
+      ['helper-call', 'Math.round(this.a)'],
+      ['helper-call', 'Number(this.a)'],
+      ['callback-reference', 'Number'],
+      ['free-variable', 'NaN'],
+      ['helper-call', 'Math.round(n)', 'card show'],
+    ],
+  },
+  "an export that can't be read, after a helper of its name": {
+    modules: {
+      card: "import { a } from './made'; import { b } from './packaged';",
+      made: "export * from './helpers'; export * from './factory';",
+      packaged: "export * from './helpers'; export * from 'package';",
+      helpers: 'export const a = (n) => n; export const b = (n) => n;',
+      factory: 'export const a = memo((n) => n + 1);',
+    },
+    source: 'function () { return a(this.n) + b(this.n); }',
+    reasons: [
+      ['helper-call', 'a(this.n)'],
+      ['helper-call', 'b(this.n)'],
+    ],
+  },
+  'a name neither of two modules that re-export each other holds': {
+    modules: {
+      card: "import { gone } from './a';",
+      a: "export * from './b';",
+      b: "export * from './a';",
+    },
+    source: 'function () { return gone(this.n); }',
+    reasons: [['helper-call', 'gone(this.n)']],
+  },
+  "a function's own name that hides a helper": {
+    modules: {
+      card: 'const pick = (n) => n; const outer = function pick(n) { return pick(n); };',
+    },
+    source: 'function pick() { return pick(this.n) + outer(this.n); }',
+    reasons: [
+      ['helper-call', 'pick(this.n)'],
+      ['helper-call', 'pick(n)', 'card outer'],
+    ],
+  },
+  'names that hide a namespace import': {
+    modules: {
+      card: "import * as text from './text'; const show = (text) => text.fmt(1);",
+      text: 'export const fmt = (n) => n;',
+    },
+    source:
+      'function () { const text = this.text; return text.fmt(this.n) + show(this.text); }',
+    reasons: [
+      ['method-call', 'text.fmt(this.n)'],
+      ['method-call', 'text.fmt(1)', 'card show'],
+    ],
   },
 };
 
@@ -1367,6 +1512,57 @@ tests[
   assert.deepEqual(
     alone.map(({ status }) => status),
     ['rejected', 'rejected', 'translated', 'translated'],
+  );
+};
+
+tests['names a helper so that a formula can call it'] = async (assert) => {
+  // `bxl.with` refuses these or a formula would run a builtin in their place,
+  // except `constructor`, which only a plain object holds already.
+  for (let [name, params] of [
+    ['startsWith', 'n'],
+    ['LET', 'n'],
+    ['params', 'n'],
+    ['now', 'n'],
+    ['module', 'n'],
+    ['__proto__', 'n'],
+    ['nan', ''],
+    ['infinite', ''],
+    ['to_entries', ''],
+    ['constructor', 'n'],
+  ]) {
+    let modules = { card: `const ${name} = (${params}) => 'own';` };
+    let source = `function () { return ${name}(${params && '1'}); }`;
+    let result = await translateIn(modules, source);
+    if (result.status !== 'translated') {
+      assert.ok(false, `${name} was rejected`);
+      continue;
+    }
+    assert.deepEqual(
+      Object.values(result.helpers).map(({ defined }) => defined.name),
+      [name === 'constructor' ? name : `helper_${name}`],
+      name,
+    );
+    assert.strictEqual(runWithHelpers(result, {}), 'own', name);
+  }
+};
+
+// The realm's loader installs the last one's, where a JavaScript module
+// refuses to link, so `runInModule` can't give the expected value.
+tests['two export * of one name give the last'] = async (assert) => {
+  let modules = {
+    card: "import { fmt } from './index';",
+    index: "export * from './a'; export * from './b';",
+    a: 'export const fmt = (s) => s + 1;',
+    b: 'export const fmt = (s) => s + 2;',
+  };
+  let result = await translateIn(
+    modules,
+    'function () { return fmt(this.s); }',
+  );
+  assert.deepEqual(
+    result.status === 'translated' &&
+      Object.values(result.helpers).map(({ defined }) => defined),
+    [{ module: `${REALM}b`, name: 'fmt' }],
   );
 };
 
