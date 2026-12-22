@@ -88,6 +88,11 @@ realm-historian MUST read only events below the visibility horizon, the
 oldest transaction still in progress. It MUST read each changed path from
 disk when it consumes the path's event, not when the revision's group closes.
 For an appended change it MUST read the file only up to the event's `size`.
+When a path that its event added or modified reads as missing, the recorder
+MUST make the file system revalidate the path's parent directory, for example
+by opening it, and read the path again before it records the path as absent.
+It MUST NOT rely on waiting out the client's cache, whose lifetime the mount
+decides (§4).
 It MUST check the captured bytes against the event's `content-hash.ts`
 fingerprint. When they don't match and a newer event for the path exists, it
 MUST record the path as superseded, never under the earlier write's author.
@@ -209,7 +214,11 @@ content is an MD5 second preimage of the earlier content. Or, above 5 MB, the
 newer write changes only the unread middle of the file without changing its
 length, and lands before capture. The second case needs a same-length edit
 inside a large audio or video file. Luke Melia judged both too rare to guard
-against, and accepted the risk with no code change, in December 2026.
+against, and accepted the risk with no code change, in December 2026. The
+accepted risk includes a writer who causes either case on purpose: someone
+with write access changing the middle of a large file another user just
+wrote, keeping its length, or getting another user to write one file of an
+MD5 colliding pair they prepared, then writing the other before capture.
 
 ## 3. Considered options
 
@@ -253,16 +262,19 @@ database holds back the visibility horizon and has the same effect for its
 duration. The journal keeps every event of a recording realm until it is
 recorded (§1.3), so it grows without bound until recording resumes.
 
-A path that capture found missing can read as missing again for up to the
-parent directory's attribute-cache lifetime, 30–60 s with the default
-`lookupcache=all`, even after it is recreated. Capturing a deletion opens the
-missing path, so undoing a deletion or reverting to before it within that
-time can be captured as absent. The write is then recorded as superseded
-with `(content not kept)`. Its content is recorded later as `Unattributed
-changes` by `boxel-system`: by the next reconcile pass that finds it on disk,
-or, when a pass already checked the path while it read as missing and so
-skips it, by the daily sweep or after realm-historian restarts. This was shown with a simulated
-stale read in a recorder test, not on an NFS mount.
+On NFS with the default `lookupcache=all`, a path that the client found
+missing can read as missing again for up to the parent directory's
+attribute-cache lifetime, 30–60 s, even after it is recreated. Capturing a
+deletion opens the missing path, so undoing a deletion or reverting to before
+it within that time can read as absent. A reviewer showed with a simulated
+stale read in a recorder test, not on an NFS mount, that the write is then
+recorded as superseded with `(content not kept)`, and its content only later
+as `Unattributed changes` by `boxel-system`, possibly not until the daily
+sweep. The recorder fixes this itself (§1.5), so the ADR places no
+requirement on how a deployment mounts its file system. Requiring
+`lookupcache=positive` on every mount was considered; it would put a
+correctness rule in each deployment's infrastructure, outside the code and
+its tests.
 
 A reader on another host can see a new HEAD before the objects it names. On
 staging this happened twice in 1,324 rounds, 0.3–0.4 s after the commit, and
