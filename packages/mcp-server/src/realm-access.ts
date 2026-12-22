@@ -184,11 +184,19 @@ export interface ReadDefinitionInput {
   name: string;
 }
 
+// Every call that writes takes the write's id, `writeId`, which the
+// connector mints (`write-core.ts`) and the implementation sends as the
+// route's client request id. So the connector knows the id before the write
+// is made, and can name it when the write's answer never comes back; and
+// `indexingErrors` takes it as `touchedBy` to report on what the write's
+// indexing found.
+
 // `POST`/`QUERY /_operations`: one batch of card operations in the realm at
 // `realm`, as the route's body carries them.
 export interface RunOperationsInput {
   realm: string;
   body: Record<string, unknown>;
+  writeId: string;
 }
 
 // `POST /_atomic` with `add` operations only.
@@ -201,6 +209,7 @@ export interface AtomicAddOperation {
 export interface AddFilesInput {
   realm: string;
   operations: readonly AtomicAddOperation[];
+  writeId: string;
 }
 
 export interface AtomicResult {
@@ -221,6 +230,7 @@ export interface WriteSourceInput {
   url: string;
   content: string;
   ifMatch?: string;
+  writeId: string;
 }
 
 // Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
@@ -230,23 +240,22 @@ export interface WriteBinaryInput {
   contentType: string;
   bytes: Uint8Array;
   ifMatch?: string;
+  writeId: string;
 }
 
 // What a write answers: the written file's URL (where the card's type
-// declares its own `create`, where that put the card), its new version, the
-// one a read of the file reports, and the write's id, the one
-// `indexingErrors` takes as `touchedBy` to report on what this write's
-// indexing found.
+// declares its own `create`, where that put the card) and its new version,
+// the one a read of the file reports.
 export interface WriteResult {
   url: string;
   version?: string;
-  writeId?: string;
 }
 
 // Card `DELETE` and source `DELETE`, by URL.
 export interface DeleteInput {
   url: string;
   ifMatch?: string;
+  writeId: string;
 }
 
 // A call that answers nothing beyond having been done.

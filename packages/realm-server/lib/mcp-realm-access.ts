@@ -22,7 +22,6 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
-import { randomUUID } from 'node:crypto';
 import {
   logger,
   param,
@@ -435,36 +434,31 @@ export function inProcessRealmAccess(
     // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
     // does. The answer is where the file now is (where the card's type
     // declares its own `create`, where that minted the card), the version
-    // the realm recorded for the bytes it holds, the one `readFile` reports,
-    // and the writeId the write carried as its client request id, the one
-    // `indexingErrors` takes as `touchedBy` to report on this write's
-    // indexing.
-    writeSource: (input, caller) => {
-      let writeId = randomUUID();
-      return runInRealm(host, input.url, writeSource, caller, {
+    // the realm recorded for the bytes it holds, the one `readFile` reports.
+    // The write carries the connector's writeId as its client request id, the
+    // one `indexingErrors` takes as `touchedBy` to report on its indexing.
+    writeSource: (input, caller) =>
+      runInRealm(host, input.url, writeSource, caller, {
         input: ({ url }) =>
           fileWriteOf(url, SupportedMimeType.CardSource, {
             bytes: new TextEncoder().encode(input.content),
             ifMatch: input.ifMatch,
-            writeId,
+            writeId: input.writeId,
           }),
-        answer: (written, url) => writeResultOf(written, url, writeId),
+        answer: writeResultOf,
         failure: FILE_WRITE_FAILURE,
-      });
-    },
-    writeBinary: (input, caller) => {
-      let writeId = randomUUID();
-      return runInRealm(host, input.url, writeBinary, caller, {
+      }),
+    writeBinary: (input, caller) =>
+      runInRealm(host, input.url, writeBinary, caller, {
         input: ({ url }) =>
           fileWriteOf(url, SupportedMimeType.OctetStream, {
             bytes: input.bytes,
             ifMatch: input.ifMatch,
-            writeId,
+            writeId: input.writeId,
           }),
-        answer: (written, url) => writeResultOf(written, url, writeId),
+        answer: writeResultOf,
         failure: FILE_WRITE_FAILURE,
-      });
-    },
+      }),
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
@@ -702,18 +696,12 @@ function fileWriteOf(
   };
 }
 
-// The contract's answer for a file write: where the file now is, the
-// version of the bytes it holds where the write committed them, and the
-// write's id.
-function writeResultOf(
-  written: FileWritten,
-  url: string,
-  writeId: string,
-): WriteResult {
+// The contract's answer for a file write: where the file now is, and the
+// version of the bytes it holds where the write committed them.
+function writeResultOf(written: FileWritten, url: string): WriteResult {
   return {
     url: written.minted ?? url,
     ...(written.contentHash ? { version: written.contentHash } : {}),
-    writeId,
   };
 }
 
@@ -1397,8 +1385,18 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'operation-refused':
     case 'card-write-refused':
     case 'file-write-refused':
-      return codeOfStatus(reason.error.status);
+      return isAlreadyExists(reason.error)
+        ? 'already-exists'
+        : codeOfStatus(reason.error.status);
   }
+}
+
+// The realm's answer to a create, or an `/_atomic` `add`, at a path that
+// holds a file: a 409 titled so, told apart from a version conflict only by
+// its title. A retry whose first attempt landed is refused so, and the model
+// is told to read rather than write again, not to reconcile versions.
+function isAlreadyExists(error: { status: number; title?: string }): boolean {
+  return error.status === 409 && error.title === 'Resource already exists';
 }
 
 // A refusal the realm words by its status alone (a named query's own

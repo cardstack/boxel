@@ -396,13 +396,18 @@ module(basename(import.meta.filename), function (hooks) {
       },
     });
     for (let write of [
-      () => access.writeSource({ url, content: policy }, writer),
+      () =>
+        access.writeSource(
+          { url, content: policy, writeId: 'w-policy' },
+          writer,
+        ),
       () =>
         access.writeBinary(
           {
             url,
             contentType: 'application/octet-stream',
             bytes: new TextEncoder().encode(policy),
+            writeId: 'w-policy-binary',
           },
           writer,
         ),
@@ -429,6 +434,7 @@ module(basename(import.meta.filename), function (hooks) {
         {
           url: `${READ_REALM}too-large/source.txt`,
           content: new TextDecoder().decode(tooLarge),
+          writeId: 'w-too-large-source',
         },
         writer,
       ),
@@ -440,6 +446,7 @@ module(basename(import.meta.filename), function (hooks) {
           url: `${READ_REALM}too-large/binary.bin`,
           contentType: 'application/octet-stream',
           bytes: tooLarge,
+          writeId: 'w-too-large-binary',
         },
         writer,
       ),
@@ -451,19 +458,23 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a file write's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
+  test('the writeId a file write is sent reaches the realm as its client request id, so its indexing can be asked after', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = `w-${Date.now()}`;
     let written = await access.writeSource(
-      { url: `${READ_REALM}write-id/note.md`, content: '# Written\n' },
+      {
+        url: `${READ_REALM}write-id/note.md`,
+        content: '# Written\n',
+        writeId,
+      },
       writer,
     );
     if (isRealmRefusal(written)) {
       throw new Error(`the write was refused: ${written.message}`);
     }
-    assert.strictEqual(typeof written.writeId, 'string');
     let report = await access.indexingErrors(
-      { realm: READ_REALM, touchedBy: written.writeId!, waitMs: 20000 },
+      { realm: READ_REALM, touchedBy: writeId, waitMs: 20000 },
       writer,
     );
     if (isRealmRefusal(report)) {
@@ -472,7 +483,7 @@ module(basename(import.meta.filename), function (hooks) {
     let write = (
       report.meta as { write?: { touchedBy?: string; outcome?: string } }
     ).write;
-    assert.strictEqual(write?.touchedBy, written.writeId);
+    assert.strictEqual(write?.touchedBy, writeId);
     assert.notStrictEqual(
       write?.outcome,
       'no-index-pass',
@@ -493,6 +504,7 @@ module(basename(import.meta.filename), function (hooks) {
           url: `${READ_REALM}no-room/blob.bin`,
           contentType: 'application/octet-stream',
           bytes: new Uint8Array([1, 2, 3, 4]),
+          writeId: 'w-no-room',
         },
         writer,
       );
