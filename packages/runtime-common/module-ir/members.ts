@@ -191,7 +191,9 @@ function readField(
   let typeNode = typeArg ? unwrap(typeArg) : undefined;
   if (
     typeNode?.type === 'ArrowFunctionExpression' &&
-    (call === 'linksTo' || call === 'linksToMany') &&
+    // A base realm module may defer a contained type too: the card API
+    // resolves the thunk, though its type accepts only the class.
+    (call === 'linksTo' || call === 'linksToMany' || ctx.inBaseRealm) &&
     typeNode.params.length === 0 &&
     typeNode.body.type !== 'BlockStatement'
   ) {
@@ -315,16 +317,16 @@ function literalOption<T>(
   return value;
 }
 
-// `true`, a string literal (stored as a one-item array), or an array of
-// string literals.
-function searchableOf(node: t.Node): true | string[] | undefined {
+// `true`, a string literal, or an array of string literals, each kept as
+// written.
+function searchableOf(node: t.Node): true | string | string[] | undefined {
   let value = unwrap(node);
   if (value.type === 'BooleanLiteral') {
     return value.value ? true : undefined;
   }
   let single = stringValue(value);
   if (single !== undefined) {
-    return [single];
+    return single;
   }
   if (value.type !== 'ArrayExpression') {
     return undefined;

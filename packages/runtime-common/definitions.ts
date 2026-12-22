@@ -7,6 +7,7 @@ import {
   isResolvedCodeRef,
   type CodeRef,
 } from './index.ts';
+import { internFieldDefinitions } from './intern-field-definitions.ts';
 import type { OperationDefinition } from './card-operations/types.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
@@ -81,47 +82,11 @@ export interface Definition {
   operations?: { [operationName: string]: OperationDefinition };
 }
 
-// Stable JSON serialization for content-keyed interning. Keys sorted at
-// every nesting level so logically-equal `FieldDefinition`s collapse to
-// the same string regardless of property iteration order.
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return '[' + value.map(stableStringify).join(',') + ']';
-  }
-  let entries = Object.keys(value as Record<string, unknown>)
-    .sort()
-    .map(
-      (k) =>
-        JSON.stringify(k) +
-        ':' +
-        stableStringify((value as Record<string, unknown>)[k]),
-    );
-  return '{' + entries.join(',') + '}';
-}
-
 export function getFieldDefinitions(
   api: typeof CardAPI,
   cardDef: typeof BaseDef,
 ): { fields: Definition['fields']; fieldDefs: Definition['fieldDefs'] } {
-  let fields: Definition['fields'] = {};
-  let fieldDefs: Definition['fieldDefs'] = {};
-  let internIndex = new Map<string, string>();
-
-  function intern(def: FieldDefinition): string {
-    let contentKey = stableStringify(def);
-    let existing = internIndex.get(contentKey);
-    if (existing !== undefined) {
-      return existing;
-    }
-    let id = `f${internIndex.size}`;
-    internIndex.set(contentKey, id);
-    fieldDefs[id] = def;
-    return id;
-  }
-
+  let entries: [string, FieldDefinition][] = [];
   let immediateFields = api.getFields(cardDef, { includeComputeds: true });
   for (let [fieldName, field] of Object.entries(immediateFields)) {
     let isPrimitive = primitive in field.card;
@@ -140,10 +105,10 @@ export function getFieldDefinitions(
       query: queryDefinition,
       searchable: field.searchable,
     };
-    fields[fieldName] = intern(def);
+    entries.push([fieldName, def]);
   }
 
-  return { fields, fieldDefs };
+  return internFieldDefinitions(entries);
 }
 
 // Look up the immediate `FieldDefinition` for a single field name on
