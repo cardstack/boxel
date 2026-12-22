@@ -7,6 +7,20 @@ BXL accepts three forms at the call site of `bxl()` / `expression()`:
 3. `` fx`…` `` — Excel-like readable BXL, identical compilation to a
    plain string but explicit at the call site.
 
+`bxl` is also a tag: `` bxl`Subtotal * 2` `` is the same formula as
+``bxl(fx`Subtotal * 2`)``, for readable BXL that needs no options.
+A JavaScript `${…}` inside it is a type error (and throws if it runs);
+BXL's own `\(…)` interpolation is kept verbatim. Plain jq and
+`{ as }` use the call form.
+
+`bxl.with({ netOf })` returns the same tag and call with imported
+helpers in scope, so ``bxl.with({ netOf })`netOf(Subtotal; 10)` `` and
+``bxl.with({ netOf })(jq`netOf(.subtotal; 10)`)`` both call the helper,
+whichever mode the helper itself was written in, as long as its name
+isn't an Excel function's (`sum`, `round`, `value`), which `bxl.with`
+refuses. The README's "Sharing helpers between modules" section has the
+rules.
+
 This document is the canonical reference for what each mode does,
 why you'd pick one over another, and what surprises to watch for.
 The rules baked into the readable-syntax compiler itself — label
@@ -21,7 +35,7 @@ the host serves it to card code, and the package root is the
 card-facing entry:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
 ```
 
 A realm that carries its own uploaded bundle imports that bundle by
@@ -34,6 +48,10 @@ the `derive` execution profile when it is constructed, so non-deterministic
 or request-scoped expressions are rejected before Boxel runs the field.
 
 ```ts
+@field total = contains(NumberField, {
+  computeVia: bxl`Subtotal * 2`,
+});
+
 @field subtotal = contains(NumberField, {
   computeVia: expression(fx`SUM([LineItems[].Amount])`),
 });
@@ -72,7 +90,7 @@ The derive profile applies to all three source forms. It allows deterministic
 record-local computation, including arrays, filters, optional access, Excel
 helpers, and object shaping. It rejects volatile calls (`NOW`, `RAND`, `now`),
 request/mutation context (`@User`, `$new`, `$old`), authored jq `try` /
-`catch`, `def`, `error`, and runtime metadata helpers.
+`catch`, recursive `def` helpers, `error`, and runtime metadata helpers.
 
 ## The decision tree
 

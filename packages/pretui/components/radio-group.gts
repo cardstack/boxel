@@ -34,6 +34,13 @@ export interface RadioGroupSignature {
   Element: HTMLDivElement;
 }
 
+// A disabled option's radio is natively disabled, so the browser skips it
+// with the arrows and ignores a click on it. The one exception is a disabled
+// option that is the selection, which only the owner can make: its radio is
+// checked and aria-disabled instead, so a screen reader hears what is
+// selected and Tab still lands on it. Safari keeps Tab out of a group whose
+// checked radio is natively disabled. `pick` ignores a disabled option, so
+// clicking it or pressing Space on it changes nothing.
 export class RadioGroup extends Component<RadioGroupSignature> {
   @tracked internal = this.args.defaultValue;
   generatedName = `${guidFor(this)}-rg`;
@@ -50,13 +57,22 @@ export class RadioGroup extends Component<RadioGroupSignature> {
     return this.args.value ?? this.internal;
   }
   pick = (option: RadioOption) => {
+    // a controlled group whose owner kept @value can leave the DOM showing
+    // another radio, so the aria-disabled one can fire `change` again
+    if (option.disabled) {
+      return;
+    }
     if (this.args.value === undefined) {
       this.internal = option.value;
     }
     emit([this.args.onValueChange, this.args.onChange], option.value);
   };
   isOn = (option: RadioOption) => this.value === option.value;
-  isDisabled = (option: RadioOption) => this.groupDisabled || option.disabled;
+  isDisabled = (option: RadioOption) =>
+    Boolean(this.groupDisabled || (option.disabled && !this.isOn(option)));
+  // @disabled already disables every radio natively
+  isUnavailable = (option: RadioOption) =>
+    Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
     <div
       role='radiogroup'
@@ -78,6 +94,7 @@ export class RadioGroup extends Component<RadioGroupSignature> {
             value={{option.value}}
             checked={{this.isOn option}}
             disabled={{this.isDisabled option}}
+            aria-disabled={{if (this.isUnavailable option) 'true'}}
             {{on 'change' (fn this.pick option)}}
           />
           {{#if option.description}}
@@ -146,9 +163,17 @@ export class RadioGroup extends Component<RadioGroupSignature> {
         .pretui-radio:hover:not(:checked):not(:disabled) {
           background: var(--pretui-control-hover, var(--hover));
         }
-        .pretui-radio:disabled {
-          opacity: 0.45;
+        .pretui-radio:is(:disabled, [aria-disabled='true']) {
+          opacity: var(--boxel-disabled-opacity);
           cursor: default;
+        }
+        .pretui-choice:has(.pretui-radio:is(:disabled, [aria-disabled='true'])) {
+          cursor: default;
+        }
+        /* a dimmed ring would fall below focus-indicator contrast; the
+           radio still announces itself unavailable */
+        .pretui-radio[aria-disabled='true']:focus-visible {
+          opacity: 1;
         }
         /* appearance: none discards the UA focus ring with the native look */
         .pretui-radio:focus-visible {

@@ -137,8 +137,9 @@ const POPULATE_RACE_MAX_ATTEMPTS = 3;
 // unreachable origin costs the deadline rather than the platform's timeout —
 // generous enough that a realm answering slowly under load is still seen.
 // Concurrent probes for the same module and requesting user share one
-// request. And a transport failure is remembered against the origin that
-// produced it, short-circuiting later probes there until the window lapses:
+// request. And a transport failure that a second request does not recover
+// from is remembered against the origin that produced it, short-circuiting
+// later probes there until the window lapses:
 // keyed by origin because a connection that never opens says nothing about
 // the path. An HTTP answer — 404 included — is never remembered, since a
 // server that answers at all is already fast.
@@ -149,6 +150,13 @@ const POPULATE_RACE_MAX_ATTEMPTS = 3;
 // anything having to be restarted or cleared.
 const REALM_PROBE_TIMEOUT_MS = 5_000;
 const REALM_PROBE_UNREACHABLE_TTL_MS = ERROR_CACHE_TTL_MS;
+// How many requests one probe makes before a transport failure is recorded
+// against the origin, and the pause between them. A failure that is not the
+// deadline is usually fast — a connection refused, reset or dropped — so a
+// second request costs little, and a record for a one-off failure costs every
+// lookup under the origin for the whole window. See probeAttempts.
+const REALM_PROBE_TRANSPORT_ATTEMPTS = 2;
+const REALM_PROBE_RETRY_PAUSE_MS = 100;
 // How many unreachable origins are remembered at once. Sized well above the
 // number of realms any one deployment federates with, so the cap is a guard
 // against caller-supplied origins accumulating rather than a working limit.
@@ -1848,16 +1856,32 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       REALM_PROBE_TIMEOUT_MS,
       `remote realm visibility probe for ${moduleURL}`,
     );
-    let request = this.#fetch(moduleURL, {
-      method: 'HEAD',
-      headers,
-      signal: deadline.signal,
-    });
-    // The abandoned request settles after the race is already lost, so its
-    // rejection needs a sink of its own.
-    request.catch(() => {});
     try {
-      let response = await Promise.race([request, deadline.expired]);
+      let result = await this.probeAttempts(
+        moduleURL,
+        headers,
+        deadline,
+        startedAt,
+      );
+      if ('error' in result) {
+        let { error, attempts } = result;
+        if (origin) {
+          this.recordUnreachableOrigin(origin);
+        }
+        // The error goes into the message itself: a browser console capture
+        // renders a separate error argument as "[object Object]", and the
+        // cause chain is where a transport failure says what happened (a
+        // reset socket, a refused connection, the probe's own deadline).
+        log.warn(
+          `Failed to probe remote realm visibility for ${moduleURL} after ${attempts} attempt${attempts === 1 ? '' : 's'} in ${Date.now() - startedAt}ms${
+            origin
+              ? `; treating ${origin} as unreachable for the next ${REALM_PROBE_UNREACHABLE_TTL_MS}ms`
+              : ''
+          }: ${describeErrorChain(error)}`,
+        );
+        return null;
+      }
+      let { response } = result;
       // Any HTTP answer proves the origin is reachable, whatever its status.
       // Clearing here matters when probes for the same origin overlap: one
       // may fail at the transport and record the origin while another is
@@ -1885,24 +1909,62 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         ),
         resolvedRealmURL,
       };
-    } catch (err) {
-      if (origin) {
-        this.recordUnreachableOrigin(origin);
-      }
-      // The error goes into the message itself: a browser console capture
-      // renders a separate error argument as "[object Object]", and the cause
-      // chain is where a transport failure says what happened (a reset
-      // socket, a refused connection, the probe's own deadline).
-      log.warn(
-        `Failed to probe remote realm visibility for ${moduleURL} after ${Date.now() - startedAt}ms${
-          origin
-            ? `; treating ${origin} as unreachable for the next ${REALM_PROBE_UNREACHABLE_TTL_MS}ms`
-            : ''
-        }: ${describeErrorChain(err)}`,
-      );
-      return null;
     } finally {
       deadline.settle();
+    }
+  }
+
+  // One probe's requests, all under its single deadline. A request that
+  // fails at the transport is made again once, after a short pause, while
+  // the deadline still stands: a reset or vanished connection is often a
+  // one-off, and the record it would otherwise leave hides every type in the
+  // realm for REALM_PROBE_UNREACHABLE_TTL_MS. The deadline itself is never
+  // retried. It is the slow, costly failure the record exists to stop
+  // paying for, and its abort also ends the pause. A probe that gets no
+  // answer resolves with its last error and how many requests it made.
+  private async probeAttempts(
+    moduleURL: string,
+    headers: HeadersInit | undefined,
+    deadline: ReturnType<typeof probeDeadline>,
+    startedAt: number,
+  ): Promise<{ response: Response } | { error: unknown; attempts: number }> {
+    for (let attempt = 1; ; attempt++) {
+      let request = this.#fetch(moduleURL, {
+        method: 'HEAD',
+        headers,
+        signal: deadline.signal,
+      });
+      // The abandoned request settles after the race is already lost, so its
+      // rejection needs a sink of its own.
+      request.catch(() => {});
+      try {
+        return { response: await Promise.race([request, deadline.expired]) };
+      } catch (err) {
+        if (
+          deadline.signal.aborted ||
+          attempt >= REALM_PROBE_TRANSPORT_ATTEMPTS
+        ) {
+          return { error: err, attempts: attempt };
+        }
+        // Logged even when the next attempt is answered, so a log shows how
+        // often an origin drops a connection that a retry recovers.
+        log.warn(
+          `Remote realm visibility probe for ${moduleURL} failed at the transport on attempt ${attempt} after ${Date.now() - startedAt}ms; trying again in ${REALM_PROBE_RETRY_PAUSE_MS}ms: ${describeErrorChain(err)}`,
+        );
+        let pause: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            new Promise((resolve) => {
+              pause = setTimeout(resolve, REALM_PROBE_RETRY_PAUSE_MS);
+            }),
+            deadline.expired,
+          ]);
+        } catch (deadlineErr) {
+          return { error: deadlineErr, attempts: attempt };
+        } finally {
+          clearTimeout(pause);
+        }
+      }
     }
   }
 

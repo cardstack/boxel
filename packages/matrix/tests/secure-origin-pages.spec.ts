@@ -63,16 +63,14 @@ test.describe('The secure origin’s pages', () => {
       'Create a new Boxel account',
     );
 
-    // Focus starts in the first field; Sign In waits for both.
+    // Focus starts in the first field.
     await expect(username).toBeFocused();
     let submit = secure.locator('[data-test-secure-password-submit]');
-    await expect(submit).toBeDisabled();
+    await expect(submit).toBeEnabled();
     await secure.keyboard.type(user.username);
-    await expect(submit).toBeDisabled();
     await secure.keyboard.press('Tab');
     await expect(password).toBeFocused();
     await secure.keyboard.type('not-the-password');
-    await expect(submit).toBeEnabled();
     await secure.keyboard.press('Tab');
     await expect(
       secure.locator('[data-test-secure-forgot-password]'),
@@ -119,12 +117,12 @@ test.describe('The secure origin’s pages', () => {
         `${field} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`,
       );
 
+    // The name field's error shows when it is left for another field.
     await secure.getByLabel('Your Name').focus();
-    await secure.getByLabel('Your Name').blur();
+    await secure.getByLabel('Email').focus();
     await expect(error('[data-test-secure-field="name"]')).toHaveText(
       'Your name is missing',
     );
-    await secure.getByLabel('Email').focus();
     await secure.getByLabel('Email').blur();
     await expect(error('[data-test-secure-field="email"]')).toHaveText(
       'Email address is missing',
@@ -220,8 +218,8 @@ test.describe('The secure origin’s pages', () => {
     await confirm.getByLabel('Re-Enter New Password').fill('short');
     await confirm.getByLabel('Re-Enter New Password').blur();
     await expect(
-      confirm.locator('[data-test-reset-password-btn]'),
-    ).toBeDisabled();
+      confirm.getByText('Password must be at least 8 characters long'),
+    ).toBeVisible();
     await confirm
       .getByLabel('Enter New Password', { exact: true })
       .fill(newPassword);

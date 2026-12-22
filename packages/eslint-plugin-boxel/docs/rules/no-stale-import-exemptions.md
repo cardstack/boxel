@@ -17,4 +17,4 @@ The rule reads `eslint-disable-line` and `eslint-disable-next-line` comments, li
 
 ## Options
 
-- `patterns` — the restricted modules, written as for `no-restricted-dynamic-imports`. Give it the modules `no-restricted-imports` restricts. `no-restricted-imports` reads a pattern such as `@example/ui` as covering the modules under it too, and this rule doesn't, so list `@example/ui/*` as well.
+- `patterns` — the restricted modules, written as for `no-restricted-dynamic-imports`. This rule ignores a group's `message`. Give it the modules `no-restricted-imports` restricts. `no-restricted-imports` reads a pattern such as `@example/ui` as covering the modules under it too, and this rule doesn't, so list `@example/ui/*` as well.

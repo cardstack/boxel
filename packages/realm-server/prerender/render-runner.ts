@@ -362,7 +362,7 @@ export class RenderRunner {
       `post-render reset of tab ${pageId} for ${affinityKey} ` +
         (outcome.status === 'timed-out'
           ? `did not reach the standby route within ${this.#postRenderResetMs}ms`
-          : `failed: ${outcome.error ?? 'unknown error'}`) +
+          : `failed after ${outcome.elapsedMs}ms: ${outcome.error ?? 'unknown error'}`) +
         `; retiring the tab so its rendered card cannot keep running into the next render`,
     );
     await this.#retireUnresetTab(affinityKey, pageId, 'reset-failed');
@@ -2715,9 +2715,15 @@ export class RenderRunner {
             : undefined);
         let effectiveTypes = types ?? response.fileExtract?.types ?? undefined;
         if (!effectiveFileData) {
-          // Without fileData we can't populate the host route's model. This is
-          // a caller error — mark the sub-response accordingly rather than
-          // throwing so the other passes' results remain usable.
+          // Without fileData we can't populate the host route's model. Mark the
+          // sub-response accordingly rather than throwing so the other passes'
+          // results remain usable. When the extract failed, its error is why
+          // there is none, and says whether the failure is transient; otherwise
+          // this is a caller error.
+          let extractError =
+            response.fileExtract?.status === 'error'
+              ? response.fileExtract.error
+              : undefined;
           response.fileRender = {
             isolatedHTML: null,
             headHTML: null,
@@ -2728,7 +2734,7 @@ export class RenderRunner {
             markdown: null,
             error: {
               type: 'file-error',
-              error: {
+              error: extractError?.error ?? {
                 message:
                   'prerenderVisit requested fileRender pass without fileData (and fileExtract did not supply a resource)',
                 status: 500,

@@ -16,6 +16,16 @@ import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { routeFlagsOf } from '@cardstack/runtime-common/router';
 import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import { ATOMIC_WRITE } from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
+import { LINT } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
+import {
+  WRITE_BINARY,
+  WRITE_SOURCE,
+} from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
+import {
+  RUN_OPERATIONS_READ,
+  RUN_OPERATIONS_WRITE,
+} from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
 import {
   setupPermissionedRealmCached,
   createJWT,
@@ -674,6 +684,127 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    for (let [label, mimeType, descriptor] of [
+      ['card+source', SupportedMimeType.CardSource, WRITE_SOURCE],
+      ['octet-stream', SupportedMimeType.OctetStream, WRITE_BINARY],
+    ] as const) {
+      test(`the ${label} write route takes its options and level from the procedure's descriptor`, async function (assert) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter(
+            (route) =>
+              route.method === 'POST' &&
+              route.mimeType === mimeType &&
+              route.path === '/.*',
+          );
+        assert.strictEqual(others.length, 0, 'one route');
+        let {
+          method: _m,
+          mimeType: _t,
+          path: _p,
+          name,
+          level,
+          ...options
+        } = route;
+        assert.strictEqual(name, descriptor.name, 'name');
+        assert.strictEqual(level, descriptor.level, 'level');
+        assert.deepEqual(
+          options,
+          routeFlagsOf(descriptor.posture),
+          "the options are the procedure's posture",
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}notes/readme.md`, {
+            method: 'POST',
+            headers: { Accept: mimeType },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          "the pipeline asks for the procedure's level",
+        );
+      });
+    }
+
+    // Each entry mode of the operations envelope is its own procedure, under
+    // both media types the route answers.
+    for (let [method, descriptor] of [
+      ['POST', RUN_OPERATIONS_WRITE],
+      ['QUERY', RUN_OPERATIONS_READ],
+    ] as const) {
+      for (let mimeType of [
+        SupportedMimeType.BoxelOperations,
+        SupportedMimeType.JSONAPI,
+      ]) {
+        test(`the ${method} ${mimeType} operations route takes its options and level from the procedure's descriptor`, async function (assert) {
+          let [route, ...others] = testRealm
+            .routeDescriptions()
+            .filter(
+              (route) =>
+                route.method === method &&
+                route.mimeType === mimeType &&
+                route.path === '/_operations',
+            );
+          assert.strictEqual(others.length, 0, 'one route');
+          let {
+            method: _m,
+            mimeType: _t,
+            path: _p,
+            name,
+            level,
+            ...options
+          } = route;
+          assert.strictEqual(name, descriptor.name, 'name');
+          assert.strictEqual(level, descriptor.level, 'level');
+          assert.deepEqual(
+            options,
+            routeFlagsOf(descriptor.posture),
+            "the options are the procedure's posture",
+          );
+          let chosen = testRealm.descriptorFor(
+            new Request(`${testRealm.url}_operations`, {
+              method,
+              headers: { Accept: mimeType },
+            }),
+          );
+          assert.deepEqual(
+            { name: chosen.name, level: chosen.level },
+            { name: descriptor.name, level: descriptor.level },
+            "the pipeline asks for the procedure's level",
+          );
+        });
+      }
+    }
+    test("the atomic write route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) => route.method === 'POST' && route.path === '/_atomic',
+        );
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSONAPI);
+      assert.strictEqual(name, ATOMIC_WRITE.name, 'name');
+      assert.strictEqual(level, ATOMIC_WRITE.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(ATOMIC_WRITE.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_atomic`, {
+          method: 'POST',
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: ATOMIC_WRITE.name, level: ATOMIC_WRITE.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
     test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
@@ -699,6 +830,33 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         { name: chosen.name, level: chosen.level },
         { name: CHECK_CAPABILITIES.name, level: CHECK_CAPABILITIES.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
+    test("the lint route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter((route) => route.method === 'QUERY' && route.path === '/_lint');
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(name, LINT.name, 'name');
+      assert.strictEqual(level, LINT.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(LINT.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_lint`, {
+          method: 'QUERY',
+          headers: { Accept: SupportedMimeType.JSON },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: LINT.name, level: LINT.level },
         "the pipeline asks for the procedure's level",
       );
     });
@@ -979,6 +1137,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+          `GET ${SupportedMimeType.JSONAPI} /_definition`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,

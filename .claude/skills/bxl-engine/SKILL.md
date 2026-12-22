@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -69,6 +69,33 @@ Two things follow, and both are load-bearing:
 - **The two implementations must agree exactly.** Where the same function
   exists on both routes, a change to one is a change to half of production.
 
+The step budget bounds work, not depth. The streaming evaluator runs jq
+recursion on the JavaScript stack, so a builtin defined as one recursive call
+per iteration overflows it after a few hundred iterations, long before the
+step limit applies, and fails with "Maximum call stack size exceeded" instead
+of the runtime-limit error. That is why `until`, `while`, `repeat` and
+`recurse` are natives registered through `closureNativeFilters`: the evaluator
+hands them one closure per argument instead of evaluated values, and they walk
+the recursion on an explicit stack. A new builtin that loops belongs there too,
+or in a jq definition built on `reduce`, `foreach` or `range`.
+
+Recursion through a program's own `def` is bounded by `maxDepth` instead, which
+counts nested calls while their bodies are on the stack (`CallDepthIterator` in
+`evaluate.ts`). Builtin library definitions, the helpers inside them and
+filter-parameter closures carry `UNCOUNTED_DEF` and don't count, or a builtin
+such as `walk` (three calls per nesting level) would spend the limit on its
+data's depth. Its default, 50, sits below the depth at which recursion
+overflows a cold V8 stack: about 109 calls for a plain jq `def`, and 68 to 83
+for a readable `DEF` recursing through nested `IF`s or an `IFS`. A warm process
+reaches about three times that, so a limit set by overflow alone would answer
+differently from one run to the next. `IF` and `IFS` are closure natives in
+`formula-contrib-native.ts` for this reason: as jq definitions they added a
+`def` and a closure per argument to every level, and readable recursion
+overflowed at about 52. The stack-overflow conversion catches what gets past
+the limit. Raising the default, or adding stack frames per call, means
+measuring again in a fresh process. Every runtime-limit error, the converted stack overflow included, is
+uncatchable by `try`, or a program could swallow the limit meant to stop it.
+
 ## The builtin registry
 
 `src/bxl/registry/index.ts` composes `BXL_REGISTRY` from the core jq library
@@ -106,7 +133,7 @@ The coverage gate (`tests/unit/fixtures/function-coverage/gate.ts`) checks all
 of this before any case runs, in both directions, so a drift fails loudly.
 
 **Shadowing is a decision, not an accident.** The default card set resolves
-`core` then `formula`, so Excel's `INDEX/2` wins over jq's object-builder —
+`core`, then `formula`, then `card-input` and `js-semantics`, so Excel's `INDEX/2` wins over jq's object-builder —
 and takes jq's `INDEX/1` with it, since that definition delegates to whichever
 `INDEX/2` resolved:
 
@@ -177,8 +204,8 @@ routes through the fast copy.
 `compiledScalar.ts` compiles `IF/2`, `IF/3` and every `IFS/*` arity itself,
 ahead of the allowlist check. A wholly scalar-compilable program never reaches
 the registry, so for a simple formula those compiled copies are the live
-implementation and the `def IF` / `def IFS` definitions in
-`src/bxl/bridge/formula-contrib-jq.ts` are the dead ones:
+implementation and the closure natives `excelIf` / `excelIfs` in
+`src/bxl/bridge/formula-contrib-native.ts` are the dead ones:
 
 ```
 IF(.count > 3, "big", "small")            → compiled-scalar copy
@@ -276,6 +303,43 @@ where a volatile call means a computed field that changes on every index.
 Classification is by base name, case-folded and without arity, so jq's `now`
 and Excel's `NOW` are one entry.
 
+### `derive` checks helpers before anything prepares them
+
+`derive` accepts a user `def`. Two things keep that safe, and neither shows up
+as a failing test if it breaks.
+
+- **A helper's body is checked only because the profile visitor walks into
+  it.** There is no separate rule for "a banned call inside a helper": `NOW()`
+  in a helper, or in a helper that a helper calls, is refused by the same
+  `derive-call-banned` check as `NOW()` at the top level. A validator that
+  skipped `def` bodies would let every banned call through a one-line wrapper.
+- **Recursion is refused on the tree, before preparation.** Preparation's
+  dependency walk (`collectExpressionDeps` in `src/bxl/bridge/native.ts`)
+  follows each helper call into the helper's body, so a recursive helper
+  overflows the stack there; the evaluator is not where it fails.
+  `validateDeriveHelperRecursion` (`src/bxl/ast/index.ts`) builds the helper
+  call graph and reports each cycle as `derive-def-recursive`, and `bxl()`
+  parses, checks the profile, then prepares the same tree with
+  `prepareParsedNativeJq`. Move the profile check after preparation and a
+  recursive `computeVia` throws `RangeError` instead of a diagnostic.
+
+The graph keys helpers by `name/arity` and merges same-named definitions, so a
+call links to every helper of that key whatever its scope. That
+over-approximates jq's lexical scoping on purpose: the dependency walk resolves
+a call by name in the caller's scope, and the graph has to cover every program
+the walk would recurse on. A helper nested in another is its own vertex, so a
+nested helper that names its parent is recursion only if the parent calls it.
+Both checks see only what `childNodes` returns, so a node kind whose
+expressions it leaves out is a hole in both. A computed destructuring key
+(`. as {(f): $x}`) runs, and preparation walks it, so the binding node carries it
+as `keys`. A new AST node kind that holds an expression has
+to return it from `childNodes` for the same reason.
+
+Preparation's walk follows a helper call into its body once per calling scope
+and origin (`markDefWalked`), not once per call. Walked per call, a chain of
+helpers that each call the previous one twice is exponential to prepare, and
+preparation has no runtime budget.
+
 ### Bound names reach every nested compile, or they read as fields
 
 The readable compiler resolves a bare name against the schema's field labels,
@@ -327,6 +391,63 @@ entries a name has — `atan2/2` (jq/POSIX `(y; x)`) and `ATAN2/2` (Excel
 what they do with `(0, 0)`, and the readable compiler routes between them by the
 name that was written. Update the audit in the same change that moves the code.
 
+### Imported helpers are joined into one program, callee first
+
+`bxl.with({ … })` (`src/index.ts`) has no runtime notion of a helper scope.
+`parseWithHelpers` compiles each helper literal and the formula to jq
+separately, because a helper and the formula calling it may be written in
+different modes, then joins them into one program, every helper ahead of the
+helpers and formula that call it. From there the formula is an ordinary
+program with `def`s in it: the `derive` check, the recursion check and
+preparation see it exactly as if the author had written the defs inline. These
+things hold it together:
+
+- **Order is load-bearing.** jq resolves a call only to a def that comes
+  before it, so a helper placed after its caller fails as `'name/n' is not
+defined`. The order comes from each helper's body calls, not the key order.
+  A cycle has no order; it is placed arbitrarily and left for
+  `derive-def-recursive` to refuse, so the cycle check must keep running on
+  the joined tree before preparation.
+- **Zero-arity helpers are bound in the formula's compiler.** A bare name
+  that matches a field label compiles as a read of that field.
+  `compileReadableSyntax`'s `boundHelpers` binds each zero-arity helper the
+  way an inline `def` binds its name. Drop it and `fee` reads the card's Fee
+  field on any card that has one, and stays a helper call everywhere else.
+- **The scope check is lexical and knows every builtin, lazy ones
+  included.** `assertCallsInScope` walks the joined tree the way jq scopes it,
+  a def's name visible in its body and after it and its parameters only in
+  its body, and refuses a call nothing in scope or the registry answers. So
+  an out-of-scope helper fails when the field is built, not when a card reads
+  it. Its builtin set is the resolved registry plus `LAZY_BUILTIN_FILTER_SETS`
+  from `lazy-formulas.ts`, because the sync `bxl.with` runs before the host
+  loads those chunks; a lazy family left out of that list makes every
+  `bxl.with` formula that calls it throw. It runs after the `derive` check,
+  so a helper cycle reports as `derive-def-recursive` rather than as the call
+  the cycle places later. It runs only under `bxl.with`, so a plain `bxl`
+  keeps failing such a call at evaluation as it always has.
+- **A helper can't take an Excel function's name.** The readable compiler
+  dispatches a call by name in any case, so `sum(a; b)` in an fx formula
+  becomes `SUM([a, b])` and an fx `def round(x; n)` is spelled `ROUND`.
+  Inline, `tryCompileDef` refuses such a def; across modes nothing would, and
+  the formula would quietly run the builtin. `parseWithHelpers` refuses a
+  helper whose compiled def name, or whose readable call, differs from its
+  key.
+- **`$root` is bound once, at the head.** Under a schema the readable
+  compiler prefixes a body that reads a root field from inside a pipe with
+  `. as $root |`. Each helper and the formula are stripped of it and the
+  joined program binds it once before every def, where `.` is the card.
+- **A filter parameter shadows a builtin in the def's body.**
+  `annotateBuiltinFilters` adds a def's filter parameters to its local names
+  before annotating the body. Without that, a parameter named like a builtin
+  (`floor`, `length`) is stamped with the builtin, and the body calls
+  `floor/0` on its input instead of reading the argument. A `$x` parameter
+  binds only the variable, so it never needed this. The `derive` check
+  doesn't scope this way: a parameter spelled like a banned call (`now`) is
+  still refused, which is stricter than evaluation but safe.
+
+The joined program is what `.bxl.compiledSource` reports; `.bxl.source` stays
+the formula as written and `.bxl.helpers` holds each helper's source by key.
+
 ## Cards reaching jq
 
 `bxl()` / `expression()` (`src/index.ts`) builds the `computeVia` function a
@@ -336,6 +457,22 @@ materializes fields as the program touches them and, on re-entering a value
 already on the current traversal path, yields a bounded `{ id }` reference
 instead of recursing — the same clip the platform's `queryableValue` applies.
 Card graphs are legitimately cyclic; jq's data model is not.
+
+`bxl` takes three entry forms: a plain string, an `fx`/`jq` tagged source
+(`BxlTaggedSource`, branded with its mode) plus optional `BxlOptions`, and the
+tag itself, `` bxl`…` ``. The tag is detected by its `TemplateStringsArray`
+(an array with `raw`), rebuilt from `strings.raw` as an `fx` source, and run
+through the call form with no options, so it compiles exactly as
+``bxl(fx`…`)``. Its interpolations are typed `never[]`, and a value that
+reaches it at runtime throws rather than being stringified into the formula,
+so the literal text alone determines the tag's formula. The refusal is the
+tag's own: the tag only builds a `computeVia`, which sits in a card's schema,
+where a formula must be fixed text. `fx` and `jq` also build formulas outside
+the schema, where a `${…}` is legitimate, so they keep stringifying it, and a
+`${…}` inside ``bxl(fx`…`)`` in a `computeVia` is not refused at runtime.
+`expression` and `expr`
+are the same function but are typed as the call form only. Anything that
+inspects a `computeVia` sees the same `.bxl` metadata whichever form built it.
 
 Two rules at that boundary:
 
@@ -374,7 +511,41 @@ hasn't been read, or a formula not yet prepared, reads as `null` for that
 attempt and is queued. If the attempt queued anything, its result is
 discarded, the queue drains in parallel, and the formula runs again. Only an
 attempt that queued nothing is kept, so a map over many links reads all of them
-in one round. Three rules keep this correct:
+in one round.
+
+**What a round re-runs.** Each round discovers one more hop, because a hop's
+target is known only after the previous hop is read, so a chain through `d`
+links takes `d` rounds of reads. A round need not re-run the whole path. A
+computed whose run queued anything stays pending (`Pending`), and it waits on
+at most one pending computed (`child`), so the pending computeds of an
+evaluation form one chain and each round resumes its bottom. It waits on a
+pending computed its run reached only when that one child accounts for
+everything its run queued (`queuings`). In that case every later run from the
+root would reach the child the same way, because the reads before it are all
+resolved, so resuming the child on its own (`#resume`) does what that run
+would. The parent runs again in the same round the child gets a kept result.
+Anything else the run queued may come from a branch taken on the child's
+placeholder `null`, so a computed with more than that runs again from its start
+next round, as a run from the root would, and never follows a branch further
+than a run from the root does.
+
+So each formula on a chain runs about three times: nested in the run that first
+reaches its card, resumed while its link is read, and once more when the
+computed below it is kept. That is O(d) runs; a 40-card chain takes about 120.
+A formula that reaches several pending computeds, such as a map over links
+whose targets have computeds that read further links, re-runs from its start
+each round, as do the computeds nested in it.
+
+A resumed computed runs with its pending ancestors standing on the stack below
+it (frames with `resumes` set), so that reaching one of them is the cycle it
+would be in a run from the root. Such a run is discarded and that ancestor runs
+again from its start (`#rerunFrom`), so the loop's `computed-cycle` verdicts and
+their `cardsRead` come out as a run from the root gives them. For the same
+reason the outermost frame of a cycle seen in a run never waits on a child: it
+runs again from its start, instead of resuming a computed that would only
+re-enter it.
+
+Three rules keep this correct:
 
 - **A nested computed whose run queued anything must not be memoized.** It saw
   a placeholder `null`. The pass counts every queuing (`#queuings`), not just
@@ -407,9 +578,9 @@ host failure and rejects the evaluation; it is never turned into `null`. So
 does a runtime limit that says nothing about the formula, an aborted `signal`
 or `maxMillis`: the evaluator wraps what it catches in `NativeJqDialectError`,
 so the pass finds the `RuntimeLimitError` down the `cause` chain and rethrows
-it instead of keeping a `null` in the memo. A formula reading the aborted field can
-catch that rethrow with `?`, so the pass also records the abort (`#abort`):
-while it is set nothing is memoized, and the attempt rejects with it.
+it instead of keeping a `null` in the memo. A formula reading the aborted field
+can't catch that rethrow: `try`, `?` and destructuring fallbacks rethrow runtime
+limits, so the abort rejects the attempt with nothing memoized.
 
 The memo keeps values as the formula produced them, stand-ins included, so a
 formula can read through a computed field that returns a card. Values become
@@ -445,6 +616,158 @@ prove — the platform module shim, `computeVia` on live instances, each lazy
 chunk loading inside the host bundle, and the cyclic-graph guard through the
 indexing path.
 
+## Card-input builtins
+
+`src/bxl/bridge/card-input-native.ts` holds the builtins that read what a
+JavaScript `computeVia` reached for outside the card's fields:
+`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
+`formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
+`card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
+computed field resolves them. Seven rules hold them together:
+
+- **They read the raw card, not the lazy view.** A card reaches a builtin as
+  the facade `materializeCardInput` built, which has no class and no
+  symbol-keyed state. `cardBehind` (`card-input.ts`) reads through
+  `MATERIALIZED_TARGET` to the instance, so `constructor.displayName`,
+  `[cardstack-meta]` and `[cardstack-relative-to]` are card-api's own. A
+  builtin added here that reads the input directly sees the facade and
+  answers `null` on every live card while plain-JSON tests stay green.
+- **Two card shapes answer them.** A card-api instance carries its type as
+  its class. A stand-in from `createLinkedEvaluationPass` has no class, so the
+  pass stamps `CARD_DISPLAY_NAME` and `CARD_META` on it, and a compound value
+  gets its owning card's id under `cardstack-relative-to`. A change to what a
+  builtin reads needs both shapes changed together; the coverage cases cover
+  the instance shape and `tests/boxel/linked-cards.ts` the stand-in.
+- **Determinism is on the builtin, not the profile.** None is classified in
+  `function-safety.ts`, so `derive` allows them as `unclassified` (see
+  "Execution-profile safety defaults to allowed"). That is right only while
+  each reads nothing but its arguments and the card: `formatNumber` pins
+  `en-US` rather than the host locale, and `resolveURL` never fetches.
+  Anything here that read the clock, zone, locale or network would need a
+  `volatile` entry.
+- **Readable dispatch must list them.** `CARD_INPUT_HELPERS` in
+  `readable-syntax.ts` maps each lower-cased name to the registry's camelCase
+  name and dispatches it as a `bxl-helper`, which is what lets a formula
+  separate arguments with commas. A name the registry gains but the map
+  lacks still resolves when spelled exactly, but `formatNumber(n, 2)` then
+  compiles to the jq comma operator and returns two values.
+- **`resolveURL` resolves ids the way the realm does.** bxl can't import
+  runtime-common, so `resolveReference` carries its own copy of
+  `resolveRRIReference` (`packages/runtime-common/realm-identifiers.ts`): a
+  prefix-form reference comes back unchanged, and against a prefix-form base
+  the `@scope/name` namespace is split off before the path resolves, so `/`
+  and `..` stop at the realm's root, and `$REALM/` starts there. Three answers
+  differ on purpose. Where runtime-common hands the reference back unplaced,
+  `$REALM/` against a URL base and a protocol-relative `//host` against a
+  prefix-form base give `null`. And where it returns an absolute reference
+  unchanged, this gives the URL parser's spelling (`a b.png` becomes
+  `a%20b.png`). A change to either resolver needs the other,
+  and the prefix-form coverage cases, changed with it.
+- **`cardMeta` reads only keys whose indexed value is the live one.**
+  `STABLE_META_KEYS` holds `lastModified`, the one key the indexing render
+  sets as a live read sees it. The realm adds `resourceCreatedAt` after the
+  render, `generation` and `renderError` only to served documents, and
+  `realmInfo` from its current settings, so a stored computed reading them
+  would index `null` or a stale value. Add a key only once the render route
+  gives it the live value.
+- **`markdownText`'s patterns cap every span.** Regex work isn't counted
+  against the runtime's step budget, so an uncapped lazy span such as
+  `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
+  240 KB. Each inline pattern caps what it may cross, the emphasis loop stops
+  after `EMPHASIS_PASSES`, and the coverage cases include a large body of
+  unclosed openers.
+
+## JavaScript-semantics builtins
+
+The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
+`js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
+`js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
+`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
+`js_min/2` and `js_index/2`. They reproduce JavaScript's `Boolean(v)`,
+`String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other arithmetic
+operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max` and
+`min`, and `v[n]` on a string, array or object, coercions included, for the
+translator that turns JavaScript `computeVia` bodies into BXL: a translation
+must give the value the JavaScript did, and BXL's own rules differ in
+exactly these places. jq truthiness makes `0` and `""` true, `tostring`
+prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
+rounds `-2.5` to `-3` where `Math.round` gives `-2`, `null * 2` fails where
+JavaScript gives `0`, `"3" * 2` repeats the string, `%` truncates to
+integers, a zero divisor fails, and `<` orders `null` below every number
+where JavaScript compares it as `0`. Hand-written formulas aren't expected
+to call them.
+
+- The operators and comparisons convert each side with ECMAScript
+  ToPrimitive (`jsPrimitive`) and then apply JavaScript's own operator, so
+  ToNumeric, the bigint rules and string comparison by UTF-16 code unit hold
+  by construction rather than by reimplementation. Keep new ones that way.
+- `js_number` is `Number()`, which converts a bigint, while the `Math`
+  builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
+  does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
+  so the translator rejects them rather than map them onto these.
+
+- They are in `DEFAULT_BUILTIN_LIBRARIES`, so a translated card formula
+  resolves them, and they are classified `boundedScalar`, so `derive` allows
+  them explicitly rather than by the unclassified default.
+- Each yields exactly once, so all of them are in
+  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body stays on the
+  compiled scalar path.
+- `js_string` walks arrays element by element instead of calling `String()`
+  on them, so its Date refusal reaches a Date nested in an array.
+  `String([date])` would quietly give the host-zone string, and a coverage
+  case pins the refusal.
+- `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
+  dispatch as helpers and take `,` or `;` between arguments. Without that
+  entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
+  `js_truthy(a, b)` silently emits two values.
+- Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
+  `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
+  its string form depends on the host time zone, so `js_string` and `js_add`
+  throw on one rather than give a value that varies between indexing and the
+  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript does: added to a number, or passed to `js_round`.
+- BXL has no `undefined`, and that divergence is accepted rather than
+  reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
+  `null` to BXL: a field the card's JSON omits (card-api's `emptyValue`; both
+  `materializeCardInput` and the Node indexer reading the file give `null`),
+  optional chaining through an empty link or compound field, and an index
+  past the end of a list. So `price + tax` with `tax` omitted gives `price`
+  here where JavaScript gives `NaN` (stored as `null`), and a template literal
+  prints `"null"` where JavaScript printed `"undefined"`. Don't add an
+  `undefined` sentinel to the value model to close the gap: every builtin,
+  `==`, `//`, `tojson` and both evaluator routes would have to treat it as
+  `null`. Instead the Node producer reports each translated computed field
+  whose value such a read reached (`undefinedReads`), and row parity
+  (`compareIndexResults` in `runtime-common/index-runner/`) codes a
+  difference there `undefined-read` when it has the shape this divergence
+  gives: `null` where BXL has a number, `"undefined"` where BXL printed
+  `"null"`, `false` where BXL's comparison was true, or absent where BXL
+  returned `null`. Any other difference at that field is still a mismatch.
+  That includes a comparison feeding a condition: with `stock` omitted,
+  `stock <= 0 ? "Out" : "In"` is `"In"` in JavaScript and `"Out"` in BXL. So
+  a shadow mismatch on a field that read an omitted field or an empty link
+  may be this divergence rather than a translator bug.
+- Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
+  compute every expected value, or the error expected, by running the
+  JavaScript operator on the same input. The `Date` refusals are the one
+  written-down exception. Keep it that way: a case written down from what the helper returned
+  would ratify a divergence from JavaScript, which is the one defect these
+  helpers exist to prevent.
+
+## The computeVia translator
+
+`packages/runtime-common/translator/translate.ts` turns a JavaScript
+`computeVia` body into plain jq that calls the builtins above, or rejects it
+with stable reason codes. The shadow and the codemod share it, and the
+codemod's comments and the shadow's backlog are made of its codes.
+[`references/translator-reasons.md`](references/translator-reasons.md) lists
+every code, what it means and the path to translating it, and the places a
+translation can still differ from the JavaScript. Its tests
+(`runtime-common/tests/computed-translator-test.ts`) run each fixture body as
+JavaScript for the expected value, so a fixture can't ratify a wrong
+translation.
+
 ## Key files
 
 Paths are relative to `packages/bxl/`.
@@ -460,6 +783,7 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/profiles/function-safety.ts` — per-profile call classification
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
 - `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
+- `src/bxl/bridge/card-input-native.ts` — the card-input builtins
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),

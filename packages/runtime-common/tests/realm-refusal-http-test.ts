@@ -7,9 +7,14 @@ import {
   notAcceptable,
   notFound,
   responseWithError,
+  serializableError,
   systemError,
 } from '../error.ts';
 import { rri } from '../realm-identifiers.ts';
+import {
+  ATOMIC_WRITE_FAILED,
+  AtomicWriteFailure,
+} from '../realm-procedures/procedures/atomic-write.ts';
 import { refusalOf, refusalOfThrown } from '../realm-procedures/clearance.ts';
 import {
   httpResponseFor,
@@ -95,6 +100,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'invalid-input': { code: 'invalid-input' },
   'not-found': { code: 'not-found', id: `${REALM}missing/` },
   conflict: { code: 'conflict' },
+  'already-exists': { code: 'already-exists', id: `${REALM}` },
   unprocessable: { code: 'unprocessable' },
   'too-early': { code: 'too-early' },
   'card-write-refused': {
@@ -104,6 +110,31 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       title: 'Precondition Failed',
       detail: `PATCH of ${REALM}person-1 requires the card to match If-Match: "x", and it does not`,
       id: `${REALM}person-1`,
+    },
+  },
+  'file-write-refused': {
+    code: 'file-write-refused',
+    error: {
+      as: 'error',
+      status: 413,
+      title: 'Payload Too Large',
+      detail:
+        'File size (6000000 bytes) exceeds maximum allowed size (5242880 bytes)',
+    },
+  },
+  'atomic-write-refused': {
+    code: 'atomic-write-refused',
+    refused: {
+      as: 'errors',
+      status: 409,
+      errors: [
+        {
+          title: 'Resource already exists',
+          detail: 'Resource person.gts already exists',
+          status: 409,
+        },
+      ],
+      alreadyExists: ['person.gts'],
     },
   },
   'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
@@ -120,6 +151,15 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       detail: 'the type declares no operation "missing"',
     },
   },
+  'operations-refused': {
+    code: 'operations-refused',
+    error: {
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid operations envelope',
+      detail: 'the request body is not valid JSON',
+    },
+  },
   'invalid-query': { code: 'invalid-query' },
   'invalid-capability-check': {
     code: 'invalid-capability-check',
@@ -130,6 +170,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       detail: 'the request body is not valid JSON',
     },
   },
+  'empty-lint-source': { code: 'empty-lint-source' },
   'connect-session-dead': {
     code: 'connect-session-dead',
     connectStatus: 'sign-in-again',
@@ -155,7 +196,9 @@ void noRefusalCarriesAResponse;
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
 // the call, worded as the route words its own 409, 422 and 425, a card
-// write's own refusal, worded as the card routes word theirs, a run
+// write's own refusal, worded as the card routes word theirs, a file write's
+// own refusal, worded as the file write routes word theirs, an empty lint
+// source, worded as the lint route's own 400, a run
 // refused a report for what it staged, worded as the route's own 406, and the
 // index being unavailable, worded as any failure's 500, which the inverse
 // cannot tell from a route's answer.
@@ -163,15 +206,20 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
   'conflict',
+  'already-exists',
   'unprocessable',
   'too-early',
+  'atomic-write-refused',
   'card-write-refused',
+  'file-write-refused',
   'run-staged',
   'index-unavailable',
   'overloaded',
   'operation-refused',
+  'operations-refused',
   'invalid-query',
   'invalid-capability-check',
+  'empty-lint-source',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -374,17 +422,22 @@ const tests = Object.freeze({
         | 'invalid-input'
         | 'not-found'
         | 'conflict'
+        | 'already-exists'
         | 'unprocessable'
+        | 'atomic-write-refused'
         | 'too-early'
         | 'card-write-refused'
+        | 'file-write-refused'
         | 'run-staged'
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'
         | 'overloaded'
         | 'operation-refused'
+        | 'operations-refused'
         | 'invalid-query'
         | 'invalid-capability-check'
+        | 'empty-lint-source'
         | 'connect-session-dead'
         | 'render-credential-unavailable'
       >]: { status: number; error: string; challenge: string | null };
@@ -496,12 +549,13 @@ const tests = Object.freeze({
   'what the work refuses of the call is the realm’s own error, at its status':
     async (assert) => {
       let requestContext = context();
-      for (let [code, status, title] of [
-        ['conflict', 409, 'Conflict'],
-        ['unprocessable', 422, 'Unprocessable Entity'],
-        ['too-early', 425, 'Too Early'],
+      for (let [reason, status, title] of [
+        [{ code: 'conflict' }, 409, 'Conflict'],
+        [{ code: 'unprocessable' }, 422, 'Unprocessable Entity'],
+        [{ code: 'too-early' }, 425, 'Too Early'],
       ] as const) {
-        let response = httpResponseFor(refusal({ code }, `refused: ${code}`), {
+        let { code } = reason;
+        let response = httpResponseFor(refusal(reason, `refused: ${code}`), {
           requestContext,
         });
         assert.strictEqual(response.status, status, `${code}: status`);
@@ -517,6 +571,31 @@ const tests = Object.freeze({
         );
       }
     },
+
+  'a create of what is already there is the realm’s 409, naming it': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let id = `${REALM}notes/`;
+    let response = httpResponseFor(
+      refusal({ code: 'already-exists', id }, `${id} already exists`),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 409);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        responseWithError(
+          new CardError(`${id} already exists`, {
+            status: 409,
+            title: 'Resource already exists',
+            id,
+          }),
+          requestContext,
+        ),
+      ),
+    );
+  },
 
   'a run refused a report for what it staged is the route’s own 406': async (
     assert,
@@ -599,6 +678,222 @@ const tests = Object.freeze({
     );
   },
 
+  'a file write’s own refusal is answered in the form the file write routes answer it in':
+    async (assert) => {
+      let requestContext = context();
+      // The realm's own error: the `CardError` the routes threw, with what it
+      // says beside its message.
+      let detail = 'An app connected with OAuth may not change the policy';
+      let thrown = new CardError(detail, { status: 403, title: 'Forbidden' });
+      thrown.meta = { path: 'realm-policy.json' };
+      assert.deepEqual(
+        await bytesWithoutStacksOf(
+          httpResponseFor(
+            refusal(
+              {
+                code: 'file-write-refused',
+                error: {
+                  as: 'error',
+                  status: 403,
+                  title: 'Forbidden',
+                  detail,
+                  meta: { path: 'realm-policy.json' },
+                },
+              },
+              detail,
+            ),
+            { requestContext },
+          ),
+        ),
+        await bytesWithoutStacksOf(responseWithError(thrown, requestContext)),
+      );
+      // An automation run's write the run's commit would refuse: a JSON:API
+      // error naming the commit's code.
+      let staged = httpResponseFor(
+        refusal(
+          {
+            code: 'file-write-refused',
+            error: {
+              as: 'run-error',
+              status: 413,
+              title: 'Payload Too Large',
+              detail: 'File size exceeds maximum allowed size (5 bytes)',
+              code: 'payload-too-large',
+            },
+          },
+          'File size exceeds maximum allowed size (5 bytes)',
+        ),
+        { requestContext },
+      );
+      assert.strictEqual(staged.status, 413);
+      assert.strictEqual(
+        staged.headers.get('content-type'),
+        SupportedMimeType.JSONAPI,
+      );
+      assert.deepEqual(await staged.json(), {
+        errors: [
+          {
+            status: '413',
+            code: 'payload-too-large',
+            title: 'Payload Too Large',
+            detail: 'File size exceeds maximum allowed size (5 bytes)',
+          },
+        ],
+      });
+      // A run that is no longer running: its detail alone.
+      let notRunning = httpResponseFor(
+        refusal(
+          {
+            code: 'file-write-refused',
+            error: {
+              as: 'text',
+              status: 401,
+              detail: 'The automation run is not running',
+            },
+          },
+          'The automation run is not running',
+        ),
+        { requestContext },
+      );
+      assert.strictEqual(notRunning.status, 401);
+      assert.strictEqual(
+        await notRunning.text(),
+        'The automation run is not running',
+      );
+    },
+
+  // A batch that fails for a reason of the server's is answered to every
+  // transport but the route in words of its own: what the server said stays
+  // with the route's `Write Error`.
+  'an atomic batch’s failure is worded for its caller, and keeps what the server said for the route':
+    async (assert) => {
+      let raised = 'ENOSPC: no space left on device';
+      let failure = new AtomicWriteFailure(500, raised);
+      assert.strictEqual(failure.status, 500);
+      assert.strictEqual(failure.message, ATOMIC_WRITE_FAILED);
+      assert.strictEqual(failure.serverMessage, raised);
+      let busy = new CardError('The index is busy', { status: 503 });
+      busy.meta = { retryAfterSeconds: 5 };
+      let carded = new AtomicWriteFailure(503, busy.message, busy);
+      assert.strictEqual(carded.message, ATOMIC_WRITE_FAILED);
+      assert.strictEqual(carded.cardError, busy);
+      assert.deepEqual(carded.detail.meta, { retryAfterSeconds: 5 });
+    },
+  'an atomic batch’s own refusal is in the words /_atomic answers with': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    // The batch's checks: a JSON:API errors document, each error as worded.
+    let errors = [
+      {
+        title: 'Resource already exists',
+        detail: 'Resource person.gts already exists',
+        status: 409,
+      },
+      {
+        title: 'Resource does not exist',
+        detail: 'Resource pet.gts does not exist',
+        status: 404,
+      },
+    ];
+    let checked = httpResponseFor(
+      refusal(
+        {
+          code: 'atomic-write-refused',
+          refused: { as: 'errors', status: 404, errors },
+        },
+        'refused',
+      ),
+      { requestContext },
+    );
+    assert.strictEqual(checked.status, 404);
+    assert.strictEqual(
+      checked.headers.get('content-type'),
+      SupportedMimeType.JSONAPI,
+    );
+    assert.deepEqual(await checked.json(), { errors });
+
+    // A card error the write raised: the realm's error document for it, with
+    // its message as `detail`, and `Retry-After` where it says when.
+    let raised = new CardError('Resource person.json uses Person', {
+      status: 429,
+      title: 'Too Many Requests',
+    });
+    raised.meta = { retryAfterSeconds: 3 };
+    let cardError = httpResponseFor(
+      refusal(
+        {
+          code: 'atomic-write-refused',
+          refused: {
+            as: 'card-error',
+            status: 429,
+            title: 'Too Many Requests',
+            body: { ...serializableError(raised), detail: raised.message },
+            retryAfterSeconds: 3,
+          },
+        },
+        raised.message,
+      ),
+      { requestContext },
+    );
+    assert.deepEqual(
+      await bytesOf(cardError),
+      await bytesOf(
+        responseWithError(
+          { ...serializableError(raised), detail: raised.message },
+          raised,
+          requestContext,
+        ),
+      ),
+    );
+    assert.strictEqual(cardError.headers.get('retry-after'), '3');
+
+    // A card error the batch's own checks raise, such as a file over the
+    // realm's size limit: the realm's error document for it alone, as the
+    // realm answers any card error.
+    let tooLarge = new CardError('card is too large', {
+      status: 413,
+      title: 'Payload Too Large',
+    });
+    assert.deepEqual(
+      await bytesOf(
+        httpResponseFor(
+          refusal(
+            {
+              code: 'atomic-write-refused',
+              refused: {
+                as: 'card-error',
+                status: 413,
+                title: 'Payload Too Large',
+                body: serializableError(tooLarge),
+              },
+            },
+            tooLarge.message,
+          ),
+          { requestContext },
+        ),
+      ),
+      await bytesOf(responseWithError(tooLarge, requestContext)),
+    );
+
+    // A run whose row no longer lets it write.
+    let stopped = httpResponseFor(
+      refusal(
+        {
+          code: 'atomic-write-refused',
+          refused: { as: 'run-not-running' },
+        },
+        'The automation run is not running',
+      ),
+      { requestContext },
+    );
+    assert.strictEqual(stopped.status, 401);
+    assert.strictEqual(
+      await stopped.text(),
+      'The automation run is not running',
+    );
+  },
+
   'a malformed request names the card it is about': async (assert) => {
     let requestContext = context();
     assert.deepEqual(
@@ -676,6 +971,43 @@ const tests = Object.freeze({
     assert.strictEqual(uncountedBody.errors[0].code, 'rate-limit-unavailable');
   },
 
+  'an operations batch’s own refusal is the envelope’s errors document, never cached, saying when to come back for a limit':
+    async (assert) => {
+      let refused = httpResponseFor(refusal(SAMPLES['operations-refused']), {
+        requestContext: context(),
+      });
+      assert.strictEqual(refused.status, 400);
+      assert.strictEqual(
+        refused.headers.get('content-type'),
+        SupportedMimeType.BoxelOperations,
+      );
+      assert.strictEqual(refused.headers.get('cache-control'), 'no-store');
+      assert.strictEqual(refused.headers.get('retry-after'), null);
+      assert.deepEqual(
+        await refused.json(),
+        {
+          errors: [(SAMPLES['operations-refused'] as { error: unknown }).error],
+        },
+        'the batch’s error, whole, so a client reads its code and entry',
+      );
+
+      let notReady = httpResponseFor(
+        refusal({
+          code: 'operations-refused',
+          error: {
+            status: 503,
+            code: 'definition-not-ready',
+            title: 'Definition not ready',
+            detail: 'the type is still being built',
+            meta: { retryAfterSeconds: 3 },
+          },
+        }),
+        { requestContext: context() },
+      );
+      assert.strictEqual(notReady.status, 503);
+      assert.strictEqual(notReady.headers.get('retry-after'), '3');
+    },
+
   'a search’s own refusals are its error bodies, at their status': async (
     assert,
   ) => {
@@ -741,6 +1073,21 @@ const tests = Object.freeze({
         2,
       ),
       'the error, whole, as the capability check route words its answers',
+    );
+
+    let empty = httpResponseFor(
+      refusal(SAMPLES['empty-lint-source'], 'Empty source code provided'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(empty.status, 400);
+    assert.strictEqual(
+      empty.headers.get('content-type'),
+      SupportedMimeType.JSON,
+    );
+    assert.strictEqual(
+      await empty.text(),
+      JSON.stringify({ error: 'Empty source code provided' }),
+      'the message as the error, as the lint route words its answers',
     );
   },
 

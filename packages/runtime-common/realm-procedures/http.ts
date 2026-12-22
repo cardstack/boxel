@@ -2,8 +2,12 @@ import {
   anonymousCountRefusal,
   countRefusalResponse,
 } from '../anonymous-admission.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import { errorsDocument } from '../card-operations/envelope.ts';
-import { AUTHENTICATION_REQUIRED } from '../card-operations/types.ts';
+import {
+  AUTHENTICATION_REQUIRED,
+  type OperationError,
+} from '../card-operations/types.ts';
 import { CONNECT_SESSION_DEAD } from '../connect-session.ts';
 import { createResponse } from '../create-response.ts';
 import {
@@ -18,7 +22,9 @@ import { SupportedMimeType } from '../router.ts';
 import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
 import type {
+  AtomicWriteRefusal,
   CardWriteError,
+  FileWriteError,
   Refusal,
   RefusalReason,
   ShownAs,
@@ -186,6 +192,16 @@ export function httpResponseFor(
         new CardError(message, { status: 409 }),
         requestContext,
       );
+    // As the realm answers a write at a path that holds a resource.
+    case 'already-exists':
+      return responseWithError(
+        new CardError(message, {
+          status: 409,
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
+          id: reason.id,
+        }),
+        requestContext,
+      );
     case 'unprocessable':
       return responseWithError(
         new CardError(message, { status: 422 }),
@@ -203,6 +219,10 @@ export function httpResponseFor(
         cardWriteCardError(reason.error),
         requestContext,
       );
+    case 'file-write-refused':
+      return fileWriteRefusalResponse(reason.error, requestContext);
+    case 'atomic-write-refused':
+      return atomicWriteRefusedResponse(reason.refused, requestContext);
     case 'run-staged':
       return responseWithError(
         new CardError(message, { status: 406, id: reason.id }),
@@ -243,6 +263,8 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'operations-refused':
+      return operationsErrorResponse(reason.error, requestContext);
     case 'invalid-query':
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody(message)),
@@ -267,11 +289,46 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'empty-lint-source':
+      return createResponse({
+        body: JSON.stringify({ error: message }),
+        init: {
+          status: 400,
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+        requestContext,
+      });
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// An operations batch's refusal or failure, as the envelope answers it: its
+// error document at its status. A batch is never HTTP-cached, and a refusal
+// for a limit says when to come back as the header a client's backoff reads,
+// as well as in `meta`.
+export function operationsErrorResponse(
+  error: OperationError,
+  requestContext: RequestContext,
+): Response {
+  let retryAfterSeconds = error.meta?.retryAfterSeconds;
+  return createResponse({
+    body: JSON.stringify(errorsDocument(error), null, 2),
+    init: {
+      status: error.status,
+      headers: {
+        'content-type': SupportedMimeType.BoxelOperations,
+        'cache-control': 'no-store',
+        ...((error.status === 429 || error.status === 503) &&
+        typeof retryAfterSeconds === 'number'
+          ? { 'Retry-After': String(retryAfterSeconds) }
+          : {}),
+      },
+    },
+    requestContext,
+  });
 }
 
 // A card write's refusal as the `CardError` the card routes answer it with:
@@ -296,6 +353,95 @@ export function cardWriteCardError({
     error.meta = { included };
   }
   return error;
+}
+
+// A file write's refusal, in the form its `FileWriteError` names: the
+// realm's own `CardError`, a run's JSON:API error, or plain text.
+function fileWriteRefusalResponse(
+  error: FileWriteError,
+  requestContext: RequestContext,
+): Response {
+  switch (error.as) {
+    case 'error':
+      return responseWithError(fileWriteCardError(error), requestContext);
+    case 'run-error':
+      return createResponse({
+        body: JSON.stringify({
+          errors: [
+            {
+              status: String(error.status),
+              ...(error.code ? { code: error.code } : {}),
+              title: error.title,
+              detail: error.detail,
+            },
+          ],
+        }),
+        init: {
+          status: error.status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    case 'text':
+      return createResponse({
+        body: error.detail,
+        init: { status: error.status },
+        requestContext,
+      });
+  }
+}
+
+// The realm's own error a file write refused with (`as: 'error'`), as the
+// `CardError` the write routes answer it with.
+export function fileWriteCardError({
+  status,
+  title,
+  detail,
+  meta,
+}: Extract<FileWriteError, { as: 'error' }>): CardError {
+  let error = new CardError(detail, {
+    status,
+    ...(title !== undefined ? { title } : {}),
+  });
+  if (meta) {
+    error.meta = meta;
+  }
+  return error;
+}
+
+// An atomic batch's refusal, in the words `/_atomic` answers it with (see
+// `AtomicWriteRefusal`).
+function atomicWriteRefusedResponse(
+  refused: AtomicWriteRefusal,
+  requestContext: RequestContext,
+): Response {
+  switch (refused.as) {
+    case 'errors':
+      return createResponse({
+        body: JSON.stringify({ errors: refused.errors }),
+        init: {
+          status: refused.status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    case 'card-error': {
+      let error = new CardError(String(refused.body.detail ?? ''), {
+        status: refused.status,
+        ...(refused.title !== undefined ? { title: refused.title } : {}),
+      });
+      if (refused.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: refused.retryAfterSeconds };
+      }
+      return responseWithError(refused.body, error, requestContext);
+    }
+    case 'run-not-running':
+      return createResponse({
+        body: 'The automation run is not running',
+        init: { status: 401 },
+        requestContext,
+      });
+  }
 }
 
 // The response a refusal Disclose masked is given (see `disclose.ts`).

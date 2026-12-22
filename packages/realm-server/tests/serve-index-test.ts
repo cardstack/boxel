@@ -7,6 +7,7 @@ import {
   createServeIndex,
   devHostStylesLinks,
 } from '../handlers/serve-index.ts';
+import { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 
 function buildDeps(getIndexHTML: () => Promise<string>) {
   return {
@@ -22,6 +23,7 @@ function buildDeps(getIndexHTML: () => Promise<string>) {
     } as any,
     getIndexHTML,
     virtualNetwork: new PrefixRealmNetwork(),
+    hostURLDomains: new HostURLDomains({}),
     cardSizeLimitBytes: 0,
     fileSizeLimitBytes: 0,
     audioSizeLimitBytes: 0,

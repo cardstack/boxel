@@ -1,5 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 import type { Task, WorkerArgs } from './index.ts';
+import { renewedRenderSessions } from '../render-session.ts';
 import {
   jobIdentity,
   userIdFromUsername,
@@ -109,7 +110,9 @@ export interface PrerenderHtmlResult extends JSONTypes.Object {
   // Phase wall-clocks the job paid, by name, or null when it recorded none.
   // `preWarmMs` is the module pre-warm sweep (from-scratch-spawned jobs only),
   // so dashboards attribute the sweep to the job that pays it. `spawnGateMs`
-  // is how long the visits waited for the spawning passes to commit. `swapMs`,
+  // is how long the visits waited for the spawning passes to commit, and
+  // `indexCommitToHtmlMs` the time from the latest of those commits to this
+  // job's own commit of the HTML rows (see `PrerenderHtmlPassResult`). `swapMs`,
   // `swapAttempts` and `swapRetryMs` describe the swap's transaction, and
   // `pendingCleanupMs`, `janitorRowsCleared` and `janitorStagingsCleared` the
   // cleanup after it, as on an index job's `phaseTimings`. A record of numbers rather than optional
@@ -470,9 +473,11 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let auth = renewedRenderSessions(() =>
+      createPrerenderAuth(userId, prerenderPermissions, {
+        realmAuthority: true,
+      }),
+    );
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
@@ -557,6 +562,7 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       phaseTimings: phaseTimingsRecord({
         preWarmMs: pass.preWarmMs,
         spawnGateMs: pass.spawnGateMs,
+        indexCommitToHtmlMs: pass.indexCommitToHtmlMs,
         swapMs: pass.swapMs,
         swapAttempts: pass.swapAttempts,
         swapRetryMs: pass.swapRetryMs,

@@ -266,20 +266,72 @@ module('Integration | sign-in', function (hooks) {
       }
     });
 
-    test('Sign In waits for both fields', async function (assert) {
-      serve(NO_GOOGLE);
+    test('Sign In names an empty field under it and moves to it', async function (assert) {
+      // The error the field's input points at, as a screen reader reads it.
+      let fieldError = (field: string) => {
+        let input = find(`[data-test-secure-${field}]`) as HTMLInputElement;
+        let id = input.getAttribute('aria-errormessage');
+        return id
+          ? document.getElementById(id)?.textContent?.trim()
+          : undefined;
+      };
+      let server = serve(NO_GOOGLE, signsIn(SIGNED_IN));
       visitShell('sign-in');
       await render(SignInPage);
       await waitFor('[data-test-secure-sign-in-form]');
-      assert.dom('[data-test-secure-password-submit]').isDisabled();
-      await fillIn('[data-test-secure-username]', 'someone');
-      assert.dom('[data-test-secure-password-submit]').isDisabled();
-      await fillIn('[data-test-secure-password]', 'a-password');
       assert.dom('[data-test-secure-password-submit]').isEnabled();
-      await fillIn('[data-test-secure-username]', '   ');
+      await click('[data-test-secure-password-submit]');
       assert
-        .dom('[data-test-secure-password-submit]')
-        .isDisabled('a username of spaces is no username');
+        .dom('[data-test-secure-username]')
+        .hasAttribute('aria-invalid', 'true')
+        .isFocused();
+      assert.strictEqual(
+        fieldError('username'),
+        'Enter your email address or username.',
+      );
+      assert.strictEqual(fieldError('password'), 'Enter your password.');
+      await fillIn('[data-test-secure-username]', 'someone');
+      assert
+        .dom('[data-test-secure-username]')
+        .doesNotHaveAttribute('aria-invalid', 'typing clears it');
+      await click('[data-test-secure-password-submit]');
+      assert.dom('[data-test-secure-password]').isFocused();
+      assert.strictEqual(fieldError('password'), 'Enter your password.');
+      await fillIn('[data-test-secure-username]', '   ');
+      await fillIn('[data-test-secure-password]', 'a-password');
+      await click('[data-test-secure-password-submit]');
+      assert.strictEqual(
+        fieldError('username'),
+        'Enter your email address or username.',
+        'a username of spaces is no username',
+      );
+      assert.dom('[data-test-secure-error]').doesNotExist();
+      assert.false(
+        server.requests.some((r) => r.path === '_secure-session'),
+        'nothing is sent',
+      );
+    });
+
+    test('signs in with fields filled without an input event, as an autofill fills them', async function (assert) {
+      let server = serve(NO_GOOGLE, signsIn(SIGNED_IN));
+      visitShell('sign-in');
+      await render(SignInPage);
+      await waitFor('[data-test-secure-sign-in-form]');
+      (find('[data-test-secure-username]') as HTMLInputElement).value =
+        'someone';
+      (find('[data-test-secure-password]') as HTMLInputElement).value =
+        'a-password';
+      assert.dom('[data-test-secure-password-submit]').isEnabled();
+      await triggerEvent('[data-test-secure-sign-in-form]', 'submit');
+      await waitFor('[data-test-secure-signed-in]');
+      let signIn = server.requests.find(
+        (r) => r.method === 'POST' && r.path === '_secure-session',
+      );
+      assert.deepEqual(signIn?.body.data.attributes, {
+        username: 'someone',
+        password: 'a-password',
+        client: 'window',
+      });
     });
 
     test('focus starts on the username, and moves through the page in order', async function (assert) {

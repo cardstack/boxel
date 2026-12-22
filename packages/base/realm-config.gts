@@ -8,7 +8,6 @@ import {
   getComponent,
   instanceRealmId,
   linksTo,
-  queryableValue,
   realmURL,
   serialize,
   type CardContext,
@@ -33,6 +32,7 @@ import {
   PermissionsContextName,
   cardDefComputedFields,
   chooseCard,
+  fieldSerializer,
   getField,
   getFieldIcon,
   isAbsoluteIdentifier,
@@ -144,9 +144,7 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
 // and nowhere else. Extending `JsonField` gives it the same generated schema.
 export class RouteJsonField extends JsonField {
   static displayName = 'Route JSON';
-  static [queryableValue](value: any): any {
-    return value;
-  }
+  static [fieldSerializer] = 'route-json';
 }
 
 export class RoutingRuleField extends FieldDef {
@@ -169,7 +167,7 @@ export class RoutingRuleField extends FieldDef {
 
   @field statusCode = contains(NumberField, {
     description:
-      'HTTP status for a redirect rule: 301 (permanent) or 302 (temporary, the default)',
+      "On a card id template or field match route, 302 (or 301) makes the route an alias that redirects to the card's canonical address. Every redirect answers 302, so a redirect route needs none",
   });
 
   @field name = contains(StringField, {

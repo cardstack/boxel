@@ -3,14 +3,18 @@
 // one.
 
 import { createHash, randomBytes } from 'crypto';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { dirSync } from 'tmp';
 import fsExtra from 'fs-extra';
 import supertest from 'supertest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { PgAdapter } from '@cardstack/postgres';
-import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
+import type {
+  QueuePublisher,
+  QueueRunner,
+  Realm,
+} from '@cardstack/runtime-common';
 import {
   createVirtualNetwork,
   fixtureDir,
@@ -33,7 +37,7 @@ import type { McpTool } from '@cardstack/mcp-server/src/types';
 import type { ProviderTransport } from '../support/mock-oauth-client/client.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 
-const { copySync, ensureDirSync } = fsExtra;
+const { copySync, ensureDirSync, writeFileSync } = fsExtra;
 
 export const OAUTH_TEST_SERVER_URL = new URL('http://127.0.0.1:0/');
 export const OAUTH_TEST_ISSUER = 'http://127.0.0.1:0';
@@ -89,6 +93,7 @@ export async function startOAuthProviderServer(
   },
   name: string,
   {
+    onRealm,
     tokenLimit,
     authorizationLimit,
     deviceCodeLimit,
@@ -98,7 +103,11 @@ export async function startOAuthProviderServer(
     mode,
     loopbackNetworkCheck,
     mcpTools,
+    extraFiles,
   }: {
+    // Handed the realm the server mounts at its root, for a test that writes
+    // to it directly.
+    onRealm?: (realm: Realm) => void;
     tokenLimit?: TokenLimit;
     authorizationLimit?: CallerLimit;
     deviceCodeLimit?: DeviceCodeLimit;
@@ -118,13 +127,19 @@ export async function startOAuthProviderServer(
     loopbackNetworkCheck?: LoopbackNetworkCheck;
     // Tools added to the MCP server at `/mcp`.
     mcpTools?: readonly McpTool[];
+    // Files the realm holds beside the `simple` fixture's, by path.
+    extraFiles?: Readonly<Record<string, string | Uint8Array>>;
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
   let testRealmDir = join(realmsRootPath, 'root');
   ensureDirSync(testRealmDir);
   copySync(fixtureDir('simple'), testRealmDir);
-  let { testRealmHttpServer } = await runTestRealmServer({
+  for (let [path, content] of Object.entries(extraFiles ?? {})) {
+    ensureDirSync(dirname(join(testRealmDir, path)));
+    writeFileSync(join(testRealmDir, path), content);
+  }
+  let { testRealm, testRealmHttpServer } = await runTestRealmServer({
     virtualNetwork: createVirtualNetwork(),
     testRealmDir,
     realmsRootPath,
@@ -147,6 +162,7 @@ export async function startOAuthProviderServer(
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
     ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
   });
+  onRealm?.(testRealm);
   return testRealmHttpServer;
 }
 

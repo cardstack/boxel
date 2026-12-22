@@ -125,7 +125,10 @@ export async function answerRefusal(
       ctxt.body = { error: 'insufficient_scope', scope: scope.join(' ') };
       return;
     }
+    // A workspace at an endpoint that exists is the route's own 400, which
+    // boxel-cli reads the existing realm's URL from.
     case 'invalid-input':
+    case 'already-exists':
       await sendResponseForBadRequest(ctxt, message);
       return;
     case 'not-found':
@@ -159,10 +162,14 @@ export async function answerRefusal(
       return;
     case 'run-staged':
     case 'card-write-refused':
+    case 'file-write-refused':
+    case 'operations-refused':
+    case 'atomic-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
     case 'invalid-capability-check':
+    case 'empty-lint-source':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );

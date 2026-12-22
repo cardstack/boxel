@@ -8,6 +8,8 @@ import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
+import type { ResolvedCodeRef } from '../code-ref.ts';
+import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -21,9 +23,12 @@ import type {
   SpentConnectCode,
 } from '../db-queries/connect-session-queries.ts';
 import type { RunOverlayEntry } from '../run-overlay.ts';
-import type { LooseSingleCardDocument } from '../index.ts';
+import type {
+  LooseSingleCardDocument,
+  ModuleDefinitionResult,
+} from '../index.ts';
 import type { Clearance } from './clearance.ts';
-import type { Procedure, ProcedureCall } from './contract.ts';
+import type { Procedure, ProcedureCall, ProcedureFailure } from './contract.ts';
 import type {
   CardHeadersRead,
   CardJsonAssembly,
@@ -48,12 +53,20 @@ import type { PrerenderedHtmlFormat } from '../prerendered-html-format.ts';
 import type { HtmlQuery } from '../resource-types.ts';
 import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
+import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
+import type { LintArgs, LintResult } from '../tasks/lint.ts';
 import type {
   CardCreateDocument,
   CardWritten,
   WriteCall,
 } from './procedures/card-write.ts';
+import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
+import type {
+  BatchResults,
+  RunOperationsInput,
+} from './procedures/run-operations.ts';
+import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -186,11 +199,19 @@ export interface RealmProcedureHost {
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
+  // How the indexing of the write a client request id names went, waiting up
+  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
+  // table, so it answers the same on every replica.
+  writeIndexOutcome(
+    clientRequestId: string,
+    waitMs: number,
+  ): Promise<WriteIndexOutcome>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
-  // ordered by type and URL.
-  indexingErrorRows(): Promise<IndexingErrorRow[]>;
-  staleRenderingRows(): Promise<StaleRenderingRow[]>;
+  // ordered by type and URL. Given `urls` (spelled as `boxel_index.url`),
+  // only the rows at those URLs.
+  indexingErrorRows(urls?: string[]): Promise<IndexingErrorRow[]>;
+  staleRenderingRows(urls?: string[]): Promise<StaleRenderingRow[]>;
   // What a run staged at a path in this realm (ADR 027 §1.3): the file's
   // bytes, its removal, or undefined where it staged nothing there and for a
   // run that may only read the realm.
@@ -226,6 +247,17 @@ export interface RealmProcedureHost {
   // Whether the user's sessions were revoked after a session issued at
   // `issuedAt` (epoch seconds) was minted.
   sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
+  // A type's entry in the realm's definition cache, read without rendering
+  // anything: found, or why not (`CachedDefinitionEntryResult`).
+  cachedDefinitionEntry(
+    codeRef: ResolvedCodeRef,
+  ): Promise<CachedDefinitionEntryResult>;
+  // A type's entry, read through the cache as a request reads it: a miss
+  // renders the module, bounded by the request deadline. It throws as the
+  // request path's lookup does: `definition-not-ready` where the definition
+  // isn't built in time or the lookup failed transiently, and
+  // `FilterRefersToNonexistentTypeError` where there is no such type.
+  definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
@@ -258,6 +290,9 @@ export interface RealmProcedureHost {
   // The modules a card's instance depends on. Throws where the index holds no
   // instance for the URL.
   cardDependencies(url: URL): Promise<string[]>;
+  // Lints and autofixes a module's source under its file name, as the
+  // realm's lint job does, or as the adapter's `lintStub` does in a test.
+  lint(args: Required<LintArgs>): Promise<LintResult>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;
@@ -330,6 +365,50 @@ export interface RealmProcedureHost {
       timings: RequestTimings;
     },
   ): Promise<CardWritten | Refusal>;
+  // The card+source write of the bytes `write.body` holds, read as text, to
+  // the file `write.url` names, as the call the clearance was granted to:
+  // judged by the policy gate where the caller needs it, sealed where the
+  // realm is archived, carried out as the type's own `create` or `update`
+  // where the path is a card's document whose type declares one, and
+  // committed, or staged in its overlay for a run. A refusal is returned; a
+  // failure (a 5xx) is thrown.
+  writeSource(
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal>;
+  // The octet-stream write of the same: as `writeSource`, except that bytes
+  // which are no card's document are streamed to disk, under the realm's
+  // size limit for the file's kind, only once the gate has admitted the
+  // write.
+  writeBinary(
+    clearance: Clearance,
+    write: FileWriteInput,
+  ): Promise<FileWritten | Refusal>;
+  // The operations envelope `batch.body` holds, as the call the clearance
+  // was granted to: every entry resolved, judged by the policy gate where
+  // the caller needs it, the reads run, the writes committed (staged in its
+  // overlay for a run), sealed where the realm is archived. A batch cleared
+  // at read refuses an entry that writes. A batch's own refusal is returned
+  // as `operations-refused`; one the server or an upstream failed (a 5xx) is
+  // thrown as an `OperationsFailure`. A sealed realm
+  // returns `archived`, a `callApi` through `/mcp` `forbidden`, and a commit
+  // `/mcp` refused `card-write-refused`. Anything else that fails is
+  // thrown.
+  runOperations(
+    clearance: Clearance,
+    batch: RunOperationsInput,
+  ): Promise<BatchResults | Refusal>;
+  // An atomic batch (`POST /_atomic`), its shape already checked, as the call
+  // the clearance was granted to, with what the batch reads of that call
+  // (`write.call`): judged by the policy gate where the caller needs it,
+  // sealed where the realm is archived, each card's declared `create` or
+  // `update` carried out, checked and written under the locks on every path
+  // it names, all or nothing (staged in its overlay for a run). A refusal is
+  // returned; a failure (a 5xx) is thrown as a `ProcedureFailure`.
+  atomicWrite(
+    clearance: Clearance,
+    write: AtomicWrite,
+  ): Promise<AtomicWritten | Refusal>;
 }
 
 // An index row as a dependency report reads it.
@@ -387,6 +466,15 @@ export interface RealmCodec<I, O> {
       clearance: Clearance;
     },
   ): Response | Promise<Response>;
+  // The response for a failure the work worded (`ProcedureFailure`), for a
+  // route that answers its failures in an error document of its own;
+  // undefined leaves it to the realm's. The status stays the work's (ADR 055
+  // §1.3). Every other transport answers the failure in its own message, so
+  // what the server said reaches only this route's document.
+  failed?(
+    failure: ProcedureFailure,
+    answering: { request: Request; requestContext: RequestContext },
+  ): Response | undefined;
   // Called once for every request the route is handed, however it ends: a
   // result encoded, a refusal, or a throw. It runs before the answer is
   // charged or a throw is answered, for what the route does at the end of each
