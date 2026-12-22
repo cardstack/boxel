@@ -41,6 +41,7 @@ export const CATEGORIES = [
   'class-factory',
   'catalog-factory',
   'unexported-enum-field',
+  'inline-enum-field',
   'mixin',
   'non-literal-extends',
   'field-initializer',
@@ -60,6 +61,7 @@ export const NOT_REJECTING: ReadonlySet<Category> = new Set([
   'realm-primitive',
   'icon-render-job',
   'unexported-enum-field',
+  'inline-enum-field',
 ]);
 
 export const IR_CODE: Record<Category, string> = {
@@ -72,6 +74,7 @@ export const IR_CODE: Record<Category, string> = {
   'class-factory': 'class-factory',
   'catalog-factory': 'class-factory',
   'unexported-enum-field': 'none: read (ADR 066 §1.5)',
+  'inline-enum-field': 'none: read (ADR 066 §1.5)',
   mixin: 'non-literal-extends',
   'non-literal-extends': 'non-literal-extends',
   'field-initializer': 'field-initializer',
@@ -117,6 +120,8 @@ export interface ClassFacts {
   // for form 'call': the function called and whether markDefinition wraps it
   callee?: Ref;
   calleeName?: string;
+  // an enumField(…) written as a field's type, named `Owner.field`
+  inline?: true;
   marked: boolean;
   // the class declares @field members, or a static displayName or icon:
   // it is meant as a definition even when its parent can't be followed
@@ -605,6 +610,19 @@ export function classifyModule(source: string, filename: string): ModuleFacts {
       typeArg = unwrap(typeArg.body);
     }
     let type = typeArg ? refOf(typeArg) : undefined;
+    // ADR 066 §1.5: `contains(enumField(Base, { … }))` is a definition private
+    // to the module, named for its field; a `.` can't collide with a binding
+    if (
+      !type &&
+      typeArg &&
+      ts.isCallExpression(typeArg) &&
+      platformName(typeArg.expression) === 'enum#default'
+    ) {
+      let local = `${cls.local}.${name}`;
+      readBinding(local, typeArg, false);
+      facts.classes[facts.classes.length - 1].inline = true;
+      type = { kind: 'local', name: local };
+    }
     if (!type) {
       cls.findings.push({
         category: 'non-reference-type',
