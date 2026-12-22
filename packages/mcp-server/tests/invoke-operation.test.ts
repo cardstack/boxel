@@ -1,0 +1,325 @@
+// `boxel_invoke_operation` with a fake `RealmAccess`: how it is annotated,
+// the batch it sends for a card and for a type, which entry mode the
+// operation's base picks (a declaration's base over a built-in's of the same
+// name, and a write where the definition can't be read), how a write is
+// answered through the write core and a read as it came back, and the names
+// an unknown name is answered with.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { McpCallReport, McpCaller } from '../src/types.ts';
+import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
+import {
+  realmAccessWith,
+  type CheckCapabilitiesInput,
+  type JsonApiDocument,
+  type Outcome,
+  type OperationsResults,
+  type RealmAccess,
+  type RealmRefusal,
+  type RunOperationsInput,
+} from '../src/realm-access.ts';
+import {
+  INVOKE_OPERATION_TOOL_NAME,
+  RETRY_WARNING,
+  invokeOperationTool,
+} from '../src/tools/invoke-operation.ts';
+import { MCP_TOOLS } from '../src/tools.ts';
+
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
+const REALM = 'https://boxel.example/u/notes/';
+const CARD = `${REALM}Pet/mango`;
+const PET = { module: `${REALM}pet`, name: 'Pet' };
+
+function definition(operations: { name: string; base: string }[]) {
+  return {
+    data: {
+      type: 'definition',
+      attributes: { ...PET, kind: 'card-def', fields: [], operations },
+    },
+  } satisfies JsonApiDocument;
+}
+
+interface Seen {
+  batches: RunOperationsInput[];
+  capabilities: CheckCapabilitiesInput[];
+  checks: number;
+}
+
+function access({
+  operations = [] as { name: string; base: string }[],
+  definitionRefused = false,
+  batch = (input: RunOperationsInput): Outcome<OperationsResults> => ({
+    'atomic:results': [
+      {
+        data: {
+          type: 'card',
+          id: CARD,
+          meta: { version: 'v2' },
+        },
+      },
+    ],
+    writeId: input.writeId,
+  }),
+  allowed = undefined as string[] | undefined,
+}: {
+  operations?: { name: string; base: string }[];
+  definitionRefused?: boolean;
+  batch?: (input: RunOperationsInput) => Outcome<OperationsResults>;
+  allowed?: string[];
+} = {}): { realmAccess: RealmAccess; seen: Seen } {
+  let seen: Seen = { batches: [], capabilities: [], checks: 0 };
+  let realmAccess = realmAccessWith({
+    async readCard({ url }) {
+      return {
+        url: url.replace(/\.json$/, ''),
+        realm: REALM,
+        document: {
+          data: {
+            type: 'card',
+            id: CARD,
+            meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+          },
+        },
+      };
+    },
+    async readDefinition(input) {
+      assert.deepEqual(input, PET, 'the card type, resolved against the card');
+      return definitionRefused
+        ? { refused: 'forbidden', message: 'not yours to read' }
+        : definition(operations);
+    },
+    async runOperations(input) {
+      seen.batches.push(input);
+      return batch(input);
+    },
+    async checkCapabilities(input) {
+      seen.capabilities.push(input);
+      return {
+        checks: (input.checks ?? []).map(({ target, operation }) => ({
+          target,
+          operation,
+          allowed: allowed === undefined || allowed.includes(operation),
+        })),
+      };
+    },
+    async indexingErrors({ touchedBy }) {
+      seen.checks++;
+      return { data: [], meta: { write: { touchedBy, outcome: 'clean' } } };
+    },
+  });
+  return { realmAccess, seen };
+}
+
+async function call(
+  args: Record<string, unknown>,
+  realmAccess: RealmAccess,
+  report: McpCallReport = {},
+) {
+  return invokeOperationTool.call(args, WRITER, report, {
+    realmAccess,
+    limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
+    deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+  });
+}
+
+test('is served, needing boxel:write, annotated as a write that is not safe to retry', () => {
+  assert.ok(MCP_TOOLS.includes(invokeOperationTool));
+  assert.equal(invokeOperationTool.scope, 'boxel:write');
+  let { definition } = invokeOperationTool;
+  assert.equal(definition.name, INVOKE_OPERATION_TOOL_NAME);
+  assert.equal(definition.name, 'boxel_invoke_operation');
+  assert.deepEqual(definition.annotations, {
+    title: definition.title,
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  });
+  assert.ok(
+    definition.description?.includes(
+      'Not safe to retry. If the answer was lost, read the target before running it again',
+    ),
+  );
+  assert.ok(definition.description?.includes(RETRY_WARNING));
+});
+
+test('a declared operation that writes is sent as a write batch on the card, and answered through the write core', async () => {
+  let { realmAccess, seen } = access({
+    operations: [{ name: 'addNote', base: 'appendContainsMany' }],
+  });
+  let report: McpCallReport = {};
+  let result = await call(
+    { card: `${CARD}.json`, name: 'addNote', payload: { text: 'Hi' } },
+    realmAccess,
+    report,
+  );
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  assert.equal(seen.batches.length, 1);
+  let [batch] = seen.batches;
+  assert.equal(batch.realm, REALM);
+  assert.equal(batch.mode, 'write');
+  assert.deepEqual(batch.body, {
+    'boxel:operations': [
+      {
+        op: 'invoke',
+        'boxel:name': 'addNote',
+        href: CARD,
+        data: { text: 'Hi' },
+      },
+    ],
+  });
+  assert.equal(report.writeId, batch.writeId, 'the batch carries the writeId');
+  assert.equal(seen.checks, 1, 'the write is checked');
+  let answer = result.structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, [{ path: 'Pet/mango', contentVersion: 'v2' }]);
+  assert.equal(answer.checks, 'ok');
+  assert.equal(answer.writeId, batch.writeId);
+});
+
+test('a declared operation that reads is sent as a read batch, answered as it came back, and not checked', async () => {
+  let rows = { data: [{ type: 'card', id: `${REALM}Pet/kiwi` }] };
+  let { realmAccess, seen } = access({
+    operations: [{ name: 'siblings', base: 'query' }],
+    batch: (input) => ({ 'atomic:results': [rows], writeId: input.writeId }),
+  });
+  let report: McpCallReport = {};
+  let result = await call(
+    { card: CARD, name: 'siblings' },
+    realmAccess,
+    report,
+  );
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  assert.equal(seen.batches[0].mode, 'read');
+  assert.equal(seen.checks, 0);
+  assert.equal(report.writeId, undefined, 'nothing was written');
+  assert.deepEqual(result.structuredContent, { result: rows });
+});
+
+test("a declaration's base decides the batch, over the built-in of the same name", async () => {
+  // `read` declared on `transform` writes, though the built-in `read` doesn't.
+  let { realmAccess, seen } = access({
+    operations: [{ name: 'read', base: 'transform' }],
+  });
+  await call({ card: CARD, name: 'read' }, realmAccess);
+  assert.equal(seen.batches[0].mode, 'write');
+});
+
+test("where the definition can't be read, a built-in name keeps its kind and any other is sent as a write", async () => {
+  for (let [name, mode] of [
+    ['read', 'read'],
+    ['query', 'read'],
+    ['archive', 'write'],
+  ] as const) {
+    let { realmAccess, seen } = access({ definitionRefused: true });
+    let result = await call({ card: CARD, name }, realmAccess);
+    assert.equal(
+      result.isError,
+      undefined,
+      `${name}: ${JSON.stringify(result)}`,
+    );
+    assert.equal(seen.batches[0].mode, mode, name);
+  }
+});
+
+test('an operation on a type names the type in its payload, in the workspace given', async () => {
+  let { realmAccess, seen } = access({
+    operations: [{ name: 'adopt', base: 'create' }],
+  });
+  let result = await call(
+    {
+      type: PET,
+      workspace: REALM.slice(0, -1),
+      name: 'adopt',
+      payload: { nickname: 'Kiwi', meta: { note: 'kept' } },
+    },
+    realmAccess,
+  );
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  let [batch] = seen.batches;
+  assert.equal(batch.realm, REALM, 'the workspace, ending in /');
+  assert.equal(batch.mode, 'write');
+  assert.deepEqual(batch.body, {
+    'boxel:operations': [
+      {
+        op: 'invoke',
+        'boxel:name': 'adopt',
+        data: { nickname: 'Kiwi', meta: { note: 'kept', adoptsFrom: PET } },
+      },
+    ],
+  });
+});
+
+test('an unknown name is refused as the realm refused it, with the operations the caller may run', async () => {
+  let unknown: RealmRefusal = {
+    refused: 'not-found',
+    message: `there is no operation named "fly" on card ${CARD}`,
+    reason: 'unknown-operation',
+  };
+  let { realmAccess, seen } = access({
+    operations: [
+      { name: 'addNote', base: 'appendContainsMany' },
+      { name: 'siblings', base: 'query' },
+    ],
+    batch: () => unknown,
+    // The workspace lets the caller run two declared ones and two built-ins.
+    allowed: ['addNote', 'read', 'update', 'siblings'],
+  });
+  let report: McpCallReport = {};
+  let result = await call({ card: CARD, name: 'fly' }, realmAccess, report);
+  assert.equal(result.isError, true);
+  let answer = result.structuredContent as Record<string, unknown>;
+  assert.equal(answer.refused, 'not-found');
+  assert.equal(answer.message, unknown.message);
+  assert.equal(
+    answer.next,
+    'Run one of the operations you may run on it: addNote, siblings, read, update.',
+  );
+  assert.equal(report.refused, 'not-found');
+  assert.equal(seen.capabilities[0].realm, REALM);
+  assert.ok(
+    seen.capabilities[0].checks!.every(({ target }) => target === CARD),
+    'asked about the card',
+  );
+});
+
+test("a refusal that isn't for the name is passed on as it is", async () => {
+  let gone: RealmRefusal = {
+    refused: 'not-found',
+    message: 'no card there',
+    reason: 'target-not-found',
+  };
+  let { realmAccess, seen } = access({
+    operations: [{ name: 'siblings', base: 'query' }],
+    batch: () => gone,
+  });
+  let result = await call({ card: CARD, name: 'siblings' }, realmAccess);
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredContent, {
+    refused: 'not-found',
+    message: 'no card there',
+  });
+  assert.equal(seen.capabilities.length, 0);
+});
+
+test('a target named both ways, or neither, is invalid input, and nothing is sent', async () => {
+  for (let args of [
+    { name: 'read' },
+    { name: 'read', card: CARD, type: PET, workspace: REALM },
+    { name: 'read', type: PET },
+    { name: 'read', card: CARD, payload: [1] },
+    { name: '', card: CARD },
+  ]) {
+    let { realmAccess, seen } = access();
+    let result = await call(args, realmAccess);
+    assert.equal(
+      (result.structuredContent as { refused?: string }).refused,
+      'invalid-input',
+      JSON.stringify(args),
+    );
+    assert.equal(seen.batches.length, 0);
+  }
+});

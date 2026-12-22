@@ -1472,6 +1472,7 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       if (where) {
         answer.message = `${answer.message} (${where})`;
       }
+      answer.reason = reason.error.code;
       let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
         ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }

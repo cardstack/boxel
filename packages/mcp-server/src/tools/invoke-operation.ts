@@ -1,0 +1,495 @@
+// `boxel_invoke_operation`: runs one card operation, by its name, on one
+// card, or on a card type for an operation that has no card to run on yet (a
+// create, a saved search). A thin wrapper over `RealmAccess.runOperations`
+// (ADR 057 §1.1) with one `invoke` entry: the realm decides whether the
+// operation exists, whether the caller may run it, and runs it, and the tool
+// passes its answer, or its refusal, on (ADR 057 §1.2).
+//
+// Before it sends the batch, the tool reads the target's definition to learn
+// the operation's base, which says whether the batch is a read (`QUERY`,
+// answered as it came back) or needs the realm's write authority (`POST`),
+// and whether it writes, in which case it goes through the write core (ADR
+// 070 §1.1). A caller who may not read the definition (a policy-only caller)
+// has its batch sent as a write, which the realm judges as it judges any.
+//
+// An operation can append, so a retry can write twice: the tool says so and
+// is not annotated idempotent (ADR 070 §1.7). A `callApi` is refused by the
+// realm for every call through `/mcp`, since it spends stored credentials no
+// OAuth scope covers.
+
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { McpCaller, McpTool, ToolContext } from '../types.ts';
+import {
+  isCardError,
+  isRealmRefusal,
+  type OperationsResults,
+  type RealmAccess,
+  type RealmRefusal,
+  type TypeRef,
+} from '../realm-access.ts';
+import { cardOf } from '../card-results.ts';
+import { isHttpURL } from '../paths.ts';
+import { refusedResult, toolResult } from '../tool-results.ts';
+import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
+
+export const INVOKE_OPERATION_TOOL_NAME = 'boxel_invoke_operation';
+
+const TITLE = 'Run a card operation';
+
+export const RETRY_WARNING =
+  'Not safe to retry. If the answer was lost, read the target before running it again.';
+
+// What each base needs, as the realm reads it (`requiredAccess` and `isWrite`
+// in the realm's card operations): `read` travels as a `QUERY`; `write` as a
+// `POST`; and `writes` marks a base that changes stored files, whose answer
+// goes through the write core. A revert writes no entry the batch stages but
+// commits files of its own under the batch's id, so it is checked as a write.
+type Kind = { access: 'read' | 'write'; writes: boolean };
+
+const READ: Kind = { access: 'read', writes: false };
+const WRITE: Kind = { access: 'write', writes: true };
+const WRITE_ACCESS_ONLY: Kind = { access: 'write', writes: false };
+
+export const BASE_KINDS: Readonly<Record<string, Kind>> = {
+  read: READ,
+  readSource: READ,
+  query: READ,
+  explain: READ,
+  validate: READ,
+  create: WRITE,
+  update: WRITE,
+  delete: WRITE,
+  transform: WRITE,
+  appendContainsMany: WRITE,
+  appendLine: WRITE,
+  revertHistory: WRITE,
+  callApi: WRITE_ACCESS_ONLY,
+  readHistory: WRITE_ACCESS_ONLY,
+  readAtRevision: WRITE_ACCESS_ONLY,
+  dryRunRevert: WRITE_ACCESS_ONLY,
+};
+
+// The built-in operations a target carries under their own names when its
+// type declares nothing by that name, by the target's kind, as the realm
+// dispatches them.
+export const BUILT_IN_OPERATIONS: Readonly<Record<string, readonly string[]>> =
+  {
+    'card-def': [
+      'read',
+      'readSource',
+      'create',
+      'update',
+      'delete',
+      'query',
+      'transform',
+      'appendContainsMany',
+    ],
+    'file-def': ['read', 'readSource', 'update', 'appendLine'],
+  };
+
+// What the tool learned about the target before sending the batch.
+interface Target {
+  workspace: string;
+  // The card or file's URL; absent for a type target.
+  href?: string;
+  // The type a type target names, which the entry names in
+  // `data.meta.adoptsFrom`.
+  type?: TypeRef;
+  // The operations the target has, where its definition could be read: the
+  // declared ones by name with their base, and the target's kind.
+  definition?: { kind: string; declared: Record<string, string> };
+  // The kind of a file target, known from the read even with no definition.
+  file?: true;
+}
+
+export const invokeOperationTool: McpTool = {
+  scope: 'boxel:write',
+  definition: {
+    name: INVOKE_OPERATION_TOOL_NAME,
+    title: TITLE,
+    description: [
+      "Runs one of a card's operations, by its name: an action the card's type declares (such as `addComment` or `archive`), or a built-in one every card has (`read`, `update`, `delete`, …).",
+      'Rules:',
+      "- Name the target with `card` (its URL), or, for an operation that runs on a type rather than a card (a create, a saved search), with `type` (`{ module, name }`, as a card's `type` gives it) and `workspace`.",
+      "- `payload` holds the operation's params by name. `boxel_card_schema` lists a type's operations with their params.",
+      '- An operation that only reads answers its `result`. One that writes answers what was `saved`, how its check went (`checks`), its `writeId` and what to do `next`, as the other write tools do.',
+      "- Refused `not-found` for a name the target doesn't have: `next` lists the operations you may run on it.",
+      '- Operations that send a request to a service outside Boxel are refused `forbidden`: no tool runs them.',
+      `- ${RETRY_WARNING} An operation can append, so running it twice can write twice.`,
+      '- Read `boxel_docs` topic `boxel-mcp` before the first write.',
+    ].join('\n'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card: {
+          type: 'string',
+          description:
+            'The URL of the card (or file) the operation runs on, as a list, a search or a link gives it.',
+        },
+        type: {
+          type: 'object',
+          properties: {
+            module: { type: 'string' },
+            name: { type: 'string' },
+          },
+          required: ['module', 'name'],
+          additionalProperties: false,
+          description:
+            'The card type the operation runs on, for one with no card to run on yet. Needs `workspace`.',
+        },
+        workspace: {
+          type: 'string',
+          description:
+            'The URL of the workspace a `type` operation runs in, as `boxel_list_workspaces` gives it.',
+        },
+        name: {
+          type: 'string',
+          description: "The operation's name.",
+        },
+        payload: {
+          type: 'object',
+          description: "The operation's params, by name.",
+        },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: TITLE,
+      readOnlyHint: false,
+      // An operation can delete or overwrite a card.
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  async call(args, caller, report, context) {
+    let input = inputOf(args);
+    if (isRealmRefusal(input)) {
+      return refusedResult(input, report);
+    }
+    let { realmAccess } = context;
+    let target = await targetOf(realmAccess, caller, input);
+    if (isRealmRefusal(target)) {
+      return refusedResult(target, report);
+    }
+    let kind = kindOf(target, input.name);
+    let body = {
+      'boxel:operations': [entryOf(target, input.name, input.payload)],
+    };
+    let send = async (
+      mode: 'read' | 'write',
+      writeId: string,
+    ): Promise<OperationsResults | RealmRefusal> => {
+      let outcome = await realmAccess.runOperations(
+        { realm: target.workspace, mode, body, writeId },
+        caller,
+      );
+      return isRealmRefusal(outcome)
+        ? withAvailable(realmAccess, caller, target, input.name, outcome)
+        : outcome;
+    };
+    if (!kind.writes) {
+      let answered = await send(kind.access, crypto.randomUUID());
+      if (isRealmRefusal(answered)) {
+        return refusedResult(answered, report);
+      }
+      return toolResult({ result: answered['atomic:results'][0] ?? null });
+    }
+    return writeThrough(context, caller, report, target.workspace, (writeId) =>
+      send('write', writeId),
+    );
+  },
+  // An operation that writes may have landed; one that hadn't been sent
+  // wrote nothing (ADR 070 §1.5).
+  timedOut: writeTimedOut,
+};
+
+interface Input {
+  card?: string;
+  type?: TypeRef;
+  workspace?: string;
+  name: string;
+  payload?: Record<string, unknown>;
+}
+
+function inputOf(args: Record<string, unknown>): Input | RealmRefusal {
+  let { card, type, workspace, name, payload, ...rest } = args;
+  if (Object.keys(rest).length > 0) {
+    return invalid(`Unknown arguments: ${Object.keys(rest).join(', ')}.`);
+  }
+  if (typeof name !== 'string' || name.trim() === '') {
+    return invalid("`name` must be the operation's name.");
+  }
+  if (
+    payload !== undefined &&
+    (typeof payload !== 'object' || payload === null || Array.isArray(payload))
+  ) {
+    return invalid("`payload` must be an object of the operation's params.");
+  }
+  if ((card === undefined) === (type === undefined)) {
+    return invalid(
+      'Name the target with `card` (its URL) or with `type` and `workspace`, not both.',
+    );
+  }
+  let common = {
+    name: name.trim(),
+    ...(payload ? { payload: payload as Record<string, unknown> } : {}),
+  };
+  if (card !== undefined) {
+    if (typeof card !== 'string' || !isHttpURL(card)) {
+      return invalid("`card` must be the card's URL.");
+    }
+    if (workspace !== undefined) {
+      return invalid(
+        "`workspace` goes with `type`; a card's workspace is the one holding it.",
+      );
+    }
+    return { ...common, card };
+  }
+  let ref = type as { module?: unknown; name?: unknown } | null;
+  if (
+    typeof ref !== 'object' ||
+    ref === null ||
+    typeof ref.module !== 'string' ||
+    ref.module === '' ||
+    typeof ref.name !== 'string' ||
+    ref.name === ''
+  ) {
+    return invalid(
+      "`type` must be `{ module, name }`, as a card's `type` gives it.",
+    );
+  }
+  if (typeof workspace !== 'string' || !isHttpURL(workspace)) {
+    return invalid(
+      '`workspace` must be the URL of the workspace the operation runs in.',
+    );
+  }
+  return {
+    ...common,
+    type: { module: ref.module, name: ref.name },
+    workspace: workspace.endsWith('/') ? workspace : `${workspace}/`,
+  };
+}
+
+// The target, with its workspace and, where they can be read, its type's
+// operations. A card is read for its workspace and type; a card the read
+// refuses is refused here, as the batch would be.
+async function targetOf<C extends McpCaller>(
+  realmAccess: RealmAccess<C>,
+  caller: C,
+  input: Input,
+): Promise<Target | RealmRefusal> {
+  if (input.type) {
+    return {
+      workspace: input.workspace!,
+      type: input.type,
+      definition: await definitionOf(realmAccess, caller, input.type),
+    };
+  }
+  let read = await realmAccess.readCard({ url: input.card! }, caller);
+  if (isRealmRefusal(read)) {
+    return read;
+  }
+  if (read.realm === undefined) {
+    return {
+      refused: 'not-found',
+      message: `No workspace on this server holds ${input.card}.`,
+    };
+  }
+  let href = read.url ?? input.card!.replace(/\.json$/, '');
+  if (isCardError(read) || read.projected) {
+    // No type to read: the batch is judged by the realm.
+    return { workspace: read.realm, href };
+  }
+  if (read.file) {
+    return { workspace: read.realm, href, file: true };
+  }
+  let data = read.document.data;
+  let type =
+    data && !Array.isArray(data)
+      ? cardOf({ ...data, id: href })?.type
+      : undefined;
+  return {
+    workspace: read.realm,
+    href,
+    ...(type
+      ? { definition: await definitionOf(realmAccess, caller, type) }
+      : {}),
+  };
+}
+
+async function definitionOf<C extends McpCaller>(
+  realmAccess: RealmAccess<C>,
+  caller: C,
+  type: TypeRef,
+): Promise<Target['definition']> {
+  let read = await realmAccess.readDefinition(type, caller);
+  if (isRealmRefusal(read) || !read.data || Array.isArray(read.data)) {
+    return undefined;
+  }
+  let { kind, operations } = read.data.attributes ?? {};
+  let declared: Record<string, string> = {};
+  if (Array.isArray(operations)) {
+    for (let operation of operations) {
+      let { name, base } = (operation ?? {}) as Record<string, unknown>;
+      if (typeof name === 'string' && typeof base === 'string') {
+        declared[name] = base;
+      }
+    }
+  }
+  return { kind: typeof kind === 'string' ? kind : 'card-def', declared };
+}
+
+// What the operation needs, from its base: a declared one's, or the
+// built-in's of the same name. Where neither is known (the definition
+// couldn't be read, or names nothing by that name), it is sent as a write, so
+// the realm judges it at write and the answer says what may have been saved.
+function kindOf(target: Target, name: string): Kind {
+  let base = target.definition
+    ? (target.definition.declared[name] ?? name)
+    : name;
+  return BASE_KINDS[base] ?? WRITE;
+}
+
+function entryOf(
+  target: Target,
+  name: string,
+  payload: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  let data: Record<string, unknown> | undefined = payload
+    ? { ...payload }
+    : undefined;
+  if (target.type) {
+    let meta =
+      typeof data?.meta === 'object' && data.meta !== null
+        ? (data.meta as Record<string, unknown>)
+        : {};
+    data = { ...data, meta: { ...meta, adoptsFrom: target.type } };
+  }
+  return {
+    op: 'invoke',
+    'boxel:name': name,
+    ...(target.href ? { href: target.href } : {}),
+    ...(data ? { data } : {}),
+  };
+}
+
+// A batch that writes, through the write core: what the realm says it saved
+// is what the answer lists, each card by its path in the workspace with the
+// version a later write names.
+function writeThrough<C extends McpCaller>(
+  context: ToolContext<C>,
+  caller: C,
+  report: Parameters<McpTool['call']>[2],
+  workspace: string,
+  send: (writeId: string) => Promise<OperationsResults | RealmRefusal>,
+): Promise<CallToolResult> {
+  return saveThenCheck(context, caller, report, {
+    workspace,
+    kind: 'card',
+    files: [],
+    async save(writeId) {
+      let answered = await send(writeId);
+      if (isRealmRefusal(answered)) {
+        return answered;
+      }
+      return savedIn(answered['atomic:results'], workspace);
+    },
+  });
+}
+
+function savedIn(results: unknown[], workspace: string): SavedFile[] {
+  let saved: SavedFile[] = [];
+  let visit = (result: unknown) => {
+    if (Array.isArray(result)) {
+      result.forEach(visit);
+      return;
+    }
+    let data = (result as { data?: unknown } | null)?.data as
+      | { id?: unknown; meta?: { version?: unknown } }
+      | null
+      | undefined;
+    if (typeof data?.id !== 'string') {
+      return;
+    }
+    let version = data.meta?.version;
+    saved.push({
+      path: data.id.startsWith(workspace)
+        ? data.id.slice(workspace.length)
+        : data.id,
+      ...(typeof version === 'string' ? { contentVersion: version } : {}),
+    });
+  };
+  results.forEach(visit);
+  return saved;
+}
+
+// A refusal for a name the target doesn't have says which names it does,
+// among those the caller may run: the type's declared operations and the
+// built-ins its kind carries, held to what the workspace's capability check
+// allows. Where the target's operations can't be read, the refusal is passed
+// on as the realm worded it.
+async function withAvailable<C extends McpCaller>(
+  realmAccess: RealmAccess<C>,
+  caller: C,
+  target: Target,
+  name: string,
+  refusal: RealmRefusal,
+): Promise<RealmRefusal> {
+  if (refusal.reason !== 'unknown-operation') {
+    return refusal;
+  }
+  let kind = target.file ? 'file-def' : target.definition?.kind;
+  if (kind === undefined) {
+    return refusal;
+  }
+  let names = [
+    ...new Set([
+      ...Object.keys(target.definition?.declared ?? {}),
+      ...(BUILT_IN_OPERATIONS[kind] ?? []),
+    ]),
+  ].filter((candidate) => candidate !== name);
+  let available = await allowed(realmAccess, caller, target, names);
+  if (available.length === 0) {
+    return refusal;
+  }
+  return {
+    ...refusal,
+    next: `Run one of the operations you may run on it: ${available.join(', ')}.`,
+  };
+}
+
+// The names the workspace says the caller may run on the target. Advisory,
+// as `can` is: where the check is refused, every name is kept.
+async function allowed<C extends McpCaller>(
+  realmAccess: RealmAccess<C>,
+  caller: C,
+  target: Target,
+  names: string[],
+): Promise<string[]> {
+  if (names.length === 0) {
+    return names;
+  }
+  let subject = target.href ?? target.type!;
+  let answer = await realmAccess.checkCapabilities(
+    {
+      realm: target.workspace,
+      // The route answers at most 100 questions in one call.
+      checks: names
+        .slice(0, 100)
+        .map((operation) => ({ target: subject, operation })),
+    },
+    caller,
+  );
+  if (isRealmRefusal(answer)) {
+    return names;
+  }
+  return answer.checks
+    .filter(({ allowed }) => allowed)
+    .map(({ operation }) => operation);
+}
+
+function invalid(message: string): RealmRefusal {
+  return { refused: 'invalid-input', message };
+}

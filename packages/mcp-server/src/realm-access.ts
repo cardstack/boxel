@@ -59,6 +59,12 @@ export interface RealmRefusal {
   next?: string;
   // For `rate-limited`: the seconds until a call may be made again.
   retryAfterSeconds?: number;
+  // For a batch of card operations the realm refused: the realm's own code
+  // for the refusal, which says more than `refused` does: a batch naming an
+  // operation its target doesn't have is `not-found` with the reason
+  // `unknown-operation`, where one whose target isn't there is `not-found`
+  // with `target-not-found`.
+  reason?: string;
 }
 
 export type Outcome<T> = T | RealmRefusal;
