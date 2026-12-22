@@ -262,7 +262,7 @@ export class Calendar extends Component<CalendarSignature> {
     this.setView(new Date(this.viewYear, this.viewMonth + 1, 1));
     this.keepFocus(e);
   };
-  onDayKeydown = (e: Event) => {
+  onDayKeydown = (cell: DayCell, e: Event) => {
     let key = (e as KeyboardEvent).key;
     let delta =
       key === 'ArrowLeft'
@@ -278,7 +278,9 @@ export class Calendar extends Component<CalendarSignature> {
       return;
     }
     e.preventDefault();
-    let d = fromIso(this.focusIso);
+    // From the day that has focus, which after paging or clamping to a bound
+    // may not be focusIso.
+    let d = fromIso(cell.iso);
     if (!d) {
       return;
     }
@@ -378,7 +380,7 @@ export class Calendar extends Component<CalendarSignature> {
                   {{focusWhen (this.isRovingTarget cell)}}
                   {{on 'click' (fn this.pick cell)}}
                   {{on 'pointerenter' (fn this.hoverDay cell)}}
-                  {{on 'keydown' this.onDayKeydown}}
+                  {{on 'keydown' (fn this.onDayKeydown cell)}}
                 >{{cell.day}}</button>
               {{/each}}
             </div>

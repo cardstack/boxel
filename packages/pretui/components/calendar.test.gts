@@ -83,6 +83,22 @@ module('Pretui | components/calendar', function (hooks) {
     assert.strictEqual(document.activeElement, cal().querySelector('[aria-label="Previous month"]'), 'the 15th returning to view does not take focus');
   });
 
+  test('after paging, the arrow keys move from the day that holds the tab stop', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-03-14' /></template>);
+    let month = () => cal().querySelector('.pretui-cal-month')?.textContent;
+    await click('[aria-label="Next month"]');
+    let april = month();
+    await triggerKeyEvent(day(1), 'keydown', 'ArrowRight');
+    assert.strictEqual(month(), april, 'the view stays on the paged month');
+    assert.strictEqual(document.activeElement, day(2));
+  });
+
+  test('with an out-of-range value, the arrow keys move from the tab stop', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-03-05' @minDate='2026-03-10' /></template>);
+    await triggerKeyEvent(day(10), 'keydown', 'ArrowRight');
+    assert.strictEqual(document.activeElement, day(11));
+  });
+
   test('paging a multi-month view keeps focus on the pressed button', async function (assert) {
     await render(<template><Calendar @defaultValue='2026-03-14' @months={{2}} /></template>);
     let nextButtons = () => cal().querySelectorAll('[aria-label="Next month"]');
