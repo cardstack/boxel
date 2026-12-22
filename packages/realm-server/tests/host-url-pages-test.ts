@@ -1035,13 +1035,24 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a realm getting a host URL stops the markup rendered for visitors being served', async function (assert) {
+  test('a second host URL keeps the markup rendered for visitors served, and a realm getting one back after having none stops it', async function (assert) {
     let before = await page('/front', GOVERNED_HOST);
     assert.true(before.text.includes('Front page'), 'served before');
 
+    await addHostURL(GOVERNED, 'governed-custom.localhost', '/', false);
+    let withSecond = await page('/front', GOVERNED_HOST);
+    assert.true(
+      withSecond.text.includes('Front page'),
+      'a second host URL changes nothing a visitor may read',
+    );
+
     // Nothing moves the epoch while a realm has no host URL, so a copy made
     // before it last had none may be stale.
-    await addHostURL(GOVERNED, 'governed-again.localhost', '/', false);
+    await query(db, [
+      `DELETE FROM realm_host_urls WHERE realm_id =`,
+      param(await realmIdFor(GOVERNED)),
+    ]);
+    await addHostURL(GOVERNED, GOVERNED_HOST, '/', true);
 
     let after = await page('/front', GOVERNED_HOST);
     assert.strictEqual(after.status, 200);

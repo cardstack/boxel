@@ -156,6 +156,7 @@ import {
   readRawHostRoutingRules,
   realmConfigCardURL,
   validateHostRoutes,
+  withHostRouteRedirectStatus,
   HOST_ROUTES_RETRY_AFTER_SECONDS,
   HostRoutesReadError,
   type HostRoutesValidation,
@@ -17325,6 +17326,31 @@ export class Realm {
         detail,
         ...(code ? { code } : {}),
       });
+    // A run's write is staged, so like a run's card write it can't be made
+    // conditional (see `#runConditionalWrite`). `*` still asks that the file
+    // be there, as the files the run sees, since this write would otherwise
+    // create it (see `#sourceConditionalWrite`).
+    try {
+      await this.#runConditionalWrite(call, new URL(url))?.();
+    } catch (err: unknown) {
+      if (!isOperationFailure(err)) {
+        throw err;
+      }
+      return refuse(
+        err.error.status,
+        err.error.title,
+        err.error.detail,
+        err.error.code,
+      );
+    }
+    if (call.ifMatch?.trim() === '*' && !(await this.#runSees(run, path))) {
+      return refuse(
+        412,
+        'Precondition Failed',
+        `${call.method} of ${url} sent If-Match: *, and there is no file there`,
+        'version-conflict',
+      );
+    }
     let fileLimit = fileSizeLimitFor(path, {
       default: this.#fileSizeLimitBytes,
       audio: this.#audioSizeLimitBytes,
@@ -20165,6 +20191,10 @@ export class Realm {
   ): Promise<FileWritten> {
     let url = new URL(href);
     let override = admission.overrides.get(this.paths.local(url));
+    let precondition = this.#sourceConditionalWrite(
+      call,
+      this.paths.local(url),
+    );
     let result: Awaited<ReturnType<typeof commitBatch>>[number];
     try {
       if (requestContext.archivedSeal) {
@@ -20194,6 +20224,7 @@ export class Realm {
             { oauthCaller: Boolean(requestContext.oauthCaller) },
           ),
           beforeCommit: () => admission.locked(),
+          ...(precondition ? { precondition } : {}),
         },
       );
     } catch (thrown: unknown) {
@@ -20749,8 +20780,9 @@ export class Realm {
         throw notPermitted({ kind: 'instance', url: request.url }, 'delete');
       }
       let path = handle.path;
+      let call = writeCallOf(request);
       admission = await this.#admitVerbatimWrites(
-        writeCallOf(request),
+        call,
         requestContext,
         () => [{ path, removal: true }],
         byteRoute('source'),
@@ -20758,6 +20790,9 @@ export class Realm {
       if (requestContext.archivedSeal) {
         throw await admission.sealed(requestContext.archivedSeal);
       }
+      // Checked under the removal's own write lock, whichever way it is
+      // carried out, so the file can't move between the check and the removal.
+      let precondition = this.#sourceConditionalWrite(call, path);
       let override = admission.overrides.get(path);
       if (override) {
         await commitBatch(this.batchCore, [override], {
@@ -20767,12 +20802,14 @@ export class Realm {
           waitForIndex: false,
           broadcastRealmEvents: options.broadcastRealmEvents,
           beforeCommit: () => admission.locked(),
+          ...(precondition ? { precondition } : {}),
         });
-      } else if (!declined) {
-        await this.delete(path, options);
       } else {
         await this.#dbAdapter.withFileWriteLocks(this.url, [path], async () => {
-          await admission.locked();
+          if (declined) {
+            await admission.locked();
+          }
+          await precondition?.();
           await this._deleteUnlocked(path, options);
         });
       }
@@ -20810,6 +20847,12 @@ export class Realm {
         () => [{ path, removal: true }],
         byteRoute('source'),
       );
+      // A run's removal is staged, so like a run's card write it can't be
+      // made conditional (see `#runConditionalWrite`).
+      await this.#runConditionalWrite(
+        writeCallOf(request),
+        this.paths.fileURL(path),
+      )?.();
       let override = admission.overrides.get(path);
       if (override && override.op !== 'delete') {
         await commitBatch(this.#runBatchCore(requestContext, run), [override], {
@@ -21132,8 +21175,97 @@ export class Realm {
         detail:
           `${method} of ${url.href} sent If-Match: ${ifMatch}, and ` +
           `an automation run's write is staged until the run commits, so ` +
-          `it can't be made conditional on a card's version`,
+          `it can't be made conditional on a version`,
       });
+    };
+  }
+
+  // A source write's or removal's conditional request: `If-Match` on a
+  // card+source or octet-stream `POST`, or a card+source `DELETE`, of the
+  // stored file at `path`. Run inside the write lock, like `#conditionalWrite`
+  // for a card, so no other writer can move the bytes between the check and
+  // the commit.
+  //
+  // What it compares is the file's bytes, hashed here, rather than the index:
+  // a stored file's validator is a fingerprint of its bytes (see
+  // `totalEtagBase`), so there is no index to wait for and no lag for the
+  // check to be wrong about. A listed value matches when it is either the
+  // file's version (the bare content hash the realm reports for a read or a
+  // write, and the `/mcp` file tools send back) or an `ETag` a read of these
+  // bytes carries: the fingerprint, joined with the modification time where it
+  // is sampled, followed by whichever variant the read named. Quotes and `W/`
+  // are ignored, as for the card's comparison.
+  //
+  // Two edges follow from what each value can say. A bare version of a file
+  // large enough for its fingerprint to be sampled carries no modification
+  // time, so it can't tell a same-length edit confined to the middle — the
+  // same limit a batch's `baseVersion` has. And a read that could not
+  // fingerprint the file validated on its modification time alone; such a
+  // validator is refused rather than trusted, since a time kept to the second
+  // can't say the bytes are the ones the caller saw.
+  //
+  // `*` asks that the file be there. Unlike a card's, that is not something
+  // the route settles itself: a source `POST` creates a file that is missing,
+  // so a caller asking to replace only what exists has to be refused here.
+  // A value that names no validator is refused, as for a card, rather than
+  // read as no `If-Match`.
+  #sourceConditionalWrite(
+    { method, ifMatch }: Pick<WriteCall, 'method' | 'ifMatch'>,
+    path: LocalPath,
+  ): (() => Promise<void>) | undefined {
+    if (ifMatch === null) {
+      return undefined;
+    }
+    let url = this.paths.fileURL(path);
+    let refuse = (detail: string): never => {
+      throw new OperationFailure({
+        id: url.href,
+        status: 412,
+        code: 'version-conflict',
+        title: 'Precondition Failed',
+        detail,
+      });
+    };
+    return async () => {
+      if (!namesAValidator(ifMatch)) {
+        refuse(
+          `${method} of ${url.href} sent an If-Match naming no validator, so ` +
+            `nothing can match it; re-read the file and send the ETag that ` +
+            `read returns`,
+        );
+      }
+      let file = await this.#adapter.openFile(path);
+      if (!file) {
+        return refuse(
+          `${method} of ${url.href} sent If-Match: ${ifMatch}, and there is ` +
+            `no file there`,
+        );
+      }
+      if (ifMatch.trim() === '*') {
+        return;
+      }
+      let version =
+        (await contentHashFromRanges(file)) ??
+        computeContentHash(await fileContentToBytes(file));
+      let base = totalEtagBase(
+        version,
+        file.lastModifiedMs ?? file.lastModified,
+      )!;
+      let matches = ifMatch.split(',').some((token) => {
+        let value = token
+          .trim()
+          .replace(/^W\//, '')
+          .replace(/^"(.*)"$/, '$1');
+        return (
+          value === version || value === base || value.startsWith(`${base}:`)
+        );
+      });
+      if (!matches) {
+        refuse(
+          `${method} of ${url.href} requires the file to match ` +
+            `If-Match: ${ifMatch}, and it does not`,
+        );
+      }
     };
   }
 
@@ -28291,7 +28423,7 @@ export class Realm {
         this.#indexRealmConfigForHostRoutes();
       }
       return {
-        routes: stored.routes,
+        routes: withHostRouteRedirectStatus(stored.routes),
         warnings: stored.warnings,
         ...(stored.statusCards ? { statusCards: stored.statusCards } : {}),
       };
