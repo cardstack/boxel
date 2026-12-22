@@ -252,9 +252,11 @@ test("cuts the check's budget to what is left of the call's time limit after a s
     },
   });
   // 10 s, less the 0.5 s save, the 2 s kept to answer and the check's own
-  // 1 s margin: well under the source budget's 19 s.
+  // 1 s margin: well under the source budget's 19 s. A timer may fire a
+  // millisecond early by the clock, so the bound leaves room for it, and
+  // stays well below the 7 s the check would get had the save taken no time.
   let waitMs = asked[0].waitMs!;
-  assert.ok(waitMs <= 6_500 && waitMs > 6_000, `waitMs ${waitMs}`);
+  assert.ok(waitMs < 6_600 && waitMs > 6_000, `waitMs ${waitMs}`);
 });
 
 test("cuts the check's budget to what is left before the call's deadline, which the tool's own work before the write has used", async () => {
