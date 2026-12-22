@@ -169,7 +169,7 @@ export default class HostModeStackItem extends Component<Signature> {
           <div class='close-button-container'>
             <ContextButton
               @icon='close'
-              @label='close'
+              @label='Close'
               @variant='primary-dark'
               {{on 'click' this.handleClose}}
               data-test-host-stack-item-close-button

@@ -106,15 +106,14 @@ export default class AiAssistantPanel extends Component<Signature> {
               as |pastSessionsLoading|
             }}
               <ContextButton
-                title='Past Sessions'
                 class='button past-sessions-button
                   {{if
                     this.hasOtherActiveSessions
                     "has-other-active-sessions"
                   }}'
                 @icon={{HistoryIcon}}
-                @label='Past Sessions'
-                @size='extra-small'
+                @label='Past sessions'
+                @size='base'
                 @variant='ghost'
                 @width='14'
                 @height='14'
@@ -128,12 +127,11 @@ export default class AiAssistantPanel extends Component<Signature> {
               />
             {{/let}}
             <ContextButton
-              title='Close AI Assistant'
               @icon='close'
-              @size='extra-small'
+              @size='base'
               @width='18'
               @height='18'
-              @label='close ai assistant'
+              @label='Close AI assistant'
               @variant='ghost'
               class='button'
               {{on 'click' @onClose}}
@@ -429,7 +427,10 @@ export default class AiAssistantPanel extends Component<Signature> {
         padding: var(--ai-assistant-panel-padding);
 
         display: grid;
-        grid-template-columns: 20px minmax(0, 1fr) repeat(3, 1.75rem);
+        grid-template-columns: 20px minmax(0, 1fr) repeat(
+            3,
+            var(--boxel-button-sm)
+          );
         align-items: center;
         gap: var(--boxel-sp-4xs);
         /* the header's actions are quiet: teal is spent on the moment's one
@@ -477,21 +478,7 @@ export default class AiAssistantPanel extends Component<Signature> {
       }
 
       .button {
-        --host-outline-offset: 2px;
         position: relative;
-        width: 1.75rem;
-        height: 1.75rem;
-        border-radius: 0.5rem;
-        color: inherit;
-      }
-      .button:hover,
-      .button[aria-expanded='true'] {
-        color: var(--boxel-light);
-        background-color: color-mix(
-          in oklch,
-          var(--boxel-light) 10%,
-          transparent
-        );
       }
       .button :deep(svg) {
         stroke-width: 2;

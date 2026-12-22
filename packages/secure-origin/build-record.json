@@ -96,12 +96,17 @@
       "bytes": 1833
     },
     "accounts.js": {
-      "bytes": 3875,
+      "bytes": 6108,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/accounts.js",
-          "size": 6785
+          "size": 7228
+        },
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/security/app-handoff.js",
+          "size": 3038
         }
       ]
     },
@@ -763,12 +768,8 @@
       ]
     },
     "shared.css": {
-      "bytes": 23425,
+      "bytes": 23517,
       "sources": [
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/2df4d991bf.css"
-        },
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/bd5579bb2b.css"
@@ -776,6 +777,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/c19257535b.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/c6931fb411.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -835,7 +840,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/button.gts",
-          "sha256": "3c5b62d0e46cb98ee929190a89f6b44de57a903f47e965ed0069179fea4fa6a5",
+          "sha256": "c7b5e5677c17a6e4eca5d4b10f506f173a7a64d6cdc02ca85082c7e55dc1d5b5",
           "size": 7009
         },
         {
@@ -1919,7 +1924,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 690936,
+      "bytes": 690776,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2358,11 +2363,6 @@
         },
         {
           "package": "@cardstack/secure-origin",
-          "module": "src/security/app-handoff.js",
-          "size": 3038
-        },
-        {
-          "package": "@cardstack/secure-origin",
           "module": "src/security/cli-handoff.js",
           "size": 2975
         },
@@ -2784,7 +2784,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/account-switch.gts",
-          "size": 11811
+          "size": 13494
         },
         {
           "package": "@cardstack/secure-origin",

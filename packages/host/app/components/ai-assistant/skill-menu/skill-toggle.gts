@@ -4,6 +4,7 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { Switch } from '@cardstack/pretui/components/switch';
 import { consume } from 'ember-provide-consume-context';
 
 import {
@@ -11,7 +12,6 @@ import {
   Menu,
   Pill,
   RealmIcon,
-  Switch,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
@@ -161,8 +161,8 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         </Pill>
         <Switch
           class='toggle'
-          @isEnabled={{Boolean @isEnabled}}
-          @onChange={{@onToggle}}
+          @checked={{Boolean @isEnabled}}
+          @onCheckedChange={{@onToggle}}
           @label='Skill unavailable'
           data-test-skill-toggle='{{@cardId}}-{{if @isEnabled "on" "off"}}'
         />
@@ -212,8 +212,8 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
           </Pill>
           <Switch
             class='toggle'
-            @isEnabled={{Boolean @isEnabled}}
-            @onChange={{@onToggle}}
+            @checked={{Boolean @isEnabled}}
+            @onCheckedChange={{@onToggle}}
             @label={{this.displayTitle}}
             data-test-skill-toggle='{{@cardId}}-{{if @isEnabled "on" "off"}}'
           />
@@ -240,10 +240,6 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         --boxel-pill-border-radius: var(--round-row, 8px);
         height: var(--pill-height, 1.875rem);
         overflow: hidden;
-      }
-      .skill-dropdown__trigger {
-        --boxel-icon-button-height: 26px;
-        --boxel-icon-button-width: 26px;
       }
       .skill-toggle--unavailable {
         grid-template-columns: 1fr;

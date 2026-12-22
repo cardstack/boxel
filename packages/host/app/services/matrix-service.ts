@@ -1037,7 +1037,9 @@ export default class MatrixService extends Service {
   // Sends the user to the secure origin to add another account, which keeps
   // this one there to switch back to.
   async addAccount() {
-    await this.leaveForSecureOrigin(secureAddAccountURL());
+    await this.leaveForSecureOrigin(
+      secureAddAccountURL(this.userId ?? undefined),
+    );
   }
 
   private async leaveForSecureOrigin(url: string) {

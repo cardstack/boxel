@@ -23,12 +23,9 @@ const RUNAWAY_REGEX = '"' + 'a'.repeat(34) + '!" | test("^(a+)+$")';
 // Doubles an array 40 times in 40 steps, far under BXL's step limit, asking
 // for terabytes long before anything measures the output.
 const RUNAWAY_ALLOCATION = 'reduce range(0; 40) as $i ([0]; . + .) | length';
-// The heap limit for the tests that run it. V8 aborts the whole process, not
-// just the thread, when one allocation overshoots the limit by too much. For
-// this formula that happens at some limits, among them 52 to 63 MB and the
-// default 128 MB, and not from 64 to about 90 MB. This limit keeps clear of
-// both edges, so these tests don't show that the pool contains every allocation.
-const RUNAWAY_HEAP_LIMIT_MB = 72;
+// Doubles a string to 134 million characters, then makes an array of them.
+const RUNAWAY_EXPLODE =
+  'reduce range(0; 27) as $i ("a"; . + .) | explode | length';
 
 const AUTHOR_ID = 'https://example.test/realm/Author/ada';
 const EDITOR_ID = 'https://example.test/realm/Author/grace';
@@ -188,24 +185,41 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('an allocation past the heap limit fails its card with bxl-memory-budget', async function (assert) {
-    pool = new BxlEvaluationPool({
-      threads: 1,
-      timeBudgetMs: 30_000,
-      heapLimitMb: RUNAWAY_HEAP_LIMIT_MB,
+  // These run at the default heap limit, where V8's own limit aborts the whole
+  // process for both formulas instead of ending the thread.
+  for (let [name, source] of Object.entries({
+    'an array that keeps doubling': RUNAWAY_ALLOCATION,
+    'a huge string turned into an array': RUNAWAY_EXPLODE,
+  })) {
+    test(`${name} fails its card with bxl-memory-budget`, async function (assert) {
+      pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
+      let pass = pool.beginPass(reader());
+      let evaluation = await pass.evaluateCard({
+        card: card({ huge: source }, HUGE_ID),
+        fields: ['huge'],
+        definition: 'https://example.test/realm/post/Huge',
+      });
+      assert.strictEqual(outcome(evaluation), 'bxl-memory-budget');
+      assert.strictEqual(
+        pool.stats().restarts,
+        2,
+        'the card is tried once more on a fresh thread, and both are replaced',
+      );
     });
+  }
+
+  test('garbage a formula leaves behind does not count as going over the memory budget', async function (assert) {
+    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
     let pass = pool.beginPass(reader());
+    // Holds one list of 6,000 numbers, and drops a copy of it at every step.
     let evaluation = await pass.evaluateCard({
-      card: card({ huge: RUNAWAY_ALLOCATION }, HUGE_ID),
-      fields: ['huge'],
-      definition: 'https://example.test/realm/post/Huge',
+      card: card({
+        count: 'reduce range(0; 6000) as $i ([]; . + [$i]) | length',
+      }),
+      fields: ['count'],
+      definition: 'https://example.test/realm/post/Post',
     });
-    assert.strictEqual(outcome(evaluation), 'bxl-memory-budget');
-    assert.strictEqual(
-      pool.stats().restarts,
-      2,
-      'the card is tried once more on a fresh thread, and both are replaced',
-    );
+    assert.deepEqual(evaluated(evaluation), { count: 6000 });
   });
 
   test('the pool recovers: a runaway card fails alone, and later cards evaluate', async function (assert) {
@@ -215,7 +229,6 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 2,
       timeBudgetMs: 2_000,
-      heapLimitMb: RUNAWAY_HEAP_LIMIT_MB,
     });
     let pass = pool.beginPass(reader());
     let normal = (n: number) =>
@@ -377,7 +390,6 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 1,
       timeBudgetMs: 5_000,
-      heapLimitMb: 64,
     });
     // Each card links its own 200 KB target, which the thread's memo for the
     // pass keeps, so the memo outgrows the heap every few hundred cards.
@@ -429,7 +441,6 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 2,
       timeBudgetMs: 30_000,
-      heapLimitMb: RUNAWAY_HEAP_LIMIT_MB,
     });
     // Each read takes longer than a thread takes to start, so the two
     // warm-up cards land on different threads, and each thread's memo for

@@ -476,7 +476,7 @@ module('Integration | structured-theme', function (hooks) {
     let light = primaryInk();
     assert.ok(light.length, 'the ink default resolves in light mode');
 
-    await click('[data-test-theme-nav] [data-test-mode] input');
+    await click('[data-test-theme-nav] [data-test-mode]');
     // resolution runs off a MutationObserver on the scheme wrapper, so it
     // lands a microtask after the click settles
     let dark = await waitUntil(
