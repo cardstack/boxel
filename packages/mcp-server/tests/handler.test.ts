@@ -39,6 +39,7 @@ import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
 import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
+import { UPLOAD_FILE_TOOL_NAME } from '../src/tools/upload-file.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -187,6 +188,7 @@ test("tools/list lists the server's own tools", async () => {
     READ_CARD_TOOL_NAME,
     FETCH_TOOL_NAME,
     CHECK_TOOL_NAME,
+    UPLOAD_FILE_TOOL_NAME,
     EDIT_FILE_TOOL_NAME,
   ]);
 });
