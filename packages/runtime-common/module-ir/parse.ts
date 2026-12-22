@@ -10,6 +10,7 @@ import {
 } from '../content-tag-loader.ts';
 import { baseRealmAliasURL } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
+import { liftIcon, readIcon } from './icons.ts';
 import { readClassMembers } from './members.ts';
 import { PlatformNames } from './platform-names.ts';
 import {
@@ -42,9 +43,8 @@ import type {
 //
 // It reads imports, exports, each class's header and members (fields with
 // their options and formulas, operations, primitives and serializer names,
-// serialization hook overrides), bindings built by `enumField`, and exported
-// BXL helpers. Icons are not lifted yet: `icons` stays empty, and a class's
-// `icon` is set only when it is a `non-literal-icon` marker.
+// serialization hook overrides), bindings built by `enumField`, exported BXL
+// helpers, and the markup of template-literal icons.
 export async function parseModuleIR(
   moduleURL: string,
   source: string,
@@ -58,9 +58,9 @@ export async function parseModuleIR(
   }
   let file: t.File;
   let program: NodePath<t.Program>;
-  let templateStarts = new Set<number>();
+  let templates: Templates = new Map();
   try {
-    let js = hasTemplates ? blankTemplates(source, templateStarts) : source;
+    let js = hasTemplates ? blankTemplates(source, templates) : source;
     file = babelParse(js, {
       ...getBabelOptions(),
       tokens: false,
@@ -87,7 +87,7 @@ export async function parseModuleIR(
   }
   let reader = new ModuleReader(
     program,
-    templateStarts,
+    templates,
     baseRealmModuleURL(moduleURL),
   );
   return {
@@ -97,12 +97,16 @@ export async function parseModuleIR(
     exports: reader.exports,
     classes: reader.classes,
     helpers: reader.helpers,
-    icons: {},
+    icons: reader.icons,
     unread: reader.unread.sort(
       (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
     ),
   };
 }
+
+// The contents of each template in expression position, by the offset its
+// `<template>` starts at.
+type Templates = Map<number, string>;
 
 // Replaces each `<template>` with JavaScript of exactly the same UTF-16
 // length, so Babel can parse the module and every offset it reports is an
@@ -111,23 +115,23 @@ export async function parseModuleIR(
 // before it, so a template after a statement with no semicolon still starts a
 // statement of its own, as it does for content-tag. One in a class body
 // becomes an empty static block. Line breaks are kept, so line numbers in a
-// parse error stay right too. The offset of each expression template is added
-// to `templateStarts`.
-function blankTemplates(source: string, templateStarts: Set<number>): string {
+// parse error stay right too. Each expression template is added to
+// `templates`.
+function blankTemplates(source: string, templates: Templates): string {
   // content-tag's offsets come out short when the source starts with a byte
   // order mark, so it parses the source without one and the offsets are
   // moved back.
   let bom = source.startsWith('\uFEFF') ? 1 : 0;
-  let templates = contentTagPreprocessor().parse(source.slice(bom));
+  let parsed = contentTagPreprocessor().parse(source.slice(bom));
   let output = '';
   let offset = 0;
-  for (let template of templates) {
+  for (let template of parsed) {
     let start = template.range.startUtf16Codepoint + bom;
     let end = template.range.endUtf16Codepoint + bom;
     let [open, close] =
       template.type === 'class-member' ? ['static{', '}'] : ['void`', '`'];
     if (template.type === 'expression') {
-      templateStarts.add(start);
+      templates.set(start, template.contents);
     }
     let filler = source
       .slice(start + open.length, end - close.length)
@@ -218,25 +222,29 @@ class ModuleReader {
   exports: ExportEntry[] = [];
   classes: ClassIR[] = [];
   helpers: HelperIR[] = [];
+  icons: Record<string, string> = {};
   unread: Unread[] = [];
   #importsByLocal = new Map<string, ImportBinding>();
   // Top-level names bound to a class in the module: the only names an
   // `extends` may name as a local Ref.
   #classBound = new Set<string>();
   #platform: PlatformNames;
-  #templateStarts: Set<number>;
+  #templates: Templates;
   #ctx: ReaderContext;
   // Module-level `fx` and `jq` literals, by binding; each is a helper under
   // every name the module exports it as.
   #helperLiterals = new Map<string, HelperLiteral>();
+  // The contents of each template a module-level `const` or the default
+  // export is, by name.
+  #templateBindings = new Map<string, string>();
 
   constructor(
     programPath: NodePath<t.Program>,
-    templateStarts: Set<number>,
+    templates: Templates,
     baseModuleURL: string | undefined,
   ) {
     let program = programPath.node;
-    this.#templateStarts = templateStarts;
+    this.#templates = templates;
     // Imports are hoisted, so a class can extend a binding imported below
     // it: read every import before anything that refers to one.
     for (let statement of program.body) {
@@ -267,6 +275,7 @@ class ModuleReader {
       this.#readStatement(statement);
     }
     this.#readHelpers();
+    this.#liftIcons(programPath);
     // A use inside a form that already has a marker isn't reported again:
     // each form gets one reason code (ADR 066 §1.9).
     let marked = [...this.unread];
@@ -303,6 +312,39 @@ class ModuleReader {
         });
       }
     }
+  }
+
+  // The markup of each template-literal icon that a class in the module names
+  // or that the module exports, for a class elsewhere to import. Any other
+  // template is part of a component, and no icon can be it.
+  #liftIcons(programPath: NodePath<t.Program>) {
+    let names = new Set<string>();
+    for (let { icon } of this.classes) {
+      if (icon && 'local' in icon) {
+        names.add(icon.local);
+      }
+    }
+    for (let entry of this.exports) {
+      if ('local' in entry) {
+        names.add(entry.local);
+      }
+    }
+    for (let [local, template] of this.#templateBindings) {
+      let markup = names.has(local)
+        ? liftIcon(template, programPath.scope)
+        : undefined;
+      if (markup !== undefined) {
+        this.icons[local] = markup;
+      }
+    }
+  }
+
+  // The contents of the template an expression is, if it is one.
+  #templateOf(expression: t.Node): string | undefined {
+    return expression.type === 'UnaryExpression' &&
+      expression.operator === 'void'
+      ? this.#templates.get(expression.start!)
+      : undefined;
   }
 
   // A class declaration, or a binding whose value is a class expression, an
@@ -375,17 +417,16 @@ class ModuleReader {
       case 'VariableDeclaration':
         this.#readVariables(node);
         return;
-      case 'ExpressionStatement':
+      case 'ExpressionStatement': {
         // A template on its own at the top level is the module's default
         // export, a template-only component.
-        if (
-          node.expression.type === 'UnaryExpression' &&
-          node.expression.operator === 'void' &&
-          this.#templateStarts.has(node.expression.start!)
-        ) {
+        let template = this.#templateOf(node.expression);
+        if (template !== undefined) {
+          this.#templateBindings.set('default', template);
           this.exports.push({ exported: 'default', local: 'default' });
         }
         return;
+      }
       case 'ExportNamedDeclaration':
         this.#readExportNamed(node);
         return;
@@ -497,6 +538,10 @@ class ModuleReader {
           this.exports.push({ exported: 'default', local: expression.name });
           return;
         }
+        let template = this.#templateOf(expression);
+        if (template !== undefined) {
+          this.#templateBindings.set('default', template);
+        }
         // A default export built by a call has no binding of its own.
         this.#readBuilt(expression, 'default', spanOf(declaration));
         this.exports.push({ exported: 'default', local: 'default' });
@@ -513,6 +558,10 @@ class ModuleReader {
         let helper = readHelperLiteral(declarator.init, this.#ctx);
         if (helper) {
           this.#helperLiterals.set(declarator.id.name, helper);
+        }
+        let template = this.#templateOf(unwrap(declarator.init));
+        if (template !== undefined && node.kind === 'const') {
+          this.#templateBindings.set(declarator.id.name, template);
         }
         this.#readBuilt(
           unwrap(declarator.init),
@@ -581,8 +630,8 @@ class ModuleReader {
     );
   }
 
-  // `enumField(Base, config)` is a subclass of `Base` whose `displayName`
-  // comes from the literal config or is inherited. `options` is
+  // `enumField(Base, config)` is a subclass of `Base` whose `displayName` and
+  // `icon` come from the literal config or are inherited. `options` is
   // configuration, and not recorded.
   #readEnumField(
     call: t.CallExpression,
@@ -593,28 +642,27 @@ class ModuleReader {
     let [base, configArg] = call.arguments;
     let parent = base ? unwrap(base) : undefined;
     let config = configArg ? unwrap(configArg) : undefined;
-    // The last property that sets `displayName` decides it. A spread or a
-    // computed key may set it, so it is a marker unless a literal follows.
-    let decidedBy: t.Node | undefined;
-    if (config?.type === 'ObjectExpression') {
-      for (let property of config.properties) {
-        if (
-          property.type === 'SpreadElement' ||
-          ('computed' in property && property.computed) ||
-          ((property.type === 'ObjectProperty' ||
-            property.type === 'ObjectMethod') &&
-            keyName(property.key) === 'displayName')
-        ) {
-          decidedBy = property;
-        }
-      }
-    } else if (config) {
-      decidedBy = config;
-    }
+    let nameBy = config && decidedBy(config, 'displayName');
     let displayName =
-      decidedBy?.type === 'ObjectProperty' && !decidedBy.computed
-        ? this.#displayNameOf(decidedBy.value)
-        : decidedBy && this.#marker('non-literal-display-name', decidedBy);
+      nameBy?.type === 'ObjectProperty' && !nameBy.computed
+        ? this.#displayNameOf(nameBy.value)
+        : nameBy && this.#marker('non-literal-display-name', nameBy);
+    let iconBy = config && decidedBy(config, 'icon');
+    let icon: ClassIR['icon'];
+    if (iconBy && iconBy === nameBy) {
+      // A spread, a computed key or a config that isn't an object literal may
+      // set both. It is one form, so it gets one marker (ADR 066 §1.9), held
+      // in both places.
+      icon = displayName as Unread;
+    } else if (iconBy) {
+      icon = readIcon(
+        iconBy.type === 'ObjectProperty' && !iconBy.computed
+          ? iconBy.value
+          : undefined,
+        iconBy,
+        this.#ctx,
+      );
+    }
     this.classes.push({
       local,
       form: 'enumField',
@@ -623,6 +671,7 @@ class ModuleReader {
         this.#marker('non-literal-extends', base ?? call),
       ...(marked ? { marked: true as const } : {}),
       ...(displayName !== undefined ? { displayName } : {}),
+      ...(icon ? { icon } : {}),
       fields: [],
       operations: [],
       overrides: [],
@@ -734,6 +783,23 @@ class ModuleReader {
     this.unread.push(marker);
     return marker;
   }
+}
+
+// The node that decides what an `enumField` config sets `key` to: the last
+// property that sets it, or may set it, as a spread or a computed key may. A
+// config that isn't an object literal decides every key.
+function decidedBy(config: t.Node, key: string): t.Node | undefined {
+  if (config.type !== 'ObjectExpression') {
+    return config;
+  }
+  return [...config.properties]
+    .reverse()
+    .find(
+      (property) =>
+        property.type === 'SpreadElement' ||
+        property.computed ||
+        keyName(property.key) === key,
+    );
 }
 
 // The module-level `const`s with a single name, exported or not, with where

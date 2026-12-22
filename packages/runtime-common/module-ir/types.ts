@@ -18,7 +18,8 @@ export interface ModuleIR {
   classes: ClassIR[];
   // Exported BXL `def` literals.
   helpers: HelperIR[];
-  // Local name → lifted SVG markup, for template-literal icons.
+  // Local name → lifted SVG markup, for each template-literal icon a class in
+  // the module names or the module exports.
   icons: Record<string, string>;
   // Every marker, in source order, including those also referenced in place.
   unread: Unread[];
@@ -61,7 +62,10 @@ export interface ClassIR {
   // A literal static displayName, or the `non-literal-display-name` marker in
   // place of one; absent when the class inherits its name.
   displayName?: string | Unread;
-  // A local name hits `icons`; a Ref is imported and lifted by the resolver.
+  // A local name is in `icons` when it is a template-literal icon, and
+  // otherwise is left to the icon job. A Ref is an imported name, never a
+  // local one, and the resolver finds its markup in the other module's
+  // `icons`. Absent when inherited.
   icon?: { local: string } | Ref | Unread;
   // Declaration order.
   fields: FieldIR[];
