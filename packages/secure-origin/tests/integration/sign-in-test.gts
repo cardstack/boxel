@@ -266,20 +266,57 @@ module('Integration | sign-in', function (hooks) {
       }
     });
 
-    test('Sign In waits for both fields', async function (assert) {
-      serve(NO_GOOGLE);
+    test('Sign In names an empty field and moves to it', async function (assert) {
+      let server = serve(NO_GOOGLE, signsIn(SIGNED_IN));
       visitShell('sign-in');
       await render(SignInPage);
       await waitFor('[data-test-secure-sign-in-form]');
-      assert.dom('[data-test-secure-password-submit]').isDisabled();
-      await fillIn('[data-test-secure-username]', 'someone');
-      assert.dom('[data-test-secure-password-submit]').isDisabled();
-      await fillIn('[data-test-secure-password]', 'a-password');
       assert.dom('[data-test-secure-password-submit]').isEnabled();
-      await fillIn('[data-test-secure-username]', '   ');
+      await click('[data-test-secure-password-submit]');
       assert
-        .dom('[data-test-secure-password-submit]')
-        .isDisabled('a username of spaces is no username');
+        .dom('[data-test-secure-error]')
+        .hasText('Enter your email address or username.');
+      assert.dom('[data-test-secure-username]').isFocused();
+      await fillIn('[data-test-secure-username]', 'someone');
+      assert.dom('[data-test-secure-error]').doesNotExist('typing clears it');
+      await click('[data-test-secure-password-submit]');
+      assert.dom('[data-test-secure-error]').hasText('Enter your password.');
+      assert.dom('[data-test-secure-password]').isFocused();
+      await fillIn('[data-test-secure-username]', '   ');
+      await fillIn('[data-test-secure-password]', 'a-password');
+      await click('[data-test-secure-password-submit]');
+      assert
+        .dom('[data-test-secure-error]')
+        .hasText(
+          'Enter your email address or username.',
+          'a username of spaces is no username',
+        );
+      assert.false(
+        server.requests.some((r) => r.path === '_secure-session'),
+        'nothing is sent',
+      );
+    });
+
+    test('signs in with fields filled without an input event, as an autofill fills them', async function (assert) {
+      let server = serve(NO_GOOGLE, signsIn(SIGNED_IN));
+      visitShell('sign-in');
+      await render(SignInPage);
+      await waitFor('[data-test-secure-sign-in-form]');
+      (find('[data-test-secure-username]') as HTMLInputElement).value =
+        'someone';
+      (find('[data-test-secure-password]') as HTMLInputElement).value =
+        'a-password';
+      assert.dom('[data-test-secure-password-submit]').isEnabled();
+      await triggerEvent('[data-test-secure-sign-in-form]', 'submit');
+      await waitFor('[data-test-secure-signed-in]');
+      let signIn = server.requests.find(
+        (r) => r.method === 'POST' && r.path === '_secure-session',
+      );
+      assert.deepEqual(signIn?.body.data.attributes, {
+        username: 'someone',
+        password: 'a-password',
+        client: 'window',
+      });
     });
 
     test('focus starts on the username, and moves through the page in order', async function (assert) {

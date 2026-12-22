@@ -118,7 +118,7 @@ export default class SignInForm extends Component<Signature> {
         @google={{bool this.state.google}}
         @googleSubtitle={{bool this.state.google}}
         @startingGoogle={{this.state.startingGoogle}}
-        @submitDisabled={{this.submitDisabled}}
+        @submitDisabled={{this.state.submitting}}
         @submitting={{this.state.submitting}}
         @error={{this.state.error}}
         @onSubmit={{this.submit}}
@@ -146,7 +146,7 @@ export default class SignInForm extends Component<Signature> {
         @google={{bool this.state.google}}
         @googleSubtitle={{bool this.state.google}}
         @startingGoogle={{this.state.startingGoogle}}
-        @submitDisabled={{this.submitDisabled}}
+        @submitDisabled={{this.state.submitting}}
         @submitting={{this.state.submitting}}
         @error={{this.state.error}}
         @onSubmit={{this.submit}}
@@ -191,15 +191,6 @@ export default class SignInForm extends Component<Signature> {
     this.state.google = await googleSignInConfig(this.args.config);
   }
 
-  // Sign In waits for both fields, as the app's does.
-  private get submitDisabled() {
-    return (
-      this.state.submitting ||
-      !this.state.username.trim() ||
-      !this.state.password
-    );
-  }
-
   // The pages a sign-in links to carry the CLI along, so finishing there
   // still hands the CLI its session.
   private get pageParams() {
@@ -225,9 +216,28 @@ export default class SignInForm extends Component<Signature> {
     navigation.assign(pageURL('register', this.pageParams));
   };
 
+  // Sign In reads the fields themselves rather than what their input events
+  // tracked: an autofill or a password manager can fill a field without one,
+  // and what's sent should be what's on screen.
   private submit = async (event: Event) => {
     event.preventDefault();
-    if (this.submitDisabled) {
+    if (this.state.submitting) {
+      return;
+    }
+    let form = event.currentTarget as HTMLFormElement;
+    let data = new FormData(form);
+    let username = String(data.get('username') ?? '');
+    let password = String(data.get('password') ?? '');
+    this.state.username = username;
+    this.state.password = password;
+    let missing = !username.trim()
+      ? { field: 'username', error: 'Enter your email address or username.' }
+      : !password
+        ? { field: 'password', error: 'Enter your password.' }
+        : undefined;
+    if (missing) {
+      this.state.error = missing.error;
+      (form.elements.namedItem(missing.field) as HTMLInputElement).focus();
       return;
     }
     this.state.submitting = true;
@@ -235,8 +245,8 @@ export default class SignInForm extends Component<Signature> {
     let session;
     try {
       session = await signInWithPassword(this.args.config, {
-        username: this.state.username,
-        password: this.state.password,
+        username,
+        password,
         client: this.args.client,
       });
     } catch (e) {

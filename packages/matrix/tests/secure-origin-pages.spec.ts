@@ -63,16 +63,14 @@ test.describe('The secure origin’s pages', () => {
       'Create a new Boxel account',
     );
 
-    // Focus starts in the first field; Sign In waits for both.
+    // Focus starts in the first field.
     await expect(username).toBeFocused();
     let submit = secure.locator('[data-test-secure-password-submit]');
-    await expect(submit).toBeDisabled();
+    await expect(submit).toBeEnabled();
     await secure.keyboard.type(user.username);
-    await expect(submit).toBeDisabled();
     await secure.keyboard.press('Tab');
     await expect(password).toBeFocused();
     await secure.keyboard.type('not-the-password');
-    await expect(submit).toBeEnabled();
     await secure.keyboard.press('Tab');
     await expect(
       secure.locator('[data-test-secure-forgot-password]'),
