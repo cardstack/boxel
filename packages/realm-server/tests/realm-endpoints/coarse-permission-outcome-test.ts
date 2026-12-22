@@ -23,6 +23,10 @@ import {
   WRITE_SOURCE,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
 import {
+  DELETE_CARD,
+  DELETE_FILE,
+} from '@cardstack/runtime-common/realm-procedures/procedures/delete';
+import {
   RUN_OPERATIONS_READ,
   RUN_OPERATIONS_WRITE,
 } from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
@@ -804,6 +808,49 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         "the pipeline asks for the procedure's level",
       );
     });
+
+    for (let [label, mimeType, path, descriptor] of [
+      ['card+json', SupportedMimeType.CardJson, '/|/.+(?<!.json)', DELETE_CARD],
+      ['card+source', SupportedMimeType.CardSource, '/.+', DELETE_FILE],
+    ] as const) {
+      test(`the ${label} removal route takes its options and level from the procedure's descriptor`, async function (assert) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter(
+            (route) =>
+              route.method === 'DELETE' &&
+              route.mimeType === mimeType &&
+              route.path === path,
+          );
+        assert.strictEqual(others.length, 0, 'one route');
+        let {
+          method: _m,
+          mimeType: _t,
+          path: _p,
+          name,
+          level,
+          ...options
+        } = route;
+        assert.strictEqual(name, descriptor.name, 'name');
+        assert.strictEqual(level, descriptor.level, 'level');
+        assert.deepEqual(
+          options,
+          routeFlagsOf(descriptor.posture),
+          "the options are the procedure's posture",
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}person-1`, {
+            method: 'DELETE',
+            headers: { Accept: mimeType },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          "the pipeline asks for the procedure's level",
+        );
+      });
+    }
 
     test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm

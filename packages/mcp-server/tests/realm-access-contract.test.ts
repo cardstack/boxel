@@ -15,6 +15,8 @@ import {
   type JsonApiDocument,
   type JsonApiResource,
   type RealmAccess,
+  type DeleteInput,
+  type Done,
   type RealmRefusal,
   type Workspace,
   type WriteResult,
@@ -152,6 +154,12 @@ function memoryRealmAccess(
     },
     async writeBinary({ url, bytes }, caller) {
       return memoryWrite(store, files, url, caller, bytes);
+    },
+    async deleteCard(input, caller) {
+      return memoryDelete(store, files, input, caller, 'card');
+    },
+    async deleteFile(input, caller) {
+      return memoryDelete(store, files, input, caller, 'file');
     },
     async listDirectory({ url }, caller) {
       let found = workspaceOf(store, files, url, caller);
@@ -515,18 +523,16 @@ function memorySearch(
   return { data: [], meta: { page: { total: 0 } } };
 }
 
-// A file write, as the reference holds one: a URL that is not one is invalid,
-// one no workspace holds is not found, a connection that may only read is
-// refused at its ceiling before the user's permission is asked, and a user
-// who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, and its version is the reference's read version.
-function memoryWrite(
+// The workspace a write names, as the reference checks one: a URL that is
+// not one is invalid, one no workspace holds is not found, a connection that
+// may only read is refused at its ceiling before the user's permission is
+// asked, and a user who may not write the workspace is refused.
+function writableWorkspace(
   store: Map<string, Stored[]>,
   files: Files,
   url: string,
   caller: MemoryCaller,
-  content: string | Uint8Array,
-): WriteResult | RealmRefusal {
+): { files: Map<string, string | Uint8Array>; path: string } | RealmRefusal {
   if (!URL.canParse(url)) {
     return { refused: 'invalid-input', message: `${url} is not a URL` };
   }
@@ -549,11 +555,61 @@ function memoryWrite(
       message: `you may not write ${workspace}`,
     };
   }
-  files.get(workspace)!.set(url.slice(workspace.length), content);
+  return { files: files.get(workspace)!, path: url.slice(workspace.length) };
+}
+
+// A file write, as the reference holds one: refused as `writableWorkspace`
+// refuses it, and otherwise the file's bytes are replaced, or the file
+// created, and its version is the reference's read version.
+function memoryWrite(
+  store: Map<string, Stored[]>,
+  files: Files,
+  url: string,
+  caller: MemoryCaller,
+  content: string | Uint8Array,
+): WriteResult | RealmRefusal {
+  let found = writableWorkspace(store, files, url, caller);
+  if ('refused' in found) {
+    return found;
+  }
+  found.files.set(found.path, content);
   return {
     url,
     version: createHash('md5').update(Buffer.from(content)).digest('hex'),
   };
+}
+
+// A removal, as the reference holds one: refused as `writableWorkspace`
+// refuses it; a card is its `<card>.json`, a file its own path; what isn't
+// there is not found; and an `ifMatch` the stored bytes no longer match (a
+// card's validator, a file's version, as the reads answer them) is a version
+// conflict that removes nothing.
+function memoryDelete(
+  store: Map<string, Stored[]>,
+  files: Files,
+  { url, ifMatch }: DeleteInput,
+  caller: MemoryCaller,
+  kind: 'card' | 'file',
+): Done | RealmRefusal {
+  let found = writableWorkspace(store, files, url, caller);
+  if ('refused' in found) {
+    return found;
+  }
+  let path = kind === 'card' ? `${found.path}.json` : found.path;
+  let stored = found.files.get(path);
+  if (stored === undefined) {
+    return { refused: 'not-found', message: `there is nothing at ${url}` };
+  }
+  let version = createHash('md5').update(Buffer.from(stored)).digest('hex');
+  let current = kind === 'card' ? `W/"${version}"` : version;
+  if (ifMatch !== undefined && ifMatch !== current) {
+    return {
+      refused: 'version-conflict',
+      message: `${url} is no longer at ${ifMatch}`,
+    };
+  }
+  found.files.delete(path);
+  return {};
 }
 
 // The workspace that holds `url`, and the caller's read of it: a URL that is
@@ -625,6 +681,8 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'runOperations',
       'writeBinary',
       'atomicWrite',
+      'deleteCard',
+      'deleteFile',
     ],
     createsWorkspaces: true,
     async writeWorkspace() {

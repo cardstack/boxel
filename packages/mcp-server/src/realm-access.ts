@@ -328,7 +328,11 @@ export interface WriteResult {
   version?: string;
 }
 
-// Card `DELETE` and source `DELETE`, by URL.
+// Card `DELETE` and source `DELETE`, by URL. `ifMatch` is sent as the route's
+// `If-Match`: for a card, the validator `readCard` answered (`etag`); for a
+// file, the version `readFile` answered. The realm refuses the removal
+// `version-conflict` when what it names is no longer at that version, and
+// removes nothing.
 export interface DeleteInput {
   url: string;
   ifMatch?: string;

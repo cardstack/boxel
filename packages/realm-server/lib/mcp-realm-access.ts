@@ -115,6 +115,10 @@ import {
   type FileWriteInput,
   type FileWritten,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
+import {
+  deleteCard,
+  deleteFile,
+} from '@cardstack/runtime-common/realm-procedures/procedures/delete';
 import type { WriteCall } from '@cardstack/runtime-common/realm-procedures/procedures/card-write';
 import {
   runOperationsRead,
@@ -499,6 +503,40 @@ export function inProcessRealmAccess(
         answer: writeResultOf,
         failure: FILE_WRITE_FAILURE,
       }),
+    // Through the realm's own `execute`, as the card+json and card+source
+    // `DELETE`s are served, so the tool and the route remove alike and refuse
+    // alike for one user (ADR 057 §1.1). `ifMatch` reaches the removal as the
+    // route's `If-Match` does: a card's validator (`readCard`'s `etag`) for a
+    // card, a file's version (`readFile`'s `version`) for a file. An OAuth
+    // caller's removal of what decides a realm's policy is refused
+    // `forbidden` (ADR 021 §1.6). A card's removal waits for its own index
+    // pass within the route's bound; a file's doesn't wait. Each carries the
+    // connector's writeId as its client request id, the one `indexingErrors`
+    // takes as `touchedBy`.
+    deleteCard: ({ url, ifMatch, writeId }, caller) =>
+      runInRealm(host, url, deleteCard, caller, {
+        input: ({ url }) => ({
+          url,
+          call: mcpWriteCall('DELETE', url, SupportedMimeType.CardJson, {
+            writeId,
+            ifMatch,
+          }),
+        }),
+        answer: () => ({}),
+        failure: DELETE_FAILURE,
+      }),
+    deleteFile: ({ url, ifMatch, writeId }, caller) =>
+      runInRealm(host, url, deleteFile, caller, {
+        input: ({ url }) => ({
+          url,
+          call: mcpWriteCall('DELETE', url, SupportedMimeType.CardSource, {
+            writeId,
+            ifMatch,
+          }),
+        }),
+        answer: () => ({}),
+        failure: DELETE_FAILURE,
+      }),
     // Through the realm's own `execute`, as `/_operations` is served: `mode`
     // picks the entry mode's procedure, so a read batch is cleared at read
     // and refuses an entry that writes, and a write batch is cleared at
@@ -721,6 +759,14 @@ const FILE_WRITE_FAILURE = {
   answer:
     'The file could not be written. Read it before writing it again: the write may have landed.',
   log: 'write a file',
+};
+
+// A removal that failed outright: it may have committed before it failed,
+// so the model reads what it named before removing it again.
+const DELETE_FAILURE = {
+  answer:
+    'It could not be deleted. Read it before deleting it again: the deletion may have landed.',
+  log: 'delete a card or file',
 };
 
 // A batch that failed outright: its writes may have committed before it
@@ -1591,7 +1637,10 @@ function isAlreadyExists(error: { status: number; title?: string }): boolean {
 // for the caller.
 function codeOfStatus(status: number): RealmRefusalCode {
   switch (status) {
+    // A 405 is a card+json removal of a path that holds a file rather than a
+    // card, which the model removes with `deleteFile` instead.
     case 400:
+    case 405:
     case 413:
     case 415:
     case 422:
