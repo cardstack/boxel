@@ -62,6 +62,10 @@ import type {
   WriteCall,
 } from './procedures/card-write.ts';
 import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
+import type {
+  OperationsResults,
+  RunOperationsInput,
+} from './procedures/run-operations.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -379,6 +383,17 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     write: FileWriteInput,
   ): Promise<FileWritten | Refusal>;
+  // The operations envelope `batch.body` holds, as the call the clearance
+  // was granted to: every entry resolved, judged by the policy gate where
+  // the caller needs it, the reads run, the writes committed (staged in its
+  // overlay for a run), sealed where the realm is archived. A batch cleared
+  // at read refuses an entry that writes. A batch's own refusal is returned
+  // as `operations-refused`, whatever its status; anything else that fails
+  // is thrown.
+  runOperations(
+    clearance: Clearance,
+    batch: RunOperationsInput,
+  ): Promise<OperationsResults | Refusal>;
 }
 
 // An index row as a dependency report reads it.

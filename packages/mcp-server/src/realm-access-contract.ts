@@ -19,6 +19,7 @@ import {
   type CheckCapabilitiesInput,
   type CreateWorkspaceInput,
   type LintReport,
+  type OperationsResults,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
@@ -94,8 +95,8 @@ export interface ReadWorkspace<C extends McpCaller> {
   // only read (`boxel:read` alone).
   readOnlyWriter: C;
   // The same user over a connection that may write (`boxel:write` too), for
-  // an implementation that serves `writeSource` or `writeBinary`. Its writes
-  // go under paths no read case reads.
+  // an implementation that serves `writeSource`, `writeBinary` or
+  // `runOperations`. Its writes go under paths no read case reads.
   writer?: C;
 }
 
@@ -1254,6 +1255,172 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(file.encoding, 'base64');
       assert.strictEqual(file.content, Buffer.from(bytes).toString('base64'));
       assert.strictEqual(file.version, version);
+    };
+  }
+  // A batch of operations, where the implementation serves it. The batch's
+  // own semantics (merges, local ids, policies, staging) are the route's to
+  // test; these hold for whatever a workspace stores: a read batch answers
+  // each entry's document, a write batch's create lands where it says and a
+  // read batch then reads it, a read batch refuses an entry that writes, and
+  // each way a batch is refused before it runs.
+  if (served.has('runOperations')) {
+    let batch = (
+      caller: C,
+      realm: string,
+      mode: 'read' | 'write',
+      ...operations: Record<string, unknown>[]
+    ) =>
+      harness
+        .access()
+        .runOperations(
+          { realm, mode, body: { 'boxel:operations': operations } },
+          caller,
+        );
+    let readEntry = (href: string) => ({
+      op: 'invoke',
+      'boxel:name': 'read',
+      href,
+    });
+    let createEntry = (
+      url: string,
+      creationPath: string,
+      firstName: string,
+    ) => ({
+      op: 'invoke',
+      'boxel:name': 'create',
+      'boxel:creationPath': creationPath,
+      data: {
+        type: 'card',
+        attributes: { firstName },
+        meta: {
+          adoptsFrom: {
+            module: `${url}${READ_WORKSPACE.typeModule}`,
+            name: READ_WORKSPACE.typeName,
+          },
+        },
+      },
+    });
+    let firstNameIn = (results: OperationsResults, index: number) =>
+      (
+        results['atomic:results'][index] as {
+          data?: { attributes?: { firstName?: unknown } };
+        }
+      ).data?.attributes?.firstName;
+    tests[
+      'runOperations: a read batch answers each entry’s document, with an id for the batch'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let answer = await batch(
+        reader,
+        url,
+        'read',
+        readEntry(`${url}${READ_WORKSPACE.card}`),
+      );
+      assert.ok(!isRealmRefusal(answer), JSON.stringify(answer));
+      let results = answer as OperationsResults;
+      assert.strictEqual(results['atomic:results'].length, 1);
+      assert.strictEqual(firstNameIn(results, 0), READ_WORKSPACE.firstName);
+      assert.strictEqual(typeof results.writeId, 'string');
+    };
+    tests['runOperations: a realm that is not a URL is invalid input'] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        batch(reader, 'not a url', 'read'),
+        'invalid-input',
+      );
+    };
+    tests['runOperations: a realm no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          batch(reader, `${unique()}nowhere/`, 'read'),
+          'not-found',
+        );
+      };
+    tests[
+      'runOperations: a caller who may not read the workspace is refused a read batch'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        batch(stranger, url, 'read', readEntry(`${url}${READ_WORKSPACE.card}`)),
+        'forbidden',
+      );
+    };
+    tests[
+      'runOperations: a connection that may only read is refused a write batch at its ceiling'
+    ] = async (assert) => {
+      let { url, readOnlyWriter } = await readWorkspace();
+      await refusedAs(
+        assert,
+        batch(
+          readOnlyWriter,
+          url,
+          'write',
+          createEntry(url, writtenIn(url, 'person').slice(url.length), 'Van'),
+        ),
+        'ceiling-exceeded',
+      );
+    };
+    tests[
+      'runOperations: a caller who may only read the workspace is refused a write batch'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        batch(
+          reader,
+          url,
+          'write',
+          createEntry(url, writtenIn(url, 'person').slice(url.length), 'Van'),
+        ),
+        'forbidden',
+      );
+    };
+    tests[
+      'runOperations: a read batch refuses an entry that writes, and writes nothing'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let path = writtenIn(url, 'person').slice(url.length);
+      await refusedAs(
+        assert,
+        batch(caller, url, 'read', createEntry(url, path, 'Van')),
+        'invalid-input',
+      );
+      await refusedAs(
+        assert,
+        batch(caller, url, 'read', readEntry(`${url}${path}`)),
+        'not-found',
+      );
+    };
+    tests[
+      'runOperations: a write batch’s create lands at its path, and a read batch then reads it'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let path = writtenIn(url, 'person').slice(url.length);
+      let firstName = `Van ${Math.random().toString(36).slice(2, 8)}`;
+      let written = await batch(
+        caller,
+        url,
+        'write',
+        createEntry(url, path, firstName),
+      );
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      let created = (written as OperationsResults)['atomic:results'][0] as {
+        data?: { id?: unknown };
+      };
+      assert.strictEqual(created.data?.id, `${url}${path}`);
+      assert.strictEqual(
+        typeof (written as OperationsResults).writeId,
+        'string',
+      );
+      let read = await batch(caller, url, 'read', readEntry(`${url}${path}`));
+      assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+      assert.strictEqual(firstNameIn(read as OperationsResults, 0), firstName);
     };
   }
   return tests;

@@ -256,6 +256,28 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    // A batch is never HTTP-cached, and a refusal for a limit says when to
+    // come back as the header a client's backoff reads, as well as in
+    // `meta`.
+    case 'operations-refused': {
+      let { error } = reason;
+      let retryAfterSeconds = error.meta?.retryAfterSeconds;
+      return createResponse({
+        body: JSON.stringify(errorsDocument(error), null, 2),
+        init: {
+          status: error.status,
+          headers: {
+            'content-type': SupportedMimeType.BoxelOperations,
+            'cache-control': 'no-store',
+            ...((error.status === 429 || error.status === 503) &&
+            typeof retryAfterSeconds === 'number'
+              ? { 'Retry-After': String(retryAfterSeconds) }
+              : {}),
+          },
+        },
+        requestContext,
+      });
+    }
     case 'invalid-query':
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody(message)),
