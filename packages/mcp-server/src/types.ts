@@ -8,7 +8,7 @@
 // (`docs.ts`); the other collaborators are empty until a tool needs one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { RealmAccess, RealmRefusal } from './realm-access.ts';
+import type { Outcome, RealmAccess, RealmRefusal } from './realm-access.ts';
 import type { Docs } from './docs.ts';
 
 export type { Docs } from './docs.ts';
@@ -89,12 +89,41 @@ export interface McpCaller {
 // documentation, and another collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // How a tool fetches a file from outside Boxel (`boxel_upload_file`'s
+  // `url`). None when whoever mounts the handler gives none: a tool that
+  // needs it refuses `not-implemented`.
+  downloads?: Downloads;
   // The limits the handler holds the call to, so a tool sizes its result
   // (`boundedResult`).
   limits: Limits;
   // The documentation `boxel_docs` serves (`docs.ts`), which no realm call
   // reaches.
   docs: Docs;
+}
+
+// Fetching a file from a public URL, for a tool that stores what the model
+// names by URL. The server can't reach outside Boxel itself (ADR 053 §1.2), so
+// whoever mounts the handler gives it: the realm server fetches through its
+// outbound client, which refuses any address that isn't public, before
+// connecting and after every redirect.
+//
+// A fetch sends no credential, reads at most `maxBytes` of the body and gives
+// up after `timeoutMs`. It answers the bytes, or a refusal: `invalid-input`
+// for a URL it won't fetch (not https, an address that isn't public), a body
+// over `maxBytes` (never read past it) or an answer that isn't a success;
+// `unavailable` for a fetch that timed out or couldn't connect.
+export interface Downloads {
+  fetch(input: DownloadInput): Promise<Outcome<Download>>;
+}
+
+export interface DownloadInput {
+  url: string;
+  maxBytes: number;
+  timeoutMs: number;
+}
+
+export interface Download {
+  bytes: Uint8Array;
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
@@ -187,6 +216,8 @@ export interface McpToolCallRecord {
 
 export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // See `ToolContext.downloads`.
+  downloads?: Downloads;
   outcomes: RequestOutcomes;
   limits: Limits;
   telemetry: Telemetry<C>;

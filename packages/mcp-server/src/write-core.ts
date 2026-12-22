@@ -205,8 +205,10 @@ function unknownSave(writeId: string) {
 // The workspace's URL, ending in `/`, and each file's URL in it, or the
 // refusal of a path no write names (W8): one outside the workspace, a
 // folder, a realm endpoint (a segment starting `_`), or one inside
-// `.history/` or `.git/`, however the realm would read it.
-function targetsOf(
+// `.history/` or `.git/`, however the realm would read it. A tool that has
+// work to do before its write (a download, say) asks it first, so it does
+// none for a path the write would refuse.
+export function targetsOf(
   workspace: string,
   files: readonly WriteFile[],
 ): { workspace: string; urls: string[] } | RealmRefusal {
@@ -339,7 +341,7 @@ const VIDEO_EXTENSIONS = [
   'webm',
 ];
 
-function fileLimitFor(path: string, limits: WriteByteLimits): number {
+export function fileLimitFor(path: string, limits: WriteByteLimits): number {
   let extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
   if (AUDIO_EXTENSIONS.includes(extension)) {
     return Math.max(limits.file, limits.audio);

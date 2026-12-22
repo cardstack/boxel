@@ -21,6 +21,10 @@ Boxel's OAuth provider also downloads each client ID metadata document through
 it (`lib/oauth-provider/client-metadata-document.ts`), with no credential:
 `destinationSetBy: 'user'` on the `call-api` path, held to 5 KB, and with
 `noRedirects`, so a redirect is the response rather than followed.
+The MCP connector's `boxel_upload_file` fetches a file the model names by URL
+through it too (`lib/mcp-downloads.ts`), with no credential: `destinationSetBy:
+'user'` on the `mcp-upload` path, held to the smaller of that path's cap and
+the realm's limit for the file's kind.
 A `callApi` carries no `credential`: its credentials are `substitutions`,
 filled into the request after the destination check and never followed across
 a redirect to another origin. A substitution may not change the URL's origin,
@@ -256,11 +260,12 @@ Read once at startup from the environment by `startOutboundGuard` in `main.ts`:
 | `OUTBOUND_TOTAL_TIMEOUT_MS`              | 600000   | whole exchange, body included                                                                                                                                                   |
 | `OUTBOUND_RESPONSE_CAP_SYSTEM_KEY_BYTES` | 67108864 | response size cap for the system-key path (`_request-forward`, passthrough, generation-cost lookup, OAuth token requests); a system key with a cap of its own uses that instead |
 | `OUTBOUND_RESPONSE_CAP_CALL_API_BYTES`   | 10485760 | response size cap for `callApi` and Google service-account token requests                                                                                                       |
+| `OUTBOUND_RESPONSE_CAP_MCP_UPLOAD_BYTES` | 10485760 | response size cap for files the MCP connector's `boxel_upload_file` fetches; each fetch lowers it to the realm's limit for the file's kind                                      |
 
 The boot log carries one line with the effective settings:
 
 ```
-outbound guard: deployed=true devAllowlist=(none) connectTimeoutMs=10000 totalTimeoutMs=600000 maxRedirects=5 responseSizeCap.system-key=67108864 responseSizeCap.call-api=10485760
+outbound guard: deployed=true devAllowlist=(none) connectTimeoutMs=10000 totalTimeoutMs=600000 maxRedirects=5 responseSizeCap.system-key=67108864 responseSizeCap.call-api=10485760 responseSizeCap.mcp-upload=10485760
 ```
 
 ### The development allowlist and the self-check
@@ -370,6 +375,7 @@ dashboard's "Response size cap" row charts both (see `key-outage-triage`).
 | ------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `system-key` | 64 MiB (`67108864`) | The largest responses on this path are OpenRouter image generations, which return each image as a base64 data URL inside the JSON body. From 2026-10-20 to 2026-11-03, staging's largest was 26.5 MiB (a run of 21–26 MiB `chat/completions` responses) and production's was 2.6 MiB. 64 MiB is about 2.4 times the largest seen: room for growth in beta (larger images, more per call) while still stopping an unbounded response. The generation-cost lookup, Firecrawl scrapes and token responses are kilobytes. |
 | `call-api`   | 10 MiB (`10485760`) | `callApi` carries vendor JSON (GitHub, Google and similar REST APIs), and the whole body is held in memory and handed to the card. A single page of such an API is well under a megabyte. 10 MiB lets a large page through and refuses an export or file download, which belongs on a file-transfer path rather than an operation result. Neither environment logged any `callApi` traffic from 2026-10-20 to 2026-11-03, so it is the first value to check against measured sizes.                                   |
+| `mcp-upload` | 10 MiB (`10485760`) | A file the model asks the connector to store, held in memory until it is written. The spec sets 10 MiB for a URL upload; the realm's own limits (5 MB a file, 20 MB audio, 50 MB video) lower it per file, so in practice only audio and video reach it.                                                                                                                                                                                                                                                              |
 
 The measurements, per environment, from 2026-10-20 to 2026-11-03 (all the
 size lines Loki held):

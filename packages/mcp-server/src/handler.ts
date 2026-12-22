@@ -73,6 +73,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
   let { telemetry, limits } = options;
   let context: ToolContext<C> = {
     realmAccess: options.realmAccess,
+    ...(options.downloads ? { downloads: options.downloads } : {}),
     limits,
     docs: options.docs,
   };

@@ -10,6 +10,7 @@ import { listFilesTool } from './tools/list-files.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
+import { uploadFileTool } from './tools/upload-file.ts';
 import { viewTool } from './tools/view.ts';
 import type { McpTool } from './types.ts';
 
@@ -22,4 +23,5 @@ export const MCP_TOOLS: readonly McpTool[] = [
   viewTool,
   docsTool,
   checkTool,
+  uploadFileTool,
 ];

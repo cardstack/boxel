@@ -1,0 +1,330 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import { createServer, type Server as HttpServer } from 'http';
+import type { AddressInfo } from 'net';
+import supertest from 'supertest';
+import type { RealmHttpServer as Server } from '../server.ts';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { PgAdapter } from '@cardstack/postgres';
+import {
+  getOrCreateUser,
+  insertPermissions,
+  type QueuePublisher,
+  type QueueRunner,
+  type Realm,
+} from '@cardstack/runtime-common';
+import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-file';
+import {
+  closeServer,
+  setupDB,
+  setupTestDatabaseTemplate,
+} from './helpers/index.ts';
+import {
+  OAUTH_TEST_MCP,
+  OAUTH_TEST_SERVER_URL,
+  connectMcpClient,
+  mintOAuthToken,
+  startOAuthProviderServer,
+} from './helpers/oauth-provider-flow.ts';
+import { registerListUser } from './helpers/workspace-list.ts';
+import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
+
+// ============================================================================
+// `boxel_upload_file` through `/mcp`: a realm server with the provider on, an
+// MCP client with a `boxel:write` token the provider minted, and a file server
+// on loopback the outbound client may reach as `localhost` (its development
+// allowlist), standing in for a public host. A file is stored inline and by
+// URL; a private address and a file over the cap are refused with nothing
+// stored; a `boxel:read` token is refused the tool; and the same upload twice
+// leaves one file.
+// ============================================================================
+
+const MiB = 1024 * 1024;
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+const OVER_CAP = 10 * MiB + 1;
+
+function start(
+  args: {
+    dbAdapter: PgAdapter;
+    publisher: QueuePublisher;
+    runner: QueueRunner;
+  },
+  onRealm?: (realm: Realm) => void,
+): Promise<Server> {
+  return startOAuthProviderServer(args, 'realm_server_mcp_upload_file', {
+    ...(onRealm ? { onRealm } : {}),
+  });
+}
+
+interface ToolAnswer {
+  isError?: boolean;
+  structuredContent?: Record<string, any>;
+}
+
+// Serves `/logo.png`, and a body over the 10 MiB cap at `/huge` (declaring
+// its length) and at `/huge-streamed` (not declaring it), counting the bytes
+// it sent.
+function startFileServer(): Promise<{
+  server: HttpServer;
+  origin: string;
+  sent: { bytes: number };
+}> {
+  let sent = { bytes: 0 };
+  let server = createServer((req, res) => {
+    if (req.url === '/logo.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      sent.bytes += PNG.length;
+      res.end(PNG);
+      return;
+    }
+    if (req.url === '/huge' || req.url === '/huge-streamed') {
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        ...(req.url === '/huge' ? { 'Content-Length': String(OVER_CAP) } : {}),
+      });
+      let chunk = Buffer.alloc(256 * 1024, 1);
+      let left = OVER_CAP;
+      let write = () => {
+        while (left > 0) {
+          let part = chunk.subarray(0, Math.min(chunk.length, left));
+          left -= part.length;
+          sent.bytes += part.length;
+          if (!res.write(part)) {
+            res.once('drain', write);
+            return;
+          }
+        }
+        res.end();
+      };
+      res.on('error', () => undefined);
+      write();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) =>
+    server.listen(0, '127.0.0.1', () =>
+      resolve({
+        server,
+        origin: `http://localhost:${(server.address() as AddressInfo).port}`,
+        sent,
+      }),
+    ),
+  );
+}
+
+module(basename(import.meta.filename), function (hooks) {
+  let server: Server | undefined;
+  let realm: Realm;
+  let dbAdapter: PgAdapter;
+  let clients: Client[] = [];
+  let files: Awaited<ReturnType<typeof startFileServer>>;
+
+  let templateDatabase = setupTestDatabaseTemplate(hooks, {
+    key: import.meta.filename,
+    build: async (args) => {
+      let built = await start(args);
+      return () => closeServer(built);
+    },
+  });
+  setupDB(hooks, {
+    templateDatabase,
+    beforeEach: async (db, publisher, runner) => {
+      dbAdapter = db;
+      server = await start({ dbAdapter: db, publisher, runner }, (mounted) => {
+        realm = mounted;
+      });
+      files = await startFileServer();
+      configureOutbound({ devAllowlist: ['localhost'] });
+    },
+    afterEach: async () => {
+      resetOutbound();
+      for (let client of clients) {
+        await client.close();
+      }
+      clients = [];
+      await new Promise((resolve) => files.server.close(resolve));
+      if (server) {
+        await closeServer(server);
+        server = undefined;
+      }
+    },
+  });
+
+  // A user of the test homeserver with a Boxel account who may write the
+  // realm, and an `/mcp` token for them with `scope`.
+  async function tokenFor(scope: string): Promise<string> {
+    let listUser = await registerListUser('mcp-upload');
+    let {
+      user: { id: userId },
+    } = await getOrCreateUser(dbAdapter, listUser.userId);
+    await insertPermissions(dbAdapter, new URL(realm.url), {
+      [listUser.userId]: ['read', 'write'],
+    });
+    let { token } = await mintOAuthToken(dbAdapter, {
+      userId,
+      resource: OAUTH_TEST_MCP,
+      scope,
+    });
+    return token;
+  }
+
+  async function writerClient(): Promise<Client> {
+    let client = await connectMcpClient(
+      server!,
+      await tokenFor('boxel:read boxel:write'),
+    );
+    clients.push(client);
+    return client;
+  }
+
+  async function upload(
+    client: Client,
+    args: Record<string, unknown>,
+  ): Promise<ToolAnswer> {
+    return (await client.callTool({
+      name: UPLOAD_FILE_TOOL_NAME,
+      arguments: { workspace: realm.url, ...args },
+    })) as ToolAnswer;
+  }
+
+  // The file's bytes as the realm serves them, or undefined where it holds
+  // none.
+  async function stored(path: string): Promise<Buffer | undefined> {
+    let response = await supertest(server!)
+      .get(`/${path}`)
+      .set('Host', OAUTH_TEST_SERVER_URL.host)
+      .set('Accept', 'application/vnd.card+source')
+      .buffer(true)
+      .parse((res, done) => {
+        let chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      });
+    return response.status === 200 ? (response.body as Buffer) : undefined;
+  }
+
+  test('is listed for a boxel:write token, as a write that replaces', async function (assert) {
+    let { tools } = await (await writerClient()).listTools();
+    let tool = tools.find((listed) => listed.name === UPLOAD_FILE_TOOL_NAME);
+    assert.ok(tool, 'boxel_upload_file is listed');
+    assert.deepEqual(tool!.annotations, {
+      title: 'Upload a file',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    });
+  });
+
+  test('stores a file sent inline, and answers it saved and checked', async function (assert) {
+    let answer = await upload(await writerClient(), {
+      path: 'images/logo.png',
+      content: PNG.toString('base64'),
+    });
+    assert.strictEqual(answer.isError, undefined, JSON.stringify(answer));
+    let { saved, checks, writeId } = answer.structuredContent!;
+    assert.strictEqual(saved.length, 1);
+    assert.strictEqual(saved[0].path, 'images/logo.png');
+    assert.ok(saved[0].etag, 'the file version is answered');
+    assert.strictEqual(checks, 'ok', JSON.stringify(answer));
+    assert.ok(writeId);
+    assert.deepEqual(await stored('images/logo.png'), PNG);
+  });
+
+  test('stores a file fetched from a URL', async function (assert) {
+    let answer = await upload(await writerClient(), {
+      path: 'images/fetched.png',
+      url: `${files.origin}/logo.png`,
+    });
+    assert.strictEqual(answer.isError, undefined, JSON.stringify(answer));
+    assert.strictEqual(
+      answer.structuredContent!.saved[0].path,
+      'images/fetched.png',
+    );
+    assert.deepEqual(await stored('images/fetched.png'), PNG);
+  });
+
+  test('refuses a URL at a private address, storing nothing', async function (assert) {
+    let port = new URL(files.origin).port;
+    let answer = await upload(await writerClient(), {
+      path: 'images/private.png',
+      url: `https://127.0.0.1:${port}/logo.png`,
+    });
+    assert.true(answer.isError, JSON.stringify(answer));
+    assert.strictEqual(answer.structuredContent!.refused, 'invalid-input');
+    assert.ok(
+      /not a public address/.test(answer.structuredContent!.message),
+      answer.structuredContent!.message,
+    );
+    assert.strictEqual(files.sent.bytes, 0, 'nothing was fetched');
+    assert.strictEqual(await stored('images/private.png'), undefined);
+  });
+
+  test('refuses a file over 10 MiB, declared or streamed, storing nothing', async function (assert) {
+    let client = await writerClient();
+    for (let source of ['huge', 'huge-streamed']) {
+      files.sent.bytes = 0;
+      let path = `clips/${source}.mp4`;
+      let answer = await upload(client, {
+        path,
+        url: `${files.origin}/${source}`,
+      });
+      assert.true(answer.isError, `${source}: ${JSON.stringify(answer)}`);
+      assert.strictEqual(answer.structuredContent!.refused, 'invalid-input');
+      assert.ok(
+        /larger than 10485760 bytes/.test(answer.structuredContent!.message),
+        answer.structuredContent!.message,
+      );
+      assert.strictEqual(await stored(path), undefined, `${source} not stored`);
+    }
+  });
+
+  test('a boxel:read token is refused the tool with 403 insufficient_scope', async function (assert) {
+    let token = await tokenFor('boxel:read');
+    let response = await supertest(server!)
+      .post('/mcp')
+      .set('Host', OAUTH_TEST_SERVER_URL.host)
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Content-Type', 'application/json')
+      .set('MCP-Protocol-Version', '2025-06-18')
+      .set('Authorization', `Bearer ${token}`)
+      .send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: UPLOAD_FILE_TOOL_NAME,
+            arguments: {
+              workspace: realm.url,
+              path: 'images/read-only.png',
+              content: PNG.toString('base64'),
+            },
+          },
+        }),
+      );
+    assert.strictEqual(response.status, 403);
+    assert.deepEqual(response.body, { error: 'insufficient_scope' });
+    assert.strictEqual(await stored('images/read-only.png'), undefined);
+  });
+
+  test('the same upload sent twice leaves the same file, and both answer saved', async function (assert) {
+    let client = await writerClient();
+    let args = { path: 'images/twice.png', content: PNG.toString('base64') };
+    let first = await upload(client, args);
+    let second = await upload(client, args);
+    for (let answer of [first, second]) {
+      assert.strictEqual(answer.isError, undefined, JSON.stringify(answer));
+      assert.strictEqual(answer.structuredContent!.saved[0].path, args.path);
+    }
+    assert.strictEqual(
+      first.structuredContent!.saved[0].etag,
+      second.structuredContent!.saved[0].etag,
+      'the same version',
+    );
+    assert.deepEqual(await stored(args.path), PNG);
+  });
+});

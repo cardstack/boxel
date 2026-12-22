@@ -45,8 +45,9 @@ const log = logger('outbound');
 // Which platform setting a response is measured against. The system-key path
 // (`_request-forward`, the OpenRouter passthrough, and the generation-cost
 // lookup either of them makes) carries image generation, whose responses run
-// to megabytes; `callApi` is a card's own declared request.
-export type ResponseSizePath = 'system-key' | 'call-api';
+// to megabytes; `callApi` is a card's own declared request; `mcp-upload` is a
+// file the MCP connector's `boxel_upload_file` fetches to store.
+export type ResponseSizePath = 'system-key' | 'call-api' | 'mcp-upload';
 
 export interface OutboundSettings {
   // Hosts that may be reached over plain HTTP and may resolve to a local
@@ -77,15 +78,26 @@ export const DEFAULT_OUTBOUND_SETTINGS: Readonly<OutboundSettings> =
     // Each sits above the largest legitimate response its path carries, with
     // room to grow. System-key carries OpenRouter image generations, base64
     // data URLs that have reached the mid-20s of MiB; `callApi` carries
-    // vendor JSON. The `outbound-guard` skill records the measured sizes and
-    // how to revisit them.
-    responseSizeCaps: { 'system-key': 64 * MiB, 'call-api': 10 * MiB },
+    // vendor JSON; `mcp-upload` the largest file the connector fetches,
+    // which each fetch lowers to the realm's limit for the file's kind. The
+    // `outbound-guard` skill records the measured sizes and how to revisit
+    // them.
+    responseSizeCaps: {
+      'system-key': 64 * MiB,
+      'call-api': 10 * MiB,
+      'mcp-upload': 10 * MiB,
+    },
   });
 
 let settings: OutboundSettings = { ...DEFAULT_OUTBOUND_SETTINGS };
 let dispatcher: Agent | undefined;
 
-export function configureOutbound(overrides: Partial<OutboundSettings>): void {
+// Settings to change, each cap on its own: a cap not named keeps its value.
+export type OutboundSettingsOverrides = Partial<
+  Omit<OutboundSettings, 'responseSizeCaps'>
+> & { responseSizeCaps?: Partial<OutboundSettings['responseSizeCaps']> };
+
+export function configureOutbound(overrides: OutboundSettingsOverrides): void {
   settings = {
     ...settings,
     ...overrides,
@@ -205,11 +217,20 @@ export function outboundSettingsFromEnv(
     env,
     'OUTBOUND_RESPONSE_CAP_CALL_API_BYTES',
   );
-  if (systemKeyCap !== undefined || callApiCap !== undefined) {
+  let mcpUploadCap = readPositiveInteger(
+    env,
+    'OUTBOUND_RESPONSE_CAP_MCP_UPLOAD_BYTES',
+  );
+  if (
+    systemKeyCap !== undefined ||
+    callApiCap !== undefined ||
+    mcpUploadCap !== undefined
+  ) {
     result.responseSizeCaps = {
       ...DEFAULT_OUTBOUND_SETTINGS.responseSizeCaps,
       ...(systemKeyCap !== undefined ? { 'system-key': systemKeyCap } : {}),
       ...(callApiCap !== undefined ? { 'call-api': callApiCap } : {}),
+      ...(mcpUploadCap !== undefined ? { 'mcp-upload': mcpUploadCap } : {}),
     };
   }
   return result;
@@ -286,7 +307,9 @@ export function startOutboundGuard({
       effective.totalTimeoutMs
     } maxRedirects=${effective.maxRedirects} responseSizeCap.system-key=${
       effective.responseSizeCaps['system-key']
-    } responseSizeCap.call-api=${effective.responseSizeCaps['call-api']}`,
+    } responseSizeCap.call-api=${
+      effective.responseSizeCaps['call-api']
+    } responseSizeCap.mcp-upload=${effective.responseSizeCaps['mcp-upload']}`,
   );
 }
 
