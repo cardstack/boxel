@@ -26,6 +26,9 @@ interface FieldDressSignature {
     invalid?: boolean;
     disabled?: boolean;
     errorMessage?: string;
+    /** Announce an error that appears later. Only for errors that arrive on
+     * a discrete commit, never ones that change while the user types. */
+    announceErrors?: boolean;
     helperText?: string;
   };
   Blocks: { default: [FieldState] };
@@ -104,9 +107,9 @@ export class FieldDress extends Component<FieldDressSignature> {
       <div class='pretui-inputwrap-field' {{this.watchDisabled}}>
         {{yield this.state}}
       </div>
-      {{! present from the first render, so an error that appears in it later
-          is announced }}
-      <div class='pretui-inputmsg-live' aria-live='polite'>
+      {{! present from the first render, so with @announceErrors an error that
+          appears in it later is announced }}
+      <div aria-live={{if @announceErrors 'polite'}}>
         {{#if this.errorShown}}
           <p
             id={{this.errorId}}

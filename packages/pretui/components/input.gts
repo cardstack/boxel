@@ -21,6 +21,9 @@ export interface InputSignature {
     helperText?: string;
     /** additive — error line under the control; renders while @invalid */
     errorMessage?: string;
+    /** additive — announce the error line when it appears; only for errors
+     * set on a discrete commit, such as a submit, not while the user types */
+    announceErrors?: boolean;
     /** additive — the id (or ids) of elements that describe the control, such
      * as a note under it; read with the error and helper lines */
     describedBy?: string;
@@ -79,6 +82,7 @@ export class Input extends Component<InputSignature> {
       @invalid={{this.invalid}}
       @disabled={{this.disabled}}
       @errorMessage={{@errorMessage}}
+      @announceErrors={{@announceErrors}}
       @helperText={{this.helperText}}
       data-test-pretui-input
       as |field|

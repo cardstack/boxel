@@ -93,11 +93,35 @@ module('Pretui | components/input', function (hooks) {
     );
   });
 
-  test('an error that appears later lands in a live region that was already there', async function (assert) {
+  test('only a field that asks to announce errors has a live region', async function (assert) {
+    await render(<template>
+      <PretInput @invalid={{true}} @errorMessage='Enter your name.' />
+      <UrlInput data-test-site />
+      <NumberInput @value={{500}} @max={{100}} />
+    </template>);
+    await fillIn('[data-test-site]', 'not a url');
+    await blur('[data-test-site]');
+    await fillIn('[data-test-site]', 'still not a url');
+    assert.strictEqual(
+      document.querySelectorAll('[data-test-pretui-text-control-error]').length,
+      3,
+      'every field shows its error',
+    );
+    assert.notOk(
+      document.querySelector('[aria-live]'),
+      'none of them announces it',
+    );
+  });
+
+  test('with @announceErrors, an error that appears later lands in a live region that was already there', async function (assert) {
     let state = new InputState();
     state.invalid = false;
     await render(<template>
-      <PretInput @invalid={{state.invalid}} @errorMessage='Enter your name.' />
+      <PretInput
+        @invalid={{state.invalid}}
+        @errorMessage='Enter your name.'
+        @announceErrors={{true}}
+      />
     </template>);
     let live = q('[data-test-pretui-input] [aria-live="polite"]');
     assert.ok(live, 'the live region renders while the field is valid');

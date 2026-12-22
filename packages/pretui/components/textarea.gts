@@ -16,6 +16,7 @@ export interface TextareaSignature {
     disabled?: boolean;
     helperText?: string;
     errorMessage?: string;
+    announceErrors?: boolean;
     describedBy?: string;
     required?: boolean;
     optional?: boolean;
@@ -64,6 +65,7 @@ export class Textarea extends Component<TextareaSignature> {
       @invalid={{this.invalid}}
       @disabled={{this.disabled}}
       @errorMessage={{@errorMessage}}
+      @announceErrors={{@announceErrors}}
       @helperText={{this.helperText}}
       data-test-pretui-textarea
       as |field|

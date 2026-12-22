@@ -15,6 +15,7 @@ export class TextareaUsage extends Component {
   @tracked optional = false;
   @tracked helperText = '';
   @tracked errorMessage = 'This value is invalid.';
+  @tracked announceErrors = false;
   setValue = (v: string) => (this.value = v);
   setPlaceholder = (v: string) => (this.placeholder = v);
   setInvalid = (v: boolean) => (this.invalid = v);
@@ -22,6 +23,7 @@ export class TextareaUsage extends Component {
   setOptional = (v: boolean) => (this.optional = v);
   setHelperText = (v: string) => (this.helperText = v);
   setErrorMessage = (v: string) => (this.errorMessage = v);
+  setAnnounceErrors = (v: boolean) => (this.announceErrors = v);
   get usage() {
     let bits = [`@value='${this.value}'`];
     if (this.placeholder) bits.push(`@placeholder='${this.placeholder}'`);
@@ -47,6 +49,7 @@ export class TextareaUsage extends Component {
             @optional={{this.optional}}
             @helperText={{this.helperText}}
             @errorMessage={{this.errorMessage}}
+            @announceErrors={{this.announceErrors}}
             @onInput={{this.setValue}}
           />
         </Field>
@@ -88,6 +91,12 @@ export class TextareaUsage extends Component {
           @value={{this.errorMessage}}
           @description='Error row under the control; renders only while @invalid.'
           @onInput={{this.setErrorMessage}}
+        />
+        <Args.Bool
+          @name='announceErrors'
+          @value={{this.announceErrors}}
+          @description='Announce the error row when it appears, through a polite live region. Only for errors set on blur or a submit, never ones that change while the user types.'
+          @onInput={{this.setAnnounceErrors}}
         />
         <Args.String
           @name='helperText'

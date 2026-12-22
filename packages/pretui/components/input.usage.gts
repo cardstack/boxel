@@ -41,6 +41,7 @@ export class InputUsage extends Component {
   @tracked label = 'Full name';
   @tracked helperText = '';
   @tracked errorMessage = 'This value is invalid.';
+  @tracked announceErrors = false;
   @tracked required = false;
   @tracked optionalArg = false;
   setValue = (v: string) => (this.value = v);
@@ -52,6 +53,7 @@ export class InputUsage extends Component {
   setLabel = (v: string) => (this.label = v);
   setHelperText = (v: string) => (this.helperText = v);
   setErrorMessage = (v: string) => (this.errorMessage = v);
+  setAnnounceErrors = (v: boolean) => (this.announceErrors = v);
   setRequired = (v: boolean) => (this.required = v);
   setOptionalArg = (v: boolean) => (this.optionalArg = v);
   get usage() {
@@ -82,6 +84,7 @@ export class InputUsage extends Component {
             @readonly={{this.readonly}}
             @helperText={{this.helperText}}
             @errorMessage={{this.errorMessage}}
+            @announceErrors={{this.announceErrors}}
             @required={{this.required}}
             @optional={{this.optionalArg}}
             @onInput={{this.setValue}}
@@ -150,6 +153,12 @@ export class InputUsage extends Component {
           @value={{this.errorMessage}}
           @description="Error row under the control — boxel-ui's @errorMessage; renders only while @invalid."
           @onInput={{this.setErrorMessage}}
+        />
+        <Args.Bool
+          @name='announceErrors'
+          @value={{this.announceErrors}}
+          @description='Announce the error row when it appears, through a polite live region. Only for errors set on blur or a submit, never ones that change while the user types.'
+          @onInput={{this.setAnnounceErrors}}
         />
         <Args.String
           @name='helperText'

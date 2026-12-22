@@ -179,6 +179,7 @@ export default class CredentialFields extends Component<Signature> {
                 @value={{entry.value}}
                 @invalid={{if entry.error true false}}
                 @errorMessage={{entry.error}}
+                @announceErrors={{true}}
                 @onInput={{this.input entry.name}}
                 {{on 'blur' (this.blur entry.name)}}
                 {{on 'change' (this.change entry.name)}}
@@ -208,6 +209,7 @@ export default class CredentialFields extends Component<Signature> {
                 @value={{entry.value}}
                 @invalid={{if entry.error true false}}
                 @errorMessage={{entry.error}}
+                @announceErrors={{true}}
                 @onInput={{this.input entry.name}}
                 {{on 'blur' (this.blur entry.name)}}
                 {{on 'change' (this.change entry.name)}}
