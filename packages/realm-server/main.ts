@@ -594,7 +594,7 @@ try {
 // `--livenessPort` is omitted there is no responder and the heartbeat is a
 // no-cost timer.
 const heartbeat = startEventLoopHeartbeat();
-// The BXL a request runs is evaluated on this pool's threads, never on the
+// The BXL a request runs is evaluated in this pool's processes, never on the
 // thread that serves requests (ADR 064 §1.4). Installed before any realm
 // mounts, so no request evaluates inline.
 const requestBxlPool = new RequestBxlPool();

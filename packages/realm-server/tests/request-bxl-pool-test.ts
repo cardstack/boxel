@@ -15,7 +15,10 @@ import {
   setRequestBxlRunner,
 } from '@cardstack/runtime-common/card-operations/request-bxl';
 
-import { RequestBxlPool } from '../lib/request-bxl-pool.ts';
+import {
+  REQUEST_BXL_HEAP_LIMIT_MB,
+  RequestBxlPool,
+} from '../lib/request-bxl-pool.ts';
 
 // A program that the `policy` profile accepts and that backtracks
 // catastrophically on a run of `a`s followed by a `b`: each added `a` doubles
@@ -24,9 +27,13 @@ import { RequestBxlPool } from '../lib/request-bxl-pool.ts';
 const RUNAWAY = '.name | gsub("^(a+)+$"; "x") == "x"';
 const RUNAWAY_INPUT = { name: 'a'.repeat(40) + 'b' };
 
-// Thirty strings of forty million characters: about 2.4 GB of string data,
-// which no thread heap in this pool holds.
-const ALLOCATES = '[range(0;30)] | map("x" * 40000000) | length';
+// Programs that each build far more than a thread's heap holds, each through
+// a different builtin.
+const ALLOCATES = [
+  '[range(0;30)] | map("x" * 40000000) | length',
+  '[range(0;30)] | map("x" * 4000000 | explode) | length',
+  '[range(0;30)] | map("xy" * 4000000 | split("")) | length',
+];
 
 const REALM_A = 'https://realm-a.example/';
 const REALM_B = 'https://realm-b.example/';
@@ -43,7 +50,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   hooks.beforeEach(function () {
     pool = new RequestBxlPool({
-      threads: 2,
+      processes: 2,
       timeBudgetMs: 300,
       heapLimitMb: 64,
     });
@@ -107,32 +114,43 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(pool.stats().overBudget['bxl-time-budget'], 1);
   });
 
-  test('a program past its memory budget fails as the program, and the pool keeps answering', async function (assert) {
-    // Time enough that only the memory budget can stop it.
+  test('a program past its memory budget fails as the program, and neither the pool nor this process goes down', async function (assert) {
+    // Time enough that only the memory budget can stop them, at the heap
+    // limit the realm server runs with.
     await pool.close();
-    pool = new RequestBxlPool({
-      threads: 2,
-      timeBudgetMs: 30_000,
-      heapLimitMb: 64,
-    });
-    let error = await pool.runTransform(ALLOCATES, null, {}, REALM_A).then(
-      () => undefined,
-      (e: unknown) => e,
-    );
-    assert.strictEqual(
-      failure(error).split(':')[0],
-      'BxlTransformError (evaluate)',
-      `fails as an evaluation failure: ${failure(error)}`,
-    );
-    assert.true(
-      /memory budget of 64 MB/.test((error as Error).message),
-      'names the budget it ran out of',
-    );
+    pool = new RequestBxlPool({ processes: 1, timeBudgetMs: 30_000 });
+    for (let program of ALLOCATES) {
+      // A process that has already run a program, which is the one whose
+      // overshoot aborts it rather than only its thread.
+      assert.strictEqual(
+        await pool.runTransform('.n + 1', { n: 1 }, {}, REALM_A),
+        2,
+      );
+      let error = await pool.runTransform(program, null, {}, REALM_A).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.strictEqual(
+        failure(error).split(':')[0],
+        'BxlTransformError (evaluate)',
+        `fails as an evaluation failure: ${failure(error)}`,
+      );
+      assert.true(
+        new RegExp(`memory budget of ${REQUEST_BXL_HEAP_LIMIT_MB} MB`).test(
+          (error as Error).message,
+        ),
+        'names the budget it ran out of',
+      );
+    }
     assert.strictEqual(
       await pool.runTransform('.n + 1', { n: 1 }, {}, REALM_A),
       2,
+      'the pool answers the next program',
     );
-    assert.strictEqual(pool.stats().overBudget['bxl-memory-budget'], 1);
+    assert.strictEqual(
+      pool.stats().overBudget['bxl-memory-budget'],
+      ALLOCATES.length,
+    );
   });
 
   test("one realm's runaway programs leave a thread for another realm", async function (assert) {
@@ -141,7 +159,7 @@ module(basename(import.meta.filename), function (hooks) {
       pool.runTransform('1', null, {}, REALM_A),
       pool.runTransform('1', null, {}, REALM_B),
     ]);
-    assert.strictEqual(pool.stats().threads, 2);
+    assert.strictEqual(pool.stats().processes, 2);
     let runaways = [
       pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}, REALM_A).catch((e) => e),
       pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}, REALM_A).catch((e) => e),
@@ -208,7 +226,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("a thread that can't start fails the programs waiting for it, and isn't restarted in a loop", async function (assert) {
     // A heap too small to load BXL in.
-    let starved = new RequestBxlPool({ threads: 1, heapLimitMb: 6 });
+    let starved = new RequestBxlPool({ processes: 1, heapLimitMb: 6 });
     try {
       let error = await starved.runTransform('1', null, {}, REALM_A).then(
         () => undefined,
@@ -218,7 +236,7 @@ module(basename(import.meta.filename), function (hooks) {
         error instanceof RequestBxlFault,
         `fails as the runner's own fault: ${failure(error)}`,
       );
-      assert.strictEqual(starved.stats().threads, 0, 'no thread is left');
+      assert.strictEqual(starved.stats().processes, 0, 'no process is left');
       assert.strictEqual(starved.stats().restarts, 0, 'nothing restarted it');
       let again = await starved.runTransform('1', null, {}, REALM_A).then(
         () => undefined,

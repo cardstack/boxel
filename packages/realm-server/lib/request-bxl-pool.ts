@@ -1,43 +1,52 @@
 // The realm server's `RequestBxlRunner`: evaluates the BXL a request runs (a
 // policy's predicates and grant expressions, an operation's transform stages
-// and programs) on a pool of worker threads, off the thread that serves
+// and programs) in a pool of child processes, off the thread that serves
 // requests, with a time and a memory budget for each program (ADR 064 §1.4).
 //
 // BXL's own runtime limits meter the evaluator's loops. They don't stop a
 // single regular expression match or an allocation, and nothing on one thread
-// can stop synchronous code running on it. The pool can: it terminates the
-// thread.
+// can stop synchronous code running on it. So each pool process
+// (`request-bxl-host.ts`) runs one program at a time on a worker thread
+// (`request-bxl-thread.ts`), and stops it from outside:
 //
 // - **Time.** A program may run for `timeBudgetMs` on its thread. The thread
-//   keeps the job's clock in shared memory (`RequestBxlClock`), so the time
-//   before it takes the job, the time it waits on this thread to resolve a
-//   link, and the time its answer waits to be read are not charged: a stall
-//   of this thread's event loop never counts against a program. When the
-//   budget runs out the thread is terminated and replaced.
-// - **Memory.** Each thread has a heap limit of `heapLimitMb`. A thread that
-//   exceeds it dies with the program running on it, and the pool starts a
-//   replacement.
+//   keeps the job's clock in memory it shares with its process
+//   (`RequestBxlClock`), so the time it waits on the realm server to resolve
+//   a link is not charged, and the process's own main thread, which runs no
+//   program, enforces the budget. A stall of the realm server's event loop
+//   never counts against a program. When the budget runs out the process
+//   terminates the thread and starts another.
+// - **Memory.** The thread has a heap limit of `heapLimitMb`. A program that
+//   exceeds it either ends the thread, which the process replaces, or makes
+//   V8 abort the whole process, which is why it is a process: the abort ends
+//   only it, and the pool starts another.
 //
 // Either way the program fails with the error BXL throws for a program that
 // fails on its input, so a predicate or grant expression that runs out
 // refuses, and an operation answers 400, as it would for a program that
 // exceeds BXL's own limits.
 //
-// A thread runs one program at a time, so terminating it fails only that
+// A process runs one program at a time, so stopping it fails only that
 // program. No realm, the one each program is evaluated for, holds more than
-// all but one of the threads at once, and realms take turns for a free
-// thread, so other realms' programs wait at most about one budget behind any
+// all but one of the processes at once, and realms take turns for a free
+// one, so other realms' programs wait at most about one budget behind any
 // number of runaway ones.
 //
-// A thread that can't start, because it dies before BXL has loaded, fails the
-// programs waiting for it with a `RequestBxlFault`, and the pool waits
-// `START_RETRY_MS` before it starts another.
+// A process that can't start, because it ends before BXL has loaded, fails
+// the programs waiting for it with a `RequestBxlFault`, and the pool waits
+// `START_RETRY_MS` before it starts another. A process that stops answering
+// for `UNRESPONSIVE_MS` past the time budget is killed, and its program fails
+// the same way.
+//
+// A process starts with an empty environment, so it holds none of the realm
+// server's secrets.
 //
 // Each program stopped over budget logs a warning to `boxel:request-bxl`,
 // with the realm, the kind of program and the budget it ran out of. The line
 // carries no program source and no values, which can quote a stored card.
 
-import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
+import { fork, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import { BxlTransformError } from '@cardstack/bxl/transform';
 import {
@@ -55,18 +64,20 @@ import {
 import type { TransformProgramContext } from '@cardstack/runtime-common/card-operations/transforms';
 
 import type {
+  RequestBxlHostOptions,
+  RequestBxlHostRequest,
+  RequestBxlHostResponse,
+} from './request-bxl-host.ts';
+import type {
   RequestBxlMutationTrail,
   RequestBxlResolveAnswer,
-  RequestBxlThreadData,
   RequestBxlThreadError,
   RequestBxlThreadRequest,
-  RequestBxlThreadResponse,
 } from './request-bxl-thread.ts';
-import { RequestBxlClock } from './request-bxl-clock.ts';
 
 export const REQUEST_BXL_CHANNEL = 'boxel:request-bxl';
 
-export const REQUEST_BXL_DEFAULT_THREADS = 2;
+export const REQUEST_BXL_DEFAULT_PROCESSES = 2;
 
 // A predicate or grant expression runs in well under a millisecond, and a
 // transform stage over a large document in a few, so a second is only ever
@@ -77,27 +88,32 @@ export const REQUEST_BXL_TIME_BUDGET_MS = 1_000;
 // for one program and the documents it is handed.
 export const REQUEST_BXL_HEAP_LIMIT_MB = 128;
 
-// How long the pool waits after a thread fails to start before it starts
-// another, so a thread that can't start isn't restarted in a loop.
+// How long the pool waits after a process fails to start before it starts
+// another, so a process that can't start isn't restarted in a loop.
 const START_RETRY_MS = 1_000;
+
+// How long past the time budget a process may go without a word about its
+// program before the pool kills it. A process enforces the budget itself, so
+// only a process that has stopped working gets here.
+const UNRESPONSIVE_MS = 10_000;
 
 export type RequestBxlOverBudgetReason =
   | 'bxl-time-budget'
   | 'bxl-memory-budget';
 
 export interface RequestBxlPoolOptions {
-  threads?: number;
+  processes?: number;
   timeBudgetMs?: number;
   heapLimitMb?: number;
 }
 
 export interface RequestBxlPoolStats {
-  threads: number;
-  busyThreads: number;
+  processes: number;
+  busyProcesses: number;
   queued: number;
   // Programs finished since the pool started: answered, failed or stopped.
   jobs: number;
-  // Threads replaced after they were terminated or died.
+  // Threads and processes replaced after a program was stopped or one died.
   restarts: number;
   overBudget: Record<RequestBxlOverBudgetReason, number>;
 }
@@ -115,36 +131,40 @@ interface Job {
   resolveReference?: (reference: string) => string;
   resolve: (value: unknown, trail?: RequestBxlMutationTrail) => void;
   reject: (error: Error, trail?: RequestBxlMutationTrail) => void;
-  thread?: Thread;
+  host?: Host;
   timer?: ReturnType<typeof setTimeout>;
 }
 
-interface Thread {
-  worker: Worker;
-  port: MessagePort;
-  signal: Int32Array;
-  times: Float64Array;
+interface Host {
+  child: ChildProcess;
+  // Whether it can take a program now.
   ready: boolean;
+  // Whether it has ever been ready, which tells a failed start from a death.
+  started: boolean;
   job?: Job;
 }
 
 const log = logger(REQUEST_BXL_CHANNEL);
 
+const HOST_ENTRY = fileURLToPath(
+  new URL('./request-bxl-host.ts', import.meta.url),
+);
+
 export class RequestBxlPool implements RequestBxlRunner {
   readonly size: number;
   readonly timeBudgetMs: number;
   readonly heapLimitMb: number;
-  // How many threads one realm may hold at once.
+  // How many processes one realm may hold at once.
   readonly perRealm: number;
-  #threads = new Set<Thread>();
+  #hosts = new Set<Host>();
   #queue: Job[] = [];
   #nextJobId = 0;
   #closed = false;
-  // When each realm last had a job taken by a thread, as a count of jobs
+  // When each realm last had a job taken by a process, as a count of jobs
   // taken. A realm's entry goes once it has nothing queued or running.
   #lastTurn = new Map<string, number>();
   #turns = 0;
-  // Until when no thread is started, after one failed to start, and why it
+  // Until when no process is started, after one failed to start, and why it
   // failed.
   #startBlockedUntil = 0;
   #startFailure: Error | undefined;
@@ -156,17 +176,17 @@ export class RequestBxlPool implements RequestBxlRunner {
   };
 
   constructor({
-    threads = REQUEST_BXL_DEFAULT_THREADS,
+    processes = REQUEST_BXL_DEFAULT_PROCESSES,
     timeBudgetMs = REQUEST_BXL_TIME_BUDGET_MS,
     heapLimitMb = REQUEST_BXL_HEAP_LIMIT_MB,
   }: RequestBxlPoolOptions = {}) {
-    if (!(threads >= 1)) {
-      throw new Error(`a request BXL pool needs at least one thread`);
+    if (!(processes >= 1)) {
+      throw new Error(`a request BXL pool needs at least one process`);
     }
-    this.size = threads;
+    this.size = processes;
     this.timeBudgetMs = timeBudgetMs;
     this.heapLimitMb = heapLimitMb;
-    this.perRealm = Math.max(1, threads - 1);
+    this.perRealm = Math.max(1, processes - 1);
   }
 
   async prepareTransform(
@@ -228,8 +248,8 @@ export class RequestBxlPool implements RequestBxlRunner {
 
   stats(): RequestBxlPoolStats {
     return {
-      threads: this.#threads.size,
-      busyThreads: [...this.#threads].filter((t) => t.job).length,
+      processes: this.#hosts.size,
+      busyProcesses: [...this.#hosts].filter((h) => h.job).length,
       queued: this.#queue.length,
       jobs: this.#jobs,
       restarts: this.#restarts,
@@ -237,21 +257,19 @@ export class RequestBxlPool implements RequestBxlRunner {
     };
   }
 
-  // Stops every thread. Programs still queued or running fail.
+  // Stops every process. Programs still queued or running fail.
   async close(): Promise<void> {
     this.#closed = true;
     let fault = new RequestBxlFault('the request BXL pool is closed');
-    for (let job of this.#queue.splice(0)) {
-      job.reject(fault);
-    }
-    let threads = [...this.#threads];
-    for (let thread of threads) {
-      this.#threads.delete(thread);
-      if (thread.job) {
-        this.#settle(thread.job, (job) => job.reject(fault));
+    this.#failQueue(fault);
+    let hosts = [...this.#hosts];
+    for (let host of hosts) {
+      this.#hosts.delete(host);
+      if (host.job) {
+        this.#settle(host.job, (job) => job.reject(fault));
       }
     }
-    await Promise.all(threads.map((t) => t.worker.terminate()));
+    await Promise.all(hosts.map((host) => stopHost(host.child)));
   }
 
   #enqueue(
@@ -290,22 +308,20 @@ export class RequestBxlPool implements RequestBxlRunner {
       if (index === -1) {
         return;
       }
-      let idle = [...this.#threads].find((t) => t.ready && !t.job);
+      let idle = [...this.#hosts].find((h) => h.ready && !h.job);
       if (!idle) {
-        // A thread still loading BXL takes the next job once it's ready, so
+        // A process still loading BXL takes the next job once it's ready, so
         // only start another when the starting ones can't cover the queue.
-        let starting = [...this.#threads].filter((t) => !t.ready).length;
-        if (this.#threads.size < this.size && starting < this.#queue.length) {
+        let starting = [...this.#hosts].filter((h) => !h.ready).length;
+        if (this.#hosts.size < this.size && starting < this.#queue.length) {
           if (Date.now() < this.#startBlockedUntil) {
-            // With no thread to wait for, nothing will run what's queued.
-            if (this.#threads.size === 0) {
+            // With no process to wait for, nothing will run what's queued.
+            if (this.#hosts.size === 0) {
               this.#failQueue(this.#startFailure!);
             }
             return;
           }
-          if (!this.#start()) {
-            return;
-          }
+          this.#start();
           continue;
         }
         return;
@@ -317,7 +333,7 @@ export class RequestBxlPool implements RequestBxlRunner {
 
   // The queued job to run next: from the realm under its cap that a thread
   // last took a job from longest ago, so realms take turns and one realm's
-  // backlog never makes another wait longer than one budget for a thread.
+  // backlog never makes another wait longer than one budget for a process.
   // Within a realm, jobs run in the order they were queued.
   #next(): number {
     let best = -1;
@@ -343,25 +359,25 @@ export class RequestBxlPool implements RequestBxlRunner {
 
   #held(realm: string): number {
     let held = 0;
-    for (let thread of this.#threads) {
-      if (thread.job?.realm === realm) {
+    for (let host of this.#hosts) {
+      if (host.job?.realm === realm) {
         held++;
       }
     }
     return held;
   }
 
-  #run(thread: Thread, job: Job) {
+  #run(host: Host, job: Job) {
     this.#lastTurn.set(job.realm, this.#turns++);
-    thread.job = job;
-    job.thread = thread;
-    // A busy thread holds the process open, so a caller awaiting its answer
-    // can't see the process exit under it; an idle one must not.
-    thread.worker.ref();
+    host.job = job;
+    job.host = host;
+    // A busy process holds the realm server open, so a caller awaiting its
+    // answer can't see the realm server exit under it; an idle one must not.
+    refHost(host.child, true);
     try {
-      thread.worker.postMessage({ ...job.request, jobId: job.id });
+      this.#send(host, { type: 'job', job: { ...job.request, jobId: job.id } });
     } catch (e: unknown) {
-      // A value that can't be sent to a thread fails without costing it.
+      // A value that can't be sent to a process fails without costing it.
       this.#settle(job, (j) =>
         j.reject(
           new RequestBxlFault(`the program's input could not be sent`, {
@@ -371,49 +387,25 @@ export class RequestBxlPool implements RequestBxlRunner {
       );
       return;
     }
-    this.#timeAfter(thread, job, this.timeBudgetMs);
+    this.#watch(host, job);
   }
 
-  #timeAfter(thread: Thread, job: Job, ms: number) {
-    job.timer = setTimeout(() => this.#checkTime(thread, job), ms);
+  #send(host: Host, request: RequestBxlHostRequest) {
+    host.child.send(request);
   }
 
-  // Charges the job for the time its thread has spent on it, and stops it
-  // once that reaches the budget. The timer runs on this thread, so it can
-  // fire late, but never early: it only ever asks again for what is left.
-  #checkTime(thread: Thread, job: Job) {
-    if (thread.job !== job) {
-      return;
-    }
-    let charged = this.#charged(thread, job);
-    if (charged === undefined) {
-      // The thread has answered; reading its answer settles the job.
-      return;
-    }
-    if (charged >= this.timeBudgetMs) {
-      this.#overBudget(thread, job, 'bxl-time-budget');
-    } else {
-      this.#timeAfter(thread, job, Math.max(1, this.timeBudgetMs - charged));
-    }
-  }
-
-  // The time `job` has run on `thread`, or undefined once it has answered.
-  #charged(thread: Thread, job: Job): number | undefined {
-    let { signal, times } = thread;
-    if (Atomics.load(signal, RequestBxlClock.job) !== job.id) {
-      return 0;
-    }
-    let state = Atomics.load(signal, RequestBxlClock.state);
-    if (state === RequestBxlClock.done) {
-      return undefined;
-    }
-    let now = Date.now();
-    let charged =
-      now - times[RequestBxlClock.startedAt] - times[RequestBxlClock.waited];
-    if (state === RequestBxlClock.waiting) {
-      charged -= now - times[RequestBxlClock.waitingSince];
-    }
-    return charged;
+  // Kills a process that has gone quiet about its program for longer than
+  // the budget it enforces allows. Each word from it about the program starts
+  // the wait again.
+  #watch(host: Host, job: Job) {
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      if (host.job !== job) {
+        return;
+      }
+      host.child.kill('SIGKILL');
+      this.#die(host, new Error('the process stopped answering'));
+    }, this.timeBudgetMs + UNRESPONSIVE_MS);
   }
 
   #failQueue(cause: Error) {
@@ -422,70 +414,73 @@ export class RequestBxlPool implements RequestBxlRunner {
     }
   }
 
-  // Starts a thread, or answers false when one can't be started, failing the
-  // programs waiting for it.
-  #start(): boolean {
-    let signal = new SharedArrayBuffer(RequestBxlClock.bytes);
-    let flags = new Int32Array(signal, 0, 3);
-    Atomics.store(flags, RequestBxlClock.job, -1);
-    let { port1, port2 } = new MessageChannel();
-    let worker: Worker;
-    try {
-      worker = new Worker(new URL('./request-bxl-thread.ts', import.meta.url), {
-        workerData: { signal, port: port2 } satisfies RequestBxlThreadData,
-        transferList: [port2],
-        resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
-        // A thread inherits `process.execArgv` by default, which couples it
-        // to whatever the realm server was launched with. It needs no flags.
+  #start() {
+    let child = fork(
+      HOST_ENTRY,
+      [
+        JSON.stringify({
+          timeBudgetMs: this.timeBudgetMs,
+          heapLimitMb: this.heapLimitMb,
+        } satisfies RequestBxlHostOptions),
+      ],
+      {
+        // Structured clone, as a worker thread's messages use, so values
+        // reach a program and come back as they would inline.
+        serialization: 'advanced',
+        // A process inherits `process.execArgv` and the environment by
+        // default, which would hand it the realm server's flags and secrets.
+        // It needs neither.
         execArgv: [],
-      });
-    } catch (e: unknown) {
-      this.#failQueue(
-        new RequestBxlFault('a request BXL thread could not start', {
-          cause: e,
-        }),
-      );
-      return false;
-    }
-    worker.unref();
-    port1.unref();
-    let thread: Thread = {
-      worker,
-      port: port1,
-      signal: flags,
-      times: new Float64Array(signal, RequestBxlClock.float64Offset, 3),
-      ready: false,
-    };
-    this.#threads.add(thread);
-    worker.on('message', (response: RequestBxlThreadResponse) =>
-      this.#onMessage(thread, response),
+        env: { NODE_NO_WARNINGS: '1' },
+        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+      },
     );
-    worker.on('error', (e: Error & { code?: string }) => {
-      if (e.code === 'ERR_WORKER_OUT_OF_MEMORY' && thread.job) {
-        this.#overBudget(thread, thread.job, 'bxl-memory-budget');
+    let host: Host = { child, ready: false, started: false };
+    this.#hosts.add(host);
+    // A process starts only for a program waiting on it, which holds the
+    // realm server open as a running one does.
+    refHost(child, true);
+    child.on('message', (response: RequestBxlHostResponse) =>
+      this.#onMessage(host, response),
+    );
+    // Failing to spawn, or to send to a process that has gone.
+    child.on('error', (e) => this.#die(host, e));
+    child.on('exit', (code, signal) => {
+      let job = host.job;
+      // V8 aborts the process when a program's allocation overshoots the
+      // heap limit by more than it can give back.
+      if (job && host.started && (signal === 'SIGABRT' || code === 134)) {
+        this.#overBudget(host, job, 'bxl-memory-budget');
       } else {
-        this.#die(thread, e);
+        this.#die(
+          host,
+          new Error(`the process exited with ${signal ?? `code ${code}`}`),
+        );
       }
     });
-    worker.on('exit', (code) => {
-      this.#die(thread, new Error(`the thread exited with code ${code}`));
-    });
-    return true;
   }
 
-  #onMessage(thread: Thread, response: RequestBxlThreadResponse) {
-    if (response.type === 'ready') {
-      thread.ready = true;
-      this.#dispatch();
+  #onMessage(host: Host, response: RequestBxlHostResponse) {
+    if (!this.#hosts.has(host)) {
       return;
     }
-    let job = thread.job;
+    if (response.type === 'ready') {
+      host.ready = true;
+      host.started = true;
+      this.#dispatch();
+      if (!host.job) {
+        refHost(host.child, false);
+      }
+      return;
+    }
+    let job = host.job;
     if (!job || job.id !== response.jobId) {
       return;
     }
     switch (response.type) {
       case 'resolve':
-        this.#answerResolve(thread, job, response.reference);
+        this.#watch(host, job);
+        this.#answerResolve(host, job, response.reference);
         return;
       case 'result':
         this.#settle(job, (j) => j.resolve(response.value, response.trail));
@@ -495,23 +490,28 @@ export class RequestBxlPool implements RequestBxlRunner {
           j.reject(programError(response.error), response.trail),
         );
         return;
+      case 'over-budget':
+        // The process has started a thread for the next program, and says
+        // `ready` again once it can take one.
+        host.ready = false;
+        this.#restarts++;
+        this.#overBudget(host, job, response.reason);
+        return;
     }
   }
 
-  #answerResolve(thread: Thread, job: Job, reference: string) {
+  #answerResolve(host: Host, job: Job, reference: string) {
     let answer: RequestBxlResolveAnswer;
     try {
       answer = { resolved: job.resolveReference!(reference) };
     } catch (e: unknown) {
       answer = { error: e instanceof Error ? e.message : String(e) };
     }
-    thread.port.postMessage(answer);
-    Atomics.store(thread.signal, 0, 1);
-    Atomics.notify(thread.signal, 0);
+    this.#send(host, { type: 'resolved', jobId: job.id, answer });
   }
 
-  #overBudget(thread: Thread, job: Job, reason: RequestBxlOverBudgetReason) {
-    if (thread.job !== job) {
+  #overBudget(host: Host, job: Job, reason: RequestBxlOverBudgetReason) {
+    if (host.job !== job) {
       return;
     }
     this.#overBudgetCounts[reason]++;
@@ -527,32 +527,32 @@ export class RequestBxlPool implements RequestBxlRunner {
           : { heapLimitMb: this.heapLimitMb }),
       }),
     );
-    // Retired first, so the job's settling doesn't hand the next program to
-    // the thread being terminated.
-    this.#retire(thread);
+    if (host.child.exitCode !== null || host.child.signalCode !== null) {
+      // Retired first, so the job's settling doesn't hand the next program
+      // to the process that has gone.
+      this.#retire(host);
+    }
     this.#settle(job, (j) =>
       j.reject(overBudgetError(j.request, reason, this)),
     );
   }
 
-  #die(thread: Thread, cause: Error) {
-    if (!this.#threads.has(thread)) {
+  #die(host: Host, cause: Error) {
+    if (!this.#hosts.has(host)) {
       return;
     }
-    if (!thread.ready) {
-      this.#startFailed(thread, cause);
+    if (!host.started) {
+      this.#startFailed(host, cause);
       return;
     }
-    let job = thread.job;
-    this.#retire(thread);
+    let job = host.job;
+    this.#retire(host);
     if (job) {
       this.#settle(job, (j) =>
         j.reject(
           new RequestBxlFault(
-            `a request BXL thread stopped: ${cause.message}`,
-            {
-              cause,
-            },
+            `a request BXL process stopped: ${cause.message}`,
+            { cause },
           ),
         ),
       );
@@ -561,40 +561,38 @@ export class RequestBxlPool implements RequestBxlRunner {
     }
   }
 
-  // A thread that died before it was ready runs nothing, so it is removed
-  // without a replacement. What's queued waits for the threads still
+  // A process that ended before it was ready ran nothing, so it is removed
+  // without a replacement. What's queued waits for the processes still
   // starting or running, or fails when there are none.
-  #startFailed(thread: Thread, cause: Error) {
-    this.#threads.delete(thread);
-    void thread.worker.terminate();
-    thread.port.close();
+  #startFailed(host: Host, cause: Error) {
+    this.#hosts.delete(host);
+    void stopHost(host.child);
     this.#startBlockedUntil = Date.now() + START_RETRY_MS;
     this.#startFailure = new RequestBxlFault(
-      `a request BXL thread could not start: ${cause.message}`,
+      `a request BXL process could not start: ${cause.message}`,
       { cause },
     );
-    if (this.#threads.size === 0) {
+    if (this.#hosts.size === 0) {
       this.#failQueue(this.#startFailure);
     }
   }
 
-  // Takes a thread out of the pool and terminates it. The next dispatch
-  // starts its replacement.
-  #retire(thread: Thread) {
-    if (!this.#threads.delete(thread)) {
+  // Takes a process out of the pool and stops it. The next dispatch starts
+  // its replacement.
+  #retire(host: Host) {
+    if (!this.#hosts.delete(host)) {
       return;
     }
     this.#restarts++;
-    void thread.worker.terminate();
-    thread.port.close();
+    void stopHost(host.child);
   }
 
   #settle(job: Job, finish: (job: Job) => void) {
     clearTimeout(job.timer);
-    let thread = job.thread;
-    if (thread?.job === job) {
-      thread.job = undefined;
-      thread.worker.unref();
+    let host = job.host;
+    if (host?.job === job) {
+      host.job = undefined;
+      refHost(host.child, false);
     }
     this.#jobs++;
     if (
@@ -608,6 +606,29 @@ export class RequestBxlPool implements RequestBxlRunner {
       this.#dispatch();
     }
   }
+}
+
+function refHost(child: ChildProcess, ref: boolean) {
+  if (ref) {
+    child.ref();
+    child.channel?.ref();
+  } else {
+    child.unref();
+    child.channel?.unref();
+  }
+}
+
+// Kills a process and waits for it to go.
+function stopHost(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    // Held, so whoever awaits this sees the exit.
+    refHost(child, true);
+    child.once('exit', () => resolve());
+    child.kill('SIGKILL');
+  });
 }
 
 // The error BXL would have thrown inline for the program's failure.
@@ -636,7 +657,7 @@ function programError(error: RequestBxlThreadError): Error {
 // A program that runs past a budget fails as one that exceeds BXL's own
 // runtime limits does: in evaluation, for a transform program, and as a
 // failed statement, for a mutation program. Which statement was running when
-// the thread stopped isn't known, so the failure names statement 0, which no
+// the program stopped isn't known, so the failure names statement 0, which no
 // statement has: they count from 1.
 function overBudgetError(
   request: JobRequest,

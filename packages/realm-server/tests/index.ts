@@ -97,7 +97,7 @@ process.on('unhandledRejection', (reason: unknown) => {
   throw reason;
 });
 
-// The realm server evaluates the BXL a request runs on its pool's threads
+// The realm server evaluates the BXL a request runs in its pool's processes
 // (ADR 064 §1.4), so every realm this suite serves does too. Imported here,
 // not at the top, so runtime-common loads after the environment is set.
 const { setRequestBxlRunner } =

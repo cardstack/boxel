@@ -70,16 +70,17 @@ A Node process MAY evaluate the BXL that realms declare: computed fields,
 helpers, operations, and a policy's predicates and grant expressions. A BXL
 helper MUST reach the evaluator as BXL source that a parser read, never as a
 JavaScript function. A Node process the platform runs as a service MUST
-evaluate that BXL in a thread pool, off the thread that runs the index pass or
-serves requests. Each evaluation MUST run under a time budget and a memory
-budget. The budgets MUST be enforced from outside the thread that evaluates
-the BXL. The index pass MUST budget each card, and a card that exceeds a
+evaluate that BXL in a pool of processes apart from the one that runs the
+index pass or serves requests, so that a program that exceeds the memory
+budget can end only the process it runs in. Each evaluation MUST run under a
+time budget and a memory budget. The budgets MUST be enforced from outside
+the thread that evaluates the BXL. The index pass MUST budget each card, and a card that exceeds a
 budget MUST cost only that card's result. An evaluation that exceeds a
 budget MUST be treated as the program failing on its input, as one that
 exceeds BXL's own runtime limit is, so a predicate or grant expression
 refuses (ADR 024 §1.6). The realm server SHOULD keep one realm from holding
-every thread of its pool, so a realm whose evaluations keep running out of
-budget leaves a thread for other realms' requests.
+every process of its pool, so a realm whose evaluations keep running out of
+budget leaves a process for other realms' requests.
 
 ### 1.5. Work that needs user JavaScript runs in a prerender tab
 
@@ -166,8 +167,18 @@ throwing. A `where` that builds thirty 40-million-character strings ended the
 process [13]. Grant expressions may call `test` and `match` directly. One
 realm server process serves every realm on it [3], so a stall there stops
 every realm, and a crash ends every request in flight. So the realm server
-budgets these evaluations the way the index pass does [14]. Each evaluation
-then costs a message to another thread and back, about 30 microseconds [16].
+budgets these evaluations the way the index pass does [14].
+
+A worker thread can't hold the memory budget by itself. A worker's heap limit
+stops some programs, but when one allocation overshoots it, V8 aborts the
+whole process the thread runs in. On Node 24.22.1, a worker thread with a
+128 MB limit that had already run one program took its process down with it
+each time it ran the allocating `where` [17]. So the evaluation runs in a
+process of its own, which the abort ends instead, and the pool starts
+another. Inside that process it still runs on a worker thread, so that the
+process's main thread, which runs no program, can enforce the time budget and
+stop a regular expression match. Each evaluation then costs a message to
+another process and back, about 100 microseconds [16].
 
 In the browser `bxl.with` receives helpers
 as values, but in Node the parser reads only each helper's import address, and
@@ -199,6 +210,14 @@ the resolver reads the helper's `def` from its module's parsed form [4].
   card's module graph [4].
 - **Treat the catalog as platform code.** The catalog's code reaches
   production outside the platform's build (§2).
+- **Evaluate BXL in a worker thread of the process that serves requests or
+  runs the pass, with a heap limit.** The thread is cheaper to reach than a
+  process, but V8 aborts the whole process when an allocation overshoots the
+  limit [17], so one program ends every request in flight or the whole pass.
+- **Cap how much one BXL step may build.** A program would fail before the
+  heap does, but only for the builtins the cap covers, and every builtin that
+  grows a string or a list would have to be covered, now and as BXL gains
+  builtins.
 - **Evaluate BXL on the worker's main thread, with step metering only.**
   Metering doesn't bound a single regular expression match [3], so one
   formula could stall the pass.
@@ -270,10 +289,14 @@ the resolver reads the helper's `def` from its module's parsed form [4].
     during a request gets the same out-of-thread budget as the index pass.
 15. RE2's documentation: [Why RE2](https://github.com/google/re2/wiki/WhyRE2)
     and [Syntax](https://github.com/google/re2/wiki/Syntax).
-16. A test run on 2026-12-21 on Node 24.22.1 of
-    `packages/realm-server/lib/request-bxl-pool.ts`: a prepared `where` ran
-    on a pool thread and back in about 27 microseconds, plus about 8
-    microseconds for each link the program resolved through the main thread.
+16. A test run on 2026-12-22 on Node 24.22.1 of
+    `packages/realm-server/lib/request-bxl-pool.ts`: a program ran in a pool
+    process and back in 80 to 100 microseconds.
+17. Luke Melia's review of the implementation on 2026-12-21, and a test run
+    on 2026-12-22 on Node 24.22.1: in a pool of worker threads with a 128 MB
+    heap limit, `.a` and then
+    `[range(0;30)] | map("x" * 40000000) | length > 0` ended the process with
+    `FATAL ERROR: Reached heap limit` in 15 of 16 runs, and in 4 of 4.
 
 ## 5. Remediation
 

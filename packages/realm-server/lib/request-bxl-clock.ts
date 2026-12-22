@@ -1,7 +1,8 @@
-// The memory a request BXL pool thread (`request-bxl-thread.ts`) shares with
-// its pool (`request-bxl-pool.ts`): where the thread waits for the answer to
-// a `resolve`, and the clock of the job it is running, which the pool reads
-// to charge the program only for the time the thread spent on it.
+// The memory a request BXL thread (`request-bxl-thread.ts`) shares with the
+// process it runs in (`request-bxl-host.ts`): where the thread waits for the
+// answer to a `resolve`, and the clock of the job it is running, which the
+// process reads to charge the program only for the time the thread spent on
+// it.
 export const RequestBxlClock = {
   bytes: 40,
   // Int32 slots.

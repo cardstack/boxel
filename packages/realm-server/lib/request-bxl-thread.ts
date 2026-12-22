@@ -1,20 +1,21 @@
-// Entry point of a request BXL pool thread (`request-bxl-pool.ts`).
+// Entry point of the worker thread a request BXL pool process runs programs
+// on (`request-bxl-host.ts`).
 //
-// The thread posts `ready` once BXL has loaded. The pool then sends it one job
-// at a time and the thread answers with `result` or `error`. A job runs
-// synchronously from start to finish, so the pool can stop a runaway one only
-// by terminating the thread.
+// The thread posts `ready` once BXL has loaded. Its process then sends it one
+// job at a time and the thread answers with `result` or `error`. A job runs
+// synchronously from start to finish, so a runaway one can be stopped only by
+// terminating the thread.
 //
 // A mutation program resolves the links a card stores as it reads them, and
-// only the realm on the pool's thread can resolve a link. The thread asks for
-// each one with `resolve` and blocks on `Atomics.wait` until the pool posts
-// the answer on the thread's own port, which it then reads synchronously.
+// only the realm, in the realm server, can resolve a link. The thread asks
+// for each one with `resolve` and blocks on `Atomics.wait` until its process
+// posts the answer on the thread's own port, which it then reads
+// synchronously.
 //
 // The thread keeps a clock for the job it is running in shared memory (see
-// `RequestBxlClock`), so the pool charges a program only for the time the
-// thread spent on it: not the time before the thread took it, not the time
-// it waited on the pool's thread for a link, and not the time its answer
-// waited for the pool's thread to read it.
+// `RequestBxlClock`), so its process charges a program only for the time the
+// thread spent on it: not the time before the thread took it, and not the
+// time it waited for a link to be resolved.
 import {
   parentPort,
   receiveMessageOnPort,
