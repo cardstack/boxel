@@ -598,6 +598,7 @@ module(basename(import.meta.filename), function (hooks) {
       {
         realmAccess: inProcessRealmAccess(mcpHost(db, readRealm)),
         docs: NO_DOCS,
+        deadline: Infinity,
         limits: DEFAULT_LIMITS,
       },
     );
