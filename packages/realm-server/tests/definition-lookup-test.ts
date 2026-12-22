@@ -3892,8 +3892,67 @@ module(basename(import.meta.filename), function () {
 
         assert.strictEqual(
           probes,
-          1,
-          'the origin is probed once; later lookups under it read the record instead of the network',
+          2,
+          'the first lookup makes one request and one retry; later lookups under the origin read the record instead of the network',
+        );
+      } finally {
+        virtualNetwork.unmount(handler);
+      }
+    });
+
+    test('a probe whose request fails once at the transport is made again, and the answer leaves no record', async function (assert) {
+      // A connection that drops once — reset, refused or vanished — and then
+      // answers. Recording the origin on the first failure would read every
+      // type under it as nonexistent for the whole window.
+      let remoteRealmURL = 'http://flaky-remote-realm/';
+      let attempted: string[] = [];
+      let failuresLeft = 1;
+
+      let handler = async (request: Request) => {
+        if (
+          request.method !== 'HEAD' ||
+          !request.url.startsWith(remoteRealmURL)
+        ) {
+          return null;
+        }
+        attempted.push(request.url);
+        if (failuresLeft > 0) {
+          failuresLeft--;
+          throw new TypeError('fetch failed');
+        }
+        // A 404: an answer, which proves the origin reachable, while leaving
+        // nothing to place, so the lookup rejects before it reaches the
+        // prerenderer.
+        return new Response(null, { status: 404 });
+      };
+      virtualNetwork.mount(handler);
+
+      try {
+        await assert.rejects(
+          lookup.lookupDefinition({
+            module: rri(`${remoteRealmURL}person.gts`),
+            name: 'Person',
+          }),
+          'the module is not placed: the retried probe was answered 404',
+        );
+        assert.deepEqual(
+          attempted,
+          [`${remoteRealmURL}person.gts`, `${remoteRealmURL}person.gts`],
+          'the probe that failed at the transport is made once more',
+        );
+
+        attempted.length = 0;
+        await assert.rejects(
+          lookup.lookupDefinition({
+            module: rri(`${remoteRealmURL}pet.gts`),
+            name: 'Person',
+          }),
+          'a later entry under the same origin still cannot be placed',
+        );
+        assert.deepEqual(
+          attempted,
+          [`${remoteRealmURL}pet.gts`],
+          'the origin is probed again rather than read as unreachable',
         );
       } finally {
         virtualNetwork.unmount(handler);
@@ -3905,7 +3964,10 @@ module(basename(import.meta.filename), function () {
       // through the retry loop rather than past it. The retry layer classifies
       // by error name and treats only a caller's abort as final; a deadline
       // that raised anything else would be retried, leaving attempts running
-      // in the background after the deadline had been reported.
+      // in the background after the deadline had been reported. The probe's
+      // own retry of a transport failure must not take the deadline for one
+      // either, so this also pins that a deadline ends the probe after its
+      // first request.
       let remoteModuleURL = 'http://localhost:9/person.gts';
       let attempts = 0;
 

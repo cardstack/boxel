@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   baseFileRef,
+  FILEDEF_CODE_REF_BY_EXTENSION,
   FilterRefersToNonexistentTypeError,
   realmPolicyRef,
   rri,
@@ -56,6 +57,9 @@ const LOCKED: ResolvedCodeRef = {
 const DRAFT: ResolvedCodeRef = { module: rri(`${REALM}draft`), name: 'Draft' };
 // A file type: it descends from `FileDef`.
 const DOC: ResolvedCodeRef = { module: rri(`${REALM}doc`), name: 'Doc' };
+// The base realm's module source type, which the answer reads to tell a
+// module type from another file type.
+const TS_FILE_DEF = FILEDEF_CODE_REF_BY_EXTENSION['.ts'];
 const BROKEN: ResolvedCodeRef = {
   module: rri(`${REALM}broken`),
   name: 'Broken',
@@ -114,6 +118,7 @@ const DEFINITIONS = new Map<string, Definition>([
     }),
   ],
   [key(baseFileRef), definitionOf(baseFileRef)],
+  [key(TS_FILE_DEF), definitionOf(TS_FILE_DEF)],
   [key(realmPolicyRef), definitionOf(realmPolicyRef)],
 ]);
 
@@ -122,6 +127,7 @@ const CHAINS = new Map<string, string[]>([
   [key(FEATURE), [key(FEATURE), key(POST)]],
   [key(DRAFT), [key(DRAFT), key(LOCKED)]],
   [key(DOC), [key(DOC), key(baseFileRef)]],
+  [key(TS_FILE_DEF), [key(TS_FILE_DEF), key(baseFileRef)]],
   [key(BROKEN), [key(BROKEN), key(POST)]],
 ]);
 
