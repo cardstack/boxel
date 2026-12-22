@@ -55,7 +55,8 @@ if (typeof module !== 'undefined') {
           // A runner has no GPU, so Chrome gets a WebGL context only from
           // SwiftShader, which it offers only with this flag (and not with
           // --disable-software-rasterizer). Pret UI's ModelViewer needs one:
-          // without it, <model-viewer> throws as soon as it mounts.
+          // without it, the component starts in its error state instead of
+          // its poster, and its load tests can't run.
           '--enable-unsafe-swiftshader',
           '--js-flags=--max-old-space-size=4096 --expose-gc',
           '--enable-precise-memory-info',

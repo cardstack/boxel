@@ -28,7 +28,7 @@ It is not routed by **MediaViewer** unless a host opts in: `installModelAdapter(
 
 **The phase is public** — poster, loading, ready, error — so a host can reflect it.
 
-**Failure is a state with a message and a link, not a grey box.** A model that will not load is the normal case offline, behind auth, or on a machine with no WebGL, so the error names itself and the file is still offered as a link.
+**Failure is a state with a message and a link, not a grey box.** A model that will not load is the normal case offline, behind auth, or on a machine with no WebGL, so the error names itself and the file is still offered as a link. A browser that can't create a WebGL2 context, such as one with hardware acceleration turned off, skips the poster: the component starts in the error phase, says WebGL isn't available, and offers the file.
 
 ## Prior art
 
