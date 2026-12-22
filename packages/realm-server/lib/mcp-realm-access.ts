@@ -9,9 +9,9 @@
 // to `/mcp`'s Limits step (`mcp-limits.ts`): the prerender pool's rate
 // bucket its descriptor names, and, for a search, the search admission gate.
 // The tool call's own token, from the connection's `call` bucket, was taken
-// before the tool ran (`mcpCallTaker`). The calls served are the ones named
-// below; every other call is refused `not-implemented` as a value
-// (`realmAccessWith`).
+// before the tool ran (`mcpCallTaker`). Every call of the contract is served
+// below; `realmAccessWith` refuses one this file doesn't name
+// `not-implemented` as a value.
 //
 // Nothing here decides a permission: Clear refuses what the credential can't
 // do, and the procedure holds each workspace's actions to the caller's
@@ -1637,8 +1637,9 @@ function isAlreadyExists(error: { status: number; title?: string }): boolean {
 // for the caller.
 function codeOfStatus(status: number): RealmRefusalCode {
   switch (status) {
-    // A 405 is a card+json removal of a path that holds a file rather than a
-    // card, which the model removes with `deleteFile` instead.
+    // A 405 is a method the route doesn't serve at that URL, such as a
+    // card+json removal of a URL that names a file by its extension: the
+    // caller's request is wrong, not the realm unavailable.
     case 400:
     case 405:
     case 413:

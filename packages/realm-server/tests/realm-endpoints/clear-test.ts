@@ -3117,6 +3117,162 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('deleting through /mcp', function () {
+    // The same removal through `DELETE` and through `RealmAccess`'s
+    // `deleteCard` and `deleteFile`, for each caller in each kind of realm:
+    // a card the realm holds, a file it holds, a path holding nothing, and a
+    // card removal of a path that holds a file. Each transport removes from a
+    // directory of its own, written before the removal, so a removal through
+    // one never meets the other's. The route's answer is read back as the
+    // connector would name it: a removal as removed, a refusal by its code.
+    test('answers as the delete routes do', async function (assert) {
+      // 125 removals through each transport, each waiting on its own index
+      // pass, take longer than the default minute.
+      assert.timeout(300_000);
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read boxel:write',
+          { origin },
+        );
+        callers.push([`${label}, boxel:write`, token]);
+      }
+      // How the connector names the route's own refusal of a removal, by the
+      // status it answers with (see `codeOfStatus`).
+      let codeOfDeleteStatus = (status: number) =>
+        status === 404
+          ? 'not-found'
+          : status === 403
+            ? 'forbidden'
+            : status === 400 || status === 405 || status === 415
+              ? 'invalid-input'
+              : `status ${status}`;
+      type Removal = 'deleteCard' | 'deleteFile';
+      let removals: [string, Removal, string][] = [
+        ['a card the realm holds', 'deleteCard', 'card'],
+        ['a file the realm holds', 'deleteFile', 'note.md'],
+        ['a card that is not there', 'deleteCard', 'missing'],
+        ['a file that is not there', 'deleteFile', 'missing.md'],
+        ['a card removal of a file', 'deleteCard', 'note.md'],
+      ];
+      let removed = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        // What each removal finds, in its transport's directory: every
+        // directory this realm's cases use, written in one batch, since a
+        // write per directory is too slow for the module's timeout.
+        let card = JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { firstName: 'Removed' },
+            meta: {
+              adoptsFrom: { module: `${target.url}person`, name: 'Person' },
+            },
+          },
+        });
+        let fixtures = new Map<string, string>();
+        let first = removed;
+        for (let i = 0; i < callers.length * removals.length * 2; i++) {
+          fixtures.set(`removal-${first + i}/note.md`, '# Note\n');
+          fixtures.set(`removal-${first + i}/card.json`, card);
+        }
+        await target.writeMany(fixtures);
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          for (let [removal, call, name] of removals) {
+            let at = `${kind} | ${label} | ${removal}`;
+            let httpDir = `removal-${removed++}`;
+            let mcpDir = `removal-${removed++}`;
+            let response = await target.handle(
+              new Request(`${target.url}${httpDir}/${name}`, {
+                method: 'DELETE',
+                headers: {
+                  Accept:
+                    call === 'deleteCard'
+                      ? SupportedMimeType.CardJson
+                      : SupportedMimeType.CardSource,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+              }),
+            );
+            if (!response) {
+              throw new Error(`${at}: the realm did not answer`);
+            }
+            let route: unknown;
+            if (response.status === 204) {
+              route = { removed: true };
+            } else {
+              let worded = await refusalFromHttpResponse(response.clone());
+              if (worded?.reason.code === 'insufficient-scope') {
+                // Clear refuses a read-only connection's write at its
+                // ceiling, which HTTP words as a scope the route lacks.
+                route = { refused: 'ceiling-exceeded' };
+              } else if (worded) {
+                route = {
+                  refused: connectorRefusal({
+                    refusal: true,
+                    kind: 'final',
+                    reason: worded.reason,
+                    ...(worded.shown ? { shown: worded.shown } : {}),
+                    requester: caller.requester,
+                    message: '',
+                  }).refused,
+                };
+              } else {
+                route = { refused: codeOfDeleteStatus(response.status) };
+              }
+            }
+            let connector = await access[call](
+              {
+                url: `${target.url}${mcpDir}/${name}`,
+                writeId: 'w-clear-delete',
+              },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : { removed: true },
+              route,
+              `${at}: ${response.status}`,
+            );
+          }
+        }
+      }
+    });
+  });
+
   module('writing a declared create beside a policy change', function () {
     // An OAuth bearer's batch through `POST /_atomic` is held to the
     // policy-change guard (ADR 021 §1.6) on the path that writes a card

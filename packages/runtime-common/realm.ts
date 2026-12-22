@@ -25331,16 +25331,16 @@ export class Realm {
       let seen = await admission.seenBy(err);
       // The commit's own refusal of what the caller may not change, such as
       // an OAuth caller's removal of a policy card (ADR 021 §1.6), which the
-      // route answered as a handler's thrown `CardError`.
-      if (
-        seen instanceof CardError &&
-        !isOperationFailure(seen) &&
-        seen.status < 500
-      ) {
+      // route answered as a handler's thrown `CardError`. None of these
+      // carries `meta`: the one that does (the policy-share audit's) is
+      // never reached, since an OAuth caller's policy change is refused
+      // first.
+      if (seen instanceof CardError && seen.status < 500) {
         let refused = cardWriteRefused(clearance, {
           status: seen.status,
           ...(seen.title !== undefined ? { title: seen.title } : {}),
           detail: seen.message,
+          ...(seen.id ? { id: seen.id } : {}),
         });
         this.#batchRefusals.add(refused);
         return refused;

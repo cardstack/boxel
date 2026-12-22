@@ -1427,12 +1427,9 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
   if (served.has('deleteCard') && served.has('writeSource')) {
-    tests[
-      'deleteCard: a card at a stale validator is kept, and without one is removed'
-    ] = async (assert) => {
-      let { url, writer: caller } = await writer();
-      let card = writtenIn(url, 'card');
-      let written = await harness.access().writeSource(
+    // A card of the workspace's type, written for a removal case to remove.
+    let writeCard = async (caller: C, url: string, card: string) =>
+      await harness.access().writeSource(
         {
           url: `${card}.json`,
           content: JSON.stringify({
@@ -1451,6 +1448,12 @@ export function realmAccessContract<C extends McpCaller>(
         },
         caller,
       );
+    tests[
+      'deleteCard: a card at a stale validator is kept, and without one is removed'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let card = writtenIn(url, 'card');
+      let written = await writeCard(caller, url, card);
       assert.ok(!isRealmRefusal(written), JSON.stringify(written));
       await refusedAs(
         assert,
@@ -1469,6 +1472,27 @@ export function realmAccessContract<C extends McpCaller>(
         'not-found',
       );
     };
+    if (served.has('readCard')) {
+      tests[
+        'deleteCard: a card at the validator readCard answered is removed'
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let card = writtenIn(url, 'card');
+        let written = await writeCard(caller, url, card);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        let read = await harness.access().readCard({ url: card }, caller);
+        assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+        let { etag } = read as CardDocument;
+        assert.ok(etag, 'the read answers a validator');
+        let removed = await removals.deleteCard(caller, card, etag);
+        assert.ok(!isRealmRefusal(removed), JSON.stringify(removed));
+        await refusedAs(
+          assert,
+          harness.access().readCard({ url: card }, caller),
+          'not-found',
+        );
+      };
+    }
   }
 
   // An atomic batch, where the implementation serves it: each file in the

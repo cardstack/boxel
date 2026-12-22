@@ -1024,6 +1024,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           'a removal at the permissions path',
         ],
         [
+          at('DELETE', '_permissions', { Accept: SupportedMimeType.CardJson }),
+          'permissions-path.write',
+          'administer',
+          'a card removal at the permissions path (deleteCard)',
+        ],
+        [
+          at('DELETE', '_permissions', {
+            Accept: SupportedMimeType.CardSource,
+          }),
+          'permissions-path.write',
+          'administer',
+          'a source removal at the permissions path (deleteFile)',
+        ],
+        [
           at('OPTIONS', '_permissions'),
           'permissions-path.other',
           'administer',
