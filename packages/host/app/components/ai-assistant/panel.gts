@@ -106,14 +106,13 @@ export default class AiAssistantPanel extends Component<Signature> {
               as |pastSessionsLoading|
             }}
               <ContextButton
-                title='Past Sessions'
                 class='button past-sessions-button
                   {{if
                     this.hasOtherActiveSessions
                     "has-other-active-sessions"
                   }}'
                 @icon={{HistoryIcon}}
-                @label='Past Sessions'
+                @label='Past sessions'
                 @size='base'
                 @variant='ghost'
                 @width='14'
@@ -128,7 +127,6 @@ export default class AiAssistantPanel extends Component<Signature> {
               />
             {{/let}}
             <ContextButton
-              title='Close AI Assistant'
               @icon='close'
               @size='base'
               @width='18'

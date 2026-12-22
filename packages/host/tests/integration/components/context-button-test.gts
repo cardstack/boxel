@@ -43,6 +43,15 @@ module('Integration | ContextButton', function (hooks) {
         selector,
       );
     }
+    assert.strictEqual(
+      parseFloat(
+        getComputedStyle(
+          document.querySelector('[data-test-xs-full-icon] svg')!,
+        ).width,
+      ),
+      20,
+      'an icon as wide as its button keeps its size',
+    );
   });
 
   test('an open menu and an active toggle take their variant fill', async function (assert) {

@@ -240,6 +240,13 @@ const ContextButton: TemplateOnlyComponent<Signature> = <template>
         --pretui-button-fg-hover: var(--_cb-open-fg);
       }
 
+      /* keeps its own size, even when the border leaves it less room */
+      .svg-icon,
+      .loading-icon {
+        flex: none;
+        max-width: none;
+      }
+
       .boxel-context-button.loading {
         pointer-events: none;
       }

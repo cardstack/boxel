@@ -634,7 +634,7 @@ export default class DetailPanel extends Component<Signature> {
                   @size='extra-small'
                   @variant='destructive'
                   {{on 'click' (fn @delete this.fileURL)}}
-                  @label='Delete Module'
+                  @label='Delete module'
                   data-test-delete-module-button
                 />
               {{/if}}
@@ -664,7 +664,7 @@ export default class DetailPanel extends Component<Signature> {
                   @size='extra-small'
                   @variant='destructive'
                   {{on 'click' (fn @delete this.fileURL)}}
-                  @label='Delete Module'
+                  @label='Delete module'
                   data-test-delete-module-button
                 />
               {{/if}}
