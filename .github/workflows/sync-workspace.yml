@@ -180,7 +180,12 @@ jobs:
           # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            tail -c 60000 <<< "$OUTPUT"
+            if [ "$(wc -c <<< "$OUTPUT")" -gt 60000 ]; then
+              echo "[Start of the output omitted. The job log has all of it.]"
+              tail -c 60000 <<< "$OUTPUT" | tail -n +2
+            else
+              echo "$OUTPUT"
+            fi
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -232,7 +237,12 @@ jobs:
           # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            tail -c 60000 <<< "$OUTPUT"
+            if [ "$(wc -c <<< "$OUTPUT")" -gt 60000 ]; then
+              echo "[Start of the output omitted. The job log has all of it.]"
+              tail -c 60000 <<< "$OUTPUT" | tail -n +2
+            else
+              echo "$OUTPUT"
+            fi
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -285,7 +295,12 @@ jobs:
           # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            tail -c 60000 <<< "$OUTPUT"
+            if [ "$(wc -c <<< "$OUTPUT")" -gt 60000 ]; then
+              echo "[Start of the output omitted. The job log has all of it.]"
+              tail -c 60000 <<< "$OUTPUT" | tail -n +2
+            else
+              echo "$OUTPUT"
+            fi
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
