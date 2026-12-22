@@ -190,8 +190,9 @@ function isLegacyRenderTimeout(error: SerializedError): boolean {
   );
 }
 
-// LEGACY READER, delete once no stored row predates the `sessionExpired`
-// marker: a refusal of the render's expired or revoked session recorded without
+// LEGACY READER, delete once no stored row holds such a refusal without the
+// `sessionExpired` marker (a revocation's row can be newer than the marker): a
+// refusal of the render's expired or revoked session recorded without
 // `CardError.fromFetchResponse` stamping it, recognized by its status and the
 // realm's wording at the end of its message. Only a render's own session can
 // be refused in these words, so it is never the card's error. Mirrored in

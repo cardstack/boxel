@@ -517,6 +517,16 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
+  for (let error of [legacySessionExpiry, legacySessionRevocation]) {
+    test(`a stored 500 worded “${error.message}” still gates search`, async function (assert) {
+      await fixture.storeRenderError('n1', { ...error, status: 500 });
+      assert.deepEqual((await fixture.search()).ids, idsWithout('n1'));
+      assert.deepEqual(await fixture.sweepFinds(), []);
+      // Heal it, so the store is in step again when the test closes.
+      await fixture.htmlPass(new Map());
+    });
+  }
+
   test('a request failure with no render to keep is retried by the transient lane alone', async function (assert) {
     await fixture.dropRenderings('n3');
     await fixture.htmlPass(new Map([[cardURL('n3'), requestFails]]));
