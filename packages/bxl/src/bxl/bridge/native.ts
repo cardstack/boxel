@@ -729,7 +729,15 @@ function annotateBuiltinFilters(
     case 'def': {
       const nextDefs = new Set(localDefs);
       nextDefs.add(node.name);
-      annotateBuiltinFilters(node.body, registry, nextDefs);
+      // A filter parameter shadows a builtin of the same name in the body,
+      // so `def clampMin(val; floor): …` reads its argument, not `floor/0`.
+      const bodyDefs = new Set(nextDefs);
+      for (const arg of node.args) {
+        if (arg.type === 'filterArg') {
+          bodyDefs.add(arg.name);
+        }
+      }
+      annotateBuiltinFilters(node.body, registry, bodyDefs);
       return mark(annotateBuiltinFilters(node.next, registry, nextDefs));
     }
     case 'filter':

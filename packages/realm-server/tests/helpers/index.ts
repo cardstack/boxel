@@ -2333,6 +2333,8 @@ export async function runTestRealmServer({
     testRealmAdapter,
     matrixClient,
     virtualNetwork,
+    realms,
+    reconciler,
   };
 }
 

@@ -5,19 +5,25 @@ import {
   type AutomationTrigger,
   type TriggerRunState,
 } from '@cardstack/runtime-common/automation-schedule';
-import { BATCHED_AI_RESERVE_FACTOR } from './automation-ai-spending.ts';
 import { BYTES_PER_GB, type Pricing } from './pricing.ts';
 
 // What switching an automation on is likely to cost a month, shown on the
 // switch-on screen beside the monthly cap it asks for.
 //
-// Each run is priced at the most its caps let it spend on compute, network
-// and AI, the charges a run's caps bound, with AI doubled for an automation
-// that turns on `batchedAI` (`runCostCeiling`). Two charges the payer also pays
-// are outside the estimate, listed in `uncountedChargeKinds`: the indexing a
-// run's writes cause, which no cap bounds and which ADR 029 §1.5 keeps out of
-// the per-run cost, and the daily storage of the files its runs create, which
-// depends on what the realm keeps rather than on any one run.
+// Each run is priced at what it is likely to cost (`expectedPerRun`): the
+// most its caps let it spend on compute and network, and for AI, the same
+// pessimistic estimate from the automation's past runs that its admission
+// holds (`aiHoldEstimate` in `automation-spending.ts`, ADR 067 §1.2). Before
+// any run has spent on AI there is nothing to estimate from, so the estimate
+// leaves AI out and says so (`aiUnmeasured`): the AI spending cap is a limit,
+// not what runs spend, and pricing AI at it overstated a month hundreds of
+// times over. A Run now or a Preview measures it. The most a run can cost
+// under its caps (`runCostCeiling`) is reported beside it as `perRun`. Two charges the
+// payer also pays are outside the estimate, listed in `uncountedChargeKinds`:
+// the indexing a run's writes cause, which no cap bounds and which ADR 029
+// §1.5 keeps out of the per-run cost, and the daily storage of the files its
+// runs create, which depends on what the realm keeps rather than on any one
+// run.
 //
 // The runs counted in a month are:
 //
@@ -47,30 +53,24 @@ export const UNCOUNTED_CHARGE_KINDS = ['run_indexing', 'storage'] as const;
 // The caps that bound what one run can cost. A run's compute is bounded by
 // its time limit, its network by the bytes its `callApi` calls may download,
 // and its AI by its AI spending cap (ADR 029 §1.5), which is already in
-// credits. `batchedAI` is whether the run's automation batches AI requests.
+// credits.
 export interface RunCostCaps {
   seconds: number;
   responseBytes: number;
   aiCredits: number;
-  batchedAI?: boolean;
 }
 
 // The most one run's compute, network and AI can cost under its caps, in
 // credits, before rounding. This is the one place that ceiling is computed:
-// an automation's minimum balance (ADR 029 §1.5, "the most one of its runs
-// can cost") comes from `runCostCeiling` too (`automation-spending.ts`), so
-// the balance a run is admitted against and the estimate shown at switch-on
-// can't drift apart.
+// the estimate shown at switch-on, and an automation's minimum balance
+// (`automation-spending.ts`), which prices it with an estimate of the run's
+// AI from its automation's past runs in place of the cap (ADR 067 §1.2). So
+// the two can't drift apart.
 //
-// For an automation that batches AI requests, the AI part is
-// `BATCHED_AI_RESERVE_FACTOR` times the AI spending cap (ADR 030 §1.4). The
-// first `aiCredits` bounds the run's own AI, its batches included: each batch
-// reserves twice its worst case at the normal price against that cap, and
-// gives back half when a later pass of the run sends the same requests at the
-// normal price after the batch misses its deadline. The second is headroom
-// for a run whose batch is billed after a later pass's admission, when the
-// run's own credit hold no longer covers it. The factor bounds spending and
-// is never charged.
+// The AI part is the AI spending cap once, whether or not the automation
+// batches AI requests. The cap already bounds the run's batches and their
+// fallbacks: each batch reserves its worst case at the batch price plus its
+// worst case at the normal price against it.
 //
 // The ceiling leaves out the indexing the run's writes cause (ADR 029 §1.5).
 // That time depends on how many cards link to what the run wrote, which no
@@ -97,9 +97,7 @@ export function runCostCeiling(
     margin *
     CREDITS_PER_USD;
   // AI carries no margin (ADR 029 §1.1), and the cap is already in credits.
-  let aiCredits = caps.batchedAI
-    ? caps.aiCredits * BATCHED_AI_RESERVE_FACTOR
-    : caps.aiCredits;
+  let { aiCredits } = caps;
   return {
     computeCredits,
     networkCredits,
@@ -178,20 +176,30 @@ export interface AutomationEstimateInput {
   runState?: Readonly<Record<string, TriggerRunState | undefined>>;
   // Credits the person's recent Preview runs of this automation cost.
   recentPreviewCredits?: number;
+  // The estimate of one run's AI from the automation's past runs
+  // (`aiHoldEstimate`), which prices its AI. Null when no past run spent on
+  // AI.
+  aiHold: number | null;
 }
 
 export interface AutomationEstimate {
   // The pricing version the estimate was priced at.
   pricingVersion: string;
+  // The most one run can cost under its caps.
   perRun: RunCostCeiling;
+  // What one run is likely to cost: `perRun` with its AI at the estimate
+  // from the automation's past runs, or with no AI when there is none.
+  expectedPerRun: RunCostCeiling;
+  // True when no past run has spent on AI, so `expectedPerRun` and
+  // `credits` leave AI out although the caps allow it.
+  aiUnmeasured: boolean;
   // Runs in a month across cron triggers without `until` or `count`.
   unboundedRunsPerMonth: number;
   // Runs in a month across cron triggers with `until` or `count`.
   boundedRunsPerMonth: number;
   // `once` triggers that haven't fired.
   onceRuns: number;
-  // The per-run ceiling times every run counted, rounded up to whole
-  // credits.
+  // `expectedPerRun` times every run counted, rounded up to whole credits.
   credits: number;
   // Charges the payer can incur that `credits` doesn't include.
   uncountedChargeKinds: readonly (typeof UNCOUNTED_CHARGE_KINDS)[number][];
@@ -261,14 +269,20 @@ export function estimateAutomationCost(
   });
 
   let perRun = runCostCeiling(input.caps, pricing);
+  let expectedPerRun = runCostCeiling(
+    { ...input.caps, aiCredits: input.aiHold ?? 0 },
+    pricing,
+  );
   let runs = unboundedRunsPerMonth + boundedRunsPerMonth + onceRuns;
   let estimate: AutomationEstimate = {
     pricingVersion: pricing.version,
     perRun,
+    expectedPerRun,
+    aiUnmeasured: input.aiHold === null && input.caps.aiCredits > 0,
     unboundedRunsPerMonth,
     boundedRunsPerMonth,
     onceRuns,
-    credits: Math.ceil(perRun.totalCredits * runs),
+    credits: Math.ceil(expectedPerRun.totalCredits * runs),
     uncountedChargeKinds: UNCOUNTED_CHARGE_KINDS,
     webhookTriggers,
     triggers: estimates,
