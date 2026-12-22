@@ -2,7 +2,13 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
-import { emit, firstDefined } from '../pretui-primitives';
+import {
+  emit,
+  firstDefined,
+  resolveSize,
+  type PretuiSize,
+  type PretuiSizeArg,
+} from '../pretui-primitives';
 
 export interface SwitchSignature {
   Args: {
@@ -10,6 +16,10 @@ export interface SwitchSignature {
     defaultChecked?: boolean;
     disabled?: boolean;
     controlId?: string;
+    /** the switch's accessible name, read but not shown; leave it out when
+     *  a <label for>, Field or aria-labelledby names it */
+    label?: string;
+    size?: PretuiSizeArg;
     onCheckedChange?: (checked: boolean) => void;
     /** aliases of @checked */
     isSelected?: boolean;
@@ -37,6 +47,9 @@ export class Switch extends Component<SwitchSignature> {
   get on() {
     return this.controlled ?? this.internal;
   }
+  get size(): PretuiSize {
+    return resolveSize(this.args.size);
+  }
   toggle = () => {
     if (this.disabled) {
       return;
@@ -47,6 +60,18 @@ export class Switch extends Component<SwitchSignature> {
     }
     emit([this.args.onCheckedChange, this.args.onChange], next);
   };
+  // A button clicks on every Enter keydown, and a held key repeats keydown,
+  // so without this a held Enter flips the switch over and over. Space
+  // clicks on keyup and can't repeat.
+  ignoreHeldEnter = (event: Event) => {
+    if (
+      event instanceof KeyboardEvent &&
+      event.key === 'Enter' &&
+      event.repeat
+    ) {
+      event.preventDefault();
+    }
+  };
   <template>
     <button
       type='button'
@@ -55,37 +80,63 @@ export class Switch extends Component<SwitchSignature> {
       aria-checked={{if this.on 'true' 'false'}}
       class='pretui-switch'
       data-state={{if this.on 'checked' 'unchecked'}}
+      data-size={{this.size}}
       disabled={{this.disabled}}
       data-test-pretui-switch
       {{on 'click' this.toggle}}
+      {{on 'keydown' this.ignoreHeldEnter}}
       ...attributes
-    ><span class='pretui-switch-thumb'></span></button>
+    >{{! a span, not VisuallyHidden: a switch's children are presentational,
+      and realm lint rejects any component inside one }}
+      {{#if @label}}<span
+          class='pretui-switch-label'
+          data-test-pretui-switch-label
+        >{{@label}}</span>{{/if}}<span
+        class='pretui-switch-thumb'
+        aria-hidden='true'
+      ></span></button>
     <style scoped>
       @layer PretComponent {
+        /* @size sets the font-size, as on Button, and the geometry is in
+           em, so a Switch scales with the Button beside it. At m the track
+           is 30×18px with a 14px thumb. */
         .pretui-switch {
+          --_h: 1.44em;
+          --_w: 2.4em;
+          --_pad: 0.16em;
           position: relative;
-          width: 30px;
-          height: 18px;
-          border-radius: 9px;
-          background: var(
-            --pretui-control-border,
-            var(--line-strong, var(--boxel-400))
-          );
+          flex: none;
+          box-sizing: border-box;
+          width: var(--_w);
+          height: var(--_h);
+          border-radius: calc(var(--_h) / 2);
+          background-color: var(--pretui-control-border, var(--input));
           cursor: pointer;
           border: 0;
           padding: 0;
-          transition: background var(--pretui-dur-snap, 180ms)
+          font-size: var(--pretui-size-m, var(--text-ui-md, 0.78rem));
+          transition: background-color var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
-          flex: none;
+        }
+        .pretui-switch[data-size='xs'] {
+          font-size: var(--pretui-size-xs, var(--text-ui-xs, 0.66rem));
+        }
+        .pretui-switch[data-size='s'] {
+          font-size: var(--pretui-size-s, var(--text-ui-sm, 0.72rem));
+        }
+        .pretui-switch[data-size='l'] {
+          font-size: var(--pretui-size-l, var(--text-ui-lg, 0.875rem));
+        }
+        .pretui-switch[data-size='xl'] {
+          font-size: var(--pretui-size-xl, var(--text-ui-xl, 1rem));
         }
         /* Stretches the hit area to the 24px minimum target of WCAG 2.5.8
-           on the short axis, leaving the drawn track as it is. The inset
-           reads the track's own height, so the target stays 24px tall if
-           that height changes. */
+           on the short axis, leaving the drawn track as it is. A track
+           already 24px tall keeps its own box. */
         .pretui-switch::before {
           content: '';
           position: absolute;
-          inset: calc((100% - 24px) / 2) 0;
+          inset: min(0px, calc((100% - 24px) / 2)) 0;
         }
         .pretui-switch:focus-visible {
           outline: 2px solid var(--ring);
@@ -98,26 +149,63 @@ export class Switch extends Component<SwitchSignature> {
           );
         }
         .pretui-switch[data-state='checked'] {
-          background: var(--primary);
+          background-color: var(--primary);
         }
         .pretui-switch:disabled {
           opacity: 0.45;
           cursor: default;
         }
+        /* VisuallyHidden's clip pattern: read, never shown */
+        .pretui-switch-label {
+          position: absolute;
+          inline-size: 1px;
+          block-size: 1px;
+          margin: -1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+          white-space: nowrap;
+        }
         .pretui-switch-thumb {
           position: absolute;
-          top: 2px;
-          left: 2px;
-          width: 14px;
-          height: 14px;
+          top: var(--_pad);
+          inset-inline-start: var(--_pad);
+          width: calc(var(--_h) - 2 * var(--_pad));
+          height: calc(var(--_h) - 2 * var(--_pad));
           border-radius: 50%;
-          background: var(--card);
-          box-shadow: 0 1px 2px var(--shadow-ink-mid, rgb(0 0 0 / 0.08));
+          /* --background rather than --card, which in a dark theme sits
+             too close to --input */
+          background-color: var(--background);
+          /* the edge keeps the thumb visible in a theme whose --background
+             and --input meet; --foreground so it inverts in dark mode */
+          box-shadow:
+            0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
+            0 1px 2px var(--shadow-ink-mid, rgb(0 0 0 / 0.08));
           transition: transform var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }
         .pretui-switch[data-state='checked'] .pretui-switch-thumb {
-          transform: translateX(12px);
+          transform: translateX(calc(var(--_w) - var(--_h)));
+        }
+        .pretui-switch[data-state='checked']:dir(rtl) .pretui-switch-thumb {
+          transform: translateX(calc(var(--_h) - var(--_w)));
+        }
+        /* forced colors drop backgrounds and shadows, which are all the
+           track and thumb are drawn with */
+        @media (forced-colors: active) {
+          .pretui-switch {
+            border: 1px solid ButtonText;
+          }
+          /* the border would push the thumb 1px off center */
+          .pretui-switch-thumb {
+            margin: -1px;
+            background-color: ButtonText;
+          }
+          .pretui-switch[data-state='checked'] {
+            background-color: Highlight;
+          }
+          .pretui-switch[data-state='checked'] .pretui-switch-thumb {
+            background-color: HighlightText;
+          }
         }
         @media (prefers-reduced-motion: reduce) {
           .pretui-switch,
