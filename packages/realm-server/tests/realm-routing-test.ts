@@ -439,12 +439,12 @@ module(basename(import.meta.filename), function () {
           {
             path: '/blog',
             redirectTo: 'https://blog.example.com/',
-            statusCode: 301,
+            statusCode: 302,
           },
           { path: '/ambiguous', redirectTo: '/elsewhere', statusCode: 302 },
           { path: '/salvaged', id: `${realmURL.href}white-paper` },
         ],
-        'relative reference resolved against the realm root; cross-realm rule filtered; trailing-slash rule normalized to /trailing; redirect rules surface with their (default) status; the invalid javascript: target is dropped; a rule with both targets resolves as a redirect; self-redirect and ring rules dropped; a rule whose redirect target is malformed falls back to its card',
+        'relative reference resolved against the realm root; cross-realm rule filtered; trailing-slash rule normalized to /trailing; redirect rules surface with status 302, even one written with 301; the invalid javascript: target is dropped; a rule with both targets resolves as a redirect; self-redirect and ring rules dropped; a rule whose redirect target is malformed falls back to its card',
       );
     });
 
@@ -598,7 +598,7 @@ module(basename(import.meta.filename), function () {
 
       assert.deepEqual(map, [
         { path: '/', id: `${realmURL.href}home` },
-        { path: '/old', redirectTo: '/', statusCode: 301 },
+        { path: '/old', redirectTo: '/', statusCode: 302 },
       ]);
     });
 
@@ -628,6 +628,35 @@ module(basename(import.meta.filename), function () {
         ],
         'the stored tree has the new route',
       );
+    });
+
+    test('a tree stored when routes could answer 301 answers 302', async function (assert) {
+      // What an index stored when a redirect route and an alias could
+      // answer 301.
+      await dbAdapter.execute(
+        `UPDATE realm_meta SET value = jsonb_set(jsonb_set(value, '{hostRoutes,routes,1,statusCode}', '301'::jsonb), '{hostRoutes,routes,2,statusCode}', '301'::jsonb) WHERE realm_url = $1`,
+        { bind: [realmURL.href] },
+      );
+      testRealm.clearRealmIndexCaches();
+
+      let { routes } = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        routes.map((route) => [
+          route.fullPath,
+          route.kind === 'fixed-card' ? undefined : route.statusCode,
+        ]),
+        [
+          ['/', undefined],
+          ['/old', 302],
+          ['/people/:person_id', 302],
+          ['/:person_slug', undefined],
+        ],
+        'the redirect and the alias answer 302',
+      );
+      assert.deepEqual(await testRealm.getHostRoutingMap(), [
+        { path: '/', id: `${realmURL.href}home` },
+        { path: '/old', redirectTo: '/', statusCode: 302 },
+      ]);
     });
 
     test('an index written before the routes were stored gets them from an index of realm.json', async function (assert) {

@@ -7,6 +7,7 @@ import { module, test } from 'qunit';
 import {
   CATALOG_REALM_PREFIX,
   SupportedMimeType,
+  type LintArgs,
   type Realm,
 } from '@cardstack/runtime-common';
 import {
@@ -682,8 +683,8 @@ return await realm.capture('seen.json');`,
     // the realm's lint deletes unused base imports; the test realm's lint
     // passes text through, so this one does just that
     let passThrough = adapter.lintStub;
-    adapter.lintStub = async (request: Request) => ({
-      output: (await request.text()).replace(unusedImport, ''),
+    adapter.lintStub = async ({ source }: LintArgs) => ({
+      output: source.replace(unusedImport, ''),
       fixed: true,
       messages: [],
     });

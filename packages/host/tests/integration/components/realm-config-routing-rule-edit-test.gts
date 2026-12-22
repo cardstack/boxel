@@ -14,7 +14,10 @@ import { module, test } from 'qunit';
 
 import {
   baseRealm,
+  CLIENT_IP_HEADER,
   PermissionsContextName,
+  rri,
+  type LooseSingleCardDocument,
   type Permissions,
 } from '@cardstack/runtime-common';
 
@@ -27,6 +30,7 @@ import {
   setupIntegrationTestRealm,
   setupOperatorModeStateCleanup,
 } from '../../helpers';
+import { setupCatalogTestSubset } from '../../helpers/catalog-test-subset';
 import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderCard, renderComponent } from '../../helpers/render-component';
@@ -89,17 +93,28 @@ module(
       autostart: true,
     });
 
+    let anonymousHandler:
+      | ((request: Request) => Promise<Response | null>)
+      | undefined;
+    hooks.afterEach(function () {
+      if (anonymousHandler) {
+        getService('network').virtualNetwork.unmount(anonymousHandler);
+        anonymousHandler = undefined;
+      }
+    });
+
     async function renderRealmConfigEdit(
       hostRoutingRules: Array<Record<string, unknown>>,
       relationships?: Record<string, unknown>,
       // `shop` adds a Category card and a Product card linked to it.
       // `publicRead` lets visitors who are not signed in read the realm.
-      // `policy` is the policy card the realm config names.
+      // `policy` is the policy card the realm config names. A realm with one
+      // judges each request by its permissions and the policy.
       opts: {
         closed?: boolean;
         shop?: boolean;
         publicRead?: boolean;
-        policy?: string;
+        policy?: LooseSingleCardDocument;
       } = {},
     ) {
       let loader = getService('loader-service').loader;
@@ -134,8 +149,9 @@ module(
         @field category = linksTo(Category);
       }
 
-      let { adapter } = await setupIntegrationTestRealm({
+      let { realm, adapter } = await setupIntegrationTestRealm({
         mockMatrixUtils,
+        ...(opts.policy ? { enforcePermissions: true as const } : {}),
         permissions: {
           '@testuser:localhost': ['read', 'write', 'realm-owner'],
           ...(opts.publicRead ? { '*': ['read'] } : {}),
@@ -158,12 +174,15 @@ module(
               })()
             : {}),
           'index.json': new CardsGrid(),
+          ...(opts.policy ? { 'policies/site.json': opts.policy } : {}),
           'realm.json': {
             data: {
               type: 'card',
               attributes: {
                 hostRoutingRules,
-                ...(opts.policy ? { policy: opts.policy } : {}),
+                ...(opts.policy
+                  ? { policy: `${testRealmURL}policies/site` }
+                  : {}),
               },
               ...(relationships ? { relationships } : {}),
               meta: {
@@ -176,6 +195,28 @@ module(
           },
         },
       });
+
+      if (opts.policy) {
+        // The realm server stamps each request with the caller's address,
+        // which the realm needs to admit a visitor who isn't signed in. The
+        // test network sends none, and a request sent while a render is under
+        // way would be taken for the realm's own, so the request the editor
+        // sends without a session goes to the realm as the server would send
+        // it.
+        anonymousHandler = async (request: Request) => {
+          if (
+            request.headers.has('Authorization') ||
+            !request.url.startsWith(`${testRealmURL}Pet/`)
+          ) {
+            return null;
+          }
+          request.headers.set(CLIENT_IP_HEADER, '127.0.0.1');
+          return await realm.handle(request);
+        };
+        getService('network').virtualNetwork.mount(anonymousHandler, {
+          prepend: true,
+        });
+      }
 
       let operatorModeStateService = getService('operator-mode-state-service');
       operatorModeStateService.restore({
@@ -233,47 +274,29 @@ module(
       await waitFor(
         `[data-test-card-chooser-modal] [data-test-realm-url="${testRealmURL}"]`,
       );
-      // The realm picker is wrapped in WithKnownRealmsLoaded, which
-      // renders a `<:loading>` block until the realms list resolves;
-      // the actual picker trigger is only present in the `<:default>`
-      // block. Wait for it. Scoping to `[data-test-card-chooser-modal]`
-      // dodges the operator-mode SearchSheet, which renders its own
-      // (unlocked) RealmPicker alongside the modal's.
-      await waitFor('[data-test-card-chooser-modal] [data-test-realm-picker]');
-
-      // power-select reflects `@disabled` on the trigger as
-      // `aria-disabled="true"` — this is the reliable signal for
-      // "the realm picker is locked". A custom dynamic data-test
-      // attribute bound through Picker's `...attributes` does not
-      // round-trip its reactivity through the BoxelMultiSelect →
-      // PowerSelect → ember-basic-dropdown chain.
-      assert
-        .dom('[data-test-card-chooser-modal] [data-test-realm-picker]')
-        .hasAttribute('aria-disabled', 'true', 'the realm picker is locked');
-      // The picker's selected pill must NOT be the "All" / "Select All"
-      // option. If `consumingRealm` doesn't reach the chooser,
-      // `initialSelectedRealmsForPanel` returns undefined,
-      // `selectedRealms` stays empty, and `pickerSelected` falls back
-      // to the `Select All (...)` option (labeled "All") — meaning
-      // search is unscoped (the original code-submode bug).
-      // Check the selected-pill's own `data-test-boxel-picker-selected-item`
-      // value rather than the realm name, because the user-visible
-      // realm name comes from `realm.info()` and shows the
-      // "Unnamed Workspace" placeholder until that async fetch resolves.
+      // A locked scope renders as a fixed label, not a dropdown. The name
+      // carries the realm it is fixed to, which is checked by id because the
+      // user-visible name races `realm.info()`. If `consumingRealm` doesn't
+      // reach the chooser, nothing is selected and the label falls back to
+      // the unscoped "All" option.
+      await waitFor(
+        '[data-test-card-chooser-modal] [data-test-realm-picker-fixed]',
+      );
       assert
         .dom(
-          '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-selected-item="All"]',
+          `[data-test-card-chooser-modal] [data-test-realm-picker-fixed-name="${testRealmURL}"]`,
         )
-        .doesNotExist(
-          'the realm picker is scoped to a specific realm, not the unscoped "All" select-all pill',
-        );
+        .exists('the realm is fixed to the consuming realm');
       assert
         .dom(
-          '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-remove-button]',
+          '[data-test-card-chooser-modal] [data-test-realm-picker-fixed-name]',
         )
-        .doesNotExist(
-          'the consuming-realm pill does not offer a remove affordance when the picker is locked',
-        );
+        .exists({ count: 1 }, 'no other realm is in scope');
+      assert
+        .dom(
+          '[data-test-card-chooser-modal] [data-test-realm-picker] [data-test-boxel-picker-trigger]',
+        )
+        .doesNotExist('the locked realm offers no dropdown to change it');
       assert
         .dom(
           `[data-test-card-chooser-modal] [data-test-realm-url="${testRealmURL}"]`,
@@ -597,8 +620,12 @@ module(
         .dom('[data-test-redirect-input]')
         .hasValue('/terms', 'the stored target is shown');
       assert
-        .dom('[data-test-status-code-select]')
-        .containsText('301', 'the stored status code is selected');
+        .dom('[data-test-routing-rule-edit]')
+        .doesNotContainText(
+          'Redirect type',
+          'a redirect always answers 302, so no status code is offered',
+        );
+      assert.dom('[data-test-routing-rule-edit]').doesNotContainText('301');
       assert
         .dom('[data-test-add-new="instance"]')
         .doesNotExist('the card chooser is not shown for a redirect rule');
@@ -1669,6 +1696,35 @@ module(
 
     module('with Host Mode v2', function (hooks) {
       setupFeatureFlag(hooks, 'hostModeV2');
+      setupCatalogTestSubset(hooks);
+
+      // A policy that lets visitors who are not signed in read a pet when
+      // `anonymousRead`, and otherwise lets only signed-in callers read one.
+      function petPolicy(anonymousRead: boolean): LooseSingleCardDocument {
+        return {
+          data: {
+            type: 'card',
+            attributes: {
+              rules: [
+                {
+                  targetType: { module: `${testRealmURL}pet`, name: 'Pet' },
+                  grants: [
+                    anonymousRead
+                      ? { operation: 'read', where: 'actor() == "anonymous"' }
+                      : { operation: 'read' },
+                  ],
+                },
+              ],
+            },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+                name: 'RealmPolicy',
+              },
+            },
+          },
+        };
+      }
 
       test('the not found page is chosen with the card chooser, and removed', async function (assert) {
         let { adapter } = await renderRealmConfigEdit([
@@ -1899,13 +1955,17 @@ module(
       });
 
       test('a status page warns when visitors who are not signed in cannot read its card', async function (assert) {
-        await renderRealmConfigEdit([
-          { path: '404', card: './Pet/mango' },
-          { path: '500', card: './Pet/gone' },
-        ]);
+        await renderRealmConfigEdit(
+          [
+            { path: '404', card: './Pet/mango' },
+            { path: '500', card: './Pet/gone' },
+          ],
+          undefined,
+          { policy: petPolicy(false) },
+        );
 
         await waitFor(
-          '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
+          '[data-test-status-page="404"] [data-test-status-page-not-public]',
         );
         assert
           .dom(
@@ -1913,7 +1973,7 @@ module(
           )
           .containsText(
             'Visitors who aren’t signed in can’t see this card',
-            'the realm has no public read, so the field says visitors cannot see the card',
+            'the policy opens the card only to signed-in callers',
           );
         assert
           .dom('[data-test-status-page="404"] [data-test-status-page-card]')
@@ -1950,24 +2010,49 @@ module(
           .doesNotExist('a page with no card has no warning');
       });
 
-      test('a status page says the policy decides when the realm has a policy and no public read', async function (assert) {
+      test('a status page does not warn when the realm policy lets visitors who are not signed in read its card', async function (assert) {
         await renderRealmConfigEdit(
           [{ path: '404', card: './Pet/mango' }],
           undefined,
-          { policy: `${testRealmURL}policies/site` },
+          { policy: petPolicy(true) },
         );
 
         await waitFor(
-          '[data-test-status-page="404"] [data-test-status-page-not-public="unknown"]',
+          '[data-test-status-page="404"] [data-test-status-page-card]',
         );
+        // The editor asks the realm as such a visitor once the card loads.
+        await settled();
         assert
-          .dom(
-            '[data-test-status-page="404"] [data-test-status-page-not-public]',
-          )
-          .containsText(
-            'only if the workspace’s policy lets them read it',
-            'the editor cannot tell what the policy opens, so it says the policy decides',
-          );
+          .dom('[data-test-status-page-not-public]')
+          .doesNotExist('the policy opens the card to visitors');
+      });
+    });
+
+    test('the old address checkbox makes a card route an alias that answers 302', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/p/:id', card: './Pet/:id' },
+        { path: '/old/:id', card: './Pet/:id' },
+        { path: '/older/:id', card: './Pet/:id', statusCode: 301 },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      await waitFor('[data-test-route="2"] [data-test-route-alias] input');
+      assert
+        .dom('[data-test-route="3"] [data-test-route-alias] input')
+        .isChecked('a route written with 301 is an alias');
+
+      await click('[data-test-route="2"] [data-test-route-alias] input');
+      await waitForAsync(
+        async () => (await storedRules())[1].statusCode !== undefined,
+      );
+      assert.deepEqual((await storedRules())[1], {
+        path: '/old/:id',
+        card: './Pet/:id',
+        statusCode: 302,
       });
     });
 
@@ -2543,7 +2628,7 @@ module(
       await waitFor('[data-test-route="1"] [data-test-route-status]');
       assert
         .dom('[data-test-route="1"] [data-test-route-summary]')
-        .hasText('To /new (permanent)');
+        .hasText('To /new');
       assert
         .dom('[data-test-route="2"] [data-test-route-summary]')
         .hasText('Cards in Pet');

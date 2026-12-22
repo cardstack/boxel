@@ -18,14 +18,11 @@ import {
   type DBAdapter,
   type QueuePublisher,
   type MediaCacheAdapter,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   WRITE_CONTEXT_HEADERS,
 } from '@cardstack/runtime-common';
 import fsExtra from 'fs-extra';
 const { ensureDirSync } = fsExtra;
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import {
   httpLogging,
   instanceIdHeader,
@@ -955,18 +952,11 @@ export class RealmServer {
     ensureDirSync(realmsRootPath);
 
     this.serverURL = serverURL;
-    this.cardSizeLimitBytes = Number(
-      process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-    );
-    this.fileSizeLimitBytes = Number(
-      process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-    );
-    this.audioSizeLimitBytes = Number(
-      process.env.AUDIO_SIZE_LIMIT_BYTES ?? DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-    );
-    this.videoSizeLimitBytes = Number(
-      process.env.VIDEO_SIZE_LIMIT_BYTES ?? DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-    );
+    let sizeLimits = sizeLimitsFromEnv();
+    this.cardSizeLimitBytes = sizeLimits.card;
+    this.fileSizeLimitBytes = sizeLimits.file;
+    this.audioSizeLimitBytes = sizeLimits.audio;
+    this.videoSizeLimitBytes = sizeLimits.video;
     this.virtualNetwork = virtualNetwork;
     this.matrixClient = matrixClient;
 
@@ -1102,6 +1092,7 @@ export class RealmServer {
       matrixClient: this.matrixClient,
       getIndexHTML: this.getIndexHTML,
       virtualNetwork: this.virtualNetwork,
+      hostURLDomains: this.hostURLDomains,
       cardSizeLimitBytes: this.cardSizeLimitBytes,
       fileSizeLimitBytes: this.fileSizeLimitBytes,
       audioSizeLimitBytes: this.audioSizeLimitBytes,

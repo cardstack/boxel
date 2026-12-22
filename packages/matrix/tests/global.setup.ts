@@ -58,10 +58,26 @@ export default async function setup() {
     prerenderUrl: prerenderServer.url,
   });
   return async () => {
-    await synapseStop(synapse.synapseId);
-    await realmServer.stop();
-    await prerenderServer.stop();
-    await smtpStop();
-    await mockOauth2Stop();
+    // Every service is stopped even when an earlier stop throws, so no run
+    // leaves the stack's processes behind. The realm server's stop throws when
+    // the stack's realm-historian exited during the run, which fails the run
+    // once everything has stopped.
+    let failure: unknown;
+    for (let stop of [
+      () => synapseStop(synapse.synapseId),
+      () => realmServer.stop(),
+      () => prerenderServer.stop(),
+      () => smtpStop(),
+      () => mockOauth2Stop(),
+    ]) {
+      try {
+        await stop();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure) {
+      throw failure;
+    }
   };
 }

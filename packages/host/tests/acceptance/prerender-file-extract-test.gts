@@ -1,12 +1,14 @@
 import type Transition from '@ember/routing/transition';
 import { visit, waitUntil } from '@ember/test-helpers';
 
+import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
   baseRealm,
   baseRRI,
   buildToolFunctionNameFromResolvedRef,
+  FILEDEF_CODE_REF_BY_EXTENSION,
   type FileExtractResponse,
   type RenderRouteOptions,
   type ResolvedCodeRef,
@@ -611,6 +613,45 @@ boxel:
     assert.strictEqual(result.status, 'error');
     assert.ok(result.error, 'includes a render error');
   });
+
+  // The indexer supplies the hash and size, so the base FileDef can extract a
+  // file without reading it. An extract built that way would replace the file's
+  // last good row with one that lacks its content.
+  for (let { extension, behavior } of [
+    { extension: '.md', behavior: 'fails when the read fails' },
+    { extension: '.woff2', behavior: 'carries on when the read fails' },
+  ]) {
+    test(`a read refused for an expired session is an error for a FileDef that ${behavior}`, async function (assert) {
+      let url = fileURL('recipe.md');
+      let refused = 0;
+      getService('network').mount(
+        async (request: Request) => {
+          if (request.url !== url) {
+            return null;
+          }
+          refused++;
+          return new Response('Token expired', { status: 401 });
+        },
+        { prepend: true },
+      );
+      await visit(
+        renderPath(url, {
+          fileExtract: true,
+          fileDefCodeRef: FILEDEF_CODE_REF_BY_EXTENSION[extension],
+          fileContentHash: 'content-hash',
+          fileContentSize: 11,
+        }),
+      );
+      let result = await captureFileExtractResult();
+      assert.strictEqual(refused, 1, 'the read was refused');
+      assert.strictEqual(result.status, 'error');
+      assert.strictEqual(result.resource, undefined);
+      assert.true(
+        result.error?.error.sessionExpired,
+        "the error says the session expired, so the indexer keeps the file's last good row",
+      );
+    });
+  }
 
   test('blocks saves while file-extract is active', async function (assert) {
     let renderStore = this.owner.lookup(

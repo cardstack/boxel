@@ -17,17 +17,30 @@ scope:
   - packages/base/mark-definition.ts
   - packages/host/babel.config.cjs
   - packages/host/lib/import-meta-loader-plugin.cjs
+  - packages/host/lib/bundled-scoped-css.mjs
+  - packages/host/lib/engine-fetch-plugin.cjs
+  - packages/host/scripts/check-bundled-base.mjs
+  - packages/host/scripts/check-bundled-pretui.mjs
   - packages/runtime-common/bundled-module-loader.ts
   - packages/host/app/services/loader-service.ts
   - packages/host/app/services/network.ts
   - packages/host/app/services/operations.ts
   - packages/host/app/lib/externals.ts
+  - packages/host/app/lib/bundled-base.ts
+  - packages/host/app/lib/bundled-pretui.ts
   - packages/host/app/lib/bundled-scoped-css.ts
   - packages/host/app/lib/visual-capture.ts
   - packages/host/app/tools/index.ts
   - packages/host/app/tools/capture.ts
   - packages/host/app/tools/patch-fields.ts
   - packages/base/card-api.gts
+  - packages/base/file-formats/file-presentation.gts
+  - packages/base/file-formats/model3d-captures.gts
+  - packages/base/file-formats/model3d-preview.gts
+  - packages/base/file-formats/pdf-captures.gts
+  - packages/base/file-formats/pdf-viewer.gts
+  - packages/pretui/internal/engine-fetch.ts
+  - packages/pretui/model-viewer/index.js
   - packages/experiments-realm/poster-board/poster-board.test.gts
   - packages/host/tests/live-test.js
   - packages/host/tests/helpers/adapter.ts
@@ -143,6 +156,35 @@ This is the closed list of ways the Loader departs from native ESM.
    the host's build compiles its `import.meta.loader` (§1.4.1) to a global
    that holds the host's current Loader
    (`packages/runtime-common/bundled-module-loader.ts`).
+
+   A package that a realm also serves to card code, and whose modules the
+   host serves this way from its own bundle, MUST meet these rules, so that
+   each module has one instance and a bundled module behaves as the copy a
+   Loader would evaluate:
+   - Every module the package's realm serves MUST be bundled, or listed as
+     realm-only, with its reason, in the package's check.
+   - A module of the package that anything in the host's bundle imports (a
+     bundled module of any package, or the host's own code) MUST be bundled.
+     A type-only import, which the build erases, does not count.
+   - A bundled module MUST NOT call a bare `fetch()` or a dynamic `import()`,
+     or read `import.meta.url`, because no Loader evaluates it (§1.2,
+     §1.4.1). A bare `fetch()` MAY stay when the host's build rewrites it to
+     go through the Loader (`packages/host/lib/engine-fetch-plugin.cjs`). A
+     dynamic `import()` MAY stay when it imports a module the bundle holds, or
+     a URL that no realm serves. The package's check MUST list each module
+     and construct whose use stays, with its reason.
+   - A bundled module MUST import another module of its own package by
+     relative path. The host's build learns which modules of its own package,
+     and so which scoped stylesheets, a module pulls in only from those
+     imports (`packages/host/lib/bundled-scoped-css.mjs`). Card code, and a
+     bundled module that imports another package, import by the package's
+     name.
+
+   Each such package MUST have a check, run by the host's lint, that
+   enforces these rules. `packages/host/scripts/check-bundled-base.mjs`
+   and `packages/host/scripts/check-bundled-pretui.mjs` are the checks for
+   base and Pret UI.
+
 3. **Observation APIs.** The module-map queries
    (`isModuleLoaded`, `moduleKey`, `loadedModuleKeys`, `canonicalURLFor`),
    `getConsumedModules`, `getKnownConsumedModules`, runtime dependency
@@ -200,6 +242,18 @@ and `fetch` for transport. A Loader that stays within them can be replaced by
 the browser's, and keeps policy (retries, auth, which host serves a module)
 where the host can change it without touching module semantics.
 
+The host serves base and Pret UI from its bundle so that host, base, and card
+code share one instance of each module, and a card's prerendered HTML and its
+live render come from the same code. The rules in §1.4.2 hold that in place,
+and none of their failures is loud. A module left out of the bundle is
+fetched from the realm, which still works. A module the bundler compiles into
+a chunk, but the shims leave out, is also served by the realm, so two copies
+of its classes and state exist and disagree only where something compares
+them. A bundled module's bare `fetch` skips the virtual network, so a request
+for a file in a private realm can go out without the realm's credentials and
+fail. A card's prerendered HTML can lose a stylesheet with no error. Each rule
+therefore needs a check that fails lint.
+
 We expect to replace §1.4.4 with cooperative hot module replacement in the
 style of Vite, or by running the volatile parts of the application in an
 iframe with its own loader.
@@ -229,6 +283,9 @@ iframe with its own loader.
   in the platform, so a realm's own factory needs a platform change, and the
   compiler has to resolve where each call's callee was imported from.
   `markDefinition` says so at the call (§1.4.5).
+- **Serve a library to card code only from its realm.** The host bundles the
+  same source for its own use, so host and card code get two instances of
+  each module, and prerendered and live markup can differ.
 
 ## 4. Remediation
 

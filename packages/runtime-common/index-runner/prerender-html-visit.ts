@@ -122,7 +122,9 @@ export interface PrerenderHtmlPassArgs {
   // user id a private realm's cache is keyed on.
   realmOwnerUserId: string;
   prerenderer: Prerenderer;
-  auth: string;
+  // The render sessions to visit with, asked for at each visit (see
+  // `renewedRenderSessions`).
+  auth: () => string;
   jobInfo: JobInfo;
   jobPriority?: number;
   onProgress?: (event: IndexingProgressEvent) => void;
@@ -146,6 +148,17 @@ export interface PrerenderHtmlPassResult {
   // How long the visits waited for the spawning passes to commit, present
   // when the pass had a database to wait on.
   spawnGateMs?: number;
+  // From the commit of the spawning index pass to the commit of the HTML rows
+  // this pass rendered for it: the latest ledger `committed_at` among the
+  // spawning passes, to this pass's own swap. Spans the queue wait, pre-warm
+  // and renders that ran after that commit, so the HTML channel's lag behind
+  // the index is read from the job row alone. The ledger stamps
+  // `committed_at` inside the index pass's transaction, before its generation
+  // update, so a wait on the realm's `realm_generations` row counts here
+  // rather than on the index job. The two ends come from two workers' clocks,
+  // so skew between them shifts the number; a negative difference reads as 0.
+  // Absent for a job with no spawning passes, or none that committed.
+  indexCommitToHtmlMs?: number;
   // The pre-warm sweep's wall-clock, present only when it ran (a from-scratch-
   // spawned pass outside the browser). Surfaces on the job result so
   // dashboards attribute the sweep to the job that pays it.
@@ -345,6 +358,7 @@ export async function runPrerenderHtmlPass({
   // overlap the tail of the index pass), so ungated visits can read pre-edit
   // documents and persist superseded linked data.
   let spawnGateMs: number | undefined;
+  let spawningCommittedAt: number | undefined;
   if (dbAdapter) {
     let gate = await awaitSpawningPasses({
       dbAdapter,
@@ -355,6 +369,7 @@ export async function runPrerenderHtmlPass({
       jobInfo,
     });
     spawnGateMs = gate.waitMs;
+    spawningCommittedAt = gate.lastCommittedAt;
     if (gate.uncommitted.length === 0) {
       if (gate.waitMs > 1000) {
         perfLog.debug(
@@ -434,7 +449,7 @@ export async function runPrerenderHtmlPass({
             batch,
             prerenderer,
             virtualNetwork,
-            auth,
+            auth: auth(),
             batchId,
             jobInfo,
             jobPriority,
@@ -512,6 +527,14 @@ export async function runPrerenderHtmlPass({
     generation: renderGeneration,
     stats,
     ...(spawnGateMs !== undefined ? { spawnGateMs } : {}),
+    ...(spawningCommittedAt !== undefined && batch.committedAt !== undefined
+      ? {
+          indexCommitToHtmlMs: Math.max(
+            0,
+            batch.committedAt - spawningCommittedAt,
+          ),
+        }
+      : {}),
     ...(preWarmMs !== undefined ? { preWarmMs } : {}),
     ...(swapMs !== undefined ? { swapMs } : {}),
     ...(swapCommit ?? {}),
@@ -547,7 +570,9 @@ export async function runPrerenderHtmlPass({
 // carries a generation, and it waits for `current_generation` to reach that,
 // bounded by `spawningJobId`'s liveness. A reconcile's generation is already
 // committed, so its first probe passes.
-async function awaitSpawningPasses({
+//
+// The `shadow_index` job waits on its spawning passes through this too.
+export async function awaitSpawningPasses({
   dbAdapter,
   realmURL,
   spawningIndexPasses,
@@ -561,23 +586,34 @@ async function awaitSpawningPasses({
   generation: number;
   spawningJobId: number | null;
   jobInfo: JobInfo;
-}): Promise<{ waitMs: number; uncommitted: string[] }> {
+}): Promise<{
+  waitMs: number;
+  uncommitted: string[];
+  // The latest ledger `committed_at` among the spawning passes the wait saw
+  // commit. Absent when it saw none, and for a job with no spawning passes.
+  lastCommittedAt?: number;
+}> {
   let start = Date.now();
   if (spawningIndexPasses.length > 0) {
     let pending = new Map(
       spawningIndexPasses.map((pass) => [pass.passId, pass]),
     );
     let uncommitted: string[] = [];
+    let lastCommittedAt: number | undefined;
+    let noteCommitted = (committedAt: number) => {
+      lastCommittedAt = Math.max(lastCommittedAt ?? committedAt, committedAt);
+    };
     while (pending.size > 0) {
       if (jobReleased(jobInfo.reservationId)) {
         break;
       }
-      for (let passId of await committedPasses(
+      for (let [passId, committedAt] of await committedPasses(
         dbAdapter,
         realmURL,
         pending.keys(),
       )) {
         pending.delete(passId);
+        noteCommitted(committedAt);
       }
       if (pending.size === 0) {
         break;
@@ -600,7 +636,10 @@ async function awaitSpawningPasses({
         );
         for (let pass of stopped) {
           pending.delete(pass.passId);
-          if (!committedLate.has(pass.passId)) {
+          let committedAt = committedLate.get(pass.passId);
+          if (committedAt !== undefined) {
+            noteCommitted(committedAt);
+          } else {
             uncommitted.push(
               `spawning index job ${pass.jobId} stopped running without committing pass ${pass.passId}`,
             );
@@ -619,7 +658,11 @@ async function awaitSpawningPasses({
       }
       await waitAndHeartbeat(jobInfo);
     }
-    return { waitMs: Date.now() - start, uncommitted };
+    return {
+      waitMs: Date.now() - start,
+      uncommitted,
+      ...(lastCommittedAt !== undefined ? { lastCommittedAt } : {}),
+    };
   }
   let committed = false;
   let stopped = false;
@@ -672,14 +715,15 @@ async function waitAndHeartbeat(jobInfo: JobInfo): Promise<void> {
   await delay(250);
 }
 
-// Which of these index passes have a commit of this realm on the ledger.
+// Which of these index passes have a commit of this realm on the ledger, with
+// the `committed_at` of each.
 async function committedPasses(
   dbAdapter: DBAdapter,
   realmURL: URL,
   passIds: Iterable<string>,
-): Promise<Set<string>> {
+): Promise<Map<string, number>> {
   let rows = (await query(dbAdapter, [
-    'SELECT pass_id FROM realm_index_commits WHERE',
+    'SELECT pass_id, committed_at FROM realm_index_commits WHERE',
     ...every([
       ['realm_url =', param(realmURL.href)],
       [
@@ -689,8 +733,8 @@ async function committedPasses(
         ),
       ],
     ]),
-  ] as Expression)) as { pass_id: string }[];
-  return new Set(rows.map((row) => row.pass_id));
+  ] as Expression)) as { pass_id: string; committed_at: number | string }[];
+  return new Map(rows.map((row) => [row.pass_id, Number(row.committed_at)]));
 }
 
 // The render scope this job's visits carry. Sharing the spawning pass's scope

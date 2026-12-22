@@ -326,6 +326,15 @@ module('Acceptance | automation view | runs', function (hooks) {
       });
     list([
       refused('balance', 'insufficient-credits', 'balance 2 below 5'),
+      run('by-hand-balance', {
+        state: 'error',
+        step: 'admission',
+        errorReason: 'insufficient-credits',
+        errorMessage: 'balance 2 below 5',
+        startedBy: 'run-now',
+        trigger: null,
+        slot: null,
+      }),
       refused('month', 'monthly-credit-cap-reached', 'cap 500 reached'),
       refused(
         'day',
@@ -358,11 +367,22 @@ module('Acceptance | automation view | runs', function (hooks) {
         'Didn’t start',
         'Didn’t start',
         'Didn’t start',
+        'Didn’t start',
       ],
     );
     assert.ok(
+      runText('by-hand-balance').includes(
+        'Boxel didn’t start the run because the available credits of the person who started it were below the run’s minimum balance.',
+      ),
+      'a Run now is charged to whoever started it, not the payer',
+    );
+    assert.notOk(
+      runText('by-hand-balance').includes('again each minute'),
+      'and nothing starts a Run now again',
+    );
+    assert.ok(
       runText('balance').includes(
-        'Boxel didn’t start the run because the payer’s credit balance was too low.',
+        'Boxel didn’t start the run because the payer’s available credits were below the run’s minimum balance.',
       ),
     );
     assert.ok(
