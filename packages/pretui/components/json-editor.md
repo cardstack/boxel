@@ -24,6 +24,8 @@ An editable JSON document: **JsonTree**'s treegrid with editing, undo, and a str
 
 **The document is owned after parsing.** `@json` and `@value` are starting points; later changes to them do not push into a live editor.
 
+**A blank document is a paste box.** With no `@json` or `@value`, or an empty `{}` or `[]`, an editable editor shows a textarea in place of the grid. Text that parses into a non-empty document becomes the tree on that keystroke, takes focus on its first row, and goes out through `@onChange`; text that still doesn't parse when the textarea loses focus shows the parser's message under it. A read-only or filtered blank document shows a notice instead, and `<:empty>` replaces both.
+
 **`@readonly` keeps navigation and copying.** A read-only JSON view is still a view you want to move around in.
 
 ## Prior art
@@ -32,7 +34,7 @@ Built on the kit's own **JsonTree**, which is itself modelled on JsonTree.js as 
 
 Where Pretui is better: the valid-only change channel. Most JSON editors are a text area with syntax highlighting, which means every keystroke is a potentially invalid document and the caller owns the parsing. A structured editor that only emits valid documents moves that problem out of every consumer.
 
-Where it is thinner: no schema validation, no JSON Pointer navigation, no diff or merge, and no text mode — this is structural editing only, so a reader who wants to paste a document wholesale has to go through `@json` at mount.
+Where it is thinner: no schema validation, no JSON Pointer navigation, no diff or merge, and no text mode — this is structural editing only, so a reader can paste a document wholesale only into a blank editor.
 
 ## Accessibility
 

@@ -144,9 +144,16 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     return this.historyTick >= 0 && this.history.canRedo;
   }
   get emptyMessage(): string {
+    // An editable, unfiltered blank document shows the paste box instead, so
+    // this copy is only ever read on a read-only document.
     return this.hasQuery
       ? 'No property name or value matches this search.'
-      : 'This document is empty. Add a property to begin.';
+      : 'This document is empty.';
+  }
+  /** `{}` and `[]` still flatten to a root row; a blank document gets the
+   * empty state, not a lone "0 properties" row. */
+  get showTree(): boolean {
+    return this.hasRows && !isEmptyContainer(this.doc);
   }
 
   /* ---- the blank document ------------------------------------------ *
@@ -195,6 +202,9 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
       this.edited = result.root;
       this.historyTick = this.historyTick + 1;
       this.seedText = '';
+      // The textarea that held focus is about to unmount; hand focus to the
+      // tree's first row so a keyboard user isn't dropped onto the page.
+      this.navigating = true;
       this.announce('JSON parsed into the editor.');
       this.emit(result.root);
     }
@@ -579,7 +589,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
         >Collapse all</Button>
       </div>
 
-      {{#if this.hasRows}}
+      {{#if this.showTree}}
         <div
           class='pretui-json-list'
           role='treegrid'

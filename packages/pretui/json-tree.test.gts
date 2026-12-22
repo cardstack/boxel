@@ -7,7 +7,7 @@
 // what a template did.
 
 import { module, test } from 'qunit';
-import { render, click, settled } from '@ember/test-helpers';
+import { render, click, settled, fillIn, blur } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 
@@ -673,6 +673,45 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     const live = document.querySelector('[data-test-pretui-json-live]') as HTMLElement;
     assert.strictEqual(live.getAttribute('aria-live'), 'polite', 'changes announce politely');
     assert.strictEqual(live.innerText.trim(), 'Undone.', 'and say what happened');
+  });
+
+  test('a blank document shows the paste box, which parses valid JSON into the tree', async function (assert) {
+    const state = new Harness();
+    state.json = '{}';
+    await render(
+      <template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>,
+    );
+    assert.strictEqual(document.querySelector('[role="treegrid"]'), null, 'no lone "0 properties" grid');
+    assert.ok(document.querySelector('[data-test-pretui-json-seed]'), 'the paste box is shown');
+
+    await fillIn('[data-test-pretui-json-seed]', '{"a":1}');
+    assert.ok(document.querySelector('[role="treegrid"]'), 'the pasted document becomes the tree');
+    assert.strictEqual(document.querySelector('[data-test-pretui-json-seed]'), null, 'and the paste box is gone');
+    assert.strictEqual(
+      document.activeElement,
+      document.querySelector('[role="row"]'),
+      'focus moves to the first row, not the page',
+    );
+    assert.strictEqual(state.lastJson, '{\n  "a": 1\n}', 'and the document is emitted');
+  });
+
+  test('an invalid paste shows the parse error on blur and emits nothing', async function (assert) {
+    const state = new Harness();
+    await render(
+      <template><JsonEditor @onChange={{state.onChange}} /></template>,
+    );
+    await fillIn('[data-test-pretui-json-seed]', '{"a":}');
+    await blur('[data-test-pretui-json-seed]');
+    const seed = document.querySelector('[data-test-pretui-json-seed]');
+    assert.strictEqual(seed?.getAttribute('aria-invalid'), 'true', 'the paste box is marked invalid');
+    const parsed = parseJson('{"a":}');
+    const expected = parsed.ok ? '' : (parsed.diagnostics[0]?.message ?? '');
+    const description = (seed?.getAttribute('aria-describedby') ?? '')
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
+    assert.true(expected !== '' && description.includes(expected), `the parser's message is shown: ${expected}`);
+    assert.strictEqual(state.lastJson, undefined, 'and nothing was emitted');
   });
 
   test('a readonly editor navigates and copies but never edits', async function (assert) {
