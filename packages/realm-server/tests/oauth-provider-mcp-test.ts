@@ -57,6 +57,8 @@ import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
 import { MCP_MAX_BODY_BYTES, MCP_SERVER_NAME } from '../handlers/handle-mcp.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-workspaces';
+import { LIST_FILES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-files';
+import { CARD_SCHEMA_TOOL_NAME } from '@cardstack/mcp-server/src/tools/card-schema';
 import { SEARCH_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search-cards';
 import { SEARCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search';
 import { VIEW_TOOL_NAME } from '@cardstack/mcp-server/src/tools/view';
@@ -161,8 +163,10 @@ function start(args: {
 // listed, in the order the server serves them.
 const SERVER_READ_TOOLS = [
   LIST_WORKSPACES_TOOL_NAME,
+  LIST_FILES_TOOL_NAME,
   SEARCH_CARDS_TOOL_NAME,
   SEARCH_TOOL_NAME,
+  CARD_SCHEMA_TOOL_NAME,
   VIEW_TOOL_NAME,
   DOCS_TOOL_NAME,
   CHECK_TOOL_NAME,
