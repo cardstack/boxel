@@ -85,8 +85,8 @@ export interface FieldIR {
   thunk: boolean;
   options: {
     computeVia?: FormulaIR | Unread;
-    // A single string is stored as a one-item array.
-    searchable?: true | string[];
+    // As written, so a definition holds what the tab-built one does.
+    searchable?: true | string | string[];
     // $this.<path> interpolations kept as strings.
     query?: JsonLike;
     description?: string;

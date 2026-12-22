@@ -331,7 +331,7 @@ const tests = Object.freeze({
                     INVOICE,
                     "@field customer = linksTo(() => Customer, { searchable: 'name' });",
                   ),
-                  { thunk: true, options: { searchable: ['name'] } },
+                  { thunk: true, options: { searchable: 'name' } },
                 ),
                 fieldIR(
                   'total',
