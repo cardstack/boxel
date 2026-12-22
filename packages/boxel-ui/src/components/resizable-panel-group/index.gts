@@ -33,8 +33,9 @@ import { validatePanelGroupLayout } from './utils/validate-panel-group-layout.ts
 let waiter = buildWaiter('resizable-panel-group');
 
 // A press that moves the pointer less than this is a click, not a drag, as in
-// the kanban drag.
+// the kanban drag. A finger drifts further than a mouse during a tap.
 const DRAG_THRESHOLD_PX = 4;
+const TOUCH_DRAG_THRESHOLD_PX = 10;
 
 interface Signature {
   Args: {
@@ -242,7 +243,11 @@ export default class ResizablePanelGroup extends Component<Signature> {
             getResizeEventCursorPosition(this.args.orientation, event) -
               this.dragState.initialCursorPosition,
           );
-          if (offset < DRAG_THRESHOLD_PX) {
+          let threshold =
+            'pointerType' in event && event.pointerType === 'touch'
+              ? TOUCH_DRAG_THRESHOLD_PX
+              : DRAG_THRESHOLD_PX;
+          if (offset < threshold) {
             return;
           }
           this.dragState.movedPastClick = true;
