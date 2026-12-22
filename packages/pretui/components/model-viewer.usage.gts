@@ -77,7 +77,7 @@ class ModelViewerUsage extends Component {
         <Args.String
           @name='poster'
           @value={{this.poster}}
-          @description='Shown before the model is asked for, the reserved space while it loads, and behind the error when the browser has no WebGL. A generated SVG here, so the resting state works offline even though the model does not.'
+          @description='Shown before the model is asked for, and the reserved space while it loads. A generated SVG here, so the resting state works offline even though the model does not.'
           @hideControls={{true}}
         />
         <Args.Number

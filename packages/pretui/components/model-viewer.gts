@@ -43,6 +43,8 @@ import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
 import { cssDeclaration, cssStyleFrom } from '../pretui-css';
 import { Token } from './token';
+import { Button } from './button';
+import { EmptyState } from './empty-state';
 // Side-effect import: evaluating the bundle DEFINES <model-viewer>. It is
 // DOM-free under plain Node because the bundle installs a temporary
 // server-safe globals shim and REMOVES it again in the same module body —
@@ -70,7 +72,7 @@ export interface OrbitState {
 const DEFAULT_ORBIT: OrbitState = { azimuth: 0, elevation: 12, zoom: 1 };
 
 const NO_WEBGL_MESSAGE =
-  "This browser can't show 3D models because WebGL isn't available.";
+  "This browser doesn't have WebGL, which 3D models need. Turning on hardware acceleration usually fixes it.";
 
 /** Whether this browser can create the WebGL2 context model-viewer's
  * renderer needs. The probe's context is released at once, since a page may
@@ -154,7 +156,7 @@ const modelElement = modifier((el: Element, [host]: [ModelHost]) => {
       detail?.sourceError?.message ??
         (detail?.type === 'webglcontextlost'
           ? 'The WebGL context was lost — this machine may have no GPU available.'
-          : 'This model could not be loaded.'),
+          : ''),
     );
   };
   el.addEventListener('load', onLoad);
@@ -176,9 +178,8 @@ export interface ModelViewerSignature {
     /** Description of the model. Required in practice — this is the only
      * thing a screen reader can be told about a 3D object. */
     alt: string;
-    /** Poster image shown before the model is asked for, the reserved
-     * space while it loads, and behind the error message when the browser
-     * has no WebGL. */
+    /** Poster image shown before the model is asked for, and the reserved
+     * space while it loads. */
     poster?: string;
     /** iOS Quick Look source, for AR on Safari. */
     iosSrc?: string;
@@ -269,6 +270,11 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
   }
   get isFailed(): boolean {
     return this.phase === 'error';
+  }
+  get errorTitle(): string {
+    return this.hasWebGL
+      ? "Couldn't load this model"
+      : '3D preview unavailable';
   }
   /** Never true without WebGL: that state has no scene to turn, so the
    * camera controls stay disabled. */
@@ -429,14 +435,6 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
             ar={{this.arFlag}}
             {{modelElement this}}
           ></model-viewer>
-        {{else if @poster}}
-          {{! The poster needs no WebGL, so it still shows what the model is. }}
-          <img
-            class='pretui-model-el pretui-model-poster'
-            src={{@poster}}
-            alt=''
-            data-test-pretui-model-poster
-          />
         {{/if}}
 
         {{#if this.isPoster}}
@@ -458,26 +456,32 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
         {{else if this.isLoading}}
           <p class='pretui-model-veil'>Loading model…</p>
         {{else if this.isFailed}}
-          <p
-            class='pretui-model-veil pretui-model-veil--bad
-              {{unless this.hasWebGL "pretui-model-veil--sheer"}}'
+          <EmptyState
+            class='pretui-model-error'
+            @title={{this.errorTitle}}
+            @message={{if
+              this.message
+              this.message
+              'The file may be missing, private, or not a 3D model.'
+            }}
+            @size='s'
+            @texture={{false}}
             data-test-pretui-model-error
           >
-            {{! A solid surface keeps the message readable over a poster. }}
-            <span class='pretui-model-veilMsg'>
-              <span aria-hidden='true'>⚠</span>
-              {{if this.message this.message 'This model could not be loaded.'}}
+            <:action>
               {{#if this.openHref}}
-                <a
-                  class='pretui-model-link'
-                  href={{this.openHref}}
+                <Button
+                  @href={{this.openHref}}
+                  @tone='neutral'
+                  @appearance='outlined'
+                  @size='s'
                   target='_blank'
                   rel='noopener noreferrer'
                   data-test-pretui-model-file-link
-                >Open the file</a>
+                >Open the file</Button>
               {{/if}}
-            </span>
-          </p>
+            </:action>
+          </EmptyState>
         {{/if}}
       </div>
 
@@ -527,6 +531,16 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
     </div>
 
     <style scoped>
+      /* above EmptyState's layer, so these win by layer order, not file order */
+      @layer PretComponent, PretComposite;
+      @layer PretComposite {
+        .pretui-model-error {
+          position: absolute;
+          inset: 0;
+          align-content: safe center;
+          overflow-y: auto;
+        }
+      }
       @layer PretComponent {
         .pretui-model {
           display: flex;
@@ -569,9 +583,6 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           height: 100%;
           --poster-color: transparent;
           --progress-bar-color: var(--primary);
-        }
-        .pretui-model-poster {
-          object-fit: contain;
         }
         .pretui-model-gate {
           position: absolute;
@@ -626,28 +637,6 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           color: var(--muted-foreground);
           background: color-mix(in oklch, var(--card) 84%, transparent);
         }
-        .pretui-model-veilMsg {
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: var(--boxel-sp-2xs);
-          padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-          border-radius: var(--radius);
-          background-color: var(--card);
-        }
-        .pretui-model-veil--bad {
-          color: var(--destructive-ink);
-        }
-        .pretui-model-link {
-          font-weight: 600;
-          color: var(--pretui-primary-ink, var(--primary-ink));
-          text-underline-offset: 3px;
-        }
-        .pretui-model-link:focus-visible {
-          outline: 2px solid var(--ring);
-          outline-offset: 3px;
-          border-radius: 3px;
-        }
         .pretui-model-bar {
           display: flex;
           align-items: center;
@@ -699,12 +688,6 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
         }
         .dark .pretui-model-veil {
           background: color-mix(in oklch, var(--card) 84%, transparent);
-        }
-        /* Without WebGL the poster is all there is to see; the message box
-           keeps its own solid surface, so the veil can stay light. */
-        .pretui-model-veil--sheer,
-        .dark .pretui-model-veil--sheer {
-          background: color-mix(in oklch, var(--card) 40%, transparent);
         }
         .dark .pretui-model-chip {
           color: var(--foreground);
