@@ -51,7 +51,7 @@ export async function resolveModuleDefinitions(
   ir: ModuleIR,
   context: ResolverContext,
 ): Promise<ResolvedModule> {
-  let graph = new ClassGraph(ir, context.lookupModuleIR);
+  let graph = new ClassGraph(context.lookupModuleIR, ir);
   let builder = new DefinitionResolver(graph, context);
   let names: Set<string>;
   try {
@@ -78,6 +78,25 @@ export async function resolveModuleDefinitions(
     }
   }
   return { definitions };
+}
+
+// Compiles the one definition a code ref names. It serves the refs no module's
+// definitions have an entry for: a class its module doesn't export, which is
+// named by the field that holds it or the class that extends it. Undefined
+// when the ref names something that isn't a card or field definition.
+export async function resolveDefinition(
+  codeRef: CodeRef,
+  context: ResolverContext,
+): Promise<ResolvedModuleDefinitions[string] | undefined> {
+  let graph = new ClassGraph(context.lookupModuleIR);
+  try {
+    let definition = await new DefinitionResolver(graph, context).resolveRef(
+      codeRef,
+    );
+    return definition && { definition };
+  } catch (error) {
+    return { error: resolutionErrorOf(error) };
+  }
 }
 
 function resolutionErrorOf(error: unknown) {
@@ -122,6 +141,11 @@ class DefinitionResolver {
     this.#context = context;
   }
 
+  async resolveRef(codeRef: CodeRef): Promise<ResolvedDefinition | undefined> {
+    let target = await this.#targetOf(codeRef);
+    return target && (await this.resolve(target, codeRef));
+  }
+
   // `address` is where the export was found, which names a definition that
   // has no identity of its own.
   async resolve(
@@ -132,6 +156,7 @@ class DefinitionResolver {
       return {
         ...baseDefDefinition(),
         extends: [],
+        displayNames: [],
         route: 'browser',
         translation: { status: 'authored' },
       };
@@ -148,6 +173,7 @@ class DefinitionResolver {
     await this.#addReasons(shape, reasons);
     let operations = await this.#operationsOf(shape, reasons);
     let { depth } = familyOf(lineage);
+    let serializerName = serializerNameOf(lineage);
     return {
       ...shape.definition,
       ...(operations ? { operations } : {}),
@@ -157,6 +183,8 @@ class DefinitionResolver {
           ? [baseDefRef]
           : []),
       ],
+      displayNames: displayNamesOf(lineage, depth),
+      ...(serializerName ? { serializerName } : {}),
       route: 'browser',
       translation: reasons.list.length
         ? { status: 'rejected', reasons: reasons.list }
@@ -469,6 +497,35 @@ function displayNameOf({ classes }: Lineage): string | null {
     }
   }
   return null;
+}
+
+// The names the base classes declare, which say nothing about a class that
+// inherits one.
+const BASE_DISPLAY_NAMES: Record<string, string> = {
+  Card: 'CardDef',
+  Field: 'FieldDef',
+  Base: 'BaseDef',
+};
+
+// The name JavaScript gives an `export default class {}`: the variable the
+// compiler assigns it to (`amd-transpile`).
+const NAMELESS_DEFAULT = '__default$0';
+
+// `depth` is how many of the classes to name; undefined for all of them.
+function displayNamesOf(
+  { classes, end }: Lineage,
+  depth: number | undefined,
+): string[] {
+  return classes.slice(0, depth).map(({ cls }, i) => {
+    let name = displayNameOf({ classes: classes.slice(i), end });
+    return name === null ||
+      (Object.hasOwn(BASE_DISPLAY_NAMES, name) &&
+        BASE_DISPLAY_NAMES[name] !== cls.local)
+      ? cls.local === 'default'
+        ? NAMELESS_DEFAULT
+        : cls.local
+      : name;
+  });
 }
 
 function serializerNameOf({ classes }: Lineage): SerializerName | undefined {

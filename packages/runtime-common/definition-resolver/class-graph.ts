@@ -108,9 +108,12 @@ export class ClassGraph {
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
 
-  constructor(root: ModuleIR, lookup: ResolverContext['lookupModuleIR']) {
+  // `root` is a module the caller has read already.
+  constructor(lookup: ResolverContext['lookupModuleIR'], root?: ModuleIR) {
     this.#lookup = lookup;
-    this.#modules.set(moduleOf(root), Promise.resolve(root));
+    if (root) {
+      this.#modules.set(moduleOf(root), Promise.resolve(root));
+    }
   }
 
   // The module a specifier names, or undefined when no realm serves it.

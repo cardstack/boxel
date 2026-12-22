@@ -1,8 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import { fileURLToPath } from 'url';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { readdirSync } from 'fs';
 import {
   baseRealmRRI,
   rri,
@@ -11,24 +10,20 @@ import {
   type ErrorEntry,
   type ModuleDefinitionResult,
 } from '@cardstack/runtime-common';
-import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import type {
   RejectReason,
   ResolvedDefinition,
-  ResolverContext,
 } from '@cardstack/runtime-common/definition-resolver/types';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
 import type { PgAdapter } from '@cardstack/postgres';
+import {
+  REPO_REALMS,
+  contextFor,
+  repoModule,
+} from './helpers/definition-resolver.ts';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
-
-const packages = fileURLToPath(new URL('../..', import.meta.url));
-// Realms whose authored source is in this repository.
-const REPO_REALMS = {
-  '@cardstack/base/': join(packages, 'base'),
-  '@cardstack/pretui/': join(packages, 'pretui'),
-};
 
 // Every module under `dir`, relative to it. A recursive `readdirSync` would
 // follow the symlinks in `node_modules` without end.
@@ -44,56 +39,6 @@ function sourceFiles(dir: string, under = ''): string[] {
       return /\.g?ts$/.test(path) && !path.endsWith('.d.ts') ? [path] : [];
     },
   );
-}
-
-const repoModules = new Map<string, Promise<ModuleIR | 'missing'>>();
-
-function repoModule(identifier: string): Promise<ModuleIR | 'missing'> {
-  let pending = repoModules.get(identifier);
-  if (!pending) {
-    pending = (async () => {
-      for (let [prefix, dir] of Object.entries(REPO_REALMS)) {
-        for (let extension of ['.gts', '.ts']) {
-          let path = join(dir, identifier.slice(prefix.length) + extension);
-          if (identifier.startsWith(prefix) && existsSync(path)) {
-            return await parseModuleIR(
-              identifier + extension,
-              readFileSync(path, 'utf8'),
-            );
-          }
-        }
-      }
-      return 'missing' as const;
-    })();
-    repoModules.set(identifier, pending);
-  }
-  return pending;
-}
-
-const lowerOperations =
-  lowerOperationDeclarations as ResolverContext['lowerOperations'];
-
-// The resolver's view of a realm holding `files`, beside the base realm.
-function contextFor(
-  realmURL: string,
-  files: Record<string, string>,
-): ResolverContext {
-  return {
-    async lookupModuleIR(identifier) {
-      if (identifier.startsWith(realmURL)) {
-        let file = Object.keys(files).find(
-          (name) => trimExecutableExtension(realmURL + name) === identifier,
-        );
-        return file
-          ? await parseModuleIR(realmURL + file, files[file])
-          : 'missing';
-      }
-      return identifier.startsWith('@cardstack/')
-        ? await repoModule(identifier)
-        : 'non-realm';
-    },
-    lowerOperations,
-  };
 }
 
 async function resolveFile(
@@ -929,6 +874,8 @@ export { Shape as Form } from './types';
             }
             let {
               extends: _extends,
+              displayNames: _displayNames,
+              serializerName: _serializerName,
               route: _route,
               translation: _translation,
               ...definition
