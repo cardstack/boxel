@@ -478,6 +478,11 @@ export default class SearchResultTile extends Component<Signature> {
       .item-button.adorn.selected:hover {
         border-color: var(--boxel-highlight-hover);
       }
+      /* The focus outline is the ring's color, so on a selected tile it sits
+         outside the border and ring instead of on top of them. */
+      .item-button.adorn.selected:focus {
+        --host-outline-offset: 4px;
+      }
       /* The type-label tab is placed by the shared positionAdornLabel modifier
          (inline position/top/left), so this class only carries the consumer's
          concerns: keep it out of pointer events and fade it in on hover. */
