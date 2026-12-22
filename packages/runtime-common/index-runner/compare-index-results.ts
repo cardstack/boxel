@@ -52,8 +52,9 @@ export type AllowedDifferenceCode =
   // older version of that card.
   | 'stale-cross-realm-read'
   // A difference in a result that read a card in its own realm whose row is
-  // at a later generation than the browser's row. A commit that keeps
-  // meeting peer commits can leave rows stale for a follow-up job.
+  // at a later generation than the browser's row, or at another generation
+  // and written after it. A commit that keeps meeting peer commits can leave
+  // rows stale for a follow-up job.
   | 'stale-same-realm-read'
   // A difference in a result that read a card it may not read in a realm
   // with a policy, where the browser's anonymous read may have been served.
@@ -121,6 +122,10 @@ export interface ComparedCardResult {
   // On the browser's result, its committed row's generation. Absent when
   // unknown, and then every same-realm read counts as newer.
   generation?: number;
+  // On the browser's result, when its committed row was written: the row's
+  // `diagnostics.indexedAt`. Absent when unknown, and then every same-realm
+  // read at another generation counts as newer.
+  indexedAt?: number;
 }
 
 export interface ComparedCardError {
@@ -132,9 +137,10 @@ export interface ComparedCardError {
   deps: string[];
   // The type chain of a partial result, when the producer got that far.
   types?: string[] | null;
-  // See `ComparedCardResult.visitStartedAt` and `generation`.
+  // See `ComparedCardResult.visitStartedAt`, `generation` and `indexedAt`.
   visitStartedAt?: number;
   generation?: number;
+  indexedAt?: number;
 }
 
 // What only the Node producer reports.
@@ -143,7 +149,9 @@ export interface NodeIndexResultFacts {
   // graph of the definitions the card reaches.
   renderEdgeModules?: string[];
   // Fields that evaluated to `null` for a reason row parity allows, by field
-  // path as the search doc spells it, such as `address.city`.
+  // path as the search doc spells it: field names joined by dots, with an
+  // item of a `containsMany` field by its index in brackets, such as
+  // `address.city` or `items[0].title`.
   // For `fallback-null`, `fallback` is the text the JavaScript's `catch`
   // returned when it was a literal; absent otherwise.
   nulledFields?: {
@@ -159,8 +167,13 @@ export interface NodeIndexResultFacts {
   // browser can't have read an older version of either.
   crossRealmReads?: readonly { id: string; writtenAt: number | null }[];
   // Cards read from the committed rows of the card's own realm, each with its
-  // row's generation. Null when the card has no row.
-  sameRealmReads?: readonly { id: string; generation: number | null }[];
+  // row's generation and, as for `crossRealmReads`, when it was written. Both
+  // null when the card has no row.
+  sameRealmReads?: readonly {
+    id: string;
+    generation: number | null;
+    writtenAt: number | null;
+  }[];
   // Cards the reader couldn't read in a realm that names a policy.
   unreadableUnderPolicyReads?: readonly string[];
 }
@@ -234,10 +247,13 @@ export function compareIndexResults(
     let fallbacks = new Map<string, string | undefined>();
     for (let { field, reason, fallback } of node.nulledFields ?? []) {
       if (reason === 'fallback-null') {
-        let segments = field.split('.');
-        fallbacks.set(`search_doc:${segments.reduce(joinKey, '')}`, fallback);
+        let segments = fieldSegments(field);
         fallbacks.set(
-          `pristine_doc:${segments.reduce(joinKey, 'data.attributes')}`,
+          `search_doc:${segments.reduce(joinSegment, '')}`,
+          fallback,
+        );
+        fallbacks.set(
+          `pristine_doc:${segments.reduce(joinSegment, 'data.attributes')}`,
           fallback,
         );
       }
@@ -288,7 +304,7 @@ export function compareIndexResults(
 // Which reads, if any, every difference in the result traces to. Each
 // supersedes the comparison: the two producers didn't read the same inputs.
 function readCodeFor(
-  { visitStartedAt, generation }: BrowserIndexResult,
+  { visitStartedAt, generation, indexedAt }: BrowserIndexResult,
   node: NodeIndexResultFacts,
 ): AllowedDifferenceCode | undefined {
   if (node.offSnapshotReads?.length) {
@@ -302,7 +318,19 @@ function readCodeFor(
   if (node.crossRealmReads?.some((r) => newer(r.writtenAt, visitStartedAt))) {
     return 'stale-cross-realm-read';
   }
-  if (node.sameRealmReads?.some((r) => newer(r.generation, generation))) {
+  // A same-realm target is newer at a higher generation. A pass that gives up
+  // on its commit can still commit a card it visited before a peer committed
+  // the target, at the pass's own higher generation, so a target at any other
+  // generation is newer too when it was written after the browser's row.
+  if (
+    node.sameRealmReads?.some(
+      (r) =>
+        newer(r.generation, generation) ||
+        (r.generation !== null &&
+          r.generation !== generation &&
+          newer(r.writtenAt, indexedAt)),
+    )
+  ) {
     return 'stale-same-realm-read';
   }
   return undefined;
@@ -343,7 +371,7 @@ function compareErrors(
     node.nulledFields?.some(
       ({ field, reason }) =>
         reason === 'computed-cycle' &&
-        valueAt(node.searchDoc, field.split('.')) === null,
+        valueAt(node.searchDoc, fieldSegments(field)) === null,
     )
   ) {
     return [{ column: 'error_doc', path: '', code: 'computed-cycle' }];
@@ -351,15 +379,39 @@ function compareErrors(
   return [{ column: 'error_doc', path: '' }];
 }
 
-function valueAt(doc: unknown, path: string[]): unknown {
+function valueAt(doc: unknown, path: (string | number)[]): unknown {
   let value = doc;
   for (let key of path) {
-    if (!isPlainObject(value) || !Object.hasOwn(value, key)) {
+    if (typeof key === 'number') {
+      if (!Array.isArray(value) || key >= value.length) {
+        return undefined;
+      }
+      value = value[key];
+    } else if (isPlainObject(value) && Object.hasOwn(value, key)) {
+      value = value[key];
+    } else {
       return undefined;
     }
-    value = value[key];
   }
   return value;
+}
+
+// A `nulledFields` path's keys and item indexes: `items[0].title` is
+// `['items', 0, 'title']`.
+function fieldSegments(field: string): (string | number)[] {
+  return field.split('.').flatMap((part) => {
+    let [, name, indexes] = /^(.*?)((?:\[\d+\])*)$/.exec(part)!;
+    return [
+      ...(name ? [name] : []),
+      ...[...indexes.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])),
+    ];
+  });
+}
+
+function joinSegment(path: string, segment: string | number): string {
+  return typeof segment === 'number'
+    ? `${path}[${segment}]`
+    : joinKey(path, segment);
 }
 
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
@@ -500,8 +552,10 @@ function compareRelationshipLinks(
 
 // The Node list may be a superset of the browser's: it checks every link in
 // the card's data, where the render records only the links it loaded. A link
-// whose target the browser loaded, which puts it in the browser's deps, isn't
-// one the render never loaded, so Node calling it broken is a mismatch.
+// whose target the browser loaded isn't one the render never loaded, so Node
+// calling it broken is a mismatch. A target is in the browser's deps once the
+// render tried to load it, so it counts as loaded only when the browser found
+// no broken link to it.
 function compareBrokenLinks(
   browserResult: ComparedCardResult,
   node: BrokenLinkSummary[],
@@ -514,6 +568,7 @@ function compareBrokenLinks(
   let keyOf = (l: BrokenLinkSummary) =>
     JSON.stringify([l.fieldName, l.reference, l.kind]);
   let browserKeys = new Set(browser.map(keyOf));
+  let browserBrokenTargets = new Set(browser.map((l) => l.reference));
   let nodeKeys = new Set(node.map(keyOf));
   let differences: IndexResultDifference[] = [];
   for (let link of browser) {
@@ -527,9 +582,11 @@ function compareBrokenLinks(
   }
   for (let link of node) {
     if (!browserKeys.has(keyOf(link))) {
-      let loaded = depFormsForReference(link.reference).some((form) =>
-        browserDeps.has(form),
-      );
+      let loaded =
+        !browserBrokenTargets.has(link.reference) &&
+        depFormsForReference(link.reference).some((form) =>
+          browserDeps.has(form),
+        );
       differences.push({
         column: 'diagnostics.brokenLinks',
         path: link.fieldName,
@@ -545,7 +602,8 @@ function compareBrokenLinks(
 // producer runs the same way.
 export interface ComparedFileResult {
   status: 'ready' | 'error';
-  errorStatus?: number;
+  // The error's kind, compared as a card error's is.
+  error?: ComparedCardError['error'];
   searchDoc: unknown;
   resource: unknown;
   types: string[] | null;
@@ -567,7 +625,9 @@ export function compareFileResults(
   }
   if (
     browser.status !== node.status ||
-    browser.errorStatus !== node.errorStatus
+    browser.error?.type !== node.error?.type ||
+    browser.error?.status !== node.error?.status ||
+    browser.error?.code !== node.error?.code
   ) {
     return [{ row: 'file', column: 'error_doc', path: '' }];
   }
