@@ -109,7 +109,7 @@ export async function saveThenCheck<C extends McpCaller>(
   report: McpCallReport,
   request: WriteRequest,
 ): Promise<CallToolResult> {
-  let targets = targetsOf(request.workspace, request.files);
+  let targets = writeTargets(request.workspace, request.files);
   if (isRealmRefusal(targets)) {
     return refusedResult(targets, report);
   }
@@ -249,10 +249,12 @@ function unknownSave(writeId: string) {
 // refusal of a path no write names (ADR 070 §1.6): one outside the workspace, a
 // folder, a workspace endpoint (a first segment starting `_`), or one inside
 // `.history/` or `.git/`, however the realm would read it. A `_` deeper down
-// names an ordinary file, such as `styles/_variables.scss`.
-function targetsOf(
+// names an ordinary file, such as `styles/_variables.scss`. A tool that reads
+// a file before writing it checks its path here first, so nothing is sent for
+// a path no write names.
+export function writeTargets(
   workspace: string,
-  files: readonly WriteFile[],
+  files: readonly Pick<WriteFile, 'path'>[],
 ): { workspace: string; urls: string[] } | RealmRefusal {
   if (!isHttpURL(workspace)) {
     return pathRefusal(

@@ -1536,6 +1536,7 @@ export async function keysConnect(
       if (e instanceof SsoTimeoutError) {
         throw new Error(
           "The sign-in wasn't finished in the browser in time, so nothing was connected. Run it again to start a new one",
+          { cause: e },
         );
       }
       throw e;

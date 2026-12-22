@@ -32,17 +32,6 @@ export {
 
 const require = createRequire(import.meta.url);
 
-// ESLint 10 added these to `eslint:recommended`. They are off until the
-// code they report is fixed; a config that extends `eslint:recommended`
-// spreads this after it.
-export const ESLINT_10_RECOMMENDED_OFF = {
-  rules: {
-    'no-unassigned-vars': 'off',
-    'no-useless-assignment': 'off',
-    'preserve-caught-error': 'off',
-  },
-};
-
 // Dotfiles and dot-directories are not linted.
 export const DOTFILE_IGNORES = globalIgnores(['**/.*'], 'dotfiles');
 
@@ -141,7 +130,6 @@ export function rootConfig(pkg) {
   return [
     DOTFILE_IGNORES,
     js.configs.recommended,
-    ESLINT_10_RECOMMENDED_OFF,
     ...ts.configs.recommended,
     prettierRecommended,
     {
@@ -292,7 +280,6 @@ export function gtsBlock({
     ...(ignores ? { ignores } : {}),
     extends: [
       js.configs.recommended,
-      ESLINT_10_RECOMMENDED_OFF,
       ...ts.configs.recommended,
       ember.configs.gts,
       prettierRecommended,

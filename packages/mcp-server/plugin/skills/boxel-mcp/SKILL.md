@@ -25,14 +25,15 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_read_card`        | Reads one card by its URL: its fields (computed ones included), its `etag` and `contentVersion` for a later write, and what you may do to it (`can`). After a write, pass its writeId as `afterWrite` to read the card once that write has indexed. Where a script calls `realm.cards.get`, call this. |
 | `fetch`                  | Reads any file by its URL as it is saved, such as a result's `id` from `search`: a file's text, or a card's `.json` file, cut to fit, with its `etag`. An image or other binary file answers with its metadata only. Where a script calls `realm.fs.readText`, call this.                              |
 | `boxel_check`            | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`.                                                                           |
+| `boxel_edit_file`        | Edits one file by exact text: `edits: [{ oldText, newText }]`, applied in order, all or none, from the `etag` `fetch` gave. Lints a module with autofix first and refuses errors it can't fix. Answers what was `saved` and how it `checks`.                                                           |
 | `boxel_invoke_operation` | Runs one of a card's operations by name (`card`, or `type` with `workspace` for a create or a saved search), with its params in `payload`. A read answers its `result`; a write answers what was saved and its check, as the other write tools do. Not safe to retry: read the target first.           |
 
 ## Writing
 
-- A write answers `saved` (what the workspace stored) apart from `checks` (how indexing it went), with its `writeId` and one sentence saying what to do `next`. Follow `next`.
-- `checks: pending` means saved but not indexed yet: call `boxel_check` with the workspace and the `writeId`, and don't write again.
-- `checks: errors` lists what indexing found. Fix them at most three rounds, then show the user what is left.
-- `saved: 'unknown'` means the answer was lost: read the target before writing again, since the write may have landed.
+- A write is saved when its call returns, and answers `saved` apart from `checks`, how indexing went. Never send a saved write again.
+- Follow `next`. On `errors`, fix what they name with the file's exact current text, then check again; after three rounds, show the user.
+- On `pending`, call `boxel_check` with the writeId; don't write again. On `saved: 'unknown'`, read the file before retrying.
+- Put every change to one file in one call. The skills show scripts that loop over writes; here, batch them.
 - A tool says in its description whether a retry is safe. `boxel_invoke_operation` is not: an operation can append, so running it twice can write twice.
 - Find a type's operations and their params with `boxel_card_schema`.
 

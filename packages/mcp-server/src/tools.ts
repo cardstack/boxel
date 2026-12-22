@@ -6,6 +6,7 @@
 import { cardSchemaTool } from './tools/card-schema.ts';
 import { docsTool } from './tools/docs.ts';
 import { checkTool } from './tools/check.ts';
+import { editFileTool } from './tools/edit-file.ts';
 import { listFilesTool } from './tools/list-files.ts';
 import { fetchTool } from './tools/fetch.ts';
 import { invokeOperationTool } from './tools/invoke-operation.ts';
@@ -27,5 +28,6 @@ export const MCP_TOOLS: readonly McpTool[] = [
   readCardTool,
   fetchTool,
   checkTool,
+  editFileTool,
   invokeOperationTool,
 ];

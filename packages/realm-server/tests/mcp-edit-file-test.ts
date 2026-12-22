@@ -1,0 +1,234 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import { v4 as uuidv4 } from 'uuid';
+import type { PgAdapter } from '@cardstack/postgres';
+import { param, query, type Realm } from '@cardstack/runtime-common';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
+import {
+  isRealmRefusal,
+  type RealmAccess,
+} from '@cardstack/mcp-server/src/realm-access';
+import { editFileTool } from '@cardstack/mcp-server/src/tools/edit-file';
+import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import {
+  ensureMatrixAdminUser,
+  setupPermissionedRealmCached,
+} from './helpers/index.ts';
+import { warmLintThread } from './helpers/lint-thread.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
+
+// ============================================================================
+// `boxel_edit_file` over the realm server's in-process access, against a
+// mounted realm with a card type and a card of it: edits saved through
+// `writeSource`, checked by the write's id with the cards that use the file,
+// linted by the realm's real lint first, and refused from a stale version.
+// The tool through `/mcp` with a provider token is
+// `mcp-edit-file-endpoint-test.ts`'s.
+// ============================================================================
+
+const SERVER = 'http://127.0.0.1:4444/';
+const REALM = `${SERVER}edit/`;
+const WRITER = '@mcp-edit-writer:localhost';
+
+const MCP = buildRegistry(SERVER).find(
+  (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+) as OAuthResource;
+
+const PERSON = `import { contains, field, CardDef } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+
+export class Person extends CardDef {
+  @field firstName = contains(StringField);
+}
+`;
+
+function person(firstName: string): string {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { firstName },
+      meta: { adoptsFrom: { module: './person', name: 'Person' } },
+    },
+  });
+}
+
+function writerCaller(): RealmServerMcpCaller {
+  let scopes = ['boxel:read', 'boxel:write'];
+  let oauthCaller = {
+    user: WRITER,
+    userId: uuidv4(),
+    grantId: uuidv4(),
+    clientId: 'test-client',
+    scopes,
+    grantCreatedAt: 1_700_000_000,
+  };
+  return {
+    scopes,
+    oauthCaller,
+    requester: requesterFromOAuthCaller(oauthCaller, MCP),
+  };
+}
+
+module(basename(import.meta.filename), function (hooks) {
+  warmLintThread(hooks);
+  let db: PgAdapter;
+  let realm: Realm;
+
+  hooks.before(async function () {
+    await ensureMatrixAdminUser();
+  });
+
+  setupPermissionedRealmCached(hooks, {
+    realmURL: new URL(REALM),
+    permissions: {
+      '@node-test_realm:localhost': ['read', 'write', 'realm-owner'],
+      [WRITER]: ['read', 'write'],
+    },
+    fileSystem: {
+      'person.gts': PERSON,
+      'person-1.json': person('Mango'),
+    },
+    onRealmSetup: ({ dbAdapter, testRealm }) => {
+      db = dbAdapter;
+      realm = testRealm;
+    },
+  });
+
+  async function access(): Promise<RealmAccess<RealmServerMcpCaller>> {
+    await query(db, [
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+      param(REALM),
+      `, 'source', 'test/edit', 'test-owner') ON CONFLICT (url) DO NOTHING`,
+    ]);
+    return inProcessRealmAccess(
+      inProcessHostFor(db, SERVER, async (url) =>
+        String(url).startsWith(realm.url) ? realm : undefined,
+      ),
+    );
+  }
+
+  async function etagOf(path: string): Promise<string> {
+    let read = await (
+      await access()
+    ).readFile({ url: `${REALM}${path}` }, writerCaller());
+    if (isRealmRefusal(read) || !read.version) {
+      throw new Error(`no version for ${path}: ${JSON.stringify(read)}`);
+    }
+    return read.version;
+  }
+
+  async function edit(args: Record<string, unknown>) {
+    let result = await editFileTool.call(
+      { workspace: REALM, ...args },
+      writerCaller(),
+      {},
+      {
+        realmAccess: await access(),
+        limits: DEFAULT_LIMITS,
+        docs: NO_DOCS,
+        deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+      },
+    );
+    return result.structuredContent as Record<string, any>;
+  }
+
+  async function source(path: string): Promise<string> {
+    let read = await (
+      await access()
+    ).readFile({ url: `${REALM}${path}` }, writerCaller());
+    if (isRealmRefusal(read)) {
+      throw new Error(JSON.stringify(read));
+    }
+    return read.content;
+  }
+
+  test('a .gts edit that breaks the card using it checks errors naming that card, and an edit from the etag it answered fixes it', async function (assert) {
+    let broken = await edit({
+      path: 'person.gts',
+      etag: await etagOf('person.gts'),
+      edits: [{ oldText: 'class Person', newText: 'class Someone' }],
+    });
+    assert.strictEqual(broken.checks, 'errors', JSON.stringify(broken));
+    assert.strictEqual(broken.next, CHECK_NEXT.errors);
+    let urls = (broken.errors as { attributes: { url: string } }[]).map(
+      (finding) => finding.attributes.url,
+    );
+    assert.ok(
+      urls.some((url) => url.startsWith(`${REALM}person-1`)),
+      `the card adopting from the module is listed: ${JSON.stringify(urls)}`,
+    );
+
+    let fixed = await edit({
+      path: 'person.gts',
+      etag: broken.saved[0].etag,
+      edits: [{ oldText: 'class Someone', newText: 'class Person' }],
+    });
+    assert.strictEqual(fixed.checks, 'ok', JSON.stringify(fixed));
+    assert.strictEqual(await source('person.gts'), PERSON);
+  });
+
+  test('text the lint autofixed is the text saved, and comes back as lintFixed', async function (assert) {
+    let answer = await edit({
+      path: 'person.gts',
+      etag: await etagOf('person.gts'),
+      edits: [
+        {
+          oldText: "import StringField from '@cardstack/base/string';\n",
+          newText:
+            "import StringField from '@cardstack/base/string';\nimport NumberField from '@cardstack/base/number';\n",
+        },
+      ],
+    });
+    assert.strictEqual(answer.refused, undefined, JSON.stringify(answer));
+    assert.strictEqual(answer.lintFixed?.content, PERSON);
+    assert.strictEqual(await source('person.gts'), PERSON);
+  });
+
+  test("a lint error autofix can't fix refuses the edit with its line, and nothing is saved", async function (assert) {
+    let answer = await edit({
+      path: 'person.gts',
+      etag: await etagOf('person.gts'),
+      edits: [
+        {
+          oldText: 'export class Person',
+          newText: 'const leftover = 1;\n\nexport class Person',
+        },
+      ],
+    });
+    assert.strictEqual(answer.refused, 'lint-errors', JSON.stringify(answer));
+    assert.ok(
+      (answer.errors as { line: number; message: string }[]).some(
+        ({ line, message }) => line === 4 && message.includes('leftover'),
+      ),
+      JSON.stringify(answer.errors),
+    );
+    assert.strictEqual(await source('person.gts'), PERSON);
+  });
+
+  test('an edit from a version that has moved is refused version-conflict', async function (assert) {
+    let stale = await etagOf('person-1.json');
+    await realm.write('person-1.json', person('Paper'));
+    let answer = await edit({
+      path: 'person-1.json',
+      etag: stale,
+      edits: [{ oldText: 'Paper', newText: 'Kiwi' }],
+    });
+    assert.strictEqual(
+      answer.refused,
+      'version-conflict',
+      JSON.stringify(answer),
+    );
+    assert.strictEqual(await source('person-1.json'), person('Paper'));
+  });
+});

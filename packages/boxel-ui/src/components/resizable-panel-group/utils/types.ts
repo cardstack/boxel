@@ -7,6 +7,7 @@ export type DragState = {
   dragHandleRect: DOMRect;
   initialCursorPosition: number;
   initialLayout: number[];
+  movedPastClick: boolean;
 };
 
 export type ResizeHandleState = 'drag' | 'hover' | 'inactive';

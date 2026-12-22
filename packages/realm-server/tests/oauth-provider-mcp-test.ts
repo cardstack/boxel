@@ -66,6 +66,7 @@ import { DOCS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/docs';
 import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
 import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_TOOL_NAME } from '@cardstack/mcp-server/src/tools/check';
+import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import { INVOKE_OPERATION_TOOL_NAME } from '@cardstack/mcp-server/src/tools/invoke-operation';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
@@ -398,6 +399,7 @@ module(basename(import.meta.filename), function (hooks) {
         'boxel:write',
         [
           ...SERVER_READ_TOOLS,
+          EDIT_FILE_TOOL_NAME,
           INVOKE_OPERATION_TOOL_NAME,
           'test_write',
           'test_echo',
