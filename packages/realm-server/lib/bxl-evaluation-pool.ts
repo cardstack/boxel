@@ -620,9 +620,17 @@ export class BxlEvaluationPool implements BxlEvaluator {
     if (!ready) {
       // A thread that can't start is likely to fail the same way again, so
       // it isn't replaced. When no thread is left to serve them, the cards
-      // waiting fail instead of waiting on endless restarts.
+      // waiting fail instead of waiting on endless restarts. A card retried
+      // for memory runs only on a thread that has run no card yet, so it
+      // fails too once no such thread is left.
       if (this.#threads.size === 0) {
         for (let queued of this.#queue.splice(0)) {
+          queued.reject(error);
+        }
+      } else if (![...this.#threads].some((t) => !t.used)) {
+        let retried = this.#queue.filter((j) => j.retriedForMemory);
+        this.#queue = this.#queue.filter((j) => !j.retriedForMemory);
+        for (let queued of retried) {
           queued.reject(error);
         }
       }
