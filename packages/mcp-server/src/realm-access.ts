@@ -16,12 +16,12 @@ import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
 // §1.2). The first eleven are the refusals a realm or the realm server makes,
-// named as the connector names them (`already-exists`: what a create would
-// make is there already, as it is for a retry whose first attempt landed;
-// `render-credential-unavailable`: the call would run code the caller chose
-// in a render, which nothing the connection's grant could limit exists for
-// yet); `rate-limit-unavailable` is for a call whose connection's rate could
-// not be counted, so it was not made;
+// named as the connector names them (`already-exists`: what a create or an
+// add would make is there already, as it is for a retry whose first attempt
+// landed; `render-credential-unavailable`: the call would run code the caller
+// chose in a render, which nothing the connection's grant could limit exists
+// for yet); `rate-limit-unavailable` is for a call whose connection's rate
+// could not be counted, so it was not made;
 // `render-failed` is a capture whose source was found and may be read but
 // could not be drawn (its template threw, say, or the render could not read
 // what it shows), which trying again won't change until the source does;
@@ -191,16 +191,24 @@ export interface RunOperationsInput {
   body: Record<string, unknown>;
 }
 
-// `POST /_atomic` with `add` operations only.
-export interface AtomicAddOperation {
-  op: 'add';
+// `POST /_atomic`: one batch of files, each added (`add`, refused
+// `already-exists` where the path holds other content; an `add` of what the
+// path already holds changes nothing and succeeds, so a caller may retry one
+// it never heard back from) or replaced (`update`, refused `not-found` where
+// the path holds nothing), written all or nothing in the
+// realm at `realm`. `href` is the file's path in the realm, or its URL; `data`
+// is a card resource (`type: 'card'`) or a source resource (`type: 'source'`,
+// its text in `attributes.content`). An `update` carries no version, so it
+// replaces whatever the path holds: `writeSource` is the write that checks one.
+export interface AtomicWriteOperation {
+  op: 'add' | 'update';
   href: string;
   data?: JsonApiResource;
 }
 
-export interface AddFilesInput {
+export interface AtomicWriteInput {
   realm: string;
-  operations: readonly AtomicAddOperation[];
+  operations: readonly AtomicWriteOperation[];
 }
 
 export interface AtomicResult {
@@ -450,7 +458,10 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
     input: RunOperationsInput,
     caller: C,
   ): Promise<Outcome<JsonApiDocument>>;
-  addFiles(input: AddFilesInput, caller: C): Promise<Outcome<AtomicResults>>;
+  atomicWrite(
+    input: AtomicWriteInput,
+    caller: C,
+  ): Promise<Outcome<AtomicResults>>;
   writeSource(
     input: WriteSourceInput,
     caller: C,
@@ -495,7 +506,7 @@ export const REALM_ACCESS_CALLS = [
   'listDirectory',
   'readDefinition',
   'runOperations',
-  'addFiles',
+  'atomicWrite',
   'writeSource',
   'writeBinary',
   'deleteCard',

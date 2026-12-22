@@ -298,6 +298,68 @@ function memoryRealmAccess(
       }
       return { output: source, fixed: false, messages: [], passed: true };
     },
+    // A batch writes where the connection may write and the user may write
+    // the workspace, all or nothing: an `add` of a path that holds a file
+    // and an `update` of one that holds none refuse it whole. Only a
+    // source's text is stored as sent; a card is stored as its document.
+    async atomicWrite({ realm, operations }, caller) {
+      if (!caller.scopes.includes('boxel:write')) {
+        return {
+          refused: 'ceiling-exceeded',
+          message: 'requires write, scopes allow read',
+        };
+      }
+      let found = workspaceOf(store, files, realm, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      let workspace = realm.slice(0, realm.length - found.path.length);
+      let mine = (store.get(caller.user) ?? []).find(
+        (stored) => stored.url === workspace,
+      );
+      if (!mine?.actions.has('write')) {
+        return {
+          refused: 'forbidden',
+          message: `you may not write ${workspace}`,
+        };
+      }
+      let paths = operations.map(({ href }) =>
+        href.startsWith(workspace) ? href.slice(workspace.length) : href,
+      );
+      let contentOf = (data: (typeof operations)[number]['data']) =>
+        data?.type === 'source'
+          ? String(data.attributes?.content ?? '')
+          : JSON.stringify({ data }, null, 2);
+      for (let [index, { op, href, data }] of operations.entries()) {
+        let held = found.files.has(paths[index]);
+        // An add of what the path already holds changes nothing, so it
+        // succeeds, and a caller may retry one it never heard back from.
+        if (
+          op === 'add' &&
+          held &&
+          found.files.get(paths[index]) !== contentOf(data)
+        ) {
+          return {
+            refused: 'already-exists',
+            message: `Resource ${href} already exists`,
+          };
+        }
+        if (op === 'update' && !held) {
+          return {
+            refused: 'not-found',
+            message: `Resource ${href} does not exist`,
+          };
+        }
+      }
+      for (let [index, { data }] of operations.entries()) {
+        found.files.set(paths[index], contentOf(data));
+      }
+      return {
+        'atomic:results': paths.map((path) => ({
+          data: { id: `${workspace}${path}` },
+        })),
+      };
+    },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
     searchEntries: async (input) =>
@@ -469,8 +531,24 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'createWorkspace',
       'writeSource',
       'writeBinary',
+      'atomicWrite',
     ],
     createsWorkspaces: true,
+    async writeWorkspace() {
+      return {
+        url: readWorkspaceURL,
+        writer: await self.userWith([
+          { url: readWorkspaceURL, permission: 'write' },
+        ]),
+        reader: await self.userWith([
+          { url: readWorkspaceURL, permission: 'read' },
+        ]),
+        readOnlyWriter: await self.userWith(
+          [{ url: readWorkspaceURL, permission: 'write' }],
+          { readOnly: true },
+        ),
+      };
+    },
     async readWorkspace() {
       return {
         url: readWorkspaceURL,

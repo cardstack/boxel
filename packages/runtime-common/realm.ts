@@ -792,6 +792,16 @@ import {
   type WriteBody,
 } from './realm-procedures/procedures/source-write.ts';
 import {
+  atomicCardErrorRefusal,
+  atomicRefusal,
+  atomicWrite,
+  AtomicWriteFailure,
+  type AtomicWrite,
+  type AtomicWriteCall,
+  type AtomicWriteRequest,
+  type AtomicWritten,
+} from './realm-procedures/procedures/atomic-write.ts';
+import {
   entryHtml,
   entryHtmlPermissionsPath,
   fileMetaHtml,
@@ -1001,7 +1011,6 @@ import type {
 } from '@cardstack/base/matrix-event';
 import type {
   AtomicOperation,
-  AtomicOperationResult,
   AtomicPayloadValidationError,
 } from './atomic-document.ts';
 import { filterAtomicOperations } from './atomic-document.ts';
@@ -3160,6 +3169,13 @@ function definitionLookupFailure(
   return typeof text === 'string'
     ? text.trim().replace(/\.$/, '') || undefined
     : undefined;
+}
+
+// What an atomic request's own checks found (see `checkBeforeAtomicWrite`):
+// each error, and the paths an `add` found already holding a file.
+interface AtomicCheck {
+  errors: AtomicPayloadValidationError[];
+  alreadyExists: string[];
 }
 
 // A `CardError` the atomic write raised, answered with its message as the
@@ -5924,16 +5940,7 @@ export class Realm {
       .post(
         '/_atomic',
         SupportedMimeType.JSONAPI,
-        this.handleAtomicOperations.bind(this),
-        {
-          name: 'atomic.write',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            takesRunWrites: true,
-            stagesRunWrites: 'write',
-          },
-        },
+        this.serve(atomicWrite, this.#atomicWriteCodec()),
       )
       // An automation run's commit of its overlay, which is where a run's
       // staged writes reach the realm. It is answered on the realm ACL alone:
@@ -9566,7 +9573,8 @@ export class Realm {
   #atomicRefusal(
     err: unknown,
     requestContext: RequestContext,
-  ): Response | Refusal {
+    clearance: Clearance,
+  ): Refusal {
     if (err instanceof ArchivedRealmError) {
       return sealRefusal(requestContext, err);
     }
@@ -9577,14 +9585,22 @@ export class Realm {
       err.error,
       requestContext,
     );
-    return createResponse({
-      body: JSON.stringify({ errors: [{ status, title, detail }] }),
-      init: {
-        status,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
+    return atomicRefusal(clearance, status, [{ status, title, detail }]);
+  }
+
+  // The refusal of an atomic request its own checks made (see
+  // `checkBeforeAtomicWrite`): every error together, at the lowest of their
+  // statuses.
+  #atomicCheckRefusal(
+    clearance: Clearance,
+    { errors, alreadyExists }: AtomicCheck,
+  ): Refusal {
+    return atomicRefusal(
+      clearance,
+      this.lowestStatusCode(errors),
+      errors,
+      alreadyExists,
+    );
   }
 
   // The files an atomic request will write, for the locks it takes before its
@@ -9623,8 +9639,9 @@ export class Realm {
   private async checkBeforeAtomicWrite(
     operations: AtomicOperation[],
     opts?: { identicalAddSucceeds?: boolean },
-  ): Promise<AtomicPayloadValidationError[]> {
+  ): Promise<AtomicCheck> {
     let errors: AtomicPayloadValidationError[] = [];
+    let alreadyExists: string[] = [];
     // A card is compared as the realm would serialize it now, against the
     // definitions the realm holds before the batch. A batch that changes a
     // module serializes its cards against the module's new definition, which
@@ -9715,6 +9732,7 @@ export class Realm {
             detail: `Resource ${operation.href} already exists`,
             status: 409,
           });
+          alreadyExists.push(operation.href);
         } else if (operation.op === 'update' && !exists) {
           errors.push({
             title: 'Resource does not exist',
@@ -9724,7 +9742,7 @@ export class Realm {
         }
       }),
     );
-    return errors;
+    return { errors, alreadyExists };
   }
 
   // Whether the file at `localPath` already holds what the `add` would write:
@@ -9765,90 +9783,16 @@ export class Realm {
     }
   }
 
-  validate(json: any): AtomicPayloadValidationError[] {
-    let operations = json['atomic:operations'];
-    let title = 'Invalid atomic:operations format';
-    let errors: AtomicPayloadValidationError[] = [];
-    if (!operations || !Array.isArray(operations)) {
-      let detail = `Request body must contain 'atomic:operations' array`;
-      errors.push({
-        title,
-        detail,
-        status: 400,
-      });
-      return errors;
-    }
-    for (let operation of operations) {
-      if (operation.op !== 'add' && operation.op !== 'update') {
-        let detail = `You tried to use an unsupported operation type: '${operation.op}'. Only 'add' and 'update' operations are currently supported`;
-        errors.push({
-          title,
-          detail,
-          status: 422,
-        });
-      }
-      if (!operation.href) {
-        let detail = `Request operation must contain 'href' property`;
-        errors.push({
-          title,
-          detail,
-          status: 400,
-        });
-      }
-      if (
-        operation.data &&
-        !(operation.data.type == 'card' || operation.data.type == 'source')
-      ) {
-        let detail = `You tried to use an unsupported resource type: '${operation.data.type}'. Only 'card' and 'source' resource types are currently supported`;
-        errors.push({
-          title,
-          detail,
-          status: 422,
-        });
-      }
-    }
-    return errors;
-  }
-
-  private async handleAtomicOperations(
-    request: Request,
+  // An atomic batch (`POST /_atomic`), as `RealmProcedureHost.atomicWrite`
+  // carries it out for the `atomicWrite` procedure, which has checked its
+  // shape. A refusal is returned in the words the route answers with
+  // (`atomic-write-refused`); a failure is thrown as an `AtomicWriteFailure`,
+  // which the route words as its own error document.
+  async #atomicWrite(
     requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
-    let body = await request.text();
-    let json;
-    try {
-      json = JSON.parse(body);
-    } catch (e) {
-      return createResponse({
-        body: JSON.stringify({
-          errors: [
-            {
-              title: 'Invalid atomic:operations format',
-              detail: `Request body is not valid JSON`,
-            },
-          ],
-        }),
-        init: {
-          status: 400,
-          headers: {
-            'content-type': SupportedMimeType.JSONAPI,
-          },
-        },
-        requestContext,
-      });
-    }
-    let validationErrors = this.validate(json);
-    if (validationErrors.length > 0) {
-      return createResponse({
-        body: JSON.stringify({ errors: validationErrors }),
-        init: {
-          status: 400,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        }, //consolidate to 400
-        requestContext,
-      });
-    }
-    let atomicOperations = json['atomic:operations'] as AtomicOperation[];
+    clearance: Clearance,
+    { operations: atomicOperations, call }: AtomicWrite,
+  ): Promise<AtomicWritten | Refusal> {
     let run = this.#runOverlay(requestContext);
     // Each card document written is resolved as the card's `create` or
     // `update` (see `#admitVerbatimWrites`). For a caller the realm ACL
@@ -9858,7 +9802,7 @@ export class Realm {
     let admission = UNADMITTED_VERBATIM_WRITE;
     try {
       admission = await this.#admitVerbatimWrites(
-        writeCallOf(request),
+        call,
         requestContext,
         () => this.#atomicVerbatimWrites(atomicOperations),
         byteRoute('_atomic'),
@@ -9867,12 +9811,17 @@ export class Realm {
         throw await admission.sealed(requestContext.archivedSeal);
       }
     } catch (err: unknown) {
-      return this.#atomicRefusal(await admission.seenBy(err), requestContext);
+      return this.#atomicRefusal(
+        await admission.seenBy(err),
+        requestContext,
+        clearance,
+      );
     }
     if (admission.overrides.size > 0) {
       return await this.#commitAtomicWithOverrides(
-        request,
         requestContext,
+        clearance,
+        call,
         atomicOperations,
         admission,
         run,
@@ -9880,7 +9829,12 @@ export class Realm {
     }
     // An automation run's write is staged in its overlay (ADR 027 §1.2).
     if (run) {
-      return await this.#stageRunAtomic(requestContext, run, atomicOperations);
+      return await this.#stageRunAtomic(
+        requestContext,
+        clearance,
+        run,
+        atomicOperations,
+      );
     }
     let atomicWritePaths = this.#atomicWritePaths(atomicOperations);
 
@@ -9905,29 +9859,24 @@ export class Realm {
     // write, and asked to wait for indexing, waits before it holds the locks
     // rather than while it does (see `withLocksAfterDrain`), and is screened
     // again on the turn that writes, since the files can change between turns.
-    let waitForIndex =
-      new URL(request.url).searchParams.get('waitForIndex') === 'true';
+    let { waitForIndex } = call;
     let operations = filterAtomicOperations(atomicOperations);
     let files = new Map<LocalPath, string>();
-    let screen = async (): Promise<Response | Refusal | undefined> => {
+    let screen = async (): Promise<Refusal | undefined> => {
       try {
         await admission.locked();
       } catch (err: unknown) {
-        return this.#atomicRefusal(await admission.seenBy(err), requestContext);
-      }
-      let atomicCheckErrors = await this.checkBeforeAtomicWrite(
-        atomicOperations,
-        { identicalAddSucceeds: true },
-      );
-      if (atomicCheckErrors.length > 0) {
-        return createResponse({
-          body: JSON.stringify({ errors: atomicCheckErrors }),
-          init: {
-            status: this.lowestStatusCode(atomicCheckErrors),
-            headers: { 'content-type': SupportedMimeType.JSONAPI },
-          },
+        return this.#atomicRefusal(
+          await admission.seenBy(err),
           requestContext,
-        });
+          clearance,
+        );
+      }
+      let checked = await this.checkBeforeAtomicWrite(atomicOperations, {
+        identicalAddSucceeds: true,
+      });
+      if (checked.errors.length > 0) {
+        return this.#atomicCheckRefusal(clearance, checked);
       }
 
       files = new Map<LocalPath, string>();
@@ -9938,34 +9887,37 @@ export class Realm {
         let localPath = this.paths.local(
           new URL(this.#resolveAtomicHref(href), this.paths.url),
         );
-        if (isModuleResource(resource)) {
-          let content = resource.attributes?.content ?? '';
-          this.assertWriteSize(content, 'file', localPath);
+        if (isModuleResource(resource) || isCardResource(resource)) {
+          let [content, type]: [string, 'file' | 'card'] = isModuleResource(
+            resource,
+          )
+            ? [resource.attributes?.content ?? '', 'file']
+            : [JSON.stringify({ data: resource }, null, 2), 'card'];
+          try {
+            this.assertWriteSize(content, type, localPath);
+          } catch (e) {
+            // A file over the realm's size limit refuses the batch, in the
+            // words the realm answers that card error with.
+            if (e instanceof CardError) {
+              this.#log.warn(
+                `atomic write to ${this.url} refused ${localPath} ` +
+                  `(status ${e.status}): ${e.message}`,
+              );
+              return atomicCardErrorRefusal(clearance, e, {
+                withDetail: false,
+              });
+            }
+            throw e;
+          }
           files.set(localPath, content);
-        } else if (isCardResource(resource)) {
-          let doc = {
-            data: resource,
-          };
-          let jsonString = JSON.stringify(doc, null, 2);
-          this.assertWriteSize(jsonString, 'card', localPath);
-          files.set(localPath, jsonString);
         } else {
-          return createResponse({
-            body: JSON.stringify({
-              errors: [
-                {
-                  status: 400,
-                  title: 'Invalid resource',
-                  detail: `Operation data is not a valid card resource or module resource`,
-                },
-              ],
-            }),
-            init: {
+          return atomicRefusal(clearance, 400, [
+            {
               status: 400,
-              headers: { 'content-type': SupportedMimeType.JSONAPI },
+              title: 'Invalid resource',
+              detail: `Operation data is not a valid card resource or module resource`,
             },
-            requestContext,
-          });
+          ]);
         }
       }
 
@@ -9974,7 +9926,7 @@ export class Realm {
     return await this.#withFileWriteLocksAfterDrain(
       atomicWritePaths,
       () => waitForIndex && files.size > 0,
-      async () => {
+      async (): Promise<AtomicWritten | Refusal> => {
         let writeResults: FileWriteResult[] = [];
         if (files.size > 0) {
           try {
@@ -10001,30 +9953,30 @@ export class Realm {
             // pass commits. A caller that does not need it leaves the
             // parameter off and answers once the bytes are durable.
             writeResults = await this._batchWriteUnlocked(files, {
-              clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+              clientRequestId: call.clientRequestId,
               serializeFile: true,
               waitForIndex,
               initiatingUser: requestContext.authenticatedUser ?? null,
-              history: writeContextFromHeaders(request.headers),
-              broadcastRealmEvents: !realmEventsSuppressed(request),
-              policyAudit: policyAuditOptionsFor(
-                request,
+              history: call.writeContext,
+              broadcastRealmEvents: call.broadcastRealmEvents,
+              policyAudit: policyAuditOptions(
+                call.policyAuditConfirmation,
                 requestContext.authenticatedUser,
                 { oauthCaller: Boolean(requestContext.oauthCaller) },
               ),
             });
           } catch (e: any) {
             if (e instanceof CardError) {
-              return atomicWriteErrorResponse(e, requestContext);
+              return atomicCardErrorRefusal(clearance, e);
             }
-            // Log the underlying exception before returning 500 —
-            // otherwise callers only see "Write Error" and the original
-            // stack trace is lost, making atomic-batch failures
-            // effectively undebuggable. Include e.cause explicitly: errors
-            // like FilterRefersToNonexistentTypeError carry the actionable
-            // detail (which module/definition was missing, or that a
-            // concurrent invalidation discarded the lookup) in their cause,
-            // not their message, so without this the real reason is swallowed.
+            // Log the underlying exception before failing — otherwise
+            // callers only see "Write Error" and the original stack trace
+            // is lost, making atomic-batch failures effectively
+            // undebuggable. Include e.cause explicitly: errors like
+            // FilterRefersToNonexistentTypeError carry the actionable detail
+            // (which module/definition was missing, or that a concurrent
+            // invalidation discarded the lookup) in their cause, not their
+            // message, so without this the real reason is swallowed.
             let cause =
               e?.cause instanceof Error
                 ? `${e.cause.message}\n${e.cause.stack ?? '(no stack)'}`
@@ -10036,24 +9988,16 @@ export class Realm {
                 cause ? `\ncause: ${cause}` : ''
               }\n${e.stack ?? '(no stack)'}`,
             );
-            return createResponse({
-              body: JSON.stringify({
-                errors: [{ title: 'Write Error', detail: e.message }],
-              }),
-              init: {
-                status: 500,
-                headers: { 'content-type': SupportedMimeType.JSONAPI },
-              },
-              requestContext,
-            });
+            throw new AtomicWriteFailure(500, e.message);
           }
         }
 
-        let results: AtomicOperationResult[] = writeResults.map(
-          ({ path, created }) => ({
+        return {
+          results: writeResults.map(({ path, created }) => ({
             data: {
-              // Serve the created instance id in canonical RRI (prefix) form, to
-              // match the card read / create / patch (no-op for unmapped realms).
+              // Serve the created instance id in canonical RRI (prefix) form,
+              // to match the card read / create / patch (no-op for unmapped
+              // realms).
               id: this.#virtualNetwork.unresolveURL(
                 this.paths.fileURL(path).href,
               ),
@@ -10061,18 +10005,8 @@ export class Realm {
             meta: {
               created,
             },
-          }),
-        );
-        return createResponse({
-          body: JSON.stringify({ 'atomic:results': results }, null, 2),
-          init: {
-            status: 201,
-            headers: {
-              'content-type': SupportedMimeType.JSONAPI,
-            },
-          },
-          requestContext,
-        });
+          })),
+        };
       },
       screen,
     );
@@ -10096,31 +10030,21 @@ export class Realm {
   // its writes meet the checks every staged write does, and the atomic
   // write's own checks read the files as the run sees them.
   async #commitAtomicWithOverrides(
-    request: Request,
     requestContext: RequestContext,
+    clearance: Clearance,
+    call: AtomicWriteCall,
     atomicOperations: AtomicOperation[],
     admission: VerbatimAdmission,
     run: RunOverlayKey | undefined,
-  ): Promise<Response | Refusal> {
-    let checkErrors = async () => {
+  ): Promise<AtomicWritten | Refusal> {
+    let checkErrors = async (): Promise<Refusal | undefined> => {
       if (run) {
-        return await this.#runAtomicRefusal(
-          requestContext,
-          run,
-          atomicOperations,
-        );
+        return await this.#runAtomicRefusal(clearance, run, atomicOperations);
       }
-      let errors = await this.checkBeforeAtomicWrite(atomicOperations);
-      return errors.length === 0
+      let checked = await this.checkBeforeAtomicWrite(atomicOperations);
+      return checked.errors.length === 0
         ? undefined
-        : createResponse({
-            body: JSON.stringify({ errors }),
-            init: {
-              status: this.lowestStatusCode(errors),
-              headers: { 'content-type': SupportedMimeType.JSONAPI },
-            },
-            requestContext,
-          });
+        : this.#atomicCheckRefusal(clearance, checked);
     };
     let checked = await checkErrors();
     if (checked) {
@@ -10162,24 +10086,25 @@ export class Realm {
       }
       // The locks are the batch's, so the checks the atomic write makes
       // under its own are made here, along with the gate's second look.
-      let refusedUnderLock: Response | undefined;
+      let refusedUnderLock: Refusal | undefined;
       try {
         committed = await commitBatch(
           run ? this.#runBatchCore(requestContext, run) : this.batchCore,
           entries,
           {
-            clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+            clientRequestId: call.clientRequestId,
             actor: requestContext.authenticatedUser ?? undefined,
-            history: writeContextFromHeaders(request.headers),
-            policyAudit: policyAuditOptionsFor(
-              request,
+            history: call.writeContext,
+            // An OAuth caller's batch is refused whole if it would change
+            // what a realm's policy admits, as on the batch's other path.
+            policyAudit: policyAuditOptions(
+              call.policyAuditConfirmation,
               requestContext.authenticatedUser,
+              { oauthCaller: Boolean(requestContext.oauthCaller) },
             ),
-            broadcastRealmEvents: !realmEventsSuppressed(request),
+            broadcastRealmEvents: call.broadcastRealmEvents,
             // A run's overlay is never indexed, so there is nothing to wait for.
-            waitForIndex:
-              !run &&
-              new URL(request.url).searchParams.get('waitForIndex') === 'true',
+            waitForIndex: !run && call.waitForIndex,
             precondition: async () => {
               await admission.locked();
               refusedUnderLock = await checkErrors();
@@ -10197,36 +10122,31 @@ export class Realm {
           return this.#atomicRefusal(
             await admission.seenBy(err),
             requestContext,
+            clearance,
           );
         }
         throw err;
       }
     } catch (e: any) {
       if (e instanceof CardError) {
-        return atomicWriteErrorResponse(e, requestContext);
+        return atomicCardErrorRefusal(clearance, e);
       }
       throw e;
     }
-    let results: AtomicOperationResult[] = committed.map((result, index) => ({
-      data: {
-        // Where the write left the card or file, in canonical RRI form: a
-        // type's own `create` names the card it minted.
-        id: this.#virtualNetwork.unresolveURL(
-          entries[index].op === 'create' && result
-            ? `${result.id}.json`
-            : this.paths.fileURL(paths[index]).href,
-        ),
-      },
-      meta: { created: result?.meta.created ?? null },
-    }));
-    return createResponse({
-      body: JSON.stringify({ 'atomic:results': results }, null, 2),
-      init: {
-        status: 201,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
+    return {
+      results: committed.map((result, index) => ({
+        data: {
+          // Where the write left the card or file, in canonical RRI form: a
+          // type's own `create` names the card it minted.
+          id: this.#virtualNetwork.unresolveURL(
+            entries[index].op === 'create' && result
+              ? `${result.id}.json`
+              : this.paths.fileURL(paths[index]).href,
+          ),
+        },
+        meta: { created: result?.meta.created ?? null },
+      })),
+    };
   }
 
   // The operations envelope: a batch of named operations, committed all or
@@ -17589,30 +17509,26 @@ export class Realm {
 
   // A refusal of a run's atomic write, in the JSON:API errors document the
   // atomic write answers with.
-  #runAtomicRefusalResponse(
-    requestContext: RequestContext,
+  #runAtomicRefusalOf(
+    clearance: Clearance,
     status: number,
     title: string,
     detail: string,
-    code?: string,
-  ): Response {
-    return createResponse({
-      body: JSON.stringify({
-        errors: [
-          {
-            status: String(status),
-            ...(code ? { code } : {}),
-            title,
-            detail,
-          },
-        ],
-      }),
-      init: {
-        status,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
+    { code, alreadyExists }: { code?: string; alreadyExists?: string } = {},
+  ): Refusal {
+    return atomicRefusal(
+      clearance,
+      status,
+      [
+        {
+          status: String(status),
+          ...(code ? { code } : {}),
+          title,
+          detail,
+        },
+      ],
+      alreadyExists ? [alreadyExists] : undefined,
+    );
   }
 
   // The atomic write's own checks of a run's request, against the files as
@@ -17622,23 +17538,16 @@ export class Realm {
   // path that holds something, an `update` of one that holds nothing, and a
   // resource that is neither a card nor source. Undefined where none refuses.
   async #runAtomicRefusal(
-    requestContext: RequestContext,
+    clearance: Clearance,
     run: RunOverlayKey,
     operations: AtomicOperation[],
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let refuse = (
       status: number,
       title: string,
       detail: string,
-      code?: string,
-    ) =>
-      this.#runAtomicRefusalResponse(
-        requestContext,
-        status,
-        title,
-        detail,
-        code,
-      );
+      options?: { code?: string; alreadyExists?: string },
+    ) => this.#runAtomicRefusalOf(clearance, status, title, detail, options);
     for (let operation of operations) {
       let localPath: LocalPath;
       try {
@@ -17655,7 +17564,7 @@ export class Realm {
       }
       let reserved = reservedWriteDestination(localPath);
       if (reserved) {
-        return refuse(403, 'Forbidden', reserved, 'forbidden-path');
+        return refuse(403, 'Forbidden', reserved, { code: 'forbidden-path' });
       }
       let exists = await this.#runSees(run, localPath);
       if (operation.op === 'add' && exists) {
@@ -17663,6 +17572,7 @@ export class Realm {
           409,
           'Resource already exists',
           `Resource ${operation.href} already exists`,
+          { alreadyExists: operation.href },
         );
       }
       if (operation.op === 'update' && !exists) {
@@ -17698,21 +17608,22 @@ export class Realm {
   // the atomic write does, with each file's id.
   async #stageRunAtomic(
     requestContext: RequestContext,
+    clearance: Clearance,
     run: RunOverlayKey,
     operations: AtomicOperation[],
-  ): Promise<Response> {
+  ): Promise<AtomicWritten | Refusal> {
     let refuse = (
       status: number,
       title: string,
       detail: string,
       code?: string,
     ) =>
-      this.#runAtomicRefusalResponse(
-        requestContext,
+      this.#runAtomicRefusalOf(
+        clearance,
         status,
         title,
         detail,
-        code,
+        code ? { code } : {},
       );
     // Under the realm's write locks on every path the request names, as a
     // run's batch stages, so a batch's read-merge-write of one of these files
@@ -17721,11 +17632,7 @@ export class Realm {
       this.url,
       this.#atomicWritePaths(operations),
       async () => {
-        let checked = await this.#runAtomicRefusal(
-          requestContext,
-          run,
-          operations,
-        );
+        let checked = await this.#runAtomicRefusal(clearance, run, operations);
         if (checked) {
           return checked;
         }
@@ -17761,11 +17668,14 @@ export class Realm {
         }
         let refusal = await this.#stageRunFiles(requestContext, run, files);
         if (refusal?.notRunning) {
-          return createResponse({
-            body: 'The automation run is not running',
-            init: { status: 401 },
-            requestContext,
-          });
+          return workRefusal(
+            clearance,
+            {
+              code: 'atomic-write-refused',
+              refused: { as: 'run-not-running' },
+            },
+            'The automation run is not running',
+          );
         }
         if (refusal) {
           return refuse(
@@ -17781,27 +17691,13 @@ export class Realm {
     if (!Array.isArray(staged)) {
       return staged;
     }
-    let files = staged;
-    return createResponse({
-      body: JSON.stringify(
-        {
-          'atomic:results': files.map(({ path }) => ({
-            data: {
-              id: this.#virtualNetwork.unresolveURL(
-                this.paths.fileURL(path).href,
-              ),
-            },
-          })),
+    return {
+      results: staged.map(({ path }) => ({
+        data: {
+          id: this.#virtualNetwork.unresolveURL(this.paths.fileURL(path).href),
         },
-        null,
-        2,
-      ),
-      init: {
-        status: 201,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
+      })),
+    };
   }
 
   // `content` as the atomic write stores it when it holds a card document:
@@ -24538,6 +24434,53 @@ export class Realm {
     };
   }
 
+  // The `/_atomic` `POST`: the batch's document as the body holds it, with
+  // what the batch reads of the request's headers and query, and each file it
+  // wrote answered 201 as `atomic:results`. A batch that failed as it wrote is
+  // answered in the route's own error document (`AtomicWriteFailure`): the
+  // card error the write raised, or a `Write Error`.
+  #atomicWriteCodec(): RealmCodec<AtomicWriteRequest, AtomicWritten> {
+    return {
+      target: (request) => ({ url: request.url }),
+      input: async (request) => ({
+        body: await request.text(),
+        call: {
+          ...writeCallOf(request),
+          waitForIndex:
+            new URL(request.url).searchParams.get('waitForIndex') === 'true',
+          broadcastRealmEvents: !realmEventsSuppressed(request),
+        },
+      }),
+      encode: ({ results }, { requestContext }) =>
+        createResponse({
+          body: JSON.stringify({ 'atomic:results': results }, null, 2),
+          init: {
+            status: 201,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+          requestContext,
+        }),
+      failed: (failure, { requestContext }) => {
+        if (!(failure instanceof AtomicWriteFailure)) {
+          return undefined;
+        }
+        if (failure.cardError) {
+          return atomicWriteErrorResponse(failure.cardError, requestContext);
+        }
+        return createResponse({
+          body: JSON.stringify({
+            errors: [{ title: 'Write Error', detail: failure.serverMessage }],
+          }),
+          init: {
+            status: 500,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+          requestContext,
+        });
+      },
+    };
+  }
+
   // The card+json `POST` and `PATCH`: the document as the body holds it, and
   // the card the write leaves as the response. A created card is answered
   // 201, an updated one 200 with the card+json read's cache directive and,
@@ -25405,18 +25348,24 @@ export class Realm {
         }
         if ('thrown' in ended) {
           // A failure the work worded is answered in its words at its status,
-          // as the realm's own error, and the work reported it where it
-          // decided it, so it isn't reported again (ADR 055 §1.3).
+          // as the realm's own error unless the route words its failures in
+          // a document of its own (`RealmCodec.failed`), and the work
+          // reported it where it decided it, so it isn't reported again
+          // (ADR 055 §1.3).
           if (ended.thrown instanceof ProcedureFailure && state.context) {
             let { status, message, detail } = ended.thrown;
             return await settle(
               { request, context: state.context },
-              systemError({
+              codec.failed?.(ended.thrown, {
+                request,
                 requestContext: state.context,
-                message,
-                status,
-                ...detail,
-              }),
+              }) ??
+                systemError({
+                  requestContext: state.context,
+                  message,
+                  status,
+                  ...detail,
+                }),
               'answered',
               this.#anonymous,
             );
@@ -25743,6 +25692,12 @@ export class Realm {
         ),
       writeBinary: async (clearance, write) =>
         await this.#writeBinary(
+          this.#clearedContextOf(clearance),
+          clearance,
+          write,
+        ),
+      atomicWrite: async (clearance, write) =>
+        await this.#atomicWrite(
           this.#clearedContextOf(clearance),
           clearance,
           write,
