@@ -396,6 +396,20 @@ test('a save the access could not complete may have landed, so the model is told
     message: 'The file could not be written.',
     next: UNKNOWN_NEXT,
   });
+
+  // An access that also says when to call again (an overloaded realm) still
+  // has the model read first.
+  let overloaded = await write({
+    save: async () => ({
+      refused: 'unavailable',
+      message: 'The realm is busy.',
+      next: 'Wait 3 seconds, then call this tool again.',
+    }),
+  });
+  assert.equal(
+    overloaded.answer.next,
+    `${UNKNOWN_NEXT} Wait 3 seconds, then call this tool again.`,
+  );
 });
 
 test('a refusal that says what to do next keeps its own next', async () => {

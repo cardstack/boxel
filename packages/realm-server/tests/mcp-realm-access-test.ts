@@ -554,6 +554,45 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('the writeId an atomic batch is sent reaches the realm as its client request id, so its indexing can be asked after', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = `w-atomic-${Date.now()}`;
+    let written = await access.atomicWrite(
+      {
+        realm: READ_REALM,
+        writeId,
+        operations: [
+          {
+            op: 'add',
+            href: 'write-id/batch-note.md',
+            data: { type: 'source', attributes: { content: '# Batch\n' } },
+          },
+        ],
+      },
+      writer,
+    );
+    if (isRealmRefusal(written)) {
+      throw new Error(`the batch was refused: ${written.message}`);
+    }
+    let report = await access.indexingErrors(
+      { realm: READ_REALM, touchedBy: writeId, waitMs: 20000 },
+      writer,
+    );
+    if (isRealmRefusal(report)) {
+      throw new Error(`the report was refused: ${report.message}`);
+    }
+    let write = (
+      report.meta as { write?: { touchedBy?: string; outcome?: string } }
+    ).write;
+    assert.strictEqual(write?.touchedBy, writeId);
+    assert.notStrictEqual(
+      write?.outcome,
+      'no-index-pass',
+      "an indexing carries the batch's write id",
+    );
+  });
+
   test('a binary write the staging area has no room for is unavailable, and says when to call again', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
