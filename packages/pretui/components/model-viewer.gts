@@ -259,6 +259,11 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
       cssDeclaration('--pretui-model-ratio', this.args.ratio),
     ]);
   }
+  /** A stage too short for the error state's default spacing. */
+  get isShort(): boolean {
+    const h = this.args.height;
+    return typeof h === 'number' && h >= 120 && Math.round(h) <= 180;
+  }
   get isPoster(): boolean {
     return this.phase === 'poster';
   }
@@ -466,6 +471,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
             }}
             @size='s'
             @texture={{false}}
+            data-short={{this.isShort}}
             data-test-pretui-model-error
           >
             <:action>
@@ -539,6 +545,14 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           inset: 0;
           align-content: safe center;
           overflow-y: auto;
+          /* EmptyState's compact title, a step down to sit with the stage's
+             own controls */
+          --boxel-font-size: var(--boxel-font-size-sm);
+        }
+        /* tighter spacing so the title, message and button fit a short stage */
+        .pretui-model-error[data-short] {
+          padding: var(--boxel-sp-4xs);
+          gap: var(--boxel-sp-4xs);
         }
       }
       @layer PretComponent {
