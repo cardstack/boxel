@@ -10338,6 +10338,21 @@ export class Realm {
     // `#runOperationCore`), and its writes stage in its overlay (see
     // `#runBatchCore`).
     let run = this.#runOverlay(requestContext);
+    if (run && enforceBaseVersions) {
+      // Refused for the reason a run's `If-Match` is (see
+      // `#runConditionalWrite`): the batch stages into the run's overlay, and
+      // the realm's files can move before the run commits, so a check made
+      // here would promise a lost-update guard the commit doesn't keep.
+      throw new OperationFailure({
+        status: 412,
+        code: 'version-conflict',
+        title: 'Precondition Failed',
+        detail:
+          `the batch asks for its base versions to be enforced, and an ` +
+          `automation run's writes are staged until the run commits, so ` +
+          `they can't be made conditional on a card's version`,
+      });
+    }
     let readKey = this.#runReadKey(requestContext);
     let core = readKey
       ? this.#runOperationCore(readKey, requestContext.automationRun!)

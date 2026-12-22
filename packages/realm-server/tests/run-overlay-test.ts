@@ -210,7 +210,11 @@ export class Memo extends CardDef {
     };
   }
 
-  async function operations(token: string, entries: unknown[]) {
+  async function operations(
+    token: string,
+    entries: unknown[],
+    envelope: Record<string, unknown> = {},
+  ) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}_operations`, {
         method: 'POST',
@@ -219,7 +223,7 @@ export class Memo extends CardDef {
           'Content-Type': SupportedMimeType.BoxelOperations,
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ 'boxel:operations': entries }),
+        body: JSON.stringify({ ...envelope, 'boxel:operations': entries }),
       }),
     ))!;
     let text = await response.text();
@@ -2045,6 +2049,37 @@ export class Pal extends CardDef {
       { 'If-Match': '*' },
     );
     assert.strictEqual(unconditional.status, 200, unconditional.text);
+  });
+
+  test('a run’s batch that asks for its base versions to be enforced is refused, since nothing holds its check until the commit', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let entry = {
+      op: 'invoke',
+      'boxel:name': 'update',
+      href: './people/ada',
+      data: {
+        type: 'card',
+        attributes: { nicknames: ['Countess'] },
+        meta: {
+          adoptsFrom: { module: `${realmURL.href}person`, name: 'Person' },
+        },
+      },
+    };
+    let enforced = await operations(token, [entry], {
+      'boxel:enforceBaseVersions': true,
+    });
+    assert.strictEqual(enforced.status, 412, enforced.text);
+    assert.strictEqual(enforced.json.errors[0].code, 'version-conflict');
+    assert.deepEqual(await overlayRows(run.id), [], 'nothing is staged');
+
+    let unenforced = await operations(token, [entry], {
+      'boxel:enforceBaseVersions': false,
+    });
+    assert.strictEqual(unenforced.status, 200, unenforced.text);
   });
 
   test('a run’s card patch that changes nothing stages nothing', async function (assert) {

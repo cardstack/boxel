@@ -416,6 +416,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         'report-enforce-batch-1',
         'report-enforce-batch-2',
         'report-enforce-batch-3',
+        'report-enforce-same-card',
       ].map((name) => [`${name}.json`, reportFile()]),
     ),
     // The one report that is not open, so an operation asserting that it is
@@ -3116,6 +3117,77 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             [2, 'moved-2', versions[2]],
           ],
           'both stale entries are named with their current versions',
+        );
+      });
+
+      // Two entries on one card compose: the second merges over what the first
+      // staged. Both name the version the caller read, which is the version
+      // the card held when the batch started, so both hold — the version the
+      // second entry merged over is one no file ever held, and no caller
+      // could have named it.
+      test('two entries on one card naming the version read both land', async function (assert) {
+        let base = await versionOf('/report-enforce-same-card');
+
+        let response = await post(
+          enforced(
+            update('/report-enforce-same-card', { status: 'escalated' }, base),
+            update(
+              '/report-enforce-same-card',
+              { headline: 'Revised Review' },
+              base,
+            ),
+          ),
+        );
+
+        assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+        assert.deepEqual(
+          response.body['atomic:results'].map(
+            (result: { data: { meta: { baseMatched: boolean } } }) =>
+              result.data.meta.baseMatched,
+          ),
+          [true, true],
+          'both entries report the base matched',
+        );
+        let stored = storedCard('report-enforce-same-card.json').data
+          .attributes as Record<string, unknown>;
+        assert.strictEqual(stored.status, 'escalated', 'the first landed');
+        assert.strictEqual(
+          stored.headline,
+          'Revised Review',
+          'the second landed',
+        );
+      });
+
+      test('two entries on one card naming a moved version are both named with the version stored', async function (assert) {
+        let current = await versionOf('/report-enforce-same-card');
+
+        let response = await post(
+          enforced(
+            update(
+              '/report-enforce-same-card',
+              { status: 'resolved' },
+              'a-version-this-card-never-held',
+            ),
+            update(
+              '/report-enforce-same-card',
+              { headline: 'Never Written' },
+              'a-version-this-card-never-held',
+            ),
+          ),
+        );
+
+        assert.strictEqual(response.status, 412, `HTTP 412: ${response.text}`);
+        let [error] = response.body.errors;
+        assert.deepEqual(
+          error.meta.stale.map((each: { entry: number; version: string }) => [
+            each.entry,
+            each.version,
+          ]),
+          [
+            [0, current],
+            [1, current],
+          ],
+          'both entries name the version a re-read returns',
         );
       });
 
