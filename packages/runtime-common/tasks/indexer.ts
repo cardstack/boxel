@@ -13,7 +13,13 @@ import {
   type RealmPermissions,
 } from '../index.ts';
 import { notePubliclyReadablePrerenderPolicyFingerprint } from '../publicly-readable-prerender.ts';
-import { param, query } from '../expression.ts';
+import {
+  addExplicitParens,
+  param,
+  query,
+  separatedByCommas,
+  type Expression,
+} from '../expression.ts';
 import type { DBAdapter } from '../db.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import {
@@ -39,6 +45,7 @@ import {
   skipsPrerenderHtml,
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
+import { enqueueShadowIndexJob } from '../jobs/shadow-index.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
@@ -738,6 +745,41 @@ function spawningIndexPassFor(
   return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
 }
 
+// Enqueue the shadow check of the URLs a pass indexed, once its commit has
+// published them. Enqueued only after the commit, so a shadow worker never
+// claims a job whose pass is still running and holds the lane waiting on it.
+// The pass's indexed URLs only: render-only dependents, whose index rows the
+// pass leaves alone, are not checked, and a deleted URL has no live row to
+// check. Fire-and-forget: the enqueue never throws, the pass never waits on
+// it, and with the shadow off it does nothing (see jobs/shadow-index.ts).
+function spawnShadowIndex(
+  queuePublisher: TaskArgs['queuePublisher'],
+  log: TaskArgs['log'],
+  {
+    realmURL,
+    jobInfo,
+    run,
+    invalidations,
+  }: {
+    realmURL: string;
+    jobInfo: JobInfo | undefined;
+    run: IndexRunner;
+    invalidations: string[];
+  },
+): void {
+  let { passId } = run;
+  if (run.committedAt === undefined || passId === undefined) {
+    return;
+  }
+  void enqueueShadowIndexJob(queuePublisher, {
+    realmURL,
+    urls: invalidations,
+    spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
+    jobInfo,
+    log,
+  });
+}
+
 // The args of the follow-up job a pass's commit enqueues when peer commits
 // keep leaving its rows stale (see `CommitValidation.followUpJobArgs`). No
 // publisher waits on it, so it carries no callers, and it announces its own
@@ -892,6 +934,12 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     let fromScratch = await IndexRunner.fromScratch(currentRun);
     let { stats, ignoreData, invalidations, generation, baseGeneration } =
       fromScratch;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
     let phaseTimings = withEnqueueToCommit(fromScratch.phaseTimings, {
       jobInfo,
       startedAt,
@@ -1190,6 +1238,12 @@ const incrementalIndex: Task<
       generation,
       baseGeneration,
     } = pass;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
     let phaseTimings = withEnqueueToCommit(pass.phaseTimings, {
       jobInfo,
       startedAt,
@@ -1508,8 +1562,11 @@ export function ensureRealmOwnerPermissions(
 // they already had, as a from-scratch pass does, bumps nothing. The realm's
 // public permission row is followed by a database trigger instead.
 //
-// Best-effort: a failure is logged and the pass's result stands.
-async function notePubliclyReadablePrerenderAccessChanges({
+// Best-effort: a failure is logged and the pass's result stands. So the
+// every-minute reconcile sweep runs this too, with no `invalidations`, over
+// every hosted realm: a change a pass committed but whose check here failed,
+// or never ran because the worker stopped, moves the epoch within a minute.
+export async function notePubliclyReadablePrerenderAccessChanges({
   dbAdapter,
   virtualNetwork,
   invalidations,
@@ -1517,16 +1574,18 @@ async function notePubliclyReadablePrerenderAccessChanges({
 }: {
   dbAdapter: DBAdapter;
   virtualNetwork: VirtualNetwork;
-  invalidations: string[];
+  invalidations?: string[];
   log: { warn: (message: string) => void; info: (message: string) => void };
 }): Promise<void> {
-  if (dbAdapter.kind !== 'pg' || invalidations.length === 0) {
+  if (dbAdapter.kind !== 'pg' || invalidations?.length === 0) {
     return;
   }
   try {
-    let indexed = new Set(
-      invalidations.flatMap((url) => [url, url.replace(/\.json$/, '')]),
-    );
+    let indexed = invalidations
+      ? new Set(
+          invalidations.flatMap((url) => [url, url.replace(/\.json$/, '')]),
+        )
+      : undefined;
     let hosted = (await query(dbAdapter, [
       `SELECT hosted.realm_url, i.pristine_doc, i.source_content_hash
          FROM (
@@ -1544,31 +1603,51 @@ async function notePubliclyReadablePrerenderAccessChanges({
       pristine_doc: { attributes?: { policy?: unknown } } | null;
       source_content_hash: string | null;
     }[];
-    for (let { realm_url, pristine_doc, source_content_hash } of hosted) {
-      let configURL = new URL('realm.json', realm_url).href;
-      let policyCard = realmPolicyCardNamed(
-        pristine_doc?.attributes?.policy,
-        virtualNetwork,
-      );
-      if (
-        !indexed.has(configURL) &&
-        (policyCard === undefined || !indexed.has(policyCard))
-      ) {
-        continue;
+    let checked = hosted.flatMap(
+      ({ realm_url, pristine_doc, source_content_hash }) => {
+        let configURL = new URL('realm.json', realm_url).href;
+        let policyCard = realmPolicyCardNamed(
+          pristine_doc?.attributes?.policy,
+          virtualNetwork,
+        );
+        if (
+          indexed &&
+          !indexed.has(configURL) &&
+          (policyCard === undefined || !indexed.has(policyCard))
+        ) {
+          return [];
+        }
+        return [{ realm_url, source_content_hash, policyCard }];
+      },
+    );
+    let policyCards = [
+      ...new Set(
+        checked.flatMap(({ policyCard }) =>
+          policyCard === undefined ? [] : [`${policyCard}.json`],
+        ),
+      ),
+    ];
+    let policyHashes = new Map<string, string | null>();
+    if (policyCards.length > 0) {
+      let rows = (await query(dbAdapter, [
+        `SELECT url, source_content_hash FROM boxel_index WHERE type = 'instance' AND is_deleted IS NOT TRUE AND url IN`,
+        ...(addExplicitParens(
+          separatedByCommas(
+            policyCards.map((url) => [param(url)]),
+          ) as Expression,
+        ) as Expression),
+      ])) as { url: string; source_content_hash: string | null }[];
+      for (let row of rows) {
+        policyHashes.set(row.url, row.source_content_hash);
       }
-      let policyHash: string | null = null;
-      if (policyCard !== undefined) {
-        let [row] = (await query(dbAdapter, [
-          `SELECT source_content_hash FROM boxel_index WHERE url =`,
-          param(`${policyCard}.json`),
-          `AND type = 'instance' AND is_deleted IS NOT TRUE`,
-        ])) as { source_content_hash: string | null }[];
-        policyHash = row?.source_content_hash ?? null;
-      }
+    }
+    for (let { realm_url, source_content_hash, policyCard } of checked) {
       let fingerprint = JSON.stringify([
         source_content_hash,
         policyCard ?? null,
-        policyHash,
+        policyCard === undefined
+          ? null
+          : (policyHashes.get(`${policyCard}.json`) ?? null),
       ]);
       if (
         await notePubliclyReadablePrerenderPolicyFingerprint(

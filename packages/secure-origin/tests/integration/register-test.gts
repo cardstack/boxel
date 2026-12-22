@@ -279,7 +279,15 @@ module('Integration | register', function (hooks) {
     }));
     await render(<template><Register @signInURL='sign-in' /></template>);
 
-    await triggerEvent('[data-test-name-field]', 'blur');
+    // Leaving the name field for a button shows nothing, so the button
+    // doesn't move under the press; leaving it for the next field does.
+    await triggerEvent('[data-test-name-field]', 'blur', {
+      relatedTarget: document.querySelector('[data-test-cancel-btn]'),
+    });
+    assert.dom(error('name')).doesNotExist();
+    await triggerEvent('[data-test-name-field]', 'blur', {
+      relatedTarget: document.querySelector('[data-test-email-field]'),
+    });
     assert.dom(error('name')).hasText('Your name is missing');
     await triggerEvent('[data-test-email-field]', 'blur');
     assert.dom(error('email')).hasText('Email address is missing');

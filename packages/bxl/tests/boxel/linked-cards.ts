@@ -12,6 +12,9 @@
 //     is shared by every card evaluated through the pass;
 //   - a computed field that reaches the same card and field again is `null`
 //     with the reason `computed-cycle`;
+//   - a chain of computeds through `d` links costs O(d) formula runs, and a
+//     branch taken on a pending computed is followed no further than a run
+//     from the root follows it;
 //   - the card-input builtins read a stored card's display name and
 //     metadata, and resolve a compound value's URL against the card it sits
 //     on.
@@ -306,6 +309,315 @@ await check(
     );
     strictEqual(result.value, 2);
     strictEqual(result.reason, undefined);
+  },
+);
+
+await check(
+  'a computed chain through 40 cards costs O(d) formula runs',
+  async () => {
+    const Node: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        depth: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .next == null then 0 else .next.depth + 1 end',
+          },
+        },
+      },
+    };
+    const d = 40;
+    const cards: Record<string, LinkedCardRead> = {};
+    for (let i = 1; i < d; i++) {
+      cards[`n/${i}`] = found(Node, i < d - 1 ? { next: `n/${i + 1}` } : {});
+    }
+    const { reader, reads } = memoryReader(cards);
+    const p = createLinkedEvaluationPass(reader);
+    const result = await p.evaluateField(
+      { id: 'n/0', type: Node, fields: { next: 'n/1' } },
+      'depth',
+    );
+    strictEqual(result.value, d - 1);
+    strictEqual(result.cardsRead.length, d - 1);
+    strictEqual(reads.length, d - 1);
+    // Each of the 40 formulas runs about three times: nested in the run that
+    // first reaches its card, resumed on its own while its link is read, and
+    // once more when the computed below it is kept.
+    const { attempts, evaluations } = p.stats();
+    strictEqual(evaluations, d);
+    strictEqual(attempts <= 3 * d, true, `${attempts} formula runs`);
+  },
+);
+
+await check(
+  'a chain that loops back to the root is a cycle along its whole length',
+  async () => {
+    // Each hop is read in its own round, so the last computed on the chain
+    // runs resumed on its own and re-enters the root while the root is still
+    // pending.
+    const Node: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        depth: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .next == null then 0 else .next.depth + 1 end',
+          },
+        },
+      },
+    };
+    const d = 6;
+    const cards: Record<string, LinkedCardRead> = {};
+    for (let i = 1; i < d; i++) {
+      cards[`n/${i}`] = found(Node, { next: `n/${(i + 1) % d}` });
+    }
+    const { reader } = memoryReader(cards);
+    const p = createLinkedEvaluationPass(reader);
+    const root = await p.evaluateField(
+      { id: 'n/0', type: Node, fields: { next: 'n/1' } },
+      'depth',
+    );
+    strictEqual(root.value, null);
+    strictEqual(root.reason, 'computed-cycle');
+    deepStrictEqual(root.cardsRead.sort(), ['n/1', 'n/2', 'n/3', 'n/4', 'n/5']);
+    const last = await p.evaluateField(
+      { id: 'n/5', type: Node, fields: { next: 'n/0' } },
+      'depth',
+    );
+    // The last card's verdict comes from the memo: it read only the link back
+    // to the root before re-entering it.
+    strictEqual(last.reason, 'computed-cycle');
+    deepStrictEqual(last.cardsRead, ['n/0']);
+  },
+);
+
+await check(
+  'a branch taken on a pending computed is not followed further',
+  async () => {
+    // While `.a.v` waits on its link, `x` takes the `.b.w` branch, which
+    // starts down a chain. Once `.a.v` is kept, `x` takes the other branch,
+    // so the chain is never read past its first hops, and the reader's
+    // failure deeper in it never reaches the evaluation.
+    const Chain: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        w: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .next == null then 0 else .next.w + 1 end',
+          },
+        },
+      },
+    };
+    const A: LinkedCardType = {
+      fields: {
+        c: { type: 'linksTo' },
+        v: { type: 'contains', computed: { mode: 'jq', source: '.c.name' } },
+      },
+    };
+    const Root: LinkedCardType = {
+      fields: {
+        a: { type: 'linksTo' },
+        b: { type: 'linksTo' },
+        x: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .a.v == null then .b.w else .a.v end',
+          },
+        },
+      },
+    };
+    const cards: Record<string, LinkedCardRead> = {
+      a: found(A, { c: 'c' }),
+      c: found(Customer, { name: 'hello' }),
+    };
+    for (let i = 0; i < 6; i++) {
+      cards[`b${i}`] = found(Chain, i < 5 ? { next: `b${i + 1}` } : {});
+    }
+    const reads: string[] = [];
+    const p = createLinkedEvaluationPass({
+      async read(id) {
+        reads.push(id);
+        await Promise.resolve();
+        if (id === 'b3') {
+          throw new Error('unreachable read');
+        }
+        return cards[id] ?? { status: 'not-found' };
+      },
+    });
+    const result = await p.evaluateField(
+      { id: 'r', type: Root, fields: { a: 'a', b: 'b0' } },
+      'x',
+    );
+    strictEqual(result.value, 'hello');
+    deepStrictEqual(result.cardsRead.sort(), ['a', 'c']);
+    deepStrictEqual(reads.sort(), ['a', 'b0', 'b1', 'c']);
+  },
+);
+
+await check(
+  'a branch taken on an unread link is not followed further',
+  async () => {
+    // While `.g.h` is unread, `x` takes the `.b.w` branch, and `.b.w` waits
+    // on the next card of its chain. `x` must run again from its start once
+    // `.g.h` is read, instead of waiting on `.b.w`, so the chain is never read
+    // past the hops a run from the root reaches.
+    const Chain: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        w: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .next == null then 0 else .next.w + 1 end',
+          },
+        },
+      },
+    };
+    const G: LinkedCardType = { fields: { h: { type: 'linksTo' } } };
+    const Root: LinkedCardType = {
+      fields: {
+        g: { type: 'linksTo' },
+        b: { type: 'linksTo' },
+        x: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .g.h.name == null then .b.w else .g.h.name end',
+          },
+        },
+      },
+    };
+    const cards: Record<string, LinkedCardRead> = {
+      g: found(G, { h: 'h' }),
+      h: found(Customer, { name: 'hello' }),
+    };
+    for (let i = 0; i < 6; i++) {
+      cards[`b${i}`] = found(Chain, i < 5 ? { next: `b${i + 1}` } : {});
+    }
+    const reads: string[] = [];
+    const p = createLinkedEvaluationPass({
+      async read(id) {
+        reads.push(id);
+        await Promise.resolve();
+        if (id === 'b3') {
+          throw new Error('unreachable read');
+        }
+        return cards[id] ?? { status: 'not-found' };
+      },
+    });
+    const result = await p.evaluateField(
+      { id: 'r', type: Root, fields: { g: 'g', b: 'b0' } },
+      'x',
+    );
+    strictEqual(result.value, 'hello');
+    deepStrictEqual(result.cardsRead.sort(), ['g', 'h']);
+    deepStrictEqual(reads.sort(), ['b0', 'g', 'h']);
+  },
+);
+
+await check(
+  'the outermost frame of a cycle runs again from its start',
+  async () => {
+    // `b.g` re-enters `a.f` on the branch its unread `.x.y` takes. `a.f` is the
+    // outermost frame of that cycle, so it runs again from its start rather
+    // than waiting on `b.g`, whose resumed run would only re-enter it.
+    const N: LinkedCardType = {
+      fields: { name: { type: 'contains' }, y: { type: 'linksTo' } },
+    };
+    const A: LinkedCardType = {
+      fields: {
+        b: { type: 'linksTo' },
+        f: { type: 'contains', computed: { mode: 'jq', source: '.b.g' } },
+      },
+    };
+    const B: LinkedCardType = {
+      fields: {
+        a: { type: 'linksTo' },
+        x: { type: 'linksTo' },
+        g: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .a.f == null then .x.y.name else 0 end',
+          },
+        },
+      },
+    };
+    const { reader } = memoryReader({
+      b: found(B, { a: 'a', x: 'x' }),
+      x: found(N, { y: 'y' }),
+      y: found(N, { name: 'Y' }),
+    });
+    const p = createLinkedEvaluationPass(reader);
+    const result = await p.evaluateField(
+      { id: 'a', type: A, fields: { b: 'b' } },
+      'f',
+    );
+    strictEqual(result.reason, 'computed-cycle');
+    deepStrictEqual(result.cardsRead.sort(), ['b', 'x', 'y']);
+    // Waiting on `b.g` instead costs a resumed run that re-enters `a.f` and
+    // is discarded, every round the cycle stays pending.
+    const { attempts } = p.stats();
+    strictEqual(attempts <= 9, true, `${attempts} formula runs`);
+  },
+);
+
+await check(
+  'a map over links whose computeds read further links matches a run from the root',
+  async () => {
+    // The root's run reaches several pending computeds at once, one per item,
+    // each a chain of a different length, so it runs again from its start each
+    // round instead of waiting on one of them.
+    const Item: LinkedCardType = {
+      fields: {
+        name: { type: 'contains' },
+        next: { type: 'linksTo' },
+        w: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: 'if .next == null then .name else .next.w end',
+          },
+        },
+      },
+    };
+    const List: LinkedCardType = {
+      fields: {
+        items: { type: 'linksToMany' },
+        all: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '[.items[] | .w]' },
+        },
+      },
+    };
+    const { reader, reads } = memoryReader({
+      p1: found(Item, { name: 'P1', next: 'p2' }),
+      p2: found(Item, { name: 'P2', next: 'p3' }),
+      p3: found(Item, { name: 'P3' }),
+      q1: found(Item, { name: 'Q1' }),
+      s1: found(Item, { name: 'S1', next: 'missing' }),
+    });
+    const p = createLinkedEvaluationPass(reader);
+    const result = await p.evaluateField(
+      { id: 'l', type: List, fields: { items: ['p1', 'q1', 's1'] } },
+      'all',
+    );
+    deepStrictEqual(result.value, ['P3', 'Q1', 'S1']);
+    deepStrictEqual(result.cardsRead.sort(), [
+      'missing',
+      'p1',
+      'p2',
+      'p3',
+      'q1',
+      's1',
+    ]);
+    deepStrictEqual(reads.sort(), ['missing', 'p1', 'p2', 'p3', 'q1', 's1']);
+    strictEqual(p.stats().evaluations, 6);
   },
 );
 

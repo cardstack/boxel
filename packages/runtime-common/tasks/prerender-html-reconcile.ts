@@ -17,7 +17,10 @@ import {
   enqueuePrerenderHtmlJob,
   skipsPrerenderHtml,
 } from '../jobs/prerender-html.ts';
-import { FROM_SCRATCH_JOB_TIMEOUT_SEC } from './indexer.ts';
+import {
+  FROM_SCRATCH_JOB_TIMEOUT_SEC,
+  notePubliclyReadablePrerenderAccessChanges,
+} from './indexer.ts';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
   indexingConcurrencyGroup,
@@ -124,6 +127,7 @@ const prerenderHtmlReconcile: Task<
   log,
   skipPrerenderHtmlRealms,
   matrixServerName,
+  virtualNetwork,
 }) =>
   async function (args) {
     let { jobInfo } = args;
@@ -139,6 +143,15 @@ const prerenderHtmlReconcile: Task<
       // The legacy rows' one re-index reads the errored rows, which is the
       // hourly sweep's to do.
       includeLegacy: !transientOnly,
+    });
+
+    // An index pass moves a hosted realm's epoch when its `realm.json` or
+    // policy card changes, after it commits and best-effort, so the sweep
+    // checks them again: a move a pass missed is made here.
+    await notePubliclyReadablePrerenderAccessChanges({
+      dbAdapter,
+      virtualNetwork,
+      log,
     });
 
     let transientRows = await findTransientRetryPrerenderedHtmlRows(dbAdapter);

@@ -10,9 +10,10 @@
 // The read serves what the index holds for a path without running an
 // operation, so no policy grant's `read` is consulted: the realm ACL alone
 // decides who may read it (`RouteOptions.aclOnly`). A caller who isn't signed
-// in is served a card's markup as a page on the realm's host URL is: the copy
-// rendered as such a visitor where the realm has a host URL, and no markup
-// where the card has no current copy (ADR 062 §1.2). It waits first, scoped to
+// in is served an entry's markup as a page on the realm's host URL is: where
+// the realm has a host URL, a card's copy rendered as such a visitor, no
+// markup where the card has no current copy, and none for a file (ADR 062
+// §1.2). It waits first, scoped to
 // the requester and bounded, on their own in-flight indexing. A query that
 // selects no rendering it knows is refused as a malformed query
 // (`invalid-query`); a run's read of a path it staged something for is
@@ -183,11 +184,11 @@ async function read(
     kind === 'file' ? dbURL : host.paths.fileURL(cardPath),
   );
   let crossRealmReader = await host.crossRealmReader(clearance);
-  // A file has one rendering, which every reader is served.
-  let publiclyReadablePrerenderEpoch =
-    kind === 'instance' && !clearance.effectiveUser
-      ? await host.publiclyReadablePrerenderEpoch()
-      : undefined;
+  // A file has only the realm's own rendering, which such a caller is served
+  // no markup of (see `publiclyReadablePrerenderColumn`).
+  let publiclyReadablePrerenderEpoch = !clearance.effectiveUser
+    ? await host.publiclyReadablePrerenderEpoch()
+    : undefined;
   let doc = await host.searchEntry(
     dbURL,
     { htmlQuery, fieldset, kind },

@@ -40,6 +40,13 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   can open through the connection, each with its URL, whether it is archived,
   and the connection's permission there (`read` or `write`). A workspace's
   index card is at its URL followed by `index`.
+- `boxel_list_files` (`boxel:read`): the files and folders in one folder of
+  a workspace (`workspace`, and `folder`, a path inside it; the root when left
+  out), each with its name, its path in the workspace (a folder's ends in `/`)
+  and its kind, 100 entries a page (`page`, from 0) with the folder's `total`.
+  It never lists or enters `.history/`; the realm hides `.git/` itself. A
+  caller the workspace admits only through its policy is refused, as the
+  realm keeps its file tree to its ACL.
 - `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
   `sort`, `page`) finds in the user's workspaces, or in the realms it names,
   a public one such as the catalog included. Each card comes with its URL, its
@@ -53,6 +60,14 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_card_schema` (`boxel:read`): the fields of one card, field or file
+  type (`module`, `name`), from the definition the realm that holds its module
+  records: each field's name, kind (`contains`, `containsMany`, `linksTo`,
+  `linksToMany`), type (`fieldOrCard`), and whether it is primitive or
+  computed. Definitions have no field descriptions, so the model is told to
+  read the module's `.gts`. A definition the realm has to build first takes
+  from the connection's `definition-miss` rate bucket, and one not built in
+  time is refused `unavailable`.
 - `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
   pool and answered as an image, in the `isolated` (default), `embedded` or
   `fitted` format. `viewport` is the window it is drawn in (800x600 by
@@ -64,6 +79,27 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a file it links to, in pages when it is longer than the size limit; with
   `query`, the passages that best match. It makes no realm call: it reads the
   `docs` the handler is built with (`src/docs.ts`).
+- `boxel_read_card` (`boxel:read`): one card, by its URL, with its fields
+  (computed ones included), its `etag` and `contentVersion` (the two versions
+  a later write sends back), and `can`, what the connection may do to it
+  (`update`, `delete`), from a capability check. A card that failed to index
+  is answered with its error. With `afterWrite` (a writeId this connection's
+  write answered), it first waits up to 5 seconds for that write to index, and
+  answers its `check` as `boxel_check` does beside the card.
+- `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
+  search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
+  A card's URL reads its `.json` file. The text is cut to the size limit; a
+  binary file is answered with its metadata alone. It reads as a script's
+  `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
+- `boxel_check` (`boxel:read`): whether writes to one workspace indexed
+  cleanly, by the workspace and the writeIds the writes answered with, within
+  30 seconds: `ok`, `errors` (listed, the cards that use what was written
+  included), `pending`, `index-failed`, `unavailable` or `incomplete` (clean as
+  far as one report follows, but indexing went further), overall and for each
+  write, with what to do `next`. Each write is asked about through
+  `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
+  `src/write-check.ts`), so any replica answers and nothing is kept between
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
 
 ## Docs and instructions
 

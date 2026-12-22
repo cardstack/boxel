@@ -1,5 +1,6 @@
 import {
   aiRequestCostCeiling,
+  MIN_BYTES_PER_PROMPT_TOKEN,
   readOpenRouterModelPrice,
   TOOL_PROMPT_ALLOWANCE_TOKENS,
   type AIModelPrice,
@@ -481,7 +482,7 @@ const tests = Object.freeze({
       assert,
       short.ceiling.credits,
       ceilingOf({ max_tokens: 1000, messages: MESSAGES }).ceiling.credits,
-      'a request whose input bound is under the threshold is priced at the base rates',
+      'a short request is priced at the base rates',
     );
 
     let atThreshold = {
@@ -494,25 +495,51 @@ const tests = Object.freeze({
     });
     let exactly: AIModelPrice = {
       ...tiered,
-      tiers: [{ ...tiered.tiers![0], minPromptTokens: bytes(thresholdBody) }],
+      tiers: [
+        {
+          ...tiered.tiers![0],
+          minPromptTokens: bytes(thresholdBody) / MIN_BYTES_PER_PROMPT_TOKEN,
+        },
+      ],
     };
     close(
       assert,
       ceilingOf(atThreshold, exactly).ceiling.credits,
       ceilingOf(atThreshold).ceiling.credits,
-      'an input bound equal to the threshold can’t cross it, since a tier charges only prompts longer than its threshold',
+      'a prompt that can be at most as long as the threshold can’t cross it, since a tier charges only prompts longer than its threshold',
+    );
+
+    // 250,000 bytes is more bytes than the threshold has tokens, but at least
+    // 1.5 bytes a token it is a prompt of at most about 167,000 tokens.
+    let fewerTokensThanBytes = ceilingOf(
+      {
+        max_tokens: 1000,
+        messages: [{ role: 'user', content: 'x'.repeat(250_000) }],
+      },
+      tiered,
+    );
+    assert.true(
+      fewerTokensThanBytes.ceiling.inputTokens > 200_000,
+      'the body has more bytes than the threshold has tokens',
+    );
+    close(
+      assert,
+      fewerTokensThanBytes.ceiling.credits,
+      (fewerTokensThanBytes.ceiling.inputTokens * 0.000003 + 1000 * 0.000015) *
+        1000,
+      'a request whose prompt can’t be longer than the threshold is priced at the base rates, with its input still counted a token per byte',
     );
 
     let long = ceilingOf(
       {
         max_tokens: 1000,
-        messages: [{ role: 'user', content: 'x'.repeat(200_000) }],
+        messages: [{ role: 'user', content: 'x'.repeat(400_000) }],
       },
       tiered,
     );
     assert.true(
-      long.ceiling.inputTokens >= 200_000,
-      'the input bound crosses the threshold',
+      long.ceiling.inputTokens / MIN_BYTES_PER_PROMPT_TOKEN > 200_000,
+      'the prompt can be longer than the threshold',
     );
     close(
       assert,

@@ -759,7 +759,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.true(asked.searched[0][2].duringPrerender);
     });
 
-    test("a caller who isn't signed in reads a card's markup rendered as a visitor where the realm has a host URL, and a file's one rendering", async function (assert) {
+    test("a caller who isn't signed in reads an entry's markup as a visitor where the realm has a host URL", async function (assert) {
       let { host, asked } = readingHost({ epoch: 3 });
       let anonymous = { effectiveUser: undefined, anonymous: true as const };
       let card = resultOf(
@@ -775,8 +775,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       await execute(entryHtml, inputFor(`${REALM}cards/1`), host);
       assert.deepEqual(
         asked.searched.map(([, , how]) => how.publiclyReadablePrerenderEpoch),
-        [3, undefined, undefined],
-        'only the card read by a caller who is not signed in is served the copy',
+        [3, 3, undefined],
+        'the card and file reads by a caller who is not signed in are served as a visitor',
       );
       assert.strictEqual(
         card.kind === 'entry'

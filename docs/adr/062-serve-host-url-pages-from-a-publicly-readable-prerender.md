@@ -34,8 +34,10 @@ A realm with a host URL MUST render each card a second time with no session,
 in every stored format, and store it on the card's `prerendered_html` row
 beside the realm's own rendering, which stays as it is. A card a caller who
 isn't signed in may not read, or whose own class or a class it descends from
-they may not load, MUST get no publicly readable prerender. A realm without a
-host URL SHOULD NOT render one.
+they may not load, MUST get no publicly readable prerender. A file has none
+either, since its rendering can draw the cards it links to, so a caller who
+isn't signed in gets no markup for a file (§1.2). A realm without a host URL
+SHOULD NOT render one.
 
 ### 1.2. Callers who aren't signed in get only the publicly readable prerender
 
@@ -54,7 +56,10 @@ public permission changes, when its `realm.json` or the policy card it names
 is indexed with different content, wherever that card is stored, when a card
 that could be read without signing in no longer can, and when the realm gets a
 host URL, since nothing moves it while the realm has none. The reconcile sweep
-MUST render a stale set again.
+MUST render a stale set again. A move for an indexed `realm.json` or policy
+card MUST NOT be lost when the step after the pass's commit fails or never
+runs: the sweep MUST also compare each hosted realm's indexed `realm.json` and
+policy card with what was last recorded, and move the epoch where they differ.
 
 ### 1.4. The rendering reads what a caller who isn't signed in reads
 

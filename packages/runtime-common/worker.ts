@@ -248,6 +248,12 @@ export const INDEX_JOB_TYPES = [
   'incremental-index',
 ] as const;
 
+// The job type only a `shadowIndexOnly` worker registers, and the only one it
+// registers. Every other worker leaves it out, so the shadow indexer runs on
+// its own lane and never takes a worker from indexing (see
+// jobs/shadow-index.ts).
+export const SHADOW_INDEX_JOB_TYPE = 'shadow_index';
+
 export class Worker {
   #log = logger('worker');
   #indexWriter: IndexWriter;
@@ -267,6 +273,7 @@ export class Worker {
   #reportRealmEvent: ((event: RealmEventContent) => void) | undefined;
   #realmServerMatrixUsername;
   #indexJobsOnly: boolean;
+  #shadowIndexOnly: boolean;
   #skipPrerenderHtmlRealms: string[];
   #mediaCacheAdapter: MediaCacheAdapter | undefined;
   #createPrerenderAuth: CreatePrerenderAuth;
@@ -297,6 +304,7 @@ export class Worker {
     mintRunToken,
     automationAdmissionChecks,
     indexJobsOnly,
+    shadowIndexOnly,
     skipPrerenderHtmlRealms,
     mediaCacheAdapter,
     meteredCharges,
@@ -323,6 +331,9 @@ export class Worker {
     // When true, register handlers only for INDEX_JOB_TYPES so this worker
     // is a dedicated indexing lane — see INDEX_JOB_TYPES above.
     indexJobsOnly?: boolean;
+    // When true, register only SHADOW_INDEX_JOB_TYPE, so this worker is the
+    // shadow indexer's lane. Otherwise the worker leaves that type out.
+    shadowIndexOnly?: boolean;
     skipPrerenderHtmlRealms?: string[];
     // The MediaCache object store, absent when the process has none
     // configured (media-cache tasks then no-op).
@@ -360,6 +371,7 @@ export class Worker {
     this.#mintRunToken = mintRunToken;
     this.#automationAdmissionChecks = automationAdmissionChecks;
     this.#indexJobsOnly = indexJobsOnly ?? false;
+    this.#shadowIndexOnly = shadowIndexOnly ?? false;
     this.#skipPrerenderHtmlRealms = skipPrerenderHtmlRealms ?? [];
     this.#mediaCacheAdapter = mediaCacheAdapter;
     this.#meteredCharges = meteredCharges;
@@ -422,6 +434,11 @@ export class Worker {
           `prerender-html-reconcile`,
           Tasks['prerenderHtmlReconcile'](taskArgs),
         ),
+      [SHADOW_INDEX_JOB_TYPE]: () =>
+        this.#queue.register(
+          SHADOW_INDEX_JOB_TYPE,
+          Tasks['shadowIndex'](taskArgs),
+        ),
       'media-cache-gc': () =>
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
       'scoped-css-gc': () =>
@@ -475,9 +492,13 @@ export class Worker {
       'screenshot-card': () =>
         this.#queue.register(`screenshot-card`, Tasks['capture'](taskArgs)),
     };
-    let jobTypes = this.#indexJobsOnly
-      ? (INDEX_JOB_TYPES as readonly string[])
-      : Object.keys(registrations);
+    let jobTypes = this.#shadowIndexOnly
+      ? [SHADOW_INDEX_JOB_TYPE]
+      : this.#indexJobsOnly
+        ? (INDEX_JOB_TYPES as readonly string[])
+        : Object.keys(registrations).filter(
+            (jobType) => jobType !== SHADOW_INDEX_JOB_TYPE,
+          );
     await Promise.all(jobTypes.map((jobType) => registrations[jobType]()));
     await this.#queue.start();
   }

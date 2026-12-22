@@ -1549,6 +1549,17 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       }
     });
 
+    test('a workspace at an endpoint that exists is the server’s 400, with the message', async function (assert) {
+      let response = await answered(
+        refusalWith({
+          code: 'already-exists',
+          id: 'http://127.0.0.1:4444/mango/notes/',
+        }),
+      );
+      assert.strictEqual(response.status, 400);
+      assert.deepEqual(response.body, { errors: ['the message'] });
+    });
+
     test('what the work refuses of the call is the server’s 409, 422 or 425, with the message', async function (assert) {
       for (let [code, status] of [
         ['conflict', 409],
