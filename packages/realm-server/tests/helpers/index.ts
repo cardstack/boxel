@@ -2334,6 +2334,8 @@ export async function runTestRealmServer({
     testRealmAdapter,
     matrixClient,
     virtualNetwork,
+    realms,
+    reconciler,
   };
 }
 
@@ -2371,6 +2373,8 @@ export async function runTestRealmServerWithRealms({
     // The change journal and history reader the realm's writes and history
     // operations use; absent, the realm records no history.
     history?: RealmHistory;
+    // The most bytes a file the realm takes may hold; absent, the default.
+    fileSizeLimitBytes?: number;
   }[];
   virtualNetwork: VirtualNetwork;
   publisher: QueuePublisher;
@@ -2465,6 +2469,9 @@ export async function runTestRealmServerWithRealms({
       definitionLookup,
       mediaCacheAdapter,
       ...(realmConfig.history ? { history: realmConfig.history } : {}),
+      ...(realmConfig.fileSizeLimitBytes !== undefined
+        ? { fileSizeLimitBytes: realmConfig.fileSizeLimitBytes }
+        : {}),
       // Each realm is one of the Boxel API's controllers whenever the server
       // runs the OAuth provider, as in production.
       ...(oauthProvider

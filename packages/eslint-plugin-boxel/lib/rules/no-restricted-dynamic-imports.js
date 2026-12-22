@@ -1,6 +1,11 @@
 'use strict';
 
-const { knownStarts, mayBeRestricted } = require('../utils/module-specifiers');
+const {
+  PATTERNS_SCHEMA,
+  knownStarts,
+  mayBeRestricted,
+  patternGroups,
+} = require('../utils/module-specifiers');
 
 // `x.import(…)` and `x['import'](…)`, as a module loader names its method.
 function isImportMethod(callee, resolveConst) {
@@ -56,13 +61,7 @@ module.exports = {
     schema: [
       {
         type: 'object',
-        properties: {
-          patterns: {
-            type: 'array',
-            items: { type: 'string' },
-          },
-          message: { type: 'string' },
-        },
+        properties: { patterns: PATTERNS_SCHEMA },
         required: ['patterns'],
         additionalProperties: false,
       },
@@ -74,7 +73,7 @@ module.exports = {
   },
 
   create(context) {
-    let { patterns, message } = context.options[0] ?? { patterns: [] };
+    let groups = patternGroups(context.options[0]?.patterns ?? []);
     let { sourceCode } = context;
 
     // The expression a `const` binds this name to, if it has one.
@@ -95,19 +94,24 @@ module.exports = {
         : undefined;
     }
 
+    // Reported once, for the first group a known start reaches.
     function check(specifier) {
-      let start = knownStarts(specifier, resolveConst).find((candidate) =>
-        mayBeRestricted(candidate, patterns),
-      );
-      if (start) {
-        context.report({
-          node: specifier,
-          messageId: message ? 'restrictedWithMessage' : 'restricted',
-          data: {
-            source: start.complete ? start.text : `${start.text}…`,
-            message,
-          },
-        });
+      let starts = knownStarts(specifier, resolveConst);
+      for (let { group, message } of groups) {
+        let start = starts.find((candidate) =>
+          mayBeRestricted(candidate, group),
+        );
+        if (start) {
+          context.report({
+            node: specifier,
+            messageId: message ? 'restrictedWithMessage' : 'restricted',
+            data: {
+              source: start.complete ? start.text : `${start.text}…`,
+              message,
+            },
+          });
+          return;
+        }
       }
     }
 

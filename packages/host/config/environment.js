@@ -230,6 +230,8 @@ module.exports = function (environment) {
       LIMIT_REQUESTS_IN_FLIGHT: process.env.LIMIT_REQUESTS_IN_FLIGHT === 'true',
       // Keeps other accounts in this browser and switches between them from
       // the avatar menu. Needs the realm server's ACCOUNT_SWITCHER_ENABLED.
+      // On in the staging build only (`config/staging.env`). Set
+      // ACCOUNT_SWITCHER=true to turn it on in a local build.
       ACCOUNT_SWITCHER: process.env.ACCOUNT_SWITCHER === 'true',
       // Boxel Connect: a site's visitor connects their Boxel account to the
       // site's realm. On in the staging build only (`config/staging.env`).

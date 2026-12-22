@@ -2,8 +2,9 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, `ping`, `tools/list` and `tools/call`, one message
-// per request: a JSON-RPC batch is refused. Each tool names the scope it needs
+// It answers `initialize`, with the server's instructions
+// (`instructions.ts`), `ping`, `tools/list` and `tools/call`, one message per
+// request: a JSON-RPC batch is refused. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
 // holds, itself or through a scope that includes it (`scopeIncludes`), and a
 // call to any other tool is refused before it runs, as an `McpScopeRefusal`
@@ -13,10 +14,11 @@
 //
 // Each tool call is held to the handler's `limits` (`limits.ts`): a tool still
 // running at the time limit is answered for, with what it knows
-// (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit is
-// refused `result-too-large`. Each call first takes its connection's token
-// from the `call` rate bucket through `takeCall`, which whoever mounts the
-// handler passes, since it counts the buckets; a call it refuses is answered
+// (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit of
+// its text, or of its images, is refused `result-too-large`. Each call first
+// takes its connection's token from the `call` rate bucket through
+// `takeCall`, which whoever mounts the handler passes, since it counts the
+// buckets; a call it refuses is answered
 // with the refusal and its tool never runs. The buckets a procedure takes
 // (the prerender pool's) are taken where the procedure runs.
 //
@@ -44,8 +46,9 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
+import { MCP_INSTRUCTIONS } from './instructions.ts';
 import { MCP_TOOLS } from './tools.ts';
-import { resultTextBytes } from './limits.ts';
+import { resultImageBytes, resultTextBytes } from './limits.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
 import type {
   McpCaller,
@@ -68,7 +71,11 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry, limits } = options;
-  let context: ToolContext<C> = { realmAccess: options.realmAccess, limits };
+  let context: Omit<ToolContext<C>, 'deadline'> = {
+    realmAccess: options.realmAccess,
+    limits,
+    docs: options.docs,
+  };
   let holds = holdsWith<C>(options.scopeIncludes ?? {});
   return async function handleMcpRequest(
     request: Request,
@@ -400,14 +407,14 @@ function buildServer<C extends McpCaller>(
   tools: Map<string, McpTool<C>>,
   caller: C,
   observed: Observed,
-  context: ToolContext<C>,
+  context: Omit<ToolContext<C>, 'deadline'>,
   holds: Holds<C>,
   telemetry: Telemetry<C>,
   takeCall: McpHandlerOptions<C>['takeCall'],
 ): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, instructions: MCP_INSTRUCTIONS },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [...tools.values()]
@@ -444,15 +451,15 @@ function buildServer<C extends McpCaller>(
       observed.resultBytes = Buffer.byteLength(JSON.stringify(refused), 'utf8');
       return refused;
     }
+    // The time limit starts here, as `withinTimeLimit` starts its timer.
+    let deadline = Date.now() + limits.callTimeoutMs;
     let result = await withinTimeLimit(
       tool,
       async (working) =>
-        await tool.call(
-          request.params.arguments ?? {},
-          caller,
-          working,
-          context,
-        ),
+        await tool.call(request.params.arguments ?? {}, caller, working, {
+          ...context,
+          deadline,
+        }),
       report,
       limits.callTimeoutMs,
       (error) => threw(telemetry, tool.definition.name, error, caller),
@@ -464,6 +471,14 @@ function buildServer<C extends McpCaller>(
     if (resultOverLimit(result, limits.resultBytes)) {
       report.truncated = true;
       result = limitResult('result-too-large', report, limits.resultBytes);
+    } else if (imagesOverLimit(result, limits.imageBytes)) {
+      report.truncated = true;
+      result = limitResult(
+        'result-too-large',
+        report,
+        limits.imageBytes,
+        'images',
+      );
     }
     // A result that can't be written as JSON (a cycle, a BigInt) throws here,
     // before the outcome is set, so it stays an error, as the server's answer
@@ -527,6 +542,16 @@ async function withinTimeLimit<C extends McpCaller>(
 function resultOverLimit(result: CallToolResult, limit: number): boolean {
   try {
     return resultTextBytes(result) > limit;
+  } catch {
+    return false;
+  }
+}
+
+// Whether a result's images are over the image limit. A result whose content
+// isn't what the schema says is left for the schema check.
+function imagesOverLimit(result: CallToolResult, limit: number): boolean {
+  try {
+    return resultImageBytes(result) > limit;
   } catch {
     return false;
   }

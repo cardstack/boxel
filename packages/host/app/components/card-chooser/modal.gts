@@ -116,22 +116,6 @@ const openingWaiter = buildWaiter('card-chooser:opening');
 
 export default class CardChooserModal extends Component<Signature> {
   <template>
-    {{! The realm and type pickers portal their dropdown content here, outside
-        the modal so the modal's overflow can't clip it. focusTrap has to count
-        this container as inside the trap, or an open picker reads as outside it
-        and focus landing in the picker's search field bounces straight back
-        into the modal. focusTrap reads additionalElements once, when it
-        installs, and never revisits it, so every reopened chooser builds a
-        fresh trap from whatever `focusTrapAdditionalElements` returns now. This
-        div sits outside every conditional below so its element outlives every
-        chooser: the reference captured here stays valid for all of them. The id
-        is per-instance so multiple choosers on one route (e.g. /_freestyle)
-        don't collide. }}
-    <div
-      id={{this.pickerWormholeId}}
-      data-test-card-chooser-picker-wormhole
-      {{captureElement this.capturePickerWormhole}}
-    ></div>
     {{#if this.state}}
       {{! when we "and" these two conditions, the type checks don't seem to work as you'd expect }}
       {{#if (not this.state.dismissModal)}}
@@ -212,6 +196,25 @@ export default class CardChooserModal extends Component<Signature> {
         {{/each}}
       {{/if}}
     {{/if}}
+    {{! The realm and type pickers portal their dropdown content here, outside
+        the modal so the modal's overflow can't clip it. The menus share the
+        urgent modal's z-index, so this div comes after the modal: at equal
+        z-index the later element paints on top, and placed before the modal
+        an open menu sits hidden under it. focusTrap has to count this
+        container as inside the trap, or an open picker reads as outside it and
+        focus landing in the picker's search field bounces straight back into
+        the modal. focusTrap reads additionalElements once, when it installs,
+        and never revisits it, so every reopened chooser builds a fresh trap
+        from whatever `focusTrapAdditionalElements` returns now. This div sits
+        outside every conditional above so its element outlives every chooser:
+        the reference captured here stays valid for all of them. The id is
+        per-instance so multiple choosers on one route (e.g. /_freestyle) don't
+        collide. }}
+    <div
+      id={{this.pickerWormholeId}}
+      data-test-card-chooser-picker-wormhole
+      {{captureElement this.capturePickerWormhole}}
+    ></div>
     <style scoped>
       .card-chooser-modal > :deep(.boxel-modal__inner) {
         max-height: 80vh;

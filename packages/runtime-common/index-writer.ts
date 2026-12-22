@@ -919,6 +919,9 @@ export class Batch {
   // `#committedGeneration` is set only once one of them has committed.
   #commitGenerationInTransaction: number | undefined;
   #committedGeneration: number | undefined;
+  // Epoch milliseconds of the commit that published this batch's rows; see
+  // `committedAt`.
+  #committedAt: number | undefined;
   // Identifies this pass on its `realm_index_commits` ledger row, and on the
   // `diagnostics` of every row it writes.
   #passId = uuidv4();
@@ -1002,6 +1005,15 @@ export class Batch {
       );
     }
     return this.#committedGeneration;
+  }
+
+  // When this batch's commit made its rows visible to readers: the moment its
+  // swap's transaction committed, in epoch milliseconds on this process's
+  // clock. An index batch's ledger `committed_at` is stamped earlier, inside
+  // the transaction, before the generation update that may wait on the
+  // realm's `realm_generations` row. Undefined until `done()` commits.
+  get committedAt(): number | undefined {
+    return this.#committedAt;
   }
 
   // The committed `current_generation` this batch was set up against.
@@ -2770,6 +2782,7 @@ export class Batch {
         });
       });
       this.#committedGeneration = this.#provisionalGeneration;
+      this.#committedAt = Date.now();
       return {
         totalIndexEntries: this.#invalidations.size,
         ...commit,
@@ -2830,6 +2843,7 @@ export class Batch {
       }
     }
     this.#committedGeneration = this.commitGeneration;
+    this.#committedAt = Date.now();
     let cleanup = await this.clearPendingRows();
 
     let totalIndexEntries = await this.numberOfIndexEntries();

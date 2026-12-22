@@ -1,5 +1,6 @@
 import type Koa from 'koa';
-import { query, SupportedMimeType } from '@cardstack/runtime-common';
+import { param, query, SupportedMimeType } from '@cardstack/runtime-common';
+import { SHADOW_INDEX_JOB_TYPE } from '@cardstack/runtime-common/worker';
 import { setContextResponse } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { isAuthorizedToViewMonitoring } from '../utils/monitoring.ts';
@@ -19,8 +20,12 @@ export default function handleQueueStatusRequest({
         }),
       );
     }
+    // Shadow jobs are left out: only the shadow-index lane claims them, so a
+    // backlog of them, or the shadow turned on with no shadow lane, is no
+    // work waiting on the workers this count sizes.
     let [{ pending_job_count }] = (await query(dbAdapter, [
-      `SELECT COUNT(*) as pending_job_count FROM jobs WHERE status='unfulfilled'`,
+      `SELECT COUNT(*) as pending_job_count FROM jobs WHERE status='unfulfilled' AND job_type <>`,
+      param(SHADOW_INDEX_JOB_TYPE),
     ])) as {
       pending_job_count: string;
     }[];

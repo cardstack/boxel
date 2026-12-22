@@ -1620,7 +1620,7 @@ CONVERT(1024, "byte", "kibyte") // 1 (binary prefix)
 
 ## Computed Fields
 
-In Boxel, BXL expressions live inside `computeVia` on a field definition. The field type acts as the output contract. `expression()` validates the source against the `derive` profile when it is constructed, so volatile calls, request/mutation context, authored jq `try` / `catch`, jq `def` / `error`, and runtime metadata helpers are rejected before the field runs.
+In Boxel, BXL expressions live inside `computeVia` on a field definition. The field type acts as the output contract. `expression()` validates the source against the `derive` profile when it is constructed, so volatile calls, request/mutation context, authored jq `try` / `catch`, recursive jq `def` helpers, `error`, and runtime metadata helpers are rejected before the field runs.
 
 _Basic pattern_
 

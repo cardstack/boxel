@@ -15,27 +15,28 @@ import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { ToastStore, Toaster } from '@cardstack/pretui/components/toaster';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { Link } from '@cardstack/pretui/components/typography';
-import { restartableTask, task } from 'ember-concurrency';
+import { restartableTask, task, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import { modifier } from 'ember-modifier';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
+import type {
+  HostURL,
+  HostURLHomePage,
+  HostURLKind,
+} from '@cardstack/runtime-common/realm-operations';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 import DanglingRoutingWarning from '@cardstack/host/components/operator-mode/dangling-routing-warning';
+import HostURLVisitorAccess from '@cardstack/host/components/operator-mode/host-url-visitor-access';
 import config from '@cardstack/host/config/environment';
 
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
-import type {
-  ClaimedDomain,
-  HomePageCheck,
-  HostURL,
-  HostURLKind,
-} from '@cardstack/host/services/realm-server';
+import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
 import type StoreService from '@cardstack/host/services/store';
 import {
   findDanglingRoutingRules,
@@ -44,6 +45,11 @@ import {
 import { hostAndPath } from '@cardstack/host/utils/host-urls';
 
 import type * as CardAPI from '@cardstack/base/card-api';
+
+// After a visitor access save, how often and how long the dialog checks the
+// home page again while the realm takes in the new policy: about 10 seconds.
+const HOME_PAGE_RECHECK_INTERVAL_MS = 500;
+const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 
 // Host Mode v2's publish dialog. It lists the addresses a realm is mounted at
 // (its host URLs), mounts it at more, marks one canonical and unmounts them
@@ -56,6 +62,7 @@ interface ContentArgs {
   // The realm's sites published with v1.
   v1SiteURLs: string[];
   removeV1Site: (url: string) => Promise<void>;
+  onClose: () => void;
 }
 
 interface Signature {
@@ -75,9 +82,9 @@ function displayURL(url: string): string {
 }
 
 const CANONICAL_EXPLANATION =
-  'The main address of this realm. Search engines, link previews and the sitemap use it, whichever address a visitor opens.';
+  'The main address of this workspace. Search engines, link previews and the sitemap use it, whichever address a visitor opens.';
 const MAKE_CANONICAL_EXPLANATION =
-  'Make this the main address of this realm. Search engines, link previews and the sitemap will use it.';
+  'Make this the main address of this workspace. Search engines, link previews and the sitemap will use it.';
 
 // Moves focus to a confirmation when it opens, so a keyboard or screen
 // reader user is taken to the choice that waits there.
@@ -104,11 +111,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   // The realm's host routing rules whose target card no longer exists.
   @tracked private danglingRules: DanglingRoutingRule[] = [];
-  @tracked private homePage: HomePageCheck | undefined;
+  @tracked private homePage: HostURLHomePage | undefined;
   @tracked private claimedDomain: ClaimedDomain | null = null;
   @tracked private siteName = '';
   @tracked private loadError: string | undefined;
-  @tracked private grantError: string | undefined;
   // The reason the last change was refused, keyed by the URL it was for.
   @tracked private errors = new Map<string, string>();
   // The URL a change is being made to. Its row shows the change as busy, and
@@ -171,9 +177,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     return this.homePage?.anonymousCanView ?? false;
   }
 
-  // A public-read grant fixes a home page that visitors can't read. A root
-  // that redirects serves no home page, and a grant leaves it redirecting.
-  private get canGrantPublicRead() {
+  // Whether the user can choose what visitors who aren't signed in can see. A
+  // root that redirects serves no home page, so there is nothing to open.
+  private get canChooseVisitorAccess() {
     return (
       !this.homePage?.redirectTo && this.realm.canWrite(this.args.realmURL)
     );
@@ -181,6 +187,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   private get hostURLs(): HostURL[] {
     return this.hostUrlService.hostURLsFor(this.args.realmURL);
+  }
+
+  private get hasHostURLs(): boolean {
+    return this.hostURLs.length > 0;
   }
 
   // The Boxel Space URL the realm can be mounted at, in its owner's Space.
@@ -502,15 +512,30 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     });
   });
 
-  private grantPublicReadTask = task(async () => {
-    this.grantError = undefined;
+  // Runs the home page check again, after the visitor access section changed
+  // what visitors can see. A saved policy takes effect only once the realm
+  // has indexed it, so the first check can still answer for the old rules.
+  // When the section says what the saved choice should do, the check runs
+  // again for a short while until it agrees.
+  private recheckHomePage = async (opensHomePage?: boolean) => {
     try {
-      await this.realm.grantPublicRead(this.args.realmURL);
-      this.homePage = await this.realmServer.checkHomePage(this.args.realmURL);
+      for (let attempt = 0; ; attempt++) {
+        this.homePage = await this.realmServer.checkHomePage(
+          this.args.realmURL,
+        );
+        if (
+          opensHomePage === undefined ||
+          this.homePage.anonymousCanView === opensHomePage ||
+          attempt >= HOME_PAGE_RECHECK_ATTEMPTS
+        ) {
+          return;
+        }
+        await timeout(HOME_PAGE_RECHECK_INTERVAL_MS);
+      }
     } catch (error) {
-      this.grantError = messageOf(error);
+      this.loadError = messageOf(error);
     }
-  });
+  };
 
   @action
   private load() {
@@ -525,11 +550,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @action
   private setCanonical(hostURL: HostURL) {
     this.setCanonicalTask.perform(hostURL);
-  }
-
-  @action
-  private grantPublicRead() {
-    this.grantPublicReadTask.perform();
   }
 
   @action
@@ -573,9 +593,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
         {{#if this.hostURLs.length}}
           <p class='muted' data-test-canonical-note>
-            The canonical host URL is the realm’s main address. Search engines,
-            link previews and the sitemap use it, whichever address a visitor
-            opens.
+            The canonical host URL is the workspace’s main address. Search
+            engines, link previews and the sitemap use it, whichever address a
+            visitor opens.
           </p>
           <ul class='rows'>
             {{#each this.hostURLs as |hostURL|}}
@@ -648,8 +668,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                     <:default>
                       <p class='confirm-text'>
                         {{displayURL hostURL.url}}
-                        stops serving this realm at once, and visitors who open
-                        it get a not-found page.
+                        stops serving this workspace at once, and visitors who
+                        open it get a not-found page.
                         {{#if (this.isSiteName hostURL)}}
                           Its site name is freed, and anyone can claim it.
                         {{/if}}
@@ -698,7 +718,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           </ul>
         {{else}}
           <p class='muted' data-test-no-host-urls>
-            This realm is not mounted at a host URL yet.
+            This workspace is not mounted at a host URL yet.
           </p>
         {{/if}}
       </section>
@@ -713,7 +733,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           {{else}}
             <Alert
               @tone='warning'
-              @title='The realm can’t be mounted yet'
+              @title='The workspace can’t be mounted yet'
               data-test-home-page-not-viewable
             >
               {{#if this.homePage.redirectTo}}
@@ -737,32 +757,22 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                 {{/if}}
               {{/if}}
             </Alert>
-            {{#if this.canGrantPublicRead}}
-              <div class='grant'>
-                <Button
-                  @tone='primary'
-                  @appearance='accent'
-                  @size='sm'
-                  @busy={{this.grantPublicReadTask.isRunning}}
-                  {{on 'click' this.grantPublicRead}}
-                  data-test-grant-public-read
-                >Let everyone read this realm</Button>
-              </div>
-              {{#if this.grantError}}
-                <p
-                  class='row-error'
-                  role='alert'
-                  data-test-grant-public-read-error
-                >{{this.grantError}}</p>
-              {{/if}}
-            {{/if}}
           {{/if}}
+        {{/if}}
+        {{#if this.canChooseVisitorAccess}}
+          <HostURLVisitorAccess
+            @realmURL={{@realmURL}}
+            @mounted={{this.hasHostURLs}}
+            @onChange={{this.recheckHomePage}}
+            @onLeave={{@onClose}}
+          />
         {{/if}}
         <p class='muted' data-test-visibility-note>
           Visitors who are not signed in can read the cards and run the actions
-          that this realm’s permissions and policy open to everyone. A page they
-          may read is served as the realm’s owner rendered it, so it can include
-          content from other realms that the owner can read and visitors can’t.
+          that this workspace’s permissions and policy open to everyone. A page
+          they may read is served as the workspace’s owner rendered it, so it
+          can include content from other workspaces that the owner can read and
+          visitors can’t.
         </p>
       </section>
 
@@ -848,7 +858,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           <h3 id='host-urls-v1' class='section-title'>Published with the old
             publishing</h3>
           <p class='muted'>
-            These sites are frozen copies. They don’t show changes to the realm.
+            These sites are frozen copies. They don’t show changes to the
+            workspace.
           </p>
           <ul class='rows'>
             {{#each @v1SiteURLs as |url|}}
@@ -1026,8 +1037,8 @@ const HostURLManager: TemplateOnlyComponent<Signature> = <template>
       <p class='subtitle' data-test-host-url-manager-realm>
         The addresses
         <strong class='realm-name'>{{@realmName}}</strong>
-        is served at. Each one shows the realm live: a change in the realm shows
-        on its pages at once.
+        is served at. Each one shows the workspace live: a change in the
+        workspace shows on its pages at once.
       </p>
     </:header>
     <:content>
@@ -1035,6 +1046,7 @@ const HostURLManager: TemplateOnlyComponent<Signature> = <template>
         @realmURL={{@realmURL}}
         @v1SiteURLs={{@v1SiteURLs}}
         @removeV1Site={{@removeV1Site}}
+        @onClose={{@onClose}}
       />
     </:content>
   </ModalContainer>

@@ -49,6 +49,7 @@
 // untouched, so if you hand it a blob URL you still own revoking it.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
@@ -123,9 +124,6 @@ const IDLE_SNAPSHOT: MediaSnapshot = {
   duration: 0,
   errorMessage: '',
 };
-
-// Monotonic per module load; see `transcriptId`.
-let TRANSCRIPT_SEQ = 0;
 
 const EMPTY_TRACKS: readonly MediaTrackSpec[] = [];
 const EMPTY_CUES: readonly TranscriptCue[] = [];
@@ -527,12 +525,9 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
   toggleTranscript = () => {
     this.transcriptToggled = !this.transcriptExpanded;
   };
-  /** A per-instance id for `aria-controls`. A module counter, not a random
-   * or a timestamp — both are forbidden, and neither is needed: the id has
-   * to be unique in a document, not unguessable. */
-  private uid = ++TRANSCRIPT_SEQ;
+  /** A per-instance id for `aria-controls`. */
   get transcriptId(): string {
-    return `pretui-transcript-${this.uid}`;
+    return `pretui-transcript-${guidFor(this)}`;
   }
   get transcriptRows(): TranscriptRow[] {
     const now = this.snapshot.currentTime;

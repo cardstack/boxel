@@ -31,7 +31,6 @@ export interface FileIndexerOptions {
   // indexes those (an `instance` row plus this `file` row).
   isCardInstance?: boolean;
   realmURL: URL;
-  auth: string;
   jobInfo: JobInfo;
   // Extract result from the index visit and merged render result from the
   // index + prerender-html visits. extractResult may be undefined if the
@@ -58,7 +57,6 @@ export async function performFileIndexing({
   hasModulePrerender,
   isCardInstance,
   realmURL: _realmURL,
-  auth: _auth,
   jobInfo,
   precomputedExtractResult,
   precomputedRenderResult,

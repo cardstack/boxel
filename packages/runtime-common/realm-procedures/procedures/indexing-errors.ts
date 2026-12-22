@@ -13,6 +13,14 @@
 // `RealmProcedureHost.drainForIndexReport`), and says when indexing was still
 // in flight as it answered.
 //
+// Given a write's client request id (`touchedBy`), the report is on that one
+// write instead: it finds the write's index jobs in the jobs table, waits for
+// them up to `waitMs`, and reports only the findings on the index rows they
+// rewrote, which includes the written files' dependents. It reads the jobs
+// table rather than this replica's in-flight passes, so it answers the same
+// whichever replica took the write. `meta.write` says how the write's
+// indexing went (`WriteReport`).
+//
 // A run that has staged a file or a removal in the realm is refused the report
 // (`run-staged`, ADR 027 §1.3): the index holds only what the realm made from
 // its committed files, so the report would describe files the run no longer
@@ -26,7 +34,7 @@ import { transientRenderRetriesExhausted } from '../../error.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
-import { workRefusal } from '../work-refusal.ts';
+import { invalidInput, workRefusal } from '../work-refusal.ts';
 import type { Refusal } from '../refusal-value.ts';
 import type {
   RealmDescriptor,
@@ -40,6 +48,58 @@ export interface IndexingErrorsInput {
   // Answer from the index as it stands, without waiting on indexing: a
   // request that asks not to wait, or one from inside a render.
   skipIndexWait: boolean;
+  // The client request id of the write to report on, alone. Absent, the
+  // report covers the whole realm.
+  touchedBy?: string;
+  // How long to wait for that write's indexing to finish, in milliseconds,
+  // from 0 to `MAX_WRITE_WAIT_MS`. Absent, `DEFAULT_WRITE_WAIT_MS`. Only
+  // with `touchedBy`. `skipIndexWait` makes it 0.
+  waitMs?: number;
+}
+
+// The longest wait a report on one write takes: inside the connector's limit
+// on one tool call (55 s, ADR 057 §1.5), with room left for the report's own
+// queries, so a tool that passes it through still answers within that limit.
+export const MAX_WRITE_WAIT_MS = 50_000;
+
+// The wait a report on one write takes when the caller names none: the read
+// budget a report on the whole realm waits within.
+export const DEFAULT_WRITE_WAIT_MS = 10_000;
+
+// How the indexing of the write a report is on went.
+//
+// - `clean`: indexed, and no finding on any row its indexing rewrote.
+// - `errors`: indexed, and `data` lists the findings. A rendering whose
+//   transient render failures used up their retries is one of them: it kept
+//   an older render, so the write is not known to be good.
+// - `incomplete`: its indexing took more index jobs than one report follows,
+//   and no finding is on any row the jobs it followed rewrote. The jobs left
+//   out may not have finished, so the write is not known to be good: the
+//   report on the whole realm (without `touchedBy`) covers the rest.
+// - `pending`: its indexing had not finished when the wait ran out. Ask
+//   again.
+// - `index-failed`: one of its index jobs was rejected; `failure` says why.
+// - `no-index-pass`: no index job of this realm carries the id (see
+//   `WriteIndexOutcome`).
+export type WriteOutcome =
+  | 'clean'
+  | 'errors'
+  | 'incomplete'
+  | 'pending'
+  | 'index-failed'
+  | 'no-index-pass';
+
+export interface WriteReport {
+  touchedBy: string;
+  outcome: WriteOutcome;
+  // The index rows the write's indexing rewrote (`clean`, `errors` and
+  // `incomplete`): for `incomplete`, those its followed jobs rewrote.
+  indexedURLs?: string[];
+  // False when the report followed only part of the write's indexing
+  // (`incomplete`, or `errors` found in that part).
+  complete?: false;
+  // The rejected job's message (`index-failed`).
+  failure?: string;
 }
 
 // An index row the report reads: one that failed to index or carries a
@@ -83,6 +143,8 @@ export interface IndexingErrorsReport {
     // How many index rows and renderings are stale because their transient
     // render failures used up their retries.
     transientRenderRetriesExhausted: number;
+    // Present when the report is on one write (`touchedBy`).
+    write?: WriteReport;
   };
 }
 
@@ -99,6 +161,7 @@ type Reads = Pick<
   RealmProcedureHost,
   | 'runHasStaged'
   | 'drainForIndexReport'
+  | 'writeIndexOutcome'
   | 'indexingErrorRows'
   | 'staleRenderingRows'
 >;
@@ -130,13 +193,24 @@ export function runStagedRefusal(
 }
 
 async function report(
-  { url, skipIndexWait }: IndexingErrorsInput,
+  { url, skipIndexWait, touchedBy, waitMs }: IndexingErrorsInput,
   clearance: Clearance,
   host: Reads,
 ): Promise<IndexingErrorsReport | Refusal> {
+  let invalid = invalidWriteFilter(touchedBy, waitMs);
+  if (invalid) {
+    return invalidInput(clearance, invalid);
+  }
   let { run } = clearance;
   if (run && (await host.runHasStaged(run))) {
     return runStagedRefusal(clearance, url, 'indexing errors');
+  }
+  if (touchedBy !== undefined) {
+    return await writeReport(
+      touchedBy,
+      skipIndexWait ? 0 : (waitMs ?? DEFAULT_WRITE_WAIT_MS),
+      host,
+    );
   }
   // A caller that pushes a fix and polls the report straight away sees the
   // error the fix cleared go, or a fresh failure from the same write.
@@ -145,8 +219,86 @@ async function report(
     anonymous: clearance.anonymous === true,
     skipWait: skipIndexWait,
   });
-  let rowFindings = (await host.indexingErrorRows()).flatMap(findingsOf);
-  let renderingFindings = (await host.staleRenderingRows()).map(
+  let data = await findings(host);
+  return {
+    data,
+    meta: {
+      ...(indexPending ? { indexPending: true } : {}),
+      transientRenderRetriesExhausted: retriesExhaustedCount(data),
+    },
+  };
+}
+
+// Why a filter to one write is not well formed, or undefined where it is.
+function invalidWriteFilter(
+  touchedBy: string | undefined,
+  waitMs: number | undefined,
+): string | undefined {
+  if (touchedBy !== undefined && touchedBy.length === 0) {
+    return 'touchedBy must name a client request id';
+  }
+  if (waitMs === undefined) {
+    return undefined;
+  }
+  if (touchedBy === undefined) {
+    return 'waitMs is only taken with touchedBy';
+  }
+  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_WRITE_WAIT_MS) {
+    return `waitMs must be a whole number of milliseconds from 0 to ${MAX_WRITE_WAIT_MS}`;
+  }
+  return undefined;
+}
+
+// The report on the one write `touchedBy` names.
+async function writeReport(
+  touchedBy: string,
+  waitMs: number,
+  host: Reads,
+): Promise<IndexingErrorsReport> {
+  let outcome = await host.writeIndexOutcome(touchedBy, waitMs);
+  if (outcome.kind !== 'indexed') {
+    return {
+      data: [],
+      meta: {
+        transientRenderRetriesExhausted: 0,
+        write: {
+          touchedBy,
+          outcome: outcome.kind,
+          ...(outcome.kind === 'index-failed'
+            ? { failure: outcome.message }
+            : {}),
+        },
+      },
+    };
+  }
+  let data = await findings(host, outcome.urls);
+  return {
+    data,
+    meta: {
+      transientRenderRetriesExhausted: retriesExhaustedCount(data),
+      write: {
+        touchedBy,
+        outcome:
+          data.length > 0
+            ? 'errors'
+            : outcome.complete
+              ? 'clean'
+              : 'incomplete',
+        indexedURLs: outcome.urls,
+        ...(outcome.complete ? {} : { complete: false as const }),
+      },
+    },
+  };
+}
+
+// The findings on the realm's index rows and renderings, or only on those at
+// `urls`.
+async function findings(
+  host: Reads,
+  urls?: string[],
+): Promise<IndexingFinding[]> {
+  let rowFindings = (await host.indexingErrorRows(urls)).flatMap(findingsOf);
+  let renderingFindings = (await host.staleRenderingRows(urls)).map(
     (row): IndexingFinding => ({
       type: 'transient-render-retries-exhausted',
       id: `html::${row.type}::${row.url}::transient-render-retries-exhausted`,
@@ -159,16 +311,13 @@ async function report(
       },
     }),
   );
-  let data = [...renderingFindings, ...rowFindings];
-  return {
-    data,
-    meta: {
-      ...(indexPending ? { indexPending: true } : {}),
-      transientRenderRetriesExhausted: data.filter(
-        (finding) => finding.type === 'transient-render-retries-exhausted',
-      ).length,
-    },
-  };
+  return [...renderingFindings, ...rowFindings];
+}
+
+function retriesExhaustedCount(data: IndexingFinding[]): number {
+  return data.filter(
+    (finding) => finding.type === 'transient-render-retries-exhausted',
+  ).length;
 }
 
 // The findings one index row carries. A single row can carry more than one
