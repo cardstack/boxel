@@ -727,13 +727,27 @@ to call them.
   throw on one rather than give a value that varies between indexing and the
   browser. A `bigint` throws JavaScript's `TypeError` messages where
   JavaScript does: added to a number, or passed to `js_round`.
-- BXL has no `undefined`, and this is a known divergence. A field the card's
-  JSON omits is `undefined` to the JavaScript (card-api's `emptyValue`), but
-  `materializeCardInput` hands it to every builtin as `null`, so
-  `price + tax` with `tax` omitted gives `price` here and `NaN` in
-  JavaScript, and a template literal prints `"null"` for `"undefined"`. The
-  difference is gone before the program runs, so the translator can't
-  restore it either; row parity will see it until that is decided.
+- BXL has no `undefined`, and that divergence is accepted rather than
+  reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
+  `null` to BXL: a field the card's JSON omits (card-api's `emptyValue`; both
+  `materializeCardInput` and the Node indexer reading the file give `null`),
+  optional chaining through an empty link or compound field, and an index
+  past the end of a list. So `price + tax` with `tax` omitted gives `price`
+  here where JavaScript gives `NaN` (stored as `null`), and a template literal
+  prints `"null"` where JavaScript printed `"undefined"`. Don't add an
+  `undefined` sentinel to the value model to close the gap: every builtin,
+  `==`, `//`, `tojson` and both evaluator routes would have to treat it as
+  `null`. Instead the Node producer reports each translated computed field
+  whose value such a read reached (`undefinedReads`), and row parity
+  (`compareIndexResults` in `runtime-common/index-runner/`) codes a
+  difference there `undefined-read` when it has the shape this divergence
+  gives: `null` where BXL has a number, `"undefined"` where BXL printed
+  `"null"`, `false` where BXL's comparison was true, or absent where BXL
+  returned `null`. Any other difference at that field is still a mismatch.
+  That includes a comparison feeding a condition: with `stock` omitted,
+  `stock <= 0 ? "Out" : "In"` is `"In"` in JavaScript and `"Out"` in BXL. So
+  a shadow mismatch on a field that read an omitted field or an empty link
+  may be this divergence rather than a translator bug.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
   compute every expected value, or the error expected, by running the
   JavaScript operator on the same input. The `Date` refusals are the one

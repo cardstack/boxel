@@ -80,6 +80,7 @@ let moveResizePanelHandle = async function ({
   hitAreaMargin = 0,
   moveWithSeparator = false, // Use the separator parent element of the handle to move
   afterMove, // Called after each move, before the pointer is released
+  pointerType = 'mouse',
 }: {
   afterMove?: (moveIndex: number) => void;
   hitAreaMargin?: number;
@@ -87,6 +88,7 @@ let moveResizePanelHandle = async function ({
   moveWithSeparator?: boolean;
   orientation: string;
   panelIndex: number;
+  pointerType?: 'mouse' | 'touch';
 }) {
   let groupEl = document.querySelector('[data-boxel-panel-group]');
   if (!groupEl) {
@@ -123,10 +125,12 @@ let moveResizePanelHandle = async function ({
       ? {
           clientX: resizeHandleRect.x + hitAreaMargin,
           clientY: resizeHandleRect.y,
+          pointerType,
         }
       : {
           clientX: resizeHandleRect.x,
           clientY: resizeHandleRect.y + hitAreaMargin,
+          pointerType,
         },
   );
   let moveDeltas = Array.isArray(moveDelta) ? moveDelta : [moveDelta];
@@ -139,10 +143,12 @@ let moveResizePanelHandle = async function ({
         ? {
             clientX: resizeHandleRect.x + moveDeltaInPixels + hitAreaMargin,
             clientY: resizeHandleRect.y,
+            pointerType,
           }
         : {
             clientX: resizeHandleRect.x,
             clientY: resizeHandleRect.y + moveDeltaInPixels + hitAreaMargin,
+            pointerType,
           },
     );
     if (afterMove) {
@@ -150,7 +156,7 @@ let moveResizePanelHandle = async function ({
       afterMove(moveIndex);
     }
   }
-  await triggerEvent(elementToMove!, 'pointerup');
+  await triggerEvent(elementToMove!, 'pointerup', { pointerType });
   await waitForRerender();
 };
 
@@ -791,6 +797,84 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         });
 
         await browserDoubleClick();
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['150px', '150px'],
+        });
+      });
+
+      test<MyTestContext>(`a double-click whose presses move the pointer a few pixels opens a collapsed panel, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        this.renderController.reverseCollapse = false;
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        await moveResizePanelHandle({
+          panelIndex: 0,
+          orientation: orientationProperties.orientation,
+          moveDelta: -10,
+        });
+        await doubleClick('[data-test-resize-handle]');
+        await waitForRerender();
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['0px', '300px'],
+        });
+
+        // About 3px per press, as a hand wobbles during each click. The test
+        // container is drawn at half scale, so moveDelta: 2 is about 3px.
+        for (let click = 0; click < 2; click++) {
+          await moveResizePanelHandle({
+            panelIndex: 0,
+            orientation: orientationProperties.orientation,
+            moveDelta: 2,
+          });
+        }
+        await doubleClick('[data-test-resize-handle]');
+        await waitForRerender();
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['150px', '150px'],
+        });
+      });
+
+      test<MyTestContext>(`a double-tap whose taps drift about 7px opens a collapsed panel, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        this.renderController.reverseCollapse = false;
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        await moveResizePanelHandle({
+          panelIndex: 0,
+          orientation: orientationProperties.orientation,
+          moveDelta: -10,
+        });
+        await doubleClick('[data-test-resize-handle]');
+        await waitForRerender();
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['0px', '300px'],
+        });
+
+        // About 7px per tap, as a finger drifts; a mouse press this far is a drag.
+        for (let click = 0; click < 2; click++) {
+          await moveResizePanelHandle({
+            panelIndex: 0,
+            orientation: orientationProperties.orientation,
+            moveDelta: 4.5,
+            pointerType: 'touch',
+          });
+        }
+        await doubleClick('[data-test-resize-handle]');
+        await waitForRerender();
         assertPanels({
           assert,
           orientation: orientationProperties.orientation,
