@@ -10,6 +10,7 @@ import {
   identifyCard,
   inferContentType,
   internalKeyFor,
+  isCardError,
   SupportedMimeType,
   unixTime,
   type CodeRef,
@@ -88,6 +89,9 @@ export class FileDefAttributesExtractor {
   #buildError: (url: string, error: unknown) => RenderError;
   #toolContext: ToolContext | undefined;
   #cancelAttempt: (() => Promise<void>) | undefined;
+  // The refusal a read of the file met because the session it carried had
+  // expired.
+  #sessionExpiredError: CardError | undefined;
 
   constructor({
     loaderService,
@@ -257,6 +261,13 @@ export class FileDefAttributesExtractor {
           ? 'Base FileDef module did not export extractAttributes'
           : 'FileDef module did not export extractAttributes';
       let searchDoc = await tryExtract(klass, missingMessage);
+      // An expired session says nothing about the file, so what a class makes
+      // without its bytes isn't the file's extract: neither an ancestor that
+      // needs no read, nor a class that carries on after a failed one.
+      if (this.#sessionExpiredError) {
+        error = this.#buildError(this.#fileURL, this.#sessionExpiredError);
+        break;
+      }
       if (searchDoc) {
         let typeCodeRefs = getTypes(klass);
         let types = typeCodeRefs.map((type) =>
@@ -422,6 +433,7 @@ export class FileDefAttributesExtractor {
         fileURL: this.#fileURL,
         error,
       });
+      this.#noteSessionExpired(error);
       throw error;
     }
     if (!response.ok) {
@@ -429,7 +441,9 @@ export class FileDefAttributesExtractor {
         fileURL: this.#fileURL,
         status: response.status,
       });
-      throw await CardError.fromFetchResponse(this.#fileURL, response);
+      let error = await CardError.fromFetchResponse(this.#fileURL, response);
+      this.#noteSessionExpired(error);
+      throw error;
     }
     // A file response carries the realm's `last-modified` (and, when the
     // realm knows it, `x-created`) header. Keep them as the fallback
@@ -441,6 +455,12 @@ export class FileDefAttributesExtractor {
       response.headers.get('x-created'),
     );
     return response;
+  }
+
+  #noteSessionExpired(error: unknown) {
+    if (isCardError(error) && error.sessionExpired) {
+      this.#sessionExpiredError = error;
+    }
   }
 
   // Extract query field definitions (linksTo/linksToMany with a query) from

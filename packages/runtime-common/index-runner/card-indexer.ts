@@ -32,7 +32,6 @@ export interface CardIndexerOptions {
   fileURL: string;
   instanceURL: URL;
   realmURL: URL;
-  auth: string;
   jobInfo: JobInfo;
   // Merged card result from the file's index + prerender-html visits.
   // Always supplied by the visit-file indexer.
@@ -57,7 +56,6 @@ export async function performCardIndexing({
   fileURL: _fileURL,
   instanceURL,
   realmURL,
-  auth: _auth,
   jobInfo,
   precomputedRenderResult,
   diagnostics,
