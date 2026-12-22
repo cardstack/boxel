@@ -13355,10 +13355,12 @@ export class Realm {
 
   // Whether the realm's policy lets the call's user update at least one module
   // somewhere in the realm (see `RouteOptions.admitsOnlyModuleWriters`): a
-  // grant of `update` on `GtsFileDef` or `TsFileDef`, the types a module's
-  // update is matched on, admits them under some path. A grant limited to
-  // paths that hold no module yet still counts: what it admits is a path, and
-  // the route that asks reads nothing of the realm.
+  // grant of `update` on the module types admits them under some path. Asking
+  // about `GtsFileDef` asks about `TsFileDef` too, since it descends from it,
+  // so a grant on either counts. A grant limited to paths that hold no module
+  // yet still counts: what it admits is a path, and the route that asks reads
+  // nothing of the realm. A policy that can't be read this far grants nothing,
+  // so the caller is refused as the ACL refuses them.
   async #policyGrantsModuleUpdate(
     requestContext: RequestContext,
   ): Promise<boolean> {
@@ -13366,17 +13368,19 @@ export class Realm {
     if (!actor) {
       return false;
     }
-    for (let extension of ['.gts', '.ts']) {
+    try {
       let granted = await grantedPaths(this.operationCore, {
         operation: 'update',
-        type: FILEDEF_CODE_REF_BY_EXTENSION[extension],
+        type: FILEDEF_CODE_REF_BY_EXTENSION['.gts'],
         actor,
       });
-      if (granted.kind !== 'none') {
-        return true;
-      }
+      return granted.kind !== 'none';
+    } catch (e: unknown) {
+      this.#log.warn(
+        `could not read which modules the policy of ${this.url} lets ${actor} update, so it admits them to nothing: ${String(e)}`,
+      );
+      return false;
     }
-    return false;
   }
 
   // Whether the realm's policy admits a request that authenticated nobody, and

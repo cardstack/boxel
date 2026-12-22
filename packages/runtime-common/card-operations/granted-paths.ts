@@ -135,11 +135,13 @@ export async function grantedPaths(
         core.definitionLookup.lookupDefinitionEntry(resolved),
       )
     : undefined;
+  let chain = entry?.types;
+  if (!chain) {
+    return NONE;
+  }
   // A module type is matched on its code types alone, as the gate matches a
   // module's bytes, so a rule on `FileDef` grants no module here either.
-  let types = entry?.types
-    ? await moduleChainAsGated(core, entry.types, new URL(core.realmURL))
-    : undefined;
+  let types = await moduleChainAsGated(core, chain, new URL(core.realmURL));
   if (!types) {
     return NONE;
   }
@@ -181,7 +183,7 @@ export async function grantedPaths(
   // The gate grants a file only the read of its stored bytes and the update
   // that replaces them, so any other operation on a file type is granted
   // nowhere.
-  let fileType = await isFileType(core, entry?.types ?? types);
+  let fileType = await isFileType(core, chain);
   if (
     fileType &&
     definition.base !== 'readSource' &&

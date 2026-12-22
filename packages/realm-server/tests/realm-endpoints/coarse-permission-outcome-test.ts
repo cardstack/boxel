@@ -1715,7 +1715,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // check answers a decision per pair, a 200 with denials in it (its own
       // module). The realm info resolves no operation, and answers them with
       // the info (below). The automation routes resolve none either, and tell
-      // them they aren't a direct writer (below). The hashed stylesheet serve
+      // them they aren't a direct writer (below). The lint runs no operation
+      // and admits only a caller the policy lets update a module (the
+      // verbatim-write policy module). The hashed stylesheet serve
       // hands them nothing to judge and serves the stylesheet (the
       // capture-authority module). The byte reads, the card+source read and
       // the fallback file serve, hand them to the gate for a file only, which

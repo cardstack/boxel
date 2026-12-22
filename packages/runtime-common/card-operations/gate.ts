@@ -1380,65 +1380,66 @@ async function codeTypes(
   return end > 0 ? types.slice(0, end) : undefined;
 }
 
-// A file type's chain as the gate matches a module of that type on: its code
-// types only, where the type is module source (`TsFileDef`, or a type that
-// descends from it, as `GtsFileDef` does), and the whole chain otherwise. So
-// an answer about a module type, such as `grantedPaths`, matches the rules the
-// gate matches a module's bytes on, and a rule on `FileDef` reaches no module
-// there either. Undefined where the chain can't be trimmed, as the gate reads
-// it.
+// A type's chain as the gate matches a module of that type on: its code types
+// only, where the type is module source (`TsFileDef`, or a type that descends
+// from it, as `GtsFileDef` does), and the whole chain otherwise. So an answer
+// about a module type, such as `grantedPaths`, matches the rules the gate
+// matches a module's bytes on, and a rule on `FileDef` reaches no module there
+// either. Undefined where a file type's chain can't be read that far, which
+// matches nothing, as the gate matches nothing then.
 export async function moduleChainAsGated(
   core: OperationCore,
   types: string[],
   relativeTo: URL,
 ): Promise<string[] | undefined> {
-  let tsFileDefKey = await codeTypeKeyFor(core, relativeTo);
-  if (tsFileDefKey === undefined || !types.includes(tsFileDefKey)) {
+  let fileDefKey = await fileDefKeyFor(core, relativeTo);
+  if (fileDefKey === undefined || !types.includes(fileDefKey)) {
+    // Not a file type, so not module source.
     return types;
   }
-  return await codeTypes(core, types, relativeTo);
+  let tsFileDefKey = await typeKeyFor(
+    core,
+    FILEDEF_CODE_REF_BY_EXTENSION['.ts'],
+    relativeTo,
+  );
+  if (tsFileDefKey === undefined) {
+    return undefined;
+  }
+  return types.includes(tsFileDefKey)
+    ? await codeTypes(core, types, relativeTo)
+    : types;
 }
 
-// `TsFileDef`'s key, read once per core as `FileDef`'s is.
-const codeTypeKeys = new WeakMap<OperationCore, string>();
+// The key of a base type, such as `FileDef`, is the same for every module a
+// realm serves, so it is read from the definition cache once per core. A
+// lookup that finds nothing is not kept, and the next read asks again.
+const baseTypeKeys = new WeakMap<OperationCore, Map<ResolvedCodeRef, string>>();
 
-async function codeTypeKeyFor(
+async function typeKeyFor(
   core: OperationCore,
+  codeRef: ResolvedCodeRef,
   relativeTo: URL,
 ): Promise<string | undefined> {
-  let key = codeTypeKeys.get(core);
+  let keys = baseTypeKeys.get(core);
+  if (!keys) {
+    keys = new Map();
+    baseTypeKeys.set(core, keys);
+  }
+  let key = keys.get(codeRef);
   if (key === undefined) {
-    key = (
-      await fileAdoptionChain(
-        core,
-        FILEDEF_CODE_REF_BY_EXTENSION['.ts'],
-        relativeTo,
-      )
-    )?.[0];
+    key = (await fileAdoptionChain(core, codeRef, relativeTo))?.[0];
     if (key !== undefined) {
-      codeTypeKeys.set(core, key);
+      keys.set(codeRef, key);
     }
   }
   return key;
 }
-
-// `FileDef`'s key is the same for every module a realm serves, so it is read
-// from the definition cache once per core. A lookup that finds nothing is not
-// kept, and the next module read asks again.
-const fileDefKeys = new WeakMap<OperationCore, string>();
 
 export async function fileDefKeyFor(
   core: OperationCore,
   relativeTo: URL,
 ): Promise<string | undefined> {
-  let key = fileDefKeys.get(core);
-  if (key === undefined) {
-    key = (await fileAdoptionChain(core, baseFileRef, relativeTo))?.[0];
-    if (key !== undefined) {
-      fileDefKeys.set(core, key);
-    }
-  }
-  return key;
+  return await typeKeyFor(core, baseFileRef, relativeTo);
 }
 
 // A card's stored document, matched on the type the document itself names.

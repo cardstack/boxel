@@ -45,6 +45,18 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { warmLintThread } from './helpers/lint-thread.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
+import { insertBoxelApiAccessToken } from './server-endpoints/helpers.ts';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import { resolveOAuthAccessToken } from '../lib/oauth-provider/lookup.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  oauthIssuer,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 
 // The verbatim writes — the card+source write, its octet-stream spelling, the
 // card+source removal and `/_atomic` — reach the policy gate for a caller the
@@ -951,6 +963,41 @@ export class Flyer extends CardDef {}
         admin.body,
         'the answer a caller the ACL allows gets',
       );
+    });
+
+    test('the connector lints for a caller the policy lets update a module, as the route does', async function (assert) {
+      let origin = new URL(EDUCATION).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let { token } = await insertBoxelApiAccessToken(
+        db,
+        TEACHER,
+        'boxel:read boxel:write',
+        { origin },
+      );
+      let lookup = await resolveOAuthAccessToken(
+        db,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let access = inProcessRealmAccess(
+        inProcessHostFor(db, origin, async () => education),
+      );
+      let connector = await access.lint(
+        { realm: EDUCATION, filename: 'flyer.gts', source: UNUSED_IMPORT },
+        {
+          scopes: lookup.caller.scopes,
+          oauthCaller: lookup.caller,
+          requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        },
+      );
+      let route = await lint(AUTH.teacher());
+      assert.strictEqual(route.status, 200, status(route));
+      assert.deepEqual(connector, route.body, 'the report the route answers');
     });
 
     test('a caller the policy lets only read is refused, as the realm ACL refuses them', async function (assert) {
