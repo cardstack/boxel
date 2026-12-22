@@ -11,6 +11,8 @@ The other Boxel skills teach card JSON, card queries, `.gts` definitions and the
 
 With a local checkout of the workspace, use the `boxel` CLI; without one, use the connector.
 
+Writing takes a tool that writes. When the connector's tool list has none, this connection can only read: say so to the user, and skip the sections below on writing.
+
 ## Tools
 
 | Tool                    | What it does                                                                                                                                                                                                                                                                                           |

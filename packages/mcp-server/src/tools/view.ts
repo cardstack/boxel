@@ -58,7 +58,9 @@ export const viewTool: McpTool = {
   scope: 'boxel:read',
   replaces: ['capture'],
   differs:
-    "Draws one card or file in the `isolated`, `embedded` or `fitted` format and answers the picture itself. `viewport` sets the window (800x600 by default). There is no per-run limit of 3, but each view takes from the connection's capture rate limit.",
+    'Draws one card or file in the `isolated`, `embedded` or `fitted` format and answers the picture itself. ' +
+    `\`viewport\` sets the window (${VIEW_DEFAULT_VIEWPORT.width}x${VIEW_DEFAULT_VIEWPORT.height} by default). ` +
+    "There is no limit of 3 a run, but each view takes from the connection's capture rate limit.",
   definition: {
     name: VIEW_TOOL_NAME,
     title: 'View a card',

@@ -452,8 +452,8 @@ test('the boxel-mcp skill names exactly the tools the server serves', () => {
   );
 });
 
-// The skill is read before the tools it names are tried, so it names none
-// the server doesn't serve, in any section.
+// The skill is read before the tools it names are tried, so no section of it
+// names a `boxel_*` tool the server doesn't serve.
 test('the boxel-mcp skill names only tools the server serves', () => {
   let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
   let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');

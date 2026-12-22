@@ -25,7 +25,9 @@ export const searchCardsTool: McpTool = {
   scope: 'boxel:read',
   replaces: ['cards.search', 'entries.search'],
   differs:
-    "Takes the same card query, in your workspaces or in the realms you name, the catalog included. A page holds 50 cards unless `size` says otherwise, at most 100, and over several realms each realm's count is in `realmTotals`. For Specs and files by text, use `search`.",
+    'Takes the same card query, in your workspaces or in the realms you name, the catalog included. ' +
+    `A page holds ${DEFAULT_CARDS_PAGE_SIZE} cards unless \`size\` says otherwise, at most ${MAX_CARDS_PAGE_SIZE}, and over several realms each realm's count is in \`realmTotals\`. ` +
+    'It finds cards only: for Specs and files by text, use `search`.',
   definition: {
     name: SEARCH_CARDS_TOOL_NAME,
     title: TITLE,
