@@ -73,13 +73,16 @@ export default class ShowCardTool extends HostBaseTool<
       // open and keeps its place among the other stacks. The target stack is
       // searched first: a card open in more than one stack is shown in the
       // stack this tool opens cards in, and the other stacks only when the
-      // target stack doesn't hold it.
+      // target stack doesn't hold it. A phone-width viewport searches only the
+      // first stack, since a card found in a hidden stack would stay hidden.
       let stacks = operatorModeStateService.state?.stacks ?? [];
       let stack: StackItem[] | undefined;
       let existing: StackItem | undefined;
       for (let candidate of [
         stacks[newStackIndex],
-        ...stacks.filter((_, index) => index !== newStackIndex),
+        ...(operatorModeStateService.isMobileViewport
+          ? []
+          : stacks.filter((_, index) => index !== newStackIndex)),
       ]) {
         if (!candidate) {
           continue;
