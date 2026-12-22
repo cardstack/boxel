@@ -1,9 +1,9 @@
 import { isEqual } from 'lodash-es';
 
 import { realmPolicyRef } from '@cardstack/runtime-common';
+import type { VisitorAccessRule } from '@cardstack/runtime-common/realm-operations';
 
 import type CardService from '@cardstack/host/services/card-service';
-import type { VisitorAccessRule } from '@cardstack/host/services/realm-server';
 
 // Writes the policy rules the Host URLs dialog opens a realm to visitors who
 // aren't signed in with, and finds the ones it wrote before.

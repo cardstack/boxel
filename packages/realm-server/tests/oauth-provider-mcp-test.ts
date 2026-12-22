@@ -63,6 +63,8 @@ import { SEARCH_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search-c
 import { SEARCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search';
 import { VIEW_TOOL_NAME } from '@cardstack/mcp-server/src/tools/view';
 import { DOCS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/docs';
+import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
+import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_TOOL_NAME } from '@cardstack/mcp-server/src/tools/check';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
@@ -169,6 +171,8 @@ const SERVER_READ_TOOLS = [
   CARD_SCHEMA_TOOL_NAME,
   VIEW_TOOL_NAME,
   DOCS_TOOL_NAME,
+  READ_CARD_TOOL_NAME,
+  FETCH_TOOL_NAME,
   CHECK_TOOL_NAME,
 ];
 

@@ -79,6 +79,18 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a file it links to, in pages when it is longer than the size limit; with
   `query`, the passages that best match. It makes no realm call: it reads the
   `docs` the handler is built with (`src/docs.ts`).
+- `boxel_read_card` (`boxel:read`): one card, by its URL, with its fields
+  (computed ones included), its `etag` and `contentVersion` (the two versions
+  a later write sends back), and `can`, what the connection may do to it
+  (`update`, `delete`), from a capability check. A card that failed to index
+  is answered with its error. With `afterWrite` (a writeId this connection's
+  write answered), it first waits up to 5 seconds for that write to index, and
+  answers its `check` as `boxel_check` does beside the card.
+- `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
+  search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
+  A card's URL reads its `.json` file. The text is cut to the size limit; a
+  binary file is answered with its metadata alone. It reads as a script's
+  `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
   30 seconds: `ok`, `errors` (listed, the cards that use what was written
@@ -88,6 +100,22 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+
+## Writes
+
+Every tool that writes goes through the write core (`saveThenCheck`,
+`src/write-core.ts`, ADR 070). The tool names the workspace, the files and
+their sizes, and a `save(writeId, urls)` that makes its one `RealmAccess`
+call. The core mints the writeId the call sends as its client request id,
+refuses a path outside the workspace (or starting with `_`, or inside
+`.history/` or `.git/`) and a file over the realm's size limit
+(`Limits.writeBytes`) before anything is sent, then checks the write within
+5 seconds for card data and 20 for source files, and answers
+`{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
+answered as its refusal, with a `next` to read before writing again where a
+retry may have caused it. A write still in flight at the time limit, or whose
+call threw, is answered `saved: 'unknown'`: each write tool sets
+`writeTimedOut` as its `timedOut`.
 
 ## Docs and instructions
 

@@ -2,6 +2,7 @@ import {
   anonymousCountRefusal,
   countRefusalResponse,
 } from '../anonymous-admission.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import { errorsDocument } from '../card-operations/envelope.ts';
 import { AUTHENTICATION_REQUIRED } from '../card-operations/types.ts';
 import { CONNECT_SESSION_DEAD } from '../connect-session.ts';
@@ -18,6 +19,7 @@ import { SupportedMimeType } from '../router.ts';
 import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
 import type {
+  AtomicWriteRefusal,
   CardWriteError,
   FileWriteError,
   Refusal,
@@ -192,7 +194,7 @@ export function httpResponseFor(
       return responseWithError(
         new CardError(message, {
           status: 409,
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           id: reason.id,
         }),
         requestContext,
@@ -216,6 +218,8 @@ export function httpResponseFor(
       );
     case 'file-write-refused':
       return fileWriteRefusalResponse(reason.error, requestContext);
+    case 'atomic-write-refused':
+      return atomicWriteRefusedResponse(reason.refused, requestContext);
     case 'run-staged':
       return responseWithError(
         new CardError(message, { status: 406, id: reason.id }),
@@ -372,6 +376,41 @@ export function fileWriteCardError({
     error.meta = meta;
   }
   return error;
+}
+
+// An atomic batch's refusal, in the words `/_atomic` answers it with (see
+// `AtomicWriteRefusal`).
+function atomicWriteRefusedResponse(
+  refused: AtomicWriteRefusal,
+  requestContext: RequestContext,
+): Response {
+  switch (refused.as) {
+    case 'errors':
+      return createResponse({
+        body: JSON.stringify({ errors: refused.errors }),
+        init: {
+          status: refused.status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    case 'card-error': {
+      let error = new CardError(String(refused.body.detail ?? ''), {
+        status: refused.status,
+        ...(refused.title !== undefined ? { title: refused.title } : {}),
+      });
+      if (refused.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: refused.retryAfterSeconds };
+      }
+      return responseWithError(refused.body, error, requestContext);
+    }
+    case 'run-not-running':
+      return createResponse({
+        body: 'The automation run is not running',
+        init: { status: 401 },
+        requestContext,
+      });
+  }
 }
 
 // The response a refusal Disclose masked is given (see `disclose.ts`).
