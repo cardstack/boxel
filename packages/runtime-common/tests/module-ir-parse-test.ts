@@ -1251,6 +1251,11 @@ export { B as Renamed };
       'label <svg></svg>',
       '<span><svg></svg></span>',
       '<svg><g></svg>',
+      '<svg><path @foo="x"/></svg>',
+      '<svg @foo/>',
+      '<svg><g as |x|><path/></g></svg>',
+      '<svg><path ...attributes="x"/></svg>',
+      '<svg><path ...attributes = "x"/></svg>',
       '<img src="icon.png" />',
     ]) {
       assert.strictEqual(await lift(template), undefined, template);

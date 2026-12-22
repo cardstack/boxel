@@ -17,6 +17,7 @@ interface TemplateNode {
   chars?: string;
   // ElementNode
   tag?: string;
+  blockParams?: string[];
   attributes?: (TemplateNode & { name: string })[];
   comments?: TemplateNode[];
   children?: TemplateNode[];
@@ -113,10 +114,12 @@ export function liftIcon(template: string, scope: Scope): string | undefined {
           // after it, which separates the attributes on either side. The
           // space before it goes instead.
           let start = attribute.loc.getStart().offset;
-          removals.push([
-            source.slice(0, start).trimEnd().length,
-            start + ATTRIBUTES.length,
-          ]);
+          let end = start + ATTRIBUTES.length;
+          if (source.slice(end).trimStart().startsWith('=')) {
+            // Glimmer ignores a value given to it, which would be left behind.
+            return undefined;
+          }
+          removals.push([source.slice(0, start).trimEnd().length, end]);
         }
       }
       pending.push(...node.comments!, ...node.children!);
@@ -138,12 +141,16 @@ export function liftIcon(template: string, scope: Scope): string | undefined {
 // An SVG element rather than a component. A lowercase tag is a component too
 // when the module binds its name, as `import path from './path'` does
 // `<path>`. What is inside a `desc` is HTML, where a self-closing tag as
-// written doesn't close, so one that holds an element isn't static.
+// written doesn't close, so one that holds an element isn't static. The compiler
+// refuses an `@` argument or block params on an element, though the parser
+// doesn't.
 function isStaticElement(node: TemplateNode, scope: Scope): boolean {
   let tag = node.tag!;
   return (
     SVG_ELEMENTS.has(tag) &&
     !scope.hasBinding(tag, true) &&
+    !node.blockParams!.length &&
+    !node.attributes!.some(({ name }) => name.startsWith('@')) &&
     !(
       tag === 'desc' &&
       node.children!.some((child) => child.type === 'ElementNode')
