@@ -21,10 +21,12 @@ import perform from 'ember-concurrency/helpers/perform';
 
 import { baseRealm, type PublicRealmSummary } from '@cardstack/runtime-common';
 
-import { realmIdentifierSegments } from '@cardstack/host/lib/realm-utils';
+import {
+  realmIdentifierSegments,
+  urlDisplayText,
+} from '@cardstack/host/lib/realm-utils';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type RealmServerService from '@cardstack/host/services/realm-server';
-import { hostAndPath } from '@cardstack/host/utils/host-urls';
 import { titleize } from '@cardstack/host/utils/titleize';
 
 interface ManageCatalogsModalSignature {
@@ -177,7 +179,7 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
                 <:item as |realm|>
                   <Item
                     @title={{displayName realm}}
-                    @description={{hostAndPath realm.url}}
+                    @description={{urlDisplayText realm.url}}
                     @wrap={{true}}
                     class='realm-item'
                     data-test-public-realm={{realm.url}}
@@ -230,7 +232,7 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
     </Dialog>
     <style scoped>
       .intro {
-        margin: 0;
+        margin: 0 0 var(--boxel-sp-sm);
       }
       /* The dialog inherits the dashboard's scrollbar color;
          restate it from the dialog's own tokens, light or dark. */
@@ -240,7 +242,6 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
         --pretui-selected: transparent;
         /* Realm icons are rounded squares on the workspace tiles; match them. */
         --pretui-avatar-radius: var(--boxel-border-radius-xs);
-        margin-block-start: var(--boxel-sp-sm);
         scrollbar-color: color-mix(
             in oklch,
             var(--muted-foreground) 50%,
