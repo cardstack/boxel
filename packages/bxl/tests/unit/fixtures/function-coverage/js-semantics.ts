@@ -312,6 +312,15 @@ export const jsSemanticsCases: CoverageCase[] = [
       }),
     ),
   ),
+  ...['constructor', '0', 1.5, -1].map(
+    (index): CoverageCase => ({
+      covers: 'js_index/2',
+      // Only a non-negative integer indexes, so no key reaches a prototype.
+      source: 'js_index(.value; .index)',
+      input: { value: { constructor: 'own', '0': 'zero' }, index },
+      throws: /js_index takes a non-negative integer index/,
+    }),
+  ),
   {
     covers: 'js_sub/2',
     // Two dates subtract as their epoch milliseconds, as JavaScript does.

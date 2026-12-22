@@ -400,7 +400,7 @@ class Translator {
         if (statement.handler) {
           this.within(
             statement.handler.param
-              ? this.bound(scope, bindingNames(statement.handler.param))
+              ? this.bound(scope, this.patternNames(statement.handler.param))
               : scope,
             statement.handler.body,
           );
@@ -444,7 +444,9 @@ class Translator {
       }
       inner = this.bound(
         scope,
-        head.declarations.flatMap((declarator) => bindingNames(declarator.id)),
+        head.declarations.flatMap((declarator) =>
+          this.patternNames(declarator.id),
+        ),
       );
     } else if (head && statement.type === 'ForStatement') {
       this.within(scope, head);

@@ -792,6 +792,18 @@ const reportsEveryReason: Record<
       ['helper-call', 'parse(this.a)'],
     ],
   },
+  "with a loop's and a catch's destructured names bound": {
+    source:
+      'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t; } catch ({ message, ...rest }) { return rest; } }',
+    reasons: [
+      ['loop', 'for (const [k, v] of this.m) { t += v; }'],
+      ['mutation', 't += v'],
+      [
+        'try-catch',
+        'try { return t; } catch ({ message, ...rest }) { return rest; }',
+      ],
+    ],
+  },
   'after a rejected destructuring, whose names stay bound': {
     source: 'function() { const { a = 1 } = this; return a; }',
     reasons: [['destructuring', 'a = 1']],

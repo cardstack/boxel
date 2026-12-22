@@ -215,8 +215,19 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   *'js_index/2'(_input, value, index) {
     // A string, an array and an object all index as JavaScript does, so
     // `name[0]` is the first UTF-16 code unit of a string. A missing
-    // element, or an index into `null`, is `null`.
-    yield value == null ? null : (Object(value)[index] ?? null);
+    // element, or an index into `null`, is `null`. Only an own property is
+    // read, as jq paths do, so no index reaches a prototype or a getter.
+    if (!Number.isInteger(index) || (index as number) < 0) {
+      throw new JqEvaluateError('js_index takes a non-negative integer index');
+    }
+    if (value == null) {
+      yield null;
+      return;
+    }
+    const target = Object(value);
+    yield Object.hasOwn(target, index as number)
+      ? (target[index as number] ?? null)
+      : null;
   },
   *'js_lt/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a < b);
