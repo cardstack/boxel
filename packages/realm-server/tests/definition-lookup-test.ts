@@ -3964,7 +3964,10 @@ module(basename(import.meta.filename), function () {
       // through the retry loop rather than past it. The retry layer classifies
       // by error name and treats only a caller's abort as final; a deadline
       // that raised anything else would be retried, leaving attempts running
-      // in the background after the deadline had been reported.
+      // in the background after the deadline had been reported. The probe's
+      // own retry of a transport failure must not take the deadline for one
+      // either, so this also pins that a deadline ends the probe after its
+      // first request.
       let remoteModuleURL = 'http://localhost:9/person.gts';
       let attempts = 0;
 

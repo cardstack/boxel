@@ -1856,15 +1856,32 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       REALM_PROBE_TIMEOUT_MS,
       `remote realm visibility probe for ${moduleURL}`,
     );
-    let attempts = 0;
     try {
-      let response = await this.probeAttempts(
+      let result = await this.probeAttempts(
         moduleURL,
         headers,
         deadline,
         startedAt,
-        () => attempts++,
       );
+      if ('error' in result) {
+        let { error, attempts } = result;
+        if (origin) {
+          this.recordUnreachableOrigin(origin);
+        }
+        // The error goes into the message itself: a browser console capture
+        // renders a separate error argument as "[object Object]", and the
+        // cause chain is where a transport failure says what happened (a
+        // reset socket, a refused connection, the probe's own deadline).
+        log.warn(
+          `Failed to probe remote realm visibility for ${moduleURL} after ${attempts} attempt${attempts === 1 ? '' : 's'} in ${Date.now() - startedAt}ms${
+            origin
+              ? `; treating ${origin} as unreachable for the next ${REALM_PROBE_UNREACHABLE_TTL_MS}ms`
+              : ''
+          }: ${describeErrorChain(error)}`,
+        );
+        return null;
+      }
+      let { response } = result;
       // Any HTTP answer proves the origin is reachable, whatever its status.
       // Clearing here matters when probes for the same origin overlap: one
       // may fail at the transport and record the origin while another is
@@ -1892,22 +1909,6 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         ),
         resolvedRealmURL,
       };
-    } catch (err) {
-      if (origin) {
-        this.recordUnreachableOrigin(origin);
-      }
-      // The error goes into the message itself: a browser console capture
-      // renders a separate error argument as "[object Object]", and the cause
-      // chain is where a transport failure says what happened (a reset
-      // socket, a refused connection, the probe's own deadline).
-      log.warn(
-        `Failed to probe remote realm visibility for ${moduleURL} after ${attempts} attempt${attempts === 1 ? '' : 's'} in ${Date.now() - startedAt}ms${
-          origin
-            ? `; treating ${origin} as unreachable for the next ${REALM_PROBE_UNREACHABLE_TTL_MS}ms`
-            : ''
-        }: ${describeErrorChain(err)}`,
-      );
-      return null;
     } finally {
       deadline.settle();
     }
@@ -1919,16 +1920,15 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // one-off, and the record it would otherwise leave hides every type in the
   // realm for REALM_PROBE_UNREACHABLE_TTL_MS. The deadline itself is never
   // retried. It is the slow, costly failure the record exists to stop
-  // paying for, and its abort also ends the pause.
+  // paying for, and its abort also ends the pause. A probe that gets no
+  // answer resolves with its last error and how many requests it made.
   private async probeAttempts(
     moduleURL: string,
     headers: HeadersInit | undefined,
     deadline: ReturnType<typeof probeDeadline>,
     startedAt: number,
-    onAttempt: () => void,
-  ): Promise<Response> {
+  ): Promise<{ response: Response } | { error: unknown; attempts: number }> {
     for (let attempt = 1; ; attempt++) {
-      onAttempt();
       let request = this.#fetch(moduleURL, {
         method: 'HEAD',
         headers,
@@ -1938,13 +1938,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // rejection needs a sink of its own.
       request.catch(() => {});
       try {
-        return await Promise.race([request, deadline.expired]);
+        return { response: await Promise.race([request, deadline.expired]) };
       } catch (err) {
         if (
           deadline.signal.aborted ||
           attempt >= REALM_PROBE_TRANSPORT_ATTEMPTS
         ) {
-          throw err;
+          return { error: err, attempts: attempt };
         }
         // Logged even when the next attempt is answered, so a log shows how
         // often an origin drops a connection that a retry recovers.
@@ -1959,6 +1959,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
             }),
             deadline.expired,
           ]);
+        } catch (deadlineErr) {
+          return { error: deadlineErr, attempts: attempt };
         } finally {
           clearTimeout(pause);
         }
