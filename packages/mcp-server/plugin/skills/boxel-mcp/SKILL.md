@@ -22,6 +22,8 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_card_schema`     | Lists the fields of a card type (`module`, `name`, as a card's `type` gives them): each field's kind, its type, and whether it is computed. Read the `.gts` for what a field means.                                          |
 | `boxel_view`            | Draws one card or file as the app shows it (`isolated`, `embedded` or `fitted`) and answers with the picture, to check that a template renders and looks right.                                                              |
 | `boxel_docs`            | Reads the Boxel skills: with no arguments, the topics; with `topic`, one skill or a file it links to, a page at a time; with `query`, the passages that match.                                                               |
+| `boxel_read_card`       | Reads one card by its URL: its fields (computed ones included), its `etag` and `contentVersion` for a later write, and what you may do to it (`can`). After a write, pass its writeId as `afterWrite` to read the card once that write has indexed. Where a script calls `realm.cards.get`, call this. |
+| `fetch`                 | Reads any file by its URL as it is saved, such as a result's `id` from `search`: a file's text, or a card's `.json` file, cut to fit, with its `etag`. An image or other binary file answers with its metadata only. Where a script calls `realm.fs.readText`, call this.                              |
 | `boxel_check`           | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`. |
 
 ## Reading the skills here

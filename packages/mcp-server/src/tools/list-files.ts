@@ -20,6 +20,12 @@ import type { McpTool } from '../types.ts';
 import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
 import { boundedResult } from '../limits.ts';
 import { refusedResult } from '../tool-results.ts';
+import {
+  anyReading,
+  decodedSegments,
+  encodePathSegment,
+  isHttpURL,
+} from '../paths.ts';
 
 export const LIST_FILES_TOOL_NAME = 'boxel_list_files';
 
@@ -179,33 +185,12 @@ function folderOf(
   return { url: url.href, path, page };
 }
 
-// Whether the realm could read the URL as a path with a hidden folder in it.
-// The realm reads a URL's path by decoding it and parsing it again, which
-// turns `\` into `/`, drops tabs and newlines, and resolves the dot segments
-// that decoding exposes (`RealmPaths.local`), and a listing does that more
-// than once on its way to the folder. So `notes\..\.history`, `.his%09tory`
-// and `%252Ehistory` all name `.history/` once read. The URL is read that way
-// until a reading changes nothing, and every reading is checked.
+// Whether the realm could read the URL as a path with a hidden folder in it
+// (`anyReading`).
 function namesHiddenFolder(url: URL): boolean {
-  let reading = url;
-  for (let readings = 0; readings < 8; readings++) {
-    if (hasHiddenSegment(decodedSegments(reading.pathname))) {
-      return true;
-    }
-    let next: URL;
-    try {
-      next = new URL(reading.origin + decodeURI(reading.pathname));
-    } catch {
-      return false;
-    }
-    if (next.href === reading.href) {
-      return false;
-    }
-    reading = next;
-  }
-  // A path that still decodes after this many readings is refused: no
-  // folder the tool lists is spelled that way.
-  return true;
+  return anyReading(url, (reading) =>
+    hasHiddenSegment(decodedSegments(reading.pathname)),
+  );
 }
 
 // The folder's entries as the listing names them, each keyed by its name, a
@@ -233,22 +218,6 @@ function entriesOf(
   return entries;
 }
 
-function encodePathSegment(segment: string): string {
-  return encodeURI(segment).replace(/[?#]/g, (character) =>
-    encodeURIComponent(character),
-  );
-}
-
-function decodedSegments(pathname: string): string[] {
-  return pathname.split('/').map((segment) => {
-    try {
-      return decodeURIComponent(segment);
-    } catch {
-      return segment;
-    }
-  });
-}
-
 function hasHiddenSegment(segments: readonly string[]): boolean {
   return segments.some((segment) => HIDDEN_FOLDERS.includes(segment));
 }
@@ -257,14 +226,6 @@ function hiddenRefusal(argument: string): RealmRefusal {
   return invalid(
     `${argument} must not be inside ${HIDDEN_FOLDERS.map((name) => `\`${name}/\``).join(' or ')}: the connector never lists or enters one`,
   );
-}
-
-function isHttpURL(text: string): boolean {
-  if (!URL.canParse(text)) {
-    return false;
-  }
-  let { protocol } = new URL(text);
-  return protocol === 'http:' || protocol === 'https:';
 }
 
 function invalid(message: string): RealmRefusal {
