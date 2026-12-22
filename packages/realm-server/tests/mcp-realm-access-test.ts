@@ -585,10 +585,7 @@ module(basename(import.meta.filename), function (hooks) {
       ),
     );
     assert.strictEqual(refused.refused, 'forbidden', refused.message);
-    assert.ok(
-      refused.message.includes('connected with OAuth'),
-      refused.message,
-    );
+    assert.ok(refused.message.includes('through /mcp'), refused.message);
   });
 
   test("a batch's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
