@@ -34,10 +34,23 @@ export interface Limits {
   // How long a tool call may run before the handler answers it: with what
   // the tool knows (`McpTool.timedOut`), or as `timed-out`.
   callTimeoutMs: number;
+  // The realm's size limits for one file a write sends, in bytes: a card's
+  // JSON, and any other file by its kind, audio and video having their own,
+  // which are a floor over `file`'s, as the realm reads them. The write core
+  // refuses a file over its limit before sending it (`write-core.ts`).
+  // Whoever mounts the handler sets them to the realm's own.
+  writeBytes: WriteByteLimits;
   // Each rate bucket's size, per OAuth grant: every tool call takes one
   // token from `call`, once, before the tool runs (`takeCall`); a procedure
   // that reaches the prerender pool takes from its own bucket as well.
   rate: Record<RateBucket, TokenBucket>;
+}
+
+export interface WriteByteLimits {
+  card: number;
+  file: number;
+  audio: number;
+  video: number;
 }
 
 // A rate bucket a call takes from (see `Limits.rate`).
