@@ -69,7 +69,12 @@ import {
   noteFixedHostRoute,
   withHostRouteTelemetry,
 } from '../lib/host-route-telemetry.ts';
-import { hostKey, requestHostURL } from '../lib/realm-host-urls.ts';
+import {
+  canonicalHostAddress,
+  hostKey,
+  requestHostURL,
+} from '../lib/realm-host-urls.ts';
+import { redirectToCanonicalHostURL } from '../lib/realm-host-urls-boundary.ts';
 import type { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
@@ -771,6 +776,23 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
     }
 
+    // A page on a host URL that isn't the realm's canonical host URL answers
+    // a temporary redirect to the same address on the canonical host URL
+    // (ADR 033 §1.4). Stored HTML is rendered against the canonical host URL
+    // (§1.8), and a root-relative link in it names the canonical host URL's
+    // path prefix, which the response translation can't tell from any other
+    // path. Only a page is redirected: a request this handler passes on, for
+    // a card's JSON, its source, a module or a search, is served on every
+    // host URL. The page's own redirects and routes are left to the
+    // canonical host URL, so the visitor is redirected at most once here.
+    if (hostURL && (ctxt.method === 'GET' || ctxt.method === 'HEAD')) {
+      let canonical = canonicalHostAddress(requestURL, hostURL);
+      if (canonical) {
+        redirectToCanonicalHostURL(ctxt, canonical);
+        return;
+      }
+    }
+
     // If this is a /connect iframe request, is the origin a valid published realm?
     let connectMatch = ctxt.request.path.match(/\/connect\/(.+)$/);
 
@@ -991,8 +1013,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       // While a route is dropped because its type couldn't be read, the
       // tree may be missing the card's canonical route, and a later route
-      // would look canonical. A 301 is cached for good, so the alias serves
-      // its card at its own path instead.
+      // would look canonical, so the alias serves its card at its own path
+      // instead of sending the visitor to that route.
       if (
         resolved &&
         resolution?.kind === 'alias' &&

@@ -461,9 +461,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('a dynamic redirect answers its status and fills its target', async function (assert) {
+    test('a dynamic redirect written with 301 answers 302 and fills its target', async function (assert) {
       let response = await page('u/robin?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers['location'],
         `${realmURL.origin}${realmPath}people/robin?utm_source=newsletter`,
@@ -770,7 +770,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.true(served.text.includes('Served Post A'));
 
       let redirected = await generic('u/robin');
-      assert.strictEqual(redirected.status, 301, 'a dynamic redirect answers');
+      assert.strictEqual(redirected.status, 302, 'a dynamic redirect answers');
 
       let module = await generic('site');
       assert.strictEqual(module.status, 200, 'a module is still served');
@@ -910,7 +910,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     let testRealm: Realm;
     let definitionLookup: CachingDefinitionLookup;
 
-    // Aliases (`statusCode: 301`) in front of a nested field match, a field
+    // Aliases (written with `statusCode: 301`) in front of a nested field match, a field
     // match with a `where`, and a card id template the `where` sends drafts
     // to. Notes fit no route but their alias. A memo's canonical address is
     // its alias's own path, and a gadget's goes through its link to a
@@ -1061,9 +1061,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       return request.get(`${aliasRealmPath}${path}`).set('Accept', 'text/html');
     }
 
-    test("an alias answers 301 to the card's field-match address", async function (assert) {
+    test("an alias answers 302 to the card's field-match address", async function (assert) {
       let response = await page('a/hello?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers.location,
         `${aliasRealmURL.origin}${aliasRealmPath}posts/hello?utm_source=newsletter`,
@@ -1071,9 +1071,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('an alias answers 301 to a nested address, its parent filled from the link', async function (assert) {
+    test('an alias answers 302 to a nested address, its parent filled from the link', async function (assert) {
       let response = await page('p/trail');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         new URL(response.headers.location).pathname,
         `${aliasRealmPath}c/shoes/trail-runner`,
@@ -1085,7 +1085,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test("a card that fails the canonical route's where goes to the next route that fits", async function (assert) {
       let response = await page('a/draft');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         new URL(response.headers.location).pathname,
         `${aliasRealmPath}archive/draft`,
@@ -1108,7 +1108,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('an alias reads a value through a link, also when the search leaves out the linked cards', async function (assert) {
       let response = await page('gadget/boot');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         new URL(response.headers.location).pathname,
         `${aliasRealmPath}g/shoes/boot`,
@@ -1143,7 +1143,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       try {
         let degraded = await page('gadget/boot');
         assert.true(searches > 0, 'the canonical address was searched');
-        assert.strictEqual(degraded.status, 301);
+        assert.strictEqual(degraded.status, 302);
         assert.strictEqual(
           new URL(degraded.headers.location).pathname,
           `${aliasRealmPath}g/shoes/boot`,
@@ -1217,7 +1217,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       }
     });
 
-    test("the first alias request after the definitions cache is cleared answers 301 to the card's canonical address", async function (assert) {
+    test("the first alias request after the definitions cache is cleared answers 302 to the card's canonical address", async function (assert) {
       // What a server restart does: it clears the definitions cache, and the
       // realm boots on its existing index. The alias route needs no type,
       // but the card's canonical route is a field match.
@@ -1226,7 +1226,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       let response = await page('a/hello');
       assert.strictEqual(
         response.status,
-        301,
+        302,
         'the request waits for the route types',
       );
       assert.strictEqual(
@@ -1244,7 +1244,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.false(shared.text.includes('Served Second Trail Runner'));
 
       let first = await page('p/trail');
-      assert.strictEqual(first.status, 301, 'the first card redirects');
+      assert.strictEqual(first.status, 302, 'the first card redirects');
 
       let second = await page('p/trail2');
       assert.strictEqual(second.status, 200, 'the second card does not');
@@ -1276,7 +1276,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       (config.data.attributes!.hostRoutingRules as unknown[]).push({
         path: '/p/:id',
         card: './Post/:id',
-        statusCode: 301,
+        statusCode: 302,
       });
       return {
         ...fixture,
@@ -1405,9 +1405,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test("an alias answers 301 to the card's canonical address under the prefix", async function (assert) {
+    test("an alias answers 302 to the card's canonical address under the prefix", async function (assert) {
       let response = await page('p/a?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers['location'],
         `${SPACE_HOST_URL}posts/hello?utm_source=newsletter`,
@@ -1416,7 +1416,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('a dynamic redirect fills its target under the prefix', async function (assert) {
       let response = await page('u/robin?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers['location'],
         `${SPACE_HOST_URL}people/robin?utm_source=newsletter`,

@@ -1,11 +1,14 @@
 import { getService } from '@universal-ember/test-support';
 
-import ENV from '@cardstack/host/config/environment';
 import type {
-  ClaimedDomain,
-  HomePageCheck,
   HostURL,
-} from '@cardstack/host/services/realm-server';
+  HostURLHomePage,
+  VisitorAccessReport,
+  VisitorAccessRule,
+} from '@cardstack/runtime-common/realm-operations';
+
+import ENV from '@cardstack/host/config/environment';
+import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
 import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 
 import { testRealmURL } from './index';
@@ -16,7 +19,7 @@ const spaceDomain = ENV.publishedRealmBoxelSpaceDomain;
 // owner's Space.
 export const SPACE_URL = `https://testuser.${spaceDomain}/test/`;
 
-export const VIEWABLE: HomePageCheck = {
+export const VIEWABLE: HostURLHomePage = {
   homeCardId: `${testRealmURL}index`,
   homeCardReadable: true,
   homeCardStatus: 200,
@@ -24,17 +27,78 @@ export const VIEWABLE: HomePageCheck = {
   anonymousCanView: true,
 };
 
+const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
+const source = 'host-urls-dialog';
+
+// The rules the fake proposes for "the home card and the cards it leads to":
+// the Person cards in their folder, and their module.
+export const LINKED_RULES: VisitorAccessRule[] = [
+  {
+    targetType: { module: `${testRealmURL}person`, name: 'Person' },
+    paths: ['Person/'],
+    grants: [
+      { operation: 'read', where: ANONYMOUS_VISITOR },
+      { operation: 'read' },
+    ],
+    source,
+  },
+  {
+    targetType: { module: '@cardstack/base/ts-file-def', name: 'TsFileDef' },
+    paths: ['person.gts'],
+    grants: [
+      { operation: 'readSource', where: ANONYMOUS_VISITOR },
+      { operation: 'readSource' },
+    ],
+    source,
+  },
+];
+
+// What the fake reports the realm can open to visitors, apart from the parts
+// it reads from the realm itself (its policy pointer) and keeps itself
+// (whether everyone can read the realm).
+export function visitorAccessOptions(): VisitorAccessReport['options'] {
+  return {
+    linked: {
+      rules: LINKED_RULES,
+      preview: {
+        opened: [
+          { id: `${testRealmURL}index`, title: 'Home' },
+          { id: `${testRealmURL}Person/1`, title: 'A' },
+        ],
+        openedCount: 2,
+        private: [{ id: `${testRealmURL}Drafts/1`, title: 'Draft' }],
+        privateCount: 1,
+        refusedLinks: [],
+        files: [],
+        fileCount: 0,
+        truncated: false,
+        unjudgedGrants: 0,
+      },
+    },
+  };
+}
+
+// A host URL the fake keeps. The fake gives it the realm it is listed for.
+export type FakeHostURL = Omit<HostURL, 'realmURL'>;
+
 // A stand-in for the realm server's `/_host-urls` endpoints, set on the
 // realm-server service's methods. It keeps the realm's host URLs, records
 // each change in `calls`, and counts the reads of the list in `listCalls`.
 export class FakeHostURLs {
-  hostURLs: HostURL[] = [];
+  hostURLs: FakeHostURL[] = [];
   boxelSpaceURL: string | undefined = SPACE_URL;
-  homePage: HomePageCheck = VIEWABLE;
+  homePage: HostURLHomePage = VIEWABLE;
   calls: string[] = [];
   listCalls = 0;
   refusal: string | undefined;
   claimedDomain: ClaimedDomain | null = null;
+  // Whether the realm's permissions let everyone read it.
+  everyoneCanRead = false;
+  visitorAccessOptions: VisitorAccessReport['options'] = visitorAccessOptions();
+  // A policy card to report in place of the one realm.json names, for a
+  // pointer to another realm.
+  policyCardOverride: string | undefined;
+  homePageChecks = 0;
   #nextId = 1;
   #restore: (() => void)[] = [];
 
@@ -45,28 +109,67 @@ export class FakeHostURLs {
       realmServer[name] = fn;
       this.#restore.push(() => (realmServer[name] = original));
     };
-    stub('listHostURLs', async () => {
+    stub('listHostURLs', async (realmURL: string) => {
       this.listCalls++;
       return {
-        hostURLs: this.hostURLs.map((h) => ({ ...h })),
+        hostURLs: this.hostURLs.map((h) => ({ realmURL, ...h })),
         boxelSpaceURL: this.boxelSpaceURL,
       };
     });
-    stub('checkHomePage', async () => this.homePage);
+    stub('checkHomePage', async () => {
+      this.homePageChecks++;
+      return this.homePage;
+    });
+    // The policy pointer is read from the test realm's realm.json, so a test
+    // sees the pointer the dialog writes.
+    stub('visitorAccess', async (): Promise<VisitorAccessReport> => {
+      let policyCard = this.policyCardOverride;
+      if (!policyCard) {
+        let { content } = await (getService('card-service') as any).getSource(
+          new URL('realm.json', testRealmURL),
+        );
+        let pointer = JSON.parse(content)?.data?.attributes?.policy;
+        policyCard =
+          typeof pointer === 'string' && pointer ? pointer : undefined;
+      }
+      return {
+        homeCardId: `${testRealmURL}index`,
+        everyoneCanRead: this.everyoneCanRead,
+        ...(policyCard ? { policyCard } : {}),
+        policyCardInRealm: Boolean(policyCard?.startsWith(testRealmURL)),
+        options: this.visitorAccessOptions,
+      };
+    });
     stub('fetchBoxelClaimedDomain', async () => this.claimedDomain);
-    stub('mountHostURL', async (_realmURL: string, url: string) => {
+    // The realm's permission that lets everyone read it, which the realm
+    // service changes.
+    let realmService = getService('realm') as any;
+    let stubRealm = (name: string, fn: (...args: any[]) => unknown) => {
+      let original = realmService[name];
+      realmService[name] = fn;
+      this.#restore.push(() => (realmService[name] = original));
+    };
+    stubRealm('grantPublicRead', async () => {
+      this.calls.push('everyone can read');
+      this.everyoneCanRead = true;
+    });
+    stubRealm('revokePublicRead', async () => {
+      this.calls.push('everyone can not read');
+      this.everyoneCanRead = false;
+    });
+    stub('mountHostURL', async (realmURL: string, url: string) => {
       this.calls.push(`mount ${url}`);
       if (this.refusal) {
         throw new HostURLRequestError(422, this.refusal);
       }
-      let hostURL: HostURL = {
+      let hostURL: FakeHostURL = {
         id: `host-url-${this.#nextId++}`,
         url,
         kind: url.includes(spaceDomain) ? 'boxel-space' : 'custom-domain',
         isCanonical: this.hostURLs.length === 0,
       };
       this.hostURLs.push(hostURL);
-      return hostURL;
+      return { realmURL, ...hostURL };
     });
     stub('setCanonicalHostURL', async (id: string) => {
       this.calls.push(`canonical ${id}`);

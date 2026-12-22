@@ -307,6 +307,14 @@ strictEqual(
   'derive profile allows stable arithmetic fact shaping',
 );
 strictEqual(
+  parseBxlAst('js_add(js_string(Amount); js_round(Amount)) | js_truthy(.)', {
+    schema,
+    profile: 'derive',
+  }).profileIssues.length,
+  0,
+  'derive profile allows the JavaScript-semantics helpers translated computeVia bodies call',
+);
+strictEqual(
   parseBxlAst('LET(total, SUM("Line Item"."Line Total"), total > 10)', {
     schema,
     profile: 'derive',

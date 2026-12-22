@@ -1194,6 +1194,11 @@ function destructuringKeys(
   ]);
 }
 
+/** The expressions a node holds, which every tree walk here descends into. */
+export function bxlAstChildNodes(node: BxlAstNode): BxlAstNode[] {
+  return childNodes(node);
+}
+
 function childNodes(node: BxlAstNode): BxlAstNode[] {
   switch (node.type) {
     case 'literal':

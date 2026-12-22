@@ -48,6 +48,16 @@ export function notFound(requester: WorkRequester, message: string): Refusal {
   return workRefusal(requester, { code: 'not-found' }, message);
 }
 
+// Answered 400, as the route that creates a workspace answers an endpoint
+// that exists. `id` names what exists.
+export function alreadyExists(
+  requester: WorkRequester,
+  id: string,
+  message: string,
+): Refusal {
+  return workRefusal(requester, { code: 'already-exists', id }, message);
+}
+
 // Answered 409.
 export function conflict(requester: WorkRequester, message: string): Refusal {
   return workRefusal(requester, { code: 'conflict' }, message);

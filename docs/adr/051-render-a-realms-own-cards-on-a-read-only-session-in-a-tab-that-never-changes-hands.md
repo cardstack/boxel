@@ -4,12 +4,18 @@ date: 2026-11-27
 scope:
   - packages/realm-server/realm-procedures/authorize-realms.ts
   - packages/runtime-common/render-session.ts
+  - packages/runtime-common/error.ts
+  - packages/runtime-common/tasks/indexer.ts
+  - packages/runtime-common/tasks/prerender-html.ts
   - packages/runtime-common/realm.ts
   - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
   - packages/realm-server/prerender/affinity.ts
   - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/realm-server/utils/jwt.ts
+  - packages/host/app/services/realm-server.ts
+  - packages/host/app/utils/file-def-attributes-extractor.ts
+  - packages/host/app/utils/file-extract-runner.ts
   - packages/realm-server/tests/render-session-test.ts
 ---
 
@@ -20,7 +26,7 @@ module's definition, skill validation) in a pooled prerender tab, and that tab
 runs whatever code the realm holds. Anyone who may write the realm can put
 code there, an OAuth app with `boxel:write` among them (ADR 021). So the
 session such a render holds reads and does nothing else, works nowhere but a
-realm's reads and the federated reads, and lasts only as long as the job, and
+realm's reads and the federated reads, and expires within hours, and
 a tab never moves to another affinity, where code an earlier render left in
 the page would read what the next one is handed.
 
@@ -41,7 +47,12 @@ Matrix account reads the realm its session names. No verifier MAY read its
 A capture it asks for, and a capture URL it signs, MUST be drawn as no one,
 since a capture renders on its reader's own sessions. A realm-server route MUST refuse
 it, except the federated reads `identifyFederatedCaller` identifies. It MUST
-expire when the longest job that renders under it would be given up on.
+expire once the longest a job may go without progress, plus five minutes, has
+passed since it was minted. A job runs for as long as it makes progress, so one
+that visits many files MUST renew its sessions as it runs, early enough that no
+visit outlasts the sessions it starts with. A render refused because its session
+expired says nothing about the card, so it MUST NOT replace the card's last good
+row.
 
 Only a render session and a diagnostic session MAY carry `realmAuthority`. A
 realm and every realm-server route MUST refuse any other session that carries

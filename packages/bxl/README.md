@@ -353,7 +353,12 @@ that carries its own uploaded bundle imports that bundle by relative path
 instead — then assign the returned function to `computeVia`:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
+
+// The tag reads as bxl(fx`…`) with no options.
+@field total = contains(NumberField, {
+  computeVia: bxl`Subtotal * 2`,
+});
 
 // An aggregate's iterating argument has to be collected: function arguments
 // are jq streams, so the uncollected `SUM(LineItems[].Amount)` would run once
@@ -371,7 +376,9 @@ import { expression, fx, jq } from '@cardstack/bxl';
 });
 ```
 
-No tag and `fx` both mean readable BXL. `jq` means plain jq. `{ as:
+No tag, `fx`, and the `` bxl`…` `` tag all mean readable BXL; the tag
+refuses a JavaScript `${…}` (a type error, and a throw at runtime).
+`jq` means plain jq. `{ as:
 SomeFieldDef }` is optional, but useful when a structured result should be
 materialized as a more specific FieldDef subclass for Boxel rendering, e.g.
 `contains(RegularStatusField, { computeVia: expression(..., { as:
@@ -387,6 +394,52 @@ non-recursive `def` is allowed, and its body is checked like the rest of the
 expression. `evaluateBxl` remains
 the full compute surface for ad-hoc tooling unless you explicitly ask for a
 profile.
+
+### Sharing helpers between modules
+
+A helper is a `def` in an exported `fx` or `jq` literal, exported under the
+def's name. A formula that calls it passes it with `bxl.with({ … })`, which
+returns the `bxl` tag, or the `bxl(fx/jq, { as })` call, with those helpers in
+scope:
+
+```ts
+// money.gts
+import { fx } from '@cardstack/bxl';
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+export const clampMin = fx`def clampMin(val; floor): IF(val < floor, floor, val);`;
+
+// invoice.gts
+import { bxl, jq } from '@cardstack/bxl';
+import { clampMin, netOf } from './money';
+import * as tax from './tax';
+
+@field total = contains(NumberField, {
+  computeVia: bxl.with({ netOf })`netOf(Subtotal; DiscountPercent)`,
+});
+@field flooredTotal = contains(NumberField, {
+  computeVia: bxl.with({ clampMin, netOf })`clampMin(netOf(Subtotal; DiscountPercent); 0)`,
+});
+@field withTax = contains(NumberField, {
+  computeVia: bxl.with({ addTax: tax.addTax })(jq`addTax(.total)`),
+});
+```
+
+- Only the helpers passed to `with` are in scope. A call to any other name
+  that isn't a builtin fails when the field's compute function is built. A
+  helper that calls another helper reaches it only when the formula passes
+  both.
+- Each key must equal its helper's `def` name, and each helper literal holds
+  exactly one `def`. A helper can't take an Excel function's name (`sum`,
+  `round`, `value`), because a readable call to it would reach the builtin.
+- `bxl.with` takes `Record<string, BxlHelper>`, so a value that isn't an `fx`
+  or `jq` literal is a type error.
+- Helpers are checked against `derive` with the formula: a banned call inside
+  a helper is refused, and so is a cycle of helpers calling each other, across
+  modules or not.
+- A helper's parameters take precedence over the card's field labels and over
+  builtins of the same name, so `floor` above is the argument, not `floor/0`.
+  The one exception is a name `derive` refuses, such as `now`: a parameter
+  spelled like it is refused too, so pick another name.
 
 ### Reading the card itself
 

@@ -113,6 +113,17 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
+  // The sample of the routes a user's own token reaches behind
+  // `jwtMiddleware` alone, with a write scope over OAuth.
+  {
+    label: 'PATCH /_user-realms (write)',
+    lands: 'PATCH /_user-realms',
+    method: 'PATCH',
+    path: '/_user-realms',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
   {
     label: `GET ${USER_KEYS_PATH} (no OAuth scope maps it)`,
     lands: `GET ${USER_KEYS_PATH}`,
@@ -407,6 +418,15 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
+    // A declared procedure: the server clears the caller to administer the
+    // realm before the procedure runs.
+    label: 'GET /_host-urls/visitor-access (realm-owner)',
+    lands: 'GET /_host-urls/visitor-access',
+    method: 'GET',
+    path: '/_host-urls/visitor-access?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     // Names the realm's published copy; the realm's administrators read it.
     lands: 'GET /_publish-progress',
     label: 'GET /_publish-progress (realm-owner of the source realm)',
@@ -570,6 +590,22 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
       });
     });
   }
+
+  test('POST /_create-realm is cleared as its procedure’s descriptor declares', async function (assert) {
+    let { realmServer } = matrix.current();
+    let route = realmServer.routeFor('POST', '/_create-realm');
+    let options = route?.guards.find(
+      ({ guard }) => guard === 'cleared',
+    )?.options;
+    assert.deepEqual(
+      {
+        level: options?.level,
+        target: options?.target,
+        callers: options?.callers,
+      },
+      { level: 'write', target: 'caller', callers: 'user' },
+    );
+  });
 
   test('every realm-server route has a guard, and every posture a sample route', async function (assert) {
     let { realmServer } = matrix.current();
