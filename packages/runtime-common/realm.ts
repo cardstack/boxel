@@ -991,7 +991,12 @@ import {
   computeContentHashFromRanges,
   isSampledContentHash,
 } from './content-hash.ts';
-import { resolveFileDefCodeRef, urlNamesFile } from './file-def-code-ref.ts';
+import {
+  FILEDEF_CODE_REF_BY_EXTENSION,
+  resolveFileDefCodeRef,
+  urlNamesFile,
+} from './file-def-code-ref.ts';
+import { grantedPaths } from './card-operations/granted-paths.ts';
 
 import type { Utils } from './matrix-backend-authentication.ts';
 import {
@@ -1775,6 +1780,12 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // `ANONYMOUS_AUTOMATION_VIEW`). The answer runs nothing a grant admits, so an
 // archived realm gives it as it does while active, as `_info` does.
 //
+// `_lint` consumes it too, and resolves no operation: it lints only the
+// source it is sent, and admits, of the verified users the ACL refuses, only
+// those the realm's policy lets update a module, who lint a module before
+// they save it (see `RouteOptions.admitsOnlyModuleWriters`). Everyone else
+// is refused as the ACL refuses them.
+//
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
 // declared (or by its procedure's descriptor, as `_indexing-errors` is), or
@@ -1796,9 +1807,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   code, as `_dependencies` analyzes it, and no grant reaches code.
 // - `_host-routes` answers the realm's whole validated route tree, which is
 //   as visible as the realm and names no one card.
-// - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
-//   modules for code mode, which a caller works in only with the realm's own
-//   read.
+// - `_dependencies` and `_card-dependencies` analyze the realm's modules for
+//   code mode, which a caller works in only with the realm's own read.
 // - `_sign-capture-urls` signs the URLs of the capture serve, which the ACL
 //   alone admits a caller to.
 //
@@ -4033,6 +4043,10 @@ export interface RouteFacts {
   headAsksRead?: RouteOptions['headAsksRead'];
   // Clear settles the call's write lane (see `RouteOptions.settlesWriteLane`).
   settlesWriteLane?: true;
+  // Clear admits a verified user the ACL refused only where the realm's
+  // policy lets them update a module (see
+  // `RouteOptions.admitsOnlyModuleWriters`).
+  admitsOnlyModuleWriters?: true;
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -4707,6 +4721,7 @@ export type DispatchDescription =
       anonymous?: AnonymousRouteOptions;
       headAsksRead?: RouteOptions['headAsksRead'];
       settlesWriteLane?: true;
+      admitsOnlyModuleWriters?: true;
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -5742,7 +5757,7 @@ export class Realm {
         this.searchEntriesResponse.bind(this),
         SEARCH_READ,
       )
-      // Answered on the realm ACL alone, as `_lint` and `_mtimes` are.
+      // Answered on the realm ACL alone, as `_mtimes` is.
       .get(
         '/_types',
         SupportedMimeType.CardTypeSummary,
@@ -13304,13 +13319,18 @@ export class Realm {
   //   caller's address (see `#admitsAnonymous`). Any other request that
   //   authenticated nobody is told to authenticate, whatever its path names
   //   and whatever the policy holds.
+  // - On a route that admits only module writers, the policy lets the caller
+  //   update a module (see `RouteOptions.admitsOnlyModuleWriters`).
   //
   // `source` is what anonymous admission reads of an HTTP call's request; an
   // `/mcp` call has none, and is never anonymous.
   async #admitsDespiteCoarseRefusal(
     source: AnonymousSource | undefined,
     requestContext: RequestContext,
-    dispatch: Pick<RouteFacts, 'anonymous' | 'admitsVerifiedNonReaders'>,
+    dispatch: Pick<
+      RouteFacts,
+      'anonymous' | 'admitsVerifiedNonReaders' | 'admitsOnlyModuleWriters'
+    >,
   ): Promise<boolean> {
     if (this.#testOnlyCoarseAdmission && source) {
       return await this.#testOnlyCoarseAdmission(requestContext);
@@ -13324,11 +13344,39 @@ export class Realm {
     if (
       await this.#policyJudges(requestContext.coarseRefusal, requestContext)
     ) {
-      return true;
+      return dispatch.admitsOnlyModuleWriters
+        ? await this.#policyGrantsModuleUpdate(requestContext)
+        : true;
     }
     return dispatch.anonymous && source
       ? await this.#admitsAnonymous(source, requestContext, dispatch.anonymous)
       : false;
+  }
+
+  // Whether the realm's policy lets the call's user update at least one module
+  // somewhere in the realm (see `RouteOptions.admitsOnlyModuleWriters`): a
+  // grant of `update` on `GtsFileDef` or `TsFileDef`, the types a module's
+  // update is matched on, admits them under some path. A grant limited to
+  // paths that hold no module yet still counts: what it admits is a path, and
+  // the route that asks reads nothing of the realm.
+  async #policyGrantsModuleUpdate(
+    requestContext: RequestContext,
+  ): Promise<boolean> {
+    let actor = requestContext.authenticatedUser;
+    if (!actor) {
+      return false;
+    }
+    for (let extension of ['.gts', '.ts']) {
+      let granted = await grantedPaths(this.operationCore, {
+        operation: 'update',
+        type: FILEDEF_CODE_REF_BY_EXTENSION[extension],
+        actor,
+      });
+      if (granted.kind !== 'none') {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Whether the realm's policy admits a request that authenticated nobody, and
@@ -13486,7 +13534,9 @@ export class Realm {
   // - A request that authenticated nobody, on a route that consumes the ACL's
   //   outcome, is shown as told to authenticate in the form the route's own
   //   refusals take: an `actor-required` error. It gets the same answer for a
-  //   path that names a card and one that names nothing.
+  //   path that names a card and one that names nothing. A route that admits
+  //   only module writers runs no operation, so it has no such form, and
+  //   such a request gets the ACL's own answer there.
   // - A caller the ACL does not let read the realm, on a coarse-read-only
   //   route, is shown as told nothing is there. That is what such a caller is
   //   told of a card no grant admits, and of a card that does not exist, so
@@ -13504,7 +13554,8 @@ export class Realm {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
       refusal?.declined === 'acl-unauthenticated' &&
-      dispatch.consumesCoarseOutcome;
+      dispatch.consumesCoarseOutcome &&
+      !dispatch.admitsOnlyModuleWriters;
     let unreadable =
       refusal?.declined === 'acl-insufficient' &&
       dispatch.coarseReadOnly === true &&

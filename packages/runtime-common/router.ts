@@ -372,6 +372,15 @@ export interface RouteOptions {
   // whether it admits a caller who isn't signed in to writes. The clearance
   // carries the answer (`Clearance.writeLane`).
   settlesWriteLane?: true;
+  // Of the verified users the realm ACL refused, the route admits only those
+  // the realm's policy lets update at least one of its modules: the lint
+  // route, which a policy-only contributor runs before saving a module. Clear
+  // asks the policy which paths its grants let the caller `update` on the
+  // module types (`grantedPaths`), and refuses anyone it grants none to with
+  // the ACL's own refusal, as it refuses them on a route left to the ACL.
+  // A caller who isn't signed in is told to authenticate as the ACL tells
+  // them. Only a route that consumes the ACL's outcome can take this.
+  admitsOnlyModuleWriters?: true;
 }
 
 export interface AnonymousRouteOptions {
@@ -412,6 +421,7 @@ export interface Route {
   anonymous?: AnonymousRouteOptions;
   headAsksRead?: RouteOptions['headAsksRead'];
   settlesWriteLane?: true;
+  admitsOnlyModuleWriters?: true;
 }
 
 export interface RouteDescription {
@@ -431,6 +441,7 @@ export interface RouteDescription {
   anonymous?: AnonymousRouteOptions;
   headAsksRead?: RouteOptions['headAsksRead'];
   settlesWriteLane?: true;
+  admitsOnlyModuleWriters?: true;
 }
 
 // The flags a route's posture generates, which a registered route and every
@@ -450,6 +461,9 @@ export function routeFlagsOf(posture: RouteOptions) {
     ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
     ...(posture.headAsksRead ? { headAsksRead: posture.headAsksRead } : {}),
     ...(posture.settlesWriteLane ? { settlesWriteLane: true as const } : {}),
+    ...(posture.admitsOnlyModuleWriters
+      ? { admitsOnlyModuleWriters: true as const }
+      : {}),
   };
 }
 
@@ -643,6 +657,9 @@ export class Router {
             ...(route.headAsksRead ? { headAsksRead: route.headAsksRead } : {}),
             ...(route.settlesWriteLane
               ? { settlesWriteLane: route.settlesWriteLane }
+              : {}),
+            ...(route.admitsOnlyModuleWriters
+              ? { admitsOnlyModuleWriters: route.admitsOnlyModuleWriters }
               : {}),
           });
         }
