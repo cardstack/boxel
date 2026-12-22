@@ -111,7 +111,6 @@ import { shareKey } from '../lib/key-shares.ts';
 import { fillSlots } from '../lib/key-bindings.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { checkPricingAtStartup, currentPricing } from '../lib/pricing.ts';
-import { runCostCeiling } from '../lib/automation-estimate.ts';
 
 // The realm-server routes a direct writer drives an automation with: the
 // switch-on estimate, switch-on, Preview, Run now, pause, resume, remove and
@@ -690,7 +689,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a card that turns on batched AI is estimated with each run’s AI counted twice', async function (assert) {
+    test('a card that turns on batched AI is estimated with each run’s AI cap counted once, as one that doesn’t', async function (assert) {
       let estimateOf = async (path: string) => {
         let response = await request
           .get(AUTOMATION_SWITCH_ON_PATH)
@@ -702,21 +701,57 @@ module(basename(import.meta.filename), function (hooks) {
       let plain = await estimateOf(DAILY);
       let batched = await estimateOf(BATCHED);
       assert.strictEqual(
-        plain.perRun.aiCredits,
-        ROOMY_AUTOMATION_CAPS.aiCredits,
-        'a card that doesn’t batch counts its AI cap once',
-      );
-      assert.strictEqual(
         batched.perRun.aiCredits,
-        ROOMY_AUTOMATION_CAPS.aiCredits * 2,
-        'a card that batches counts it twice',
+        ROOMY_AUTOMATION_CAPS.aiCredits,
+        'the AI cap already bounds each batch and its fallback',
       );
+      assert.deepEqual(batched.perRun, plain.perRun);
+    });
+
+    test('the estimate prices a run’s AI at twice the most its automation’s recent runs spent, leaves AI out before any run has spent on it, and reports the most a run can cost beside it', async function (assert) {
+      let estimateOf = async () => {
+        let response = await request
+          .get(AUTOMATION_SWITCH_ON_PATH)
+          .query({ realm: realm.url, automation: cardURL(DAILY) })
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(response.status, 200, response.text);
+        return response.body.data.attributes.estimate;
+      };
+      let before = await estimateOf();
       assert.strictEqual(
-        batched.perRun.computeCredits,
-        plain.perRun.computeCredits,
-        'only the AI part changes',
+        before.expectedPerRun.aiCredits,
+        0,
+        'with no run to learn from, AI is left out, not priced at its cap',
       );
-      assert.true(batched.credits > plain.credits);
+      assert.true(before.aiUnmeasured, 'and the estimate says so');
+      assert.true(before.perRun.aiCredits > 0, 'the cap still allows AI');
+
+      let earlier = await createAutomationRun(dbAdapter, {
+        automationId: automationId(DAILY),
+        realm: ri(realm.url),
+        trigger: 'manual',
+        slot: randomUUID(),
+        actsAs: OWNER,
+        dryRun: false,
+      });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'complete', finished_at = now(), ai_credits_spent = 7 WHERE id =",
+        param(earlier.id),
+      ]);
+      let after = await estimateOf();
+      assert.strictEqual(after.expectedPerRun.aiCredits, 14, 'twice the 7');
+      assert.false(after.aiUnmeasured);
+      assert.deepEqual(after.perRun, before.perRun, 'the most a run can cost');
+      let runs =
+        after.unboundedRunsPerMonth +
+        after.boundedRunsPerMonth +
+        after.onceRuns;
+      assert.true(runs > 0, 'the card’s triggers run');
+      assert.strictEqual(
+        after.credits,
+        Math.ceil(after.expectedPerRun.totalCredits * runs),
+      );
+      assert.true(after.credits > before.credits);
     });
 
     test('a caller who is not a direct writer is refused', async function (assert) {
@@ -1714,6 +1749,15 @@ module(basename(import.meta.filename), function (hooks) {
         id: cardURL(KEYED),
         version: shown.version,
       });
+      let [{ limits }] = batch.automations;
+      assert.strictEqual(limits.length, 8, 'the batch lists every cap');
+      assert.true(
+        limits.every(
+          (l: { approved?: unknown; raised: boolean; text: string }) =>
+            l.approved === undefined && !l.raised && l.text.length > 0,
+        ),
+        'a first approval has no earlier ceiling to compare with',
+      );
       let operations = batch.groups.flatMap(
         (g: { operations: unknown[] }) => g.operations,
       );
@@ -2562,6 +2606,128 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
     }
+
+    test('a re-approval’s batch lists every cap beside the ceiling last approved, marking only the raised one', async function (assert) {
+      await switchOnApproved();
+      let approvedCaps: Record<string, number | null> = {};
+      await editCard(KEYED, (attributes) => {
+        approvedCaps = attributes.caps as Record<string, number | null>;
+        attributes.caps = {
+          ...approvedCaps,
+          callApiCalls: Number(approvedCaps.callApiCalls) + 5,
+          writes: Number(approvedCaps.writes) - 1,
+        };
+      });
+      await syncAfterEdit();
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let [automation] = asked.body.data.attributes.automations;
+      let limits = automation.limits as {
+        cap: string;
+        label: string;
+        value: number | null;
+        approved?: { value: number | null };
+        raised: boolean;
+      }[];
+      assert.deepEqual(
+        limits.map(({ cap }) => cap),
+        [
+          'callApiCalls',
+          'responseBytes',
+          'resolveCalls',
+          'aiCredits',
+          'writes',
+          'seconds',
+          'dailyCredits',
+          'monthlyCredits',
+        ],
+        'every cap the approval binds, in the order the card lists them',
+      );
+      let byCap = Object.fromEntries(limits.map((l) => [l.cap, l]));
+      assert.deepEqual(
+        [
+          byCap.callApiCalls.value,
+          byCap.callApiCalls.approved?.value,
+          byCap.callApiCalls.raised,
+        ],
+        [
+          Number(approvedCaps.callApiCalls) + 5,
+          approvedCaps.callApiCalls,
+          true,
+        ],
+        'the raised cap, beside the ceiling last approved',
+      );
+      assert.deepEqual(
+        [byCap.writes.value, byCap.writes.approved?.value, byCap.writes.raised],
+        [Number(approvedCaps.writes) - 1, approvedCaps.writes, false],
+        'a lowered cap isn’t marked',
+      );
+      assert.deepEqual(
+        limits.filter((l) => l.raised).map((l) => l.cap),
+        ['callApiCalls'],
+      );
+      assert.deepEqual(
+        automation.changes.raisedCaps.map((c: { cap: string }) => c.cap),
+        ['callApiCalls'],
+        'the limits mark the same rise the summary names',
+      );
+    });
+
+    test('a re-approval of an approval whose version predates caps reads the ceilings it was matched on', async function (assert) {
+      await switchOnApproved();
+      // An approval recorded before caps entered its version keeps them only
+      // in the caps column, as the backfill left it.
+      await dbAdapter.execute(
+        `UPDATE automation_key_approvals SET version = version - 'caps' WHERE automation_id = $1`,
+        { bind: [automationId(KEYED)] },
+      );
+      let approvedCaps: Record<string, number | null> = {};
+      await editCard(KEYED, (attributes) => {
+        approvedCaps = attributes.caps as Record<string, number | null>;
+        attributes.caps = {
+          ...approvedCaps,
+          callApiCalls: Number(approvedCaps.callApiCalls) + 5,
+        };
+      });
+      await syncAfterEdit();
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let [automation] = asked.body.data.attributes.automations;
+      let limits = automation.limits as {
+        cap: string;
+        approved?: { value: number | null };
+        raised: boolean;
+      }[];
+      let calls = limits.find((l) => l.cap === 'callApiCalls');
+      assert.deepEqual(
+        [calls?.approved?.value, calls?.raised],
+        [approvedCaps.callApiCalls, true],
+        'the raised cap, beside the ceiling from the caps column',
+      );
+      assert.deepEqual(
+        automation.changes.raisedCaps.map((c: { cap: string }) => c.cap),
+        ['callApiCalls'],
+        'the summary names the rise too',
+      );
+    });
 
     test('a change to the schedule keeps the approval', async function (assert) {
       await switchOnApproved();
@@ -4715,50 +4881,6 @@ module(basename(import.meta.filename), function (hooks) {
         (await getAutomation(dbAdapter, automationId()))?.payer,
         WRITER,
         'once the balance covers a run, the resume makes them the payer',
-      );
-    });
-
-    test('a resume prices a card that turns on batched AI with its AI counted twice', async function (assert) {
-      await switchOn(OWNER, BATCHED);
-      assert.strictEqual(
-        (await post(AUTOMATION_PAUSE_PATH, OWNER, {}, { id: cardURL(BATCHED) }))
-          .status,
-        200,
-      );
-      let pricing = currentPricing()!;
-      let minimum = (batchedAI: boolean) =>
-        Math.max(
-          Math.ceil(
-            runCostCeiling({ ...ROOMY_AUTOMATION_CAPS, batchedAI }, pricing)
-              .totalCredits,
-          ),
-          pricing.values.minimumBalanceFloorCredits,
-        );
-      assert.true(
-        minimum(true) > minimum(false),
-        'the doubled minimum is above the single one',
-      );
-      // Enough for a run that counts its AI once, short of one that counts
-      // it twice.
-      await fund(WRITER, minimum(false));
-
-      let refused = await resume(WRITER, BATCHED);
-      assert.strictEqual(refused.status, 422, refused.text);
-      assert.strictEqual(refused.body.meta.code, 'insufficient-credits');
-      assert.true(
-        refused.body.errors[0].includes(
-          `${minimum(true).toLocaleString('en-US')} credits`,
-        ),
-        'the refusal names the doubled minimum',
-      );
-      await assertStillPaused(assert, BATCHED, OWNER);
-
-      await fund(WRITER, minimum(true) - minimum(false));
-      let resumed = await resume(WRITER, BATCHED);
-      assert.strictEqual(resumed.status, 200, resumed.text);
-      assert.strictEqual(
-        (await getAutomation(dbAdapter, automationId(BATCHED)))?.payer,
-        WRITER,
       );
     });
 

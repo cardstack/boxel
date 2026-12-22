@@ -25,7 +25,7 @@ pretui-component.gts           PretUISpec, the kit's Spec card
 docs/catalog-taxonomy.md       how each component is classified: category, tier, tags
 ```
 
-Names are kebab-case, and every component has exactly one module, named after it. Aliases (`Callout`, `PinInput`, …) are one-line modules re-exporting their target. Imports name the file itself: the realm loader resolves file extensions only and has no directory-implies-index fallback, so there are no barrels. A component file reaches the package root with `../`; a sibling component is `./select`.
+Names are kebab-case, and every component has exactly one module, named after it. Aliases (`Callout`, `PinInput`, …) are one-line modules re-exporting their target. Imports name the file itself: the realm loader resolves file extensions only and has no directory-implies-index fallback, so there are no barrels. A component file reaches the package root with `../`; a sibling component is `./select`. Files here, tests and realm pages included, never import each other through `@cardstack/pretui/`: `boxel test` loads that spelling from the copy the CLI ships, not this source, so lint rejects it.
 
 Spec instances for these components live in the catalog realm, not here.
 

@@ -418,6 +418,11 @@ export const BXL_FORMULA_FUNCTIONS = FORMULA_FUNCTIONS;
 const LOWERCASE_BXL_HELPERS = new Set([
   'between',
   'implies',
+  // The JavaScript-semantics helpers (`bridge/js-semantics-native.ts`).
+  'js_add',
+  'js_round',
+  'js_string',
+  'js_truthy',
   'like',
   'nonempty',
   'overlaps',

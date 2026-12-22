@@ -95,6 +95,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'invalid-input': { code: 'invalid-input' },
   'not-found': { code: 'not-found', id: `${REALM}missing/` },
   conflict: { code: 'conflict' },
+  'already-exists': { code: 'already-exists', id: `${REALM}` },
   unprocessable: { code: 'unprocessable' },
   'too-early': { code: 'too-early' },
   'card-write-refused': {
@@ -165,6 +166,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
   'conflict',
+  'already-exists',
   'unprocessable',
   'too-early',
   'card-write-refused',
@@ -377,6 +379,7 @@ const tests = Object.freeze({
         | 'invalid-input'
         | 'not-found'
         | 'conflict'
+        | 'already-exists'
         | 'unprocessable'
         | 'too-early'
         | 'card-write-refused'
@@ -500,12 +503,13 @@ const tests = Object.freeze({
   'what the work refuses of the call is the realm’s own error, at its status':
     async (assert) => {
       let requestContext = context();
-      for (let [code, status, title] of [
-        ['conflict', 409, 'Conflict'],
-        ['unprocessable', 422, 'Unprocessable Entity'],
-        ['too-early', 425, 'Too Early'],
+      for (let [reason, status, title] of [
+        [{ code: 'conflict' }, 409, 'Conflict'],
+        [{ code: 'unprocessable' }, 422, 'Unprocessable Entity'],
+        [{ code: 'too-early' }, 425, 'Too Early'],
       ] as const) {
-        let response = httpResponseFor(refusal({ code }, `refused: ${code}`), {
+        let { code } = reason;
+        let response = httpResponseFor(refusal(reason, `refused: ${code}`), {
           requestContext,
         });
         assert.strictEqual(response.status, status, `${code}: status`);
@@ -521,6 +525,31 @@ const tests = Object.freeze({
         );
       }
     },
+
+  'a create of what is already there is the realm’s 409, naming it': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let id = `${REALM}notes/`;
+    let response = httpResponseFor(
+      refusal({ code: 'already-exists', id }, `${id} already exists`),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 409);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        responseWithError(
+          new CardError(`${id} already exists`, {
+            status: 409,
+            title: 'Resource already exists',
+            id,
+          }),
+          requestContext,
+        ),
+      ),
+    );
+  },
 
   'a run refused a report for what it staged is the route’s own 406': async (
     assert,

@@ -247,6 +247,9 @@ export interface AutomationConfirmation {
   monthlyCredits: number | null;
   // The realm server's estimate of a month's credits.
   estimatedCredits?: number;
+  // True when no run of the automation has spent on AI yet, so
+  // `estimatedCredits` leaves AI out.
+  aiUnmeasured?: boolean;
   // Credits one run may cost at most.
   perRunCredits?: number;
   switchedOn?: boolean;
@@ -424,6 +427,8 @@ export async function loadAutomationConfirmation(
     return confirmation;
   }
   confirmation.estimatedCredits = credits;
+  confirmation.aiUnmeasured =
+    estimate.attributes.estimate?.aiUnmeasured === true;
   confirmation.perRunCredits = perRun;
   confirmation.switchedOn = estimate.attributes.switchedOn === true;
   return confirmation;

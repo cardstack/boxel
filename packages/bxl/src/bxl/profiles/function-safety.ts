@@ -213,6 +213,12 @@ export const BXL_BOUNDED_SCALAR_CALLS = names([
   'IMTAN',
   'IPMT',
   'ISPMT',
+  // The JavaScript-semantics helpers translated computeVia bodies call;
+  // each is bounded by the size of its arguments.
+  'js_add',
+  'js_round',
+  'js_string',
+  'js_truthy',
   'LOGNORM_DIST',
   'LOGNORM_INV',
   'NEGBINOM_DIST',
