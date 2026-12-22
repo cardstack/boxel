@@ -114,6 +114,19 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `.htm`. The realm server's downloads go through its outbound client, with
   no credential, on its `mcp-upload` size path, stream into the write, and
   are held to 8 at once per process.
+- `boxel_edit_file` (`boxel:write`): exact-text edits to one file
+  (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
+  order, all or none, each `oldText` matching exactly once. It reads the file
+  whole (so a file longer than a read takes, `readBytesWithin`, is refused)
+  and refuses it as `version-conflict` when its version isn't `etag`. A module
+  (`.gts`, `.ts`, `.js`, `.gjs`) is linted with autofix first
+  (`src/lint-step.ts`), within 20 seconds: errors autofix can't fix refuse
+  the write as `lint-errors`, a lint that doesn't answer as
+  `lint-unavailable`, and a caller the realm won't lint for (one its policy
+  admits) as `lint-unavailable-for-access`; text autofix changed comes back as
+  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
+  refused `invalid-input`. It saves through the write core with `writeSource`,
+  sending the version as `ifMatch`, which the realm refuses a stale write by.
 
 ## Writes
 
@@ -137,7 +150,8 @@ call threw, is answered `saved: 'unknown'`: each write tool sets
 what Boxel holds, where to start, and the `boxel_docs` topic to read first,
 within 512 characters, the most OpenAI advises. They name only tools the
 server serves, and speak of writing only when a served tool can write, which
-a test checks: the first write tool adds the write, check and fix loop.
+a test checks; with a write tool served, they carry the write, check and fix
+loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:

@@ -67,6 +67,7 @@ import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
 import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_TOOL_NAME } from '@cardstack/mcp-server/src/tools/check';
 import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-file';
+import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   MCP_RESOURCE_PATH,
@@ -399,6 +400,7 @@ module(basename(import.meta.filename), function (hooks) {
         [
           ...SERVER_READ_TOOLS,
           UPLOAD_FILE_TOOL_NAME,
+          EDIT_FILE_TOOL_NAME,
           'test_write',
           'test_echo',
           'test_requester',

@@ -24,7 +24,7 @@ import { isHttpURL } from '../paths.ts';
 import {
   fileLimitFor,
   saveThenCheck,
-  targetsOf,
+  writeTargets,
   writeTimedOut,
 } from '../write-core.ts';
 
@@ -129,7 +129,7 @@ export const uploadFileTool: McpTool = {
     let { workspace, path, source } = input;
     // The write core checks the path again when it saves; asking first means
     // nothing is fetched for a path it would refuse.
-    let targets = targetsOf(workspace, [{ path, bytes: 0 }]);
+    let targets = writeTargets(workspace, [{ path }]);
     if (isRealmRefusal(targets)) {
       return refusedResult(targets, report);
     }
