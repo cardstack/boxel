@@ -666,8 +666,8 @@ import {
 } from './realm-procedures/refusal.ts';
 import {
   fileWriteRefused,
-  operationsRefused,
   invalidInput,
+  operationsRefused,
   workRefusal,
 } from './realm-procedures/work-refusal.ts';
 import {
@@ -794,7 +794,7 @@ import {
 import {
   runOperationsRead,
   runOperationsWrite,
-  type OperationsResults,
+  type BatchResults,
   type RunOperationsInput,
 } from './realm-procedures/procedures/run-operations.ts';
 import {
@@ -1671,7 +1671,7 @@ function indexWaitBudgetMs(): number {
 // builds — so there is nothing here a conditional request could be answered
 // against, and no ETag is emitted for one to be compared with. Its refusals
 // are worded the same way (`operations-refused`).
-const operationsCodec: RealmCodec<RunOperationsInput, OperationsResults> = {
+const operationsCodec: RealmCodec<RunOperationsInput, BatchResults> = {
   target: (request) => ({ url: request.url }),
   input: async (request) => ({
     url: request.url,
@@ -10278,7 +10278,7 @@ export class Realm {
     requestContext: RequestContext,
     clearance: Clearance,
     batch: RunOperationsInput,
-  ): Promise<OperationsResults | Refusal> {
+  ): Promise<BatchResults | Refusal> {
     try {
       return await this.#runOperationsBatch(batch, requestContext, clearance);
     } catch (err: unknown) {
@@ -10293,7 +10293,7 @@ export class Realm {
       // router, so it is told the refusal as a value, at its status.
       if (
         clearance.transport === 'mcp' &&
-        err instanceof CardError &&
+        isCardError(err) &&
         err.status < 500
       ) {
         return workRefusal(
@@ -10320,10 +10320,17 @@ export class Realm {
       // write's result, which does not exist until the write has committed, so
       // a program failing there answers 400 over a batch that landed. The
       // status is the same and what it says about the realm is not.
-      return operationsRefused(
-        clearance,
-        this.#refusalSeenBy(err.error, requestContext),
-      );
+      let error = this.#refusalSeenBy(err.error, requestContext);
+      // A 5xx is the server or an upstream failing the batch, not refusing
+      // it, so `/mcp` is told it as a failure (ADR 055 §1.3). HTTP answers
+      // it in the envelope's own error document, as its clients read it.
+      if (clearance.transport === 'mcp' && error.status >= 500) {
+        throw new ProcedureFailure(error.status, error.detail, {
+          ...(error.id !== undefined ? { id: error.id } : {}),
+          meta: { ...error.meta, code: error.code },
+        });
+      }
+      return operationsRefused(clearance, error);
     }
   }
 
@@ -10331,7 +10338,7 @@ export class Realm {
     batch: RunOperationsInput,
     requestContext: RequestContext,
     clearance: Clearance,
-  ): Promise<OperationsResults | Refusal> {
+  ): Promise<BatchResults | Refusal> {
     let { call } = batch;
     if (!batch.sentAsOperations) {
       throw new OperationFailure({
@@ -10446,7 +10453,8 @@ export class Realm {
     try {
       // A call through `/mcp` sends no request outside the realm: a `callApi`
       // spends stored credentials, which no OAuth scope covers, so the batch
-      // is refused before anything runs.
+      // is refused before anything runs. An OAuth caller's batch over HTTP
+      // sends one as the route always has.
       if (clearance.transport === 'mcp') {
         let calls = resolved.find(
           ({ definition }) => definition.base === 'callApi',
@@ -10456,8 +10464,8 @@ export class Realm {
             clearance,
             { code: 'forbidden' },
             `operation "${calls.entry.name}" sends a request to an outside ` +
-              `service with stored credentials, which an app connected with ` +
-              `OAuth may not do`,
+              `service with stored credentials, which a call through /mcp ` +
+              `may not do`,
           );
         }
       }

@@ -1387,10 +1387,23 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: waitThenCallAgain(reason.retryAfterSeconds) };
     case 'count-unavailable':
       return { ...answer, next: 'Try again in a few seconds.' };
-    // A batch turned away for something not ready yet (a type's definition
-    // still being built) says when to send it again.
+    // A batch's refusal names the entry it refused and the card it ran
+    // against, so the model can find it in a long batch, and one turned
+    // away for something not ready yet (a type's definition still being
+    // built) says when to send it again.
     case 'operations-refused': {
-      let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
+      let { meta, id } = reason.error;
+      let entry = meta?.entry;
+      let where = [
+        typeof entry === 'number' || typeof entry === 'string'
+          ? `entry ${entry} (counting from 0)`
+          : undefined,
+        id !== undefined ? `card ${id}` : undefined,
+      ].filter(Boolean);
+      if (where.length > 0) {
+        answer.message = `${answer.message} (${where.join(', ')})`;
+      }
+      let retryAfterSeconds = meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
         ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }
         : answer;

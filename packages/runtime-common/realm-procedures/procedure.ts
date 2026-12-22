@@ -63,7 +63,7 @@ import type {
 } from './procedures/card-write.ts';
 import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
 import type {
-  OperationsResults,
+  BatchResults,
   RunOperationsInput,
 } from './procedures/run-operations.ts';
 
@@ -388,12 +388,15 @@ export interface RealmProcedureHost {
   // the caller needs it, the reads run, the writes committed (staged in its
   // overlay for a run), sealed where the realm is archived. A batch cleared
   // at read refuses an entry that writes. A batch's own refusal is returned
-  // as `operations-refused`, whatever its status; anything else that fails
-  // is thrown.
+  // as `operations-refused`; so is a 5xx over HTTP, whose envelope answers
+  // it, while `/mcp` is thrown it as a `ProcedureFailure`. A sealed realm
+  // returns `archived`, a `callApi` through `/mcp` `forbidden`, and a commit
+  // `/mcp` refused `card-write-refused`. Anything else that fails is
+  // thrown.
   runOperations(
     clearance: Clearance,
     batch: RunOperationsInput,
-  ): Promise<OperationsResults | Refusal>;
+  ): Promise<BatchResults | Refusal>;
 }
 
 // An index row as a dependency report reads it.

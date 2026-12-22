@@ -74,7 +74,7 @@ export interface RunOperationsInput {
 
 // What a batch answers: one result per entry, in the tree the batch was sent
 // as (`atomic:results`).
-export interface OperationsResults {
+export interface BatchResults {
   'atomic:results': unknown[];
 }
 
@@ -83,13 +83,13 @@ type Batches = Pick<RealmProcedureHost, 'runOperations'>;
 
 export const runOperationsWrite: RealmProcedure<
   RunOperationsInput,
-  OperationsResults,
+  BatchResults,
   Batches
 > = defineProcedure(RUN_OPERATIONS_WRITE, run);
 
 export const runOperationsRead: RealmProcedure<
   RunOperationsInput,
-  OperationsResults,
+  BatchResults,
   Batches
 > = defineProcedure(RUN_OPERATIONS_READ, run);
 
@@ -97,6 +97,6 @@ async function run(
   input: RunOperationsInput,
   clearance: Clearance,
   host: Batches,
-): Promise<OperationsResults | Refusal> {
+): Promise<BatchResults | Refusal> {
   return await host.runOperations(clearance, input);
 }
