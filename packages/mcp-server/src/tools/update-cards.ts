@@ -79,6 +79,7 @@ export const updateCardsTool: McpTool = {
       "- Each entry names the card's `path` in the workspace (as `boxel_read_card` gives it, such as `Pet/rex`) and the `contentVersion` you read it at.",
       "- Only the fields you name change. A nested object merges into what the card holds; an array replaces the card's whole array. A card's type can't change.",
       '- Set a link with `{ "links": { "self": "<card URL>" } }`, and clear it with `null`.',
+      '- Send a list of links in full, one key per link: `field.0`, `field.1`, and so on. They replace the whole list; `field: null` clears it.',
       '- If any card changed since you read it, nothing is saved, and the answer is refused `version-conflict` with every such card in `stale` and its current `contentVersion`. Re-read those cards, reconcile, and send the call again.',
       "- The answer says what was `saved`, with each card's new `contentVersion`, apart from `checks`: how indexing went, including cards that use these. Follow `next`; fix `errors` at most three rounds, then show the user.",
       '- Safe to retry: a retry after the update was saved is refused `version-conflict`. Read the cards before updating them again.',
@@ -113,7 +114,7 @@ export const updateCardsTool: McpTool = {
               relationships: {
                 type: 'object',
                 description:
-                  'The links to change, by field name: `{ "links": { "self": "<card URL>" } }` to set, `null` to clear.',
+                  'The links to change, by field name: `{ "links": { "self": "<card URL>" } }` to set, `null` to clear. A list of links goes in full as `field.0`, `field.1`, ….',
               },
               contentVersion: {
                 type: 'string',
@@ -164,6 +165,22 @@ async function updateCards<C extends McpCaller>(
   let targets = writeTargets(workspace, files);
   if (isRealmRefusal(targets)) {
     return refusedResult(targets, report);
+  }
+  // Compared as resolved URLs, so every spelling of one card is caught.
+  let seen = new Map<string, number>();
+  for (let [index, url] of targets.urls.entries()) {
+    let first = seen.get(url);
+    if (first !== undefined) {
+      return refusedResult(
+        {
+          refused: 'invalid-input',
+          message: `Entries ${first} and ${index} of \`updates\` name the same card, ${updates[index].path}; put all of a card's changes in one entry.`,
+          next: 'Nothing was written. Fix the call and send it again.',
+        },
+        report,
+      );
+    }
+    seen.set(url, index);
   }
   let cardURLs = targets.urls.map((url) => url.slice(0, -'.json'.length));
   let types = await typesOf(context, caller, targets.urls, updates);
@@ -335,7 +352,6 @@ function inputOf(
     return invalid(`\`updates\` must hold from 1 to ${MAX_UPDATES} entries.`);
   }
   let parsed: CardUpdate[] = [];
-  let seen = new Map<string, number>();
   for (let [index, update] of (updates as unknown[]).entries()) {
     let entry = updateOf(update, index);
     if (isRealmRefusal(entry)) {
@@ -344,13 +360,6 @@ function inputOf(
         next: 'Nothing was written. Fix the call and send it again.',
       };
     }
-    let first = seen.get(entry.path);
-    if (first !== undefined) {
-      return invalid(
-        `${entry.path} appears in entries ${first} and ${index}; put all of a card's changes in one entry.`,
-      );
-    }
-    seen.set(entry.path, index);
     parsed.push(entry);
   }
   return { workspace, updates: parsed };

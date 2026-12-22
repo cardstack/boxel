@@ -253,7 +253,7 @@ test('refuses, before sending anything, a call it can’t carry out as asked', a
     [
       'one card named twice, once with `.json`',
       [update('Pet/rex'), update('Pet/bo'), update('Pet/rex.json')],
-      /Pet\/rex appears in entries 0 and 2/,
+      /Entries 0 and 2 of `updates` name the same card/,
     ],
     [
       'more updates than one call takes',

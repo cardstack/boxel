@@ -11,6 +11,7 @@ import {
   type RealmAccess,
   type SourceFile,
 } from '@cardstack/mcp-server/src/realm-access';
+import { readCardTool } from '@cardstack/mcp-server/src/tools/read-card';
 import {
   STALE_NEXT,
   updateCardsTool,
@@ -55,6 +56,7 @@ const PERSON = `
     containsMany,
     field,
     linksTo,
+    linksToMany,
     CardDef,
     FieldDef,
   } from "@cardstack/base/card-api";
@@ -68,6 +70,7 @@ const PERSON = `
     @field nicknames = containsMany(StringField);
     @field address = contains(Address);
     @field bestFriend = linksTo(() => Person);
+    @field friends = linksToMany(() => Person);
   }
 `;
 
@@ -173,6 +176,22 @@ module(basename(import.meta.filename), function (hooks) {
     };
   }
 
+  // `boxel_read_card` as `/mcp` runs it.
+  async function readCard(path: string) {
+    let result = await readCardTool.call(
+      { url: `${REALM}${path}` },
+      CALLER,
+      {},
+      {
+        realmAccess,
+        limits: DEFAULT_LIMITS,
+        docs: NO_DOCS,
+        deadline: Infinity,
+      },
+    );
+    return result.structuredContent as Record<string, any>;
+  }
+
   // The card's stored file, and its version, as a read reports them.
   async function stored(
     path: string,
@@ -246,6 +265,87 @@ module(basename(import.meta.filename), function (hooks) {
       boAfter.data.attributes.firstName,
       'Bo',
       'a field the update doesn’t name is left alone',
+    );
+  });
+
+  test('updates a card from the version `boxel_read_card` gave', async function (assert) {
+    let read = await readCard('Person/cy');
+    assert.strictEqual(typeof read.contentVersion, 'string');
+    let { isError, answer } = await update([
+      {
+        path: 'Person/cy',
+        attributes: { firstName: 'Cyrus' },
+        contentVersion: read.contentVersion,
+      },
+    ]);
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    assert.strictEqual(
+      (await stored('Person/cy')).data.attributes.firstName,
+      'Cyrus',
+    );
+  });
+
+  test('a list of links is replaced whole by its numbered keys, and cleared with null', async function (assert) {
+    let friendsOf = (data: Record<string, any>) =>
+      Object.entries(data.relationships ?? {})
+        .filter(([field]) => field.startsWith('friends.'))
+        .map(([, link]: [string, any]) =>
+          link.links.self === null
+            ? null
+            : new URL(link.links.self, `${REALM}Person/cy`).href,
+        );
+    let set = await update([
+      {
+        path: 'Person/cy',
+        relationships: {
+          'friends.0': { links: { self: `${REALM}Person/ada` } },
+          'friends.1': { links: { self: `${REALM}Person/bo` } },
+        },
+        contentVersion: (await stored('Person/cy')).version,
+      },
+    ]);
+    assert.strictEqual(set.isError, undefined, JSON.stringify(set.answer));
+    assert.deepEqual(friendsOf((await stored('Person/cy')).data), [
+      `${REALM}Person/ada`,
+      `${REALM}Person/bo`,
+    ]);
+
+    let shortened = await update([
+      {
+        path: 'Person/cy',
+        relationships: {
+          'friends.0': { links: { self: `${REALM}Person/bo` } },
+        },
+        contentVersion: set.answer.saved[0].contentVersion,
+      },
+    ]);
+    assert.strictEqual(
+      shortened.isError,
+      undefined,
+      JSON.stringify(shortened.answer),
+    );
+    assert.deepEqual(
+      friendsOf((await stored('Person/cy')).data),
+      [`${REALM}Person/bo`],
+      'the numbered keys replace the whole list',
+    );
+
+    let cleared = await update([
+      {
+        path: 'Person/cy',
+        relationships: { friends: null },
+        contentVersion: shortened.answer.saved[0].contentVersion,
+      },
+    ]);
+    assert.strictEqual(
+      cleared.isError,
+      undefined,
+      JSON.stringify(cleared.answer),
+    );
+    assert.deepEqual(
+      friendsOf((await stored('Person/cy')).data).filter(Boolean),
+      [],
+      'null clears the list',
     );
   });
 
