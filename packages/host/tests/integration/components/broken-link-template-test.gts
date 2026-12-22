@@ -3,11 +3,11 @@ import { click, render } from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
-import { BrokenLinkTemplate } from '@cardstack/boxel-ui/components';
-
 import type { SerializedError } from '@cardstack/runtime-common';
 
 import { cardTypeName } from '@cardstack/runtime-common/bfm-card-references';
+
+import BrokenLink from '@cardstack/host/components/broken-link';
 
 import { setupRenderingTest } from '../../helpers/setup';
 
@@ -52,7 +52,7 @@ async function renderTemplate(scenario: Scenario) {
   let displayName = cardTypeName(scenario.brokenUrl);
   await render(
     <template>
-      <BrokenLinkTemplate
+      <BrokenLink
         @brokenUrl={{scenario.brokenUrl}}
         @errorDoc={{scenario.errorDoc}}
         @state={{scenario.state}}
@@ -137,17 +137,32 @@ module('Integration | Component | broken-link-template', function (hooks) {
       format: 'isolated',
     });
 
+    let overlayId = document
+      .querySelector('[data-test-broken-link-overlay]')!
+      .getAttribute('id');
+    assert
+      .dom('[data-test-broken-link-reveal]')
+      .hasTagName('button', 'the reveal is a button, not a checkbox')
+      .hasAttribute('aria-expanded', 'false')
+      .hasAttribute('aria-controls', overlayId!);
     assert.dom('[data-test-broken-link-overlay]').isNotVisible();
     await click('[data-test-broken-link-reveal]');
     assert
       .dom('[data-test-broken-link-overlay]')
       .isVisible('overlay opens when the reveal is triggered');
+    assert
+      .dom('[data-test-broken-link-reveal]')
+      .hasAttribute('aria-expanded', 'true');
     assert.dom('[data-test-broken-link-url]').isVisible();
 
     await click('[data-test-broken-link-overlay-close]');
     assert
       .dom('[data-test-broken-link-overlay]')
       .isNotVisible('overlay closes when the close affordance is triggered');
+    assert
+      .dom('[data-test-broken-link-reveal]')
+      .hasAttribute('aria-expanded', 'false')
+      .isFocused('closing returns focus to the reveal');
   });
 
   test('the overlay headline reflects the state — the one place not-found and error differ', async function (this: RenderingTestContext, assert) {

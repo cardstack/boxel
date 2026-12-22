@@ -47,6 +47,7 @@
       "@cardstack/boxel-host/tools/*": ["../host/app/tools/*"],
       "@cardstack/boxel-host/commands/*": ["../host/app/tools/*"],
       "@cardstack/boxel-host/lib/*": ["../host/app/lib/*"],
+      "@cardstack/boxel-host/components/*": ["../host/app/components/*"],
       "@cardstack/boxel-ui": ["../boxel-ui"],
       "@cardstack/boxel-ui/*": ["../boxel-ui/*"],
       "*": ["../host/types/*"]

@@ -16,7 +16,6 @@ import VersionIcon from '@cardstack/boxel-icons/book-text';
 import {
   BoxelDropdown,
   Button,
-  CardContainer,
   BoxelContainer,
   ContextButton,
   FieldContainer,
@@ -27,6 +26,7 @@ import {
   CopyButton,
   BoxelSelect,
 } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
 import {
   and,
   bool,

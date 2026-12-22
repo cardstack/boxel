@@ -7,8 +7,11 @@ import { cached } from '@glimmer/tracking';
 import { bool } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
-import { BoxelButton, CardContainer } from '@cardstack/boxel-ui/components';
+import { BoxelButton } from '@cardstack/boxel-ui/components';
+
 import { cn } from '@cardstack/boxel-ui/helpers';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 import CardError from '@cardstack/host/components/operator-mode/card-error';

@@ -50,8 +50,7 @@ When you write `<@fields.featured @format='<F>' />`, the rendered DOM is:
             field-component-card
             <F>-format                          /* isolated-format | embedded-format | fitted-format | atom-format */
             display-container-<true|false>      /* depends on @displayContainer arg */
-            boxel-card-container--boundaries    /* present unless @displayContainer={{false}} */
-            boxel-card-container--themed"
+            boxel-card-container--boundaries"
   data-boxel-card-container
   data-boxel-card-id="…"
   data-boxel-card-format="<F>"

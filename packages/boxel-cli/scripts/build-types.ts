@@ -28,8 +28,9 @@
  *                                   path in parse.ts's tsconfig.
  * - `bundled-types/host-app/`    — `packages/host/app/{commands,
  *                                   components, config, lib, services,
- *                                   utils}` source for `@cardstack/host/*`
- *                                   and `@cardstack/boxel-host/commands/*`
+ *                                   utils}` source for `@cardstack/host/*`,
+ *                                   `@cardstack/boxel-host/commands/*`
+ *                                   and `@cardstack/boxel-host/components/*`
  *                                   paths. Subdirs that aren't transitively
  *                                   reached from `host/tests/helpers` are
  *                                   dropped. Source is shipped, not
@@ -211,6 +212,9 @@ function buildBaseDts(baseSrc: string, baseDst: string): void {
           '@cardstack/host/*': [join(MONOREPO_PACKAGES, 'host', 'app') + '/*'],
           '@cardstack/boxel-host/commands/*': [
             join(MONOREPO_PACKAGES, 'host', 'app', 'commands') + '/*',
+          ],
+          '@cardstack/boxel-host/components/*': [
+            join(MONOREPO_PACKAGES, 'host', 'app', 'components') + '/*',
           ],
           'https://cardstack.com/base/*': ['./*'],
           '@cardstack/catalog/*': [

@@ -2,13 +2,11 @@ import type Modifier from 'ember-modifier';
 import GlimmerComponent from '@glimmer/component';
 import { isEqual } from 'lodash-es';
 import { WatchedArray, rawArrayValues } from './watched-array';
-import {
-  BoxelInput,
-  BrokenLinkTemplate,
-  CopyButton,
+import { BoxelInput, CopyButton } from '@cardstack/boxel-ui/components';
+import BrokenLink, {
   type BrokenLinkFormat,
   type BrokenLinkItemType,
-} from '@cardstack/boxel-ui/components';
+} from '@cardstack/boxel-host/components/broken-link';
 import {
   markdownEscape,
   type MenuItemOptions,
@@ -1909,7 +1907,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
                   ...attributes
                 />
               {{else if broken}}
-                <BrokenLinkTemplate
+                <BrokenLink
                   @brokenUrl={{broken.reference}}
                   @errorDoc={{broken.errorDoc}}
                   @state={{broken.kind}}

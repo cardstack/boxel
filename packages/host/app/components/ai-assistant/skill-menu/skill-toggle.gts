@@ -11,14 +11,15 @@ import {
   BoxelDropdown,
   Menu,
   Pill,
-  RealmIcon,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
+
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { type getCard, GetCardContextName } from '@cardstack/runtime-common';
 
 import ContextButton from '@cardstack/host/components/context-button';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import consumeContext from '@cardstack/host/helpers/consume-context';
