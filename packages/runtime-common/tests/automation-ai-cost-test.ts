@@ -224,6 +224,22 @@ const tests = Object.freeze({
       'unpriced-input',
       'an :online model',
     );
+    assert.strictEqual(
+      refusalOf(
+        { ...base, model: 'perplexity/sonar', messages: MESSAGES },
+        { ...PRICE, modelId: 'perplexity/sonar' },
+      ),
+      'unpriced-input',
+      'a model that searches the web on every request, even with a listed price',
+    );
+    assert.strictEqual(
+      refusalOf(
+        { ...base, model: 'google/gemini-helium', messages: MESSAGES },
+        { ...PRICE, modelId: 'google/gemini-helium' },
+      ),
+      'priced',
+      'a model that searches only when the body asks is priced',
+    );
     for (let part of [
       { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
       { type: 'file', file: { filename: 'a.pdf', file_data: 'x' } },

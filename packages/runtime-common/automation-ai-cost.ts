@@ -295,10 +295,18 @@ function unpricedOutput(request: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+// Models that search the web on every request, whatever the body asks, and
+// bill each search at their listing's web search price. Many models list that
+// price for a search the body has to ask for, so the listing alone doesn't
+// tell these apart.
+const WEB_SEARCH_MODEL_PREFIXES = ['perplexity/'];
+
 // What, if anything, the request carries that bills outside its text tokens.
 function unpricedInput(request: Record<string, unknown>): string | undefined {
+  let model = typeof request.model === 'string' ? request.model : '';
   if (
-    (typeof request.model === 'string' && request.model.endsWith(':online')) ||
+    model.endsWith(':online') ||
+    WEB_SEARCH_MODEL_PREFIXES.some((prefix) => model.startsWith(prefix)) ||
     request.web_search_options !== undefined ||
     (Array.isArray(request.plugins) && request.plugins.length > 0)
   ) {

@@ -55,7 +55,7 @@ const OWNER = '@limits-owner:localhost';
 const REALM_USER = '@node-test_realm:localhost';
 const FEED = { module: rri(`${realmURL.href}feed`), name: 'Feed' };
 const MODEL = 'anthropic/claude-limits-test';
-// A model with a listed price that the AI assistant doesn't offer.
+// A second model with a listed price, so a test can name two.
 const OTHER_PRICED_MODEL = 'anthropic/claude-other-priced';
 // What the stubbed OpenRouter reports each generation cost: a whole number of
 // credits, so its spend shows on the ledger.
