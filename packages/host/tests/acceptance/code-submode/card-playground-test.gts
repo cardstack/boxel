@@ -918,6 +918,28 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();
     });
 
+    test('Open in Code Mode in an instance preview opens its definition module', async function (assert) {
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Author/jane-doe.json`,
+      });
+      await click(
+        `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"] [data-test-more-options-button]`,
+      );
+      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+      await waitUntil(() =>
+        getService('operator-mode-state-service').state.codePath?.endsWith(
+          'author.gts',
+        ),
+      );
+      assert.ok(
+        getService('operator-mode-state-service').state.codePath?.endsWith(
+          'author.gts',
+        ),
+        'code mode shows the definition module',
+      );
+    });
+
     test('can use the header context menu to open instance in interact mode', async function (assert) {
       await openFileInPlayground('author.gts', testRealmURL, {
         declaration: 'Author',

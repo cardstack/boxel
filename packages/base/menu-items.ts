@@ -75,8 +75,9 @@ export type GetMenuItemParams = {
   workspacePin?: { pinned: boolean };
   // Set by the host when the user may read this card's version history.
   canReadHistory?: boolean;
-  // Set by the host when code mode can open this card's JSON file, which
-  // needs read access to the card's realm.
+  // Set by the host when code mode can open the file the "Open in Code Mode"
+  // item goes to (the instance's JSON in the playground, the definition
+  // module in the preview), which needs read access to that file's realm.
   canOpenInCodeMode?: boolean;
 } & MenuContext;
 
@@ -251,6 +252,20 @@ export function getDefaultCardMenuItems(
     });
   }
   if (params.menuContext === 'code-mode-preview') {
+    // Opens the module that defines the previewed instance.
+    let definition = resolveAdoptsFrom(card);
+    if (definition && params.canOpenInCodeMode) {
+      menuItems.push({
+        label: 'Open in Code Mode',
+        action: async () => {
+          await new SwitchSubmodeTool(params.toolContext).execute({
+            submode: 'code',
+            codePath: definition.module,
+          });
+        },
+        icon: CodeIcon,
+      });
+    }
     let historyItem = makeHistoryItem(card, params);
     if (historyItem) {
       menuItems.push(historyItem);

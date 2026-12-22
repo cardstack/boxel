@@ -26,6 +26,7 @@ import {
   isCardInstance,
   isFileDefInstance,
   isResolvedCodeRef,
+  resolveAdoptsFrom,
   rri,
   cardDefFormats,
   fileDefFormats,
@@ -171,6 +172,9 @@ export default class PreviewPanel extends Component<Signature> {
         canReadHistory: this.cardId
           ? this.operatorModeStateService.canReadCardHistory(rri(this.cardId))
           : false,
+        canOpenInCodeMode: this.operatorModeStateService.codeSubmodeOffered(
+          resolveAdoptsFrom(this.args.card as CardDef)?.module,
+        ),
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,

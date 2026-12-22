@@ -3,7 +3,12 @@ import { module, test } from 'qunit';
 
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
-import { realmURL, testRealmURL, type Loader } from '@cardstack/runtime-common';
+import {
+  meta,
+  realmURL,
+  testRealmURL,
+  type Loader,
+} from '@cardstack/runtime-common';
 
 import { setupRenderingTest } from '../helpers/setup';
 
@@ -437,6 +442,34 @@ module('Unit | CardDef menu items', function (hooks) {
     assert.ok(
       texts.includes('Open in Interact Mode'),
       'contains Open in Interact Mode',
+    );
+  });
+
+  test('code-mode-preview offers Open in Code Mode for the definition module only when code mode can open it', function (assert: Assert) {
+    let card = new DummyCard(
+      'https://example.com/realm/Author/card-5',
+      'Five',
+    ) as unknown as CardDef;
+    (card as any)[meta] = {
+      adoptsFrom: { module: '../author', name: 'Author' },
+    };
+    let labelsWith = (canOpenInCodeMode: boolean) =>
+      getDefaultCardMenuItems(card, {
+        canEdit: true,
+        cardCrudFunctions: {},
+        menuContext: 'code-mode-preview',
+        toolContext: {} as any,
+        format: 'isolated',
+        canOpenInCodeMode,
+      }).map((i: MenuItemOptions) => i.label);
+
+    assert.ok(
+      labelsWith(true).includes('Open in Code Mode'),
+      'contains Open in Code Mode',
+    );
+    assert.notOk(
+      labelsWith(false).includes('Open in Code Mode'),
+      'does not contain Open in Code Mode',
     );
   });
 });
