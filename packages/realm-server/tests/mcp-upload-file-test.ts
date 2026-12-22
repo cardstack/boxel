@@ -42,7 +42,9 @@ import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 
 const MiB = 1024 * 1024;
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
-const OVER_CAP = 10 * MiB + 1;
+// Well over the 10 MiB cap, so a fetch that stops at the cap is told from one
+// that reads the whole body by how much the file server sent.
+const OVER_CAP = 40 * MiB;
 
 function start(
   args: {
@@ -247,18 +249,28 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await stored('images/fetched.png'), PNG);
   });
 
-  test('refuses a URL at a private address, storing nothing', async function (assert) {
+  test('refuses a URL at a private address, by literal or by a name that resolves to one, storing nothing', async function (assert) {
     let port = new URL(files.origin).port;
-    let answer = await upload(await writerClient(), {
-      path: 'images/private.png',
-      url: `https://127.0.0.1:${port}/logo.png`,
+    // `files.example` resolves to the file server's loopback address and is
+    // not on the allowlist, so only the address check stands between the
+    // fetch and the file.
+    configureOutbound({
+      devAllowlist: ['localhost'],
+      resolveHost: async () => ['127.0.0.1'],
     });
-    assert.true(answer.isError, JSON.stringify(answer));
-    assert.strictEqual(answer.structuredContent!.refused, 'invalid-input');
-    assert.ok(
-      /not a public address/.test(answer.structuredContent!.message),
-      answer.structuredContent!.message,
-    );
+    let client = await writerClient();
+    for (let url of [
+      `https://127.0.0.1:${port}/logo.png`,
+      `https://files.example:${port}/logo.png`,
+    ]) {
+      let answer = await upload(client, { path: 'images/private.png', url });
+      assert.true(answer.isError, `${url}: ${JSON.stringify(answer)}`);
+      assert.strictEqual(answer.structuredContent!.refused, 'invalid-input');
+      assert.ok(
+        /not a public address/.test(answer.structuredContent!.message),
+        answer.structuredContent!.message,
+      );
+    }
     assert.strictEqual(files.sent.bytes, 0, 'nothing was fetched');
     assert.strictEqual(await stored('images/private.png'), undefined);
   });
@@ -279,6 +291,10 @@ module(basename(import.meta.filename), function (hooks) {
         answer.structuredContent!.message,
       );
       assert.strictEqual(await stored(path), undefined, `${source} not stored`);
+      assert.ok(
+        files.sent.bytes < 30 * MiB,
+        `${source}: the fetch stopped near the cap (${files.sent.bytes} bytes sent)`,
+      );
     }
   });
 

@@ -367,7 +367,9 @@ query string; on a redirected call it is still the original URL. `cap` is the
 cap the response was held to. `key` comes last on both lines: the name of the
 key the call attached (`system:<proxy_endpoints.url>` for a system key), or
 `(none)` for a call that attaches no named key (`callApi`, a token request). The Keys
-dashboard's "Response size cap" row charts both (see `key-outage-triage`).
+dashboard's "Response size cap" row charts them (see `key-outage-triage`). A
+refusal on the `mcp-upload` path is routine (a model named a file over the
+cap), not a sign the cap is too low.
 
 ### The values, and revisiting them
 
