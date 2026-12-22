@@ -48,9 +48,11 @@ type Override = (typeof OVERRIDES)[number];
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
 // overrides of the serialization hooks, and a `static icon` that isn't a
 // reference. `static displayName` is read with the class header. Templates,
-// methods, getters and other statics are ignored.
+// methods, getters and other statics are ignored. `owner` is the class's
+// local name, which names an `enumField(…)` written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
+  owner: string,
   ctx: ReaderContext,
 ): Members {
   let fields: FieldIR[] = [];
@@ -75,7 +77,7 @@ export function readClassMembers(
     if (
       decorators.some((d) => ctx.platform.is(d.expression, 'card-api', 'field'))
     ) {
-      let field = readField(member, ctx);
+      let field = readField(member, owner, ctx);
       if (field) {
         putLast(fields, field);
       }
@@ -154,10 +156,13 @@ function putLast<T extends { name: string }>(list: T[], item: T) {
 
 // `@field name = contains(Type, options?)`, and the same for `containsMany`,
 // `linksTo` and `linksToMany`, called directly or through a namespace import.
-// Any other initializer is a `field-initializer` marker, and the field is left
+// `Type` may also be an `enumField(…)` call, read as a class private to the
+// module named `Owner.name` (ADR 066 §1.5): a `.` can't appear in a binding,
+// so that name never collides with one. Any other initializer is a `field-initializer` marker, and the field is left
 // out: the marker sits inside the class's span.
 function readField(
   member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
+  owner: string,
   ctx: ReaderContext,
 ): FieldIR | undefined {
   let name = memberName(member);
@@ -197,7 +202,11 @@ function readField(
     (typeNode &&
     (typeNode.type === 'Identifier' || typeNode.type === 'MemberExpression')
       ? ctx.refOf(typeNode)
-      : undefined) ?? ctx.marker('non-reference-type', typeArg ?? value);
+      : undefined) ??
+    (typeNode && !thunk
+      ? ctx.inlineDefinition(typeNode, `${owner}.${name}`)
+      : undefined) ??
+    ctx.marker('non-reference-type', typeArg ?? value);
 
   let { options, unknownOptions } = optionsArg
     ? readOptions(optionsArg, ctx)
