@@ -63,11 +63,13 @@ export async function resolveModuleDefinitions(
   let definitions: ResolvedModuleDefinitions = {};
   for (let exported of names) {
     try {
-      let target = await graph.resolveExport(ir, exported);
-      let definition = await builder.resolve(target, {
-        module: moduleOf(ir),
-        name: exported,
-      });
+      let target = await graph.findExport(ir, exported);
+      let definition =
+        target &&
+        (await builder.resolve(target, {
+          module: moduleOf(ir),
+          name: exported,
+        }));
       if (definition) {
         definitions[exported] = { definition };
       }
@@ -142,9 +144,9 @@ class DefinitionResolver {
       return undefined;
     }
     let shape = await this.#shapeOf(lineage, exportedRefOf(target) ?? address);
-    let operations = await this.#operationsOf(shape);
     let reasons = new ReasonList();
     await this.#addReasons(shape, reasons);
+    let operations = await this.#operationsOf(shape, reasons);
     let { depth } = familyOf(lineage);
     return {
       ...shape.definition,
@@ -247,21 +249,34 @@ class DefinitionResolver {
   }
 
   // The type's `@operation` declarations, an ancestor's included, lowered
-  // against this definition's own fields.
-  async #operationsOf(shape: Shape): Promise<Definition['operations']> {
+  // against this definition's own fields. One that can't be read is left out,
+  // for a reason the marker in its place gives, or that is added here when
+  // only following its imports shows it.
+  async #operationsOf(
+    shape: Shape,
+    reasons: ReasonList,
+  ): Promise<Definition['operations']> {
     let declarations: Record<string, unknown> = {};
     let classes = new Map<unknown, CodeRef | undefined>();
-    for (let { ir, cls } of [...shape.lineage.classes].reverse()) {
-      for (let { name, declaration } of cls.operations) {
+    let seen = new Set<string>();
+    for (let [i, { ir, cls }] of shape.lineage.classes.entries()) {
+      for (let { name, declaration, span } of cls.operations) {
+        if (seen.has(name)) {
+          continue;
+        }
+        seen.add(name);
         if (isUnread(declaration)) {
-          delete declarations[name];
+          continue;
+        }
+        let value = await this.#withClasses(declaration, ir, shape, classes);
+        if (value === undefined) {
+          reasons.add(ir, {
+            code: 'operation-form',
+            at: i === 0 ? undefined : shape.refs[i],
+            span,
+          });
         } else {
-          declarations[name] = await this.#withClasses(
-            declaration,
-            ir,
-            shape,
-            classes,
-          );
+          declarations[name] = value;
         }
       }
     }
@@ -277,7 +292,9 @@ class DefinitionResolver {
   }
 
   // A declaration as lowering reads it at run time, with a function standing
-  // for each class. The IR holds `{ $def: Ref }` in their place.
+  // for each class. The IR holds `{ $def: Ref }` in their place, and in place
+  // of any other import too, since the parser can't tell them apart. The value
+  // of one that isn't a class can't be known, so the result is then undefined.
   async #withClasses(
     value: JsonLike,
     ir: ModuleIR,
@@ -290,19 +307,30 @@ class DefinitionResolver {
     if (Array.isArray(value)) {
       let items: unknown[] = [];
       for (let item of value) {
-        items.push(await this.#withClasses(item, ir, shape, classes));
+        let read = await this.#withClasses(item, ir, shape, classes);
+        if (read === undefined) {
+          return undefined;
+        }
+        items.push(read);
       }
       return items;
     }
     if (isRef(value.$def)) {
       let target = await this.#graph.resolve(value.$def, ir);
+      if (target.kind !== 'class' && target.kind !== 'base-def') {
+        return undefined;
+      }
       let standIn = () => undefined;
       classes.set(standIn, shape.refOf(target));
       return standIn;
     }
     let object: Record<string, unknown> = {};
     for (let [key, member] of Object.entries(value)) {
-      object[key] = await this.#withClasses(member, ir, shape, classes);
+      let read = await this.#withClasses(member, ir, shape, classes);
+      if (read === undefined) {
+        return undefined;
+      }
+      object[key] = read;
     }
     return object;
   }
@@ -432,7 +460,6 @@ function serializerNameOf({ classes }: Lineage): SerializerName | undefined {
 
 // Markers only a card or field class has.
 const DEFINITION_MARKERS = new Set<UnreadReason>([
-  'class-factory',
   'field-initializer',
   'operation-form',
   'non-literal-serializer',
@@ -454,8 +481,10 @@ function isDefinition({ classes, end }: Lineage): boolean {
         cls.operations.length > 0 ||
         cls.primitive === true ||
         cls.serializerName !== undefined ||
-        // Commands have display names too, but they extend an import.
-        (end === 'unread' && cls.displayName !== undefined) ||
+        (cls.extends.kind === 'unread' &&
+          cls.extends.reason === 'class-factory') ||
+        // Commands have display names too, but they extend a package's class.
+        (end !== 'non-realm' && cls.displayName !== undefined) ||
         ir.unread.some(
           ({ reason, span }) =>
             DEFINITION_MARKERS.has(reason) && contains(cls.span, span),

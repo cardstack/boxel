@@ -174,7 +174,7 @@ export class ClassGraph {
   // What a module exports under a name, followed through re-exports to where
   // it is declared.
   async resolveExport(ir: ModuleIR, name: string): Promise<Target> {
-    let target = await this.#findExport(ir, name, new Set());
+    let target = await this.findExport(ir, name);
     if (!target) {
       throw new ResolutionFailure(
         moduleOf(ir),
@@ -184,12 +184,15 @@ export class ClassGraph {
     return target;
   }
 
-  async #findExport(
+  // As `resolveExport`, but undefined when nothing the export leads to has a
+  // value: a re-exported interface, say, which only the module declaring it
+  // can tell from a class.
+  async findExport(
     ir: ModuleIR,
     name: string,
     // `module name` pairs being followed, so re-exports that lead back to
     // themselves stop.
-    visited: Set<string>,
+    visited = new Set<string>(),
   ): Promise<Target | undefined> {
     let key = `${moduleOf(ir)} ${name}`;
     if (visited.has(key)) {
@@ -214,15 +217,17 @@ export class ClassGraph {
       }
       let source = await this.#import(from.specifier, ir);
       return source
-        ? await this.#findExport(source, from.imported, visited)
+        ? await this.findExport(source, from.imported, visited)
         : { kind: 'non-realm' };
     }
     if (name === 'default') {
       // `export *` leaves out the default export.
       return undefined;
     }
+    // When two `export *` hold the name, the loader installs the last one's:
+    // it doesn't leave the name out, as a native module namespace does.
     let throughPackage = false;
-    for (let star of ir.exports) {
+    for (let star of [...ir.exports].reverse()) {
       if (star.exported !== '*' || !('from' in star)) {
         continue;
       }
@@ -231,7 +236,7 @@ export class ClassGraph {
         throughPackage = true;
         continue;
       }
-      let target = await this.#findExport(source, name, visited);
+      let target = await this.findExport(source, name, visited);
       if (target) {
         return target;
       }
@@ -322,14 +327,17 @@ function localTarget(local: string, ir: ModuleIR): Target {
 
 // The name the compiler tags a class with, which is the name its code ref
 // carries, or undefined for a class with no identity of its own: one the
-// module doesn't export, or an `enumField` without `markDefinition`. A class
-// exported more than once takes the first name in source order.
+// module doesn't export, or an `enumField` without `markDefinition`. The name
+// its own declaration exports it under comes first, then the first in source
+// order.
 export function exportedNameOf({ ir, cls }: ClassNode): string | undefined {
   if (cls.form === 'enumField' && !cls.marked) {
     return undefined;
   }
-  return ir.exports.find((e) => 'local' in e && e.local === cls.local)
-    ?.exported;
+  return (
+    cls.exportedAs ??
+    ir.exports.find((e) => 'local' in e && e.local === cls.local)?.exported
+  );
 }
 
 export function exportedRefOf(node: ClassNode): CodeRef | undefined {

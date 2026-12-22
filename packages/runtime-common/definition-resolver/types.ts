@@ -33,9 +33,11 @@ export interface RejectReason {
   field?: string;
   // The definition the reason sits in, when it is reached through another.
   at?: CodeRef;
-  // Offsets into the source of the module of `at`, or of this definition's
-  // own class.
-  span?: Span;
+  // The module whose source holds the reason, and where in it. It can differ
+  // from the module of `at`: a class its module doesn't export is named
+  // through the definition that uses it, which may be in another module.
+  module: RealmResourceIdentifier;
+  span: Span;
 }
 
 export const resolverReasons = [
@@ -57,6 +59,9 @@ export interface ResolutionError {
 
 // Every export of a module that is a definition, by its exported name. An
 // export that isn't one, such as a component or a function, has no entry.
+// Neither does a class whose chain leaves the realms, or stops at something
+// that isn't a readable class, when nothing written in it says it is a
+// definition: it can't be told from a component or a command.
 export interface ResolvedModuleDefinitions {
   [exported: string]:
     | { definition: ResolvedDefinition }
@@ -79,7 +84,7 @@ export interface ResolverContext {
   ): Promise<ModuleIR | 'missing' | 'non-realm'>;
   // `lowerOperationDeclarations` from `card-operations`. It is passed in
   // because it reaches most of runtime-common, which `indexer_version`
-  // doesn't hash; the files it is written in are hashed.
+  // doesn't hash (see `INDEXER_VERSION_OPERATION_LOWERING`).
   lowerOperations: LowerOperations;
 }
 

@@ -30,6 +30,22 @@ const REPO_REALMS = {
   '@cardstack/pretui/': join(packages, 'pretui'),
 };
 
+// Every module under `dir`, relative to it. A recursive `readdirSync` would
+// follow the symlinks in `node_modules` without end.
+function sourceFiles(dir: string, under = ''): string[] {
+  return readdirSync(join(dir, under), { withFileTypes: true }).flatMap(
+    (entry) => {
+      let path = `${under}${entry.name}`;
+      if (entry.isDirectory()) {
+        return entry.name === 'node_modules'
+          ? []
+          : sourceFiles(dir, `${path}/`);
+      }
+      return /\.g?ts$/.test(path) && !path.endsWith('.d.ts') ? [path] : [];
+    },
+  );
+}
+
 const repoModules = new Map<string, Promise<ModuleIR | 'missing'>>();
 
 function repoModule(identifier: string): Promise<ModuleIR | 'missing'> {
@@ -123,7 +139,7 @@ function reasonsOf({ translation }: ResolvedDefinition): RejectReason[] {
 
 // The source a reason points at.
 function textAt(source: string, { span }: RejectReason): string {
-  return source.slice(span!.start, span!.end);
+  return source.slice(span.start, span.end);
 }
 
 const CARD_API = `import { BaseDef, CardDef, FieldDef, field, contains, containsMany, linksTo, linksToMany, StringField, primitive } from '@cardstack/base/card-api';`;
@@ -637,6 +653,161 @@ export class Card extends CardDef {
       assert.deepEqual(Object.keys(card.operations!), ['odd']);
     });
 
+    test('rejects an operation that uses an imported value', async function (assert) {
+      let source = `
+${CARD_API}
+import { operation, params } from '@cardstack/base/operations';
+import { CLOSED } from './constants';
+import { Person } from './person';
+const LOCAL = 'closed';
+export class Ticket extends CardDef {
+  @field state = contains(StringField);
+  @field owner = linksTo(Person);
+  @operation static close = { base: 'transform', set: { state: CLOSED } };
+  @operation static closeLocal = { base: 'transform', set: { state: LOCAL } };
+  @operation static mine = { base: 'query', query: { filter: { on: Person, eq: { name: params('name') } } } };
+}
+export class Bug extends Ticket {}
+export class Fixed extends Ticket {
+  @operation static close = { base: 'transform', set: { state: 'fixed' } };
+}
+`;
+      let files = {
+        'a.gts': source,
+        'constants.ts': `export const CLOSED = 'closed';`,
+        'person.gts': `${CARD_API}
+export class Person extends CardDef { @field name = contains(StringField); }`,
+      };
+      let ticket = await resolveOne(files, 'a.gts', 'Ticket');
+      assert.deepEqual(Object.keys(ticket.operations!).sort(), [
+        'closeLocal',
+        'mine',
+      ]);
+      let [reason, ...others] = reasonsOf(ticket);
+      assert.deepEqual(others, []);
+      assert.strictEqual(reason.code, 'operation-form');
+      assert.true(textAt(source, reason).includes('static close ='));
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'a.gts', 'Bug')).map((r) => r.at),
+        [{ module: `${REALM}a`, name: 'Ticket' }] as any,
+      );
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'a.gts', 'Fixed')),
+        [],
+        'what the class declares again is out of reach',
+      );
+    });
+
+    test('names a class by its own declaration before any other export', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+export { Foo as Bar };
+export class Foo extends CardDef {}
+export { Main };
+export default class Main extends CardDef {}
+class Late extends CardDef {}
+export { Late as First };
+export { Late };
+`,
+      };
+      let definitions = await resolveAll(files, 'a.gts');
+      let names = Object.fromEntries(
+        Object.entries(definitions).map(([exported, entry]) => [
+          exported,
+          'error' in entry
+            ? entry.error
+            : (entry.definition.codeRef as any).name,
+        ]),
+      );
+      assert.deepEqual(names, {
+        Bar: 'Foo',
+        Foo: 'Foo',
+        Main: 'default',
+        default: 'default',
+        First: 'First',
+        Late: 'First',
+      });
+    });
+
+    test('takes the last of two export * that share a name', async function (assert) {
+      let files = {
+        'x.gts': `${CARD_API}
+export class A extends CardDef {}
+export class B extends CardDef {}`,
+        'y.gts': `${CARD_API}
+export class A extends CardDef {}
+export class B extends CardDef {}`,
+        'a.gts': `export { B } from './x';
+export * from './x';
+export * from './y';`,
+      };
+      for (let [name, file] of [
+        ['A', 'y'],
+        ['B', 'x'],
+      ]) {
+        assert.deepEqual(
+          (await resolveOne(files, 'a.gts', name)).codeRef as any,
+          { module: `${REALM}${file}`, name },
+        );
+      }
+    });
+
+    test('gives a reason the module its span is in', async function (assert) {
+      let parent = `
+${CARD_API}
+class Inner extends FieldDef {
+  @field total = contains(StringField, { computeVia: function () { return 'x'; } });
+}
+export class Parent extends CardDef { @field inner = contains(Inner); }
+`;
+      let files = {
+        'parent.gts': parent,
+        'child.gts': `import { Parent } from './parent';
+export class Child extends Parent {}`,
+      };
+      let [reason] = reasonsOf(await resolveOne(files, 'child.gts', 'Child'));
+      assert.deepEqual(reason.at as any, {
+        type: 'fieldOf',
+        field: 'inner',
+        card: { module: `${REALM}child`, name: 'Child' },
+      });
+      assert.strictEqual(reason.module as string, `${REALM}parent`);
+      assert.true(textAt(parent, reason).startsWith('function ()'));
+    });
+
+    test('tells definitions from other exports when the chain cannot be read', async function (assert) {
+      let files = {
+        'factory.gts': `${CARD_API}
+export const Stamped = Timestamped(CardDef);`,
+        'types.ts': `export interface Shape { a: string }`,
+        'a.gts': `
+${CARD_API}
+import Component from '@glimmer/component';
+import { Stamped } from './factory';
+import { Shape } from './types';
+export class Note extends Stamped { static displayName = 'Note'; }
+export const Widget = class extends Component {};
+export const Inline = class extends CardDef {
+  @field name = contains(StringField);
+};
+export { Shape };
+export { Shape as Form } from './types';
+`,
+      };
+      let definitions = await resolveAll(files, 'a.gts');
+      assert.deepEqual(Object.keys(definitions), ['Note', 'Inline']);
+      for (let name of ['Note', 'Inline']) {
+        assert.deepEqual(
+          reasonsOf(await resolveOne(files, 'a.gts', name)).map((r) => r.code),
+          ['class-factory'],
+        );
+      }
+      let inline = await resolveOne(files, 'a.gts', 'Inline');
+      assert.strictEqual(inline.type, 'card-def');
+      assert.true('name' in inline.fields);
+    });
+
     // Realm definitions are built on the base realm's, which are read with
     // the same parser. A base module that hides part of a definition from it
     // would reject every definition that reaches it.
@@ -644,10 +815,7 @@ export class Card extends CardDef {
       let dir = REPO_REALMS['@cardstack/base/'];
       let problems: unknown[] = [];
       let count = 0;
-      for (let file of readdirSync(dir)) {
-        if (!/\.g?ts$/.test(file) || file.endsWith('.d.ts')) {
-          continue;
-        }
+      for (let file of sourceFiles(dir)) {
         let ir = await repoModule(baseRealmRRI + trimExecutableExtension(file));
         let result = await resolveModuleDefinitions(
           ir as ModuleIR,

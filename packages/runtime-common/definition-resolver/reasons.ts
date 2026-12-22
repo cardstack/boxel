@@ -32,8 +32,9 @@ export class ReasonList {
   #seen = new Set<string>();
 
   // `ir` is the module the span is in.
-  add(ir: ModuleIR, { code, field, at, span }: RejectReason) {
-    let key = [moduleOf(ir), code, span?.start, span?.end].join(' ');
+  add(ir: ModuleIR, { code, field, at, span }: Omit<RejectReason, 'module'>) {
+    let module = moduleOf(ir);
+    let key = [module, code, span.start, span.end].join(' ');
     if (this.#seen.has(key)) {
       return;
     }
@@ -42,7 +43,8 @@ export class ReasonList {
       code,
       ...(field !== undefined ? { field } : {}),
       ...(at ? { at } : {}),
-      ...(span ? { span } : {}),
+      module,
+      span,
     });
   }
 }
