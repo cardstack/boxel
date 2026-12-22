@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -394,7 +394,7 @@ name that was written. Update the audit in the same change that moves the code.
 ### Imported helpers are joined into one program, callee first
 
 `bxl.with({ … })` (`src/index.ts`) has no runtime notion of a helper scope.
-`parseWithHelpers` compiles each helper literal and the formula to jq
+`parseWithHelpers` (`src/bxl/bridge/with-helpers.ts`) compiles each helper literal and the formula to jq
 separately, because a helper and the formula calling it may be written in
 different modes, then joins them into one program, every helper ahead of the
 helpers and formula that call it. From there the formula is an ordinary
@@ -414,7 +414,7 @@ defined`. The order comes from each helper's body calls, not the key order.
   way an inline `def` binds its name. Drop it and `fee` reads the card's Fee
   field on any card that has one, and stays a helper call everywhere else.
 - **The scope check is lexical and knows every builtin, lazy ones
-  included.** `assertCallsInScope` walks the joined tree the way jq scopes it,
+  included.** `callsOutOfScope` walks the joined tree the way jq scopes it,
   a def's name visible in its body and after it and its parameters only in
   its body, and refuses a call nothing in scope or the registry answers. So
   an out-of-scope helper fails when the field is built, not when a card reads
@@ -447,6 +447,63 @@ defined`. The order comes from each helper's body calls, not the key order.
 
 The joined program is what `.bxl.compiledSource` reports; `.bxl.source` stays
 the formula as written and `.bxl.helpers` holds each helper's source by key.
+
+## Static analysis: what a formula reads
+
+`analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
+answers, without running anything, what the definition resolver needs of a
+formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
+`{ mode, source }` by key; `schema` holds the card's field labels.
+
+| Result         | What it holds                                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `reads`        | Every field path read, dotted, through links and lists alike. A path that only leads to a deeper one isn't listed.         |
+| `wholeReads`   | Paths read with everything inside them (`tojson`, a comparison, a computed key). `''` is the whole card.                   |
+| `elementReads` | Paths whose entries are taken without naming them (`.[]`, `map`, `+`). A list's elements, or a single value's every field. |
+| `calls`        | The keys of the helpers the formula reaches, directly or through others.                                                   |
+| `helperCalls`  | For each helper in `with`, the helpers it calls itself.                                                                    |
+| `violations`   | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+
+It follows no path into another definition: `customer.name` is a path, and
+whether `customer` is a link, a list or a query field is for the caller, which
+has the types. That is also why `elementReads` is separate. A list there reads
+nothing more; any other field is read whole. A path the formula returns, tests
+or counts is only in `reads`.
+
+The codes are ADR 066 §1.8's. A cycle among the helpers in `with` is
+`recursive-helper`, where `bxl()` throws `derive-def-recursive`, which stays
+the code for a `def` that recurses inside one formula or helper. A formula or
+helper that doesn't parse, or a helper that can't join the program, is the only
+violation reported and leaves everything else empty. Recursion leaves the reads
+empty. Beside any other violation the results are filled in.
+
+Past its limits on steps, nesting and paths, the analysis stops and reports the
+whole card as read (`wholeReads: ['']`) beside what it found.
+
+`reads.ts` runs the program over descriptions of values, so a change to the
+evaluator can make it wrong with every existing test green:
+
+- **It must never miss a read.** A formula whose read is missed is computed
+  from a field the indexer took for unread. A new native with arguments is
+  taken to read all of each argument and none of its input. One that reads its
+  input, takes its rows' keys as text (add it to `ROW_KEY_ARGS`) or runs a
+  closure argument on something other than its input needs a case in `#native`.
+  A core jq native is taken to read its input too, unless
+  `CORE_IGNORES_INPUT` lists it.
+- **It must not invent a path.** The resolver marks a path it can't resolve as
+  tainted, so a made-up `title.x` stops the field being indexed. Builtins
+  written in jq run through their own definitions; one that indexes a value in
+  ways that name no field, as `index("x")` does, is listed in
+  `TEXT_SEARCHES`.
+- **A value read whole is dropped to `computed`.** Everything inside it is
+  already covered, and carrying its paths on lets a loop build paths out of
+  its own state.
+
+To check a change to it, evaluate formulas over an input wrapped in a proxy
+that records each property read, and compare that with the analysis. Every
+recorded path has to be a listed path, lead to one, or sit inside a whole read.
+The function-coverage cases, with their literals moved into fields of the
+input, reach every builtin.
 
 ## Cards reaching jq
 
