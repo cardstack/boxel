@@ -54,6 +54,7 @@ interface Signature {
     onFileSelected?: (entryPath: LocalPath) => void;
     onFileConfirmed?: (entryPath: LocalPath) => void;
     onDirectorySelected?: (entryPath: LocalPath) => void;
+    onCursorChange?: (entryPath: string | undefined) => void;
     scrollPositionKey?: LocalPath;
     autoFocus?: boolean;
   };
@@ -122,9 +123,24 @@ export default class IndexedFileTree extends Component<Signature> {
   private localOpenDirs = new TrackedSet<string>();
   @tracked private selectedFile?: LocalPath;
   @tracked private maskDismissed = false;
-  @tracked private cursorPath?: string;
+  @tracked private _cursorPath?: string;
   private typeAheadBuffer = '';
   private typeAheadTimer?: ReturnType<typeof setTimeout>;
+
+  // Every cursor move, by click, arrow key, or type-ahead, passes through
+  // here, so a caller previewing the item under the cursor hears about each
+  // one. A directory's path ends in `/`.
+  private get cursorPath(): string | undefined {
+    return this._cursorPath;
+  }
+
+  private set cursorPath(path: string | undefined) {
+    if (path === this._cursorPath) {
+      return;
+    }
+    this._cursorPath = path;
+    this.args.onCursorChange?.(path);
+  }
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);

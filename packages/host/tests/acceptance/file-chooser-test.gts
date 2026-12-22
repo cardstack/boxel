@@ -1219,6 +1219,96 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 
+  test('the preview pane shows the image under the cursor', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}ImageLinkCard/empty`, format: 'edit' }]],
+    });
+
+    await click(
+      '[data-test-links-to-editor="photo"] [data-test-add-new="photo"]',
+    );
+    await waitFor('[data-test-file="test-image.png"]');
+
+    assert
+      .dom('[data-test-file-chooser-preview-empty]')
+      .exists('the pane is empty before a file is chosen');
+
+    await click('[data-test-file="test-image.png"]');
+
+    assert
+      .dom(
+        `[data-test-file-chooser-preview-file="${testRealmURL}test-image.png"] img`,
+      )
+      .exists('the pane renders the image itself, not only its name');
+    assert
+      .dom('[data-test-choose-file-modal]')
+      .exists('previewing a file does not pick it');
+
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('the preview pane follows the cursor and clears on a directory', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+
+    await click(
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    );
+    await waitFor('[data-test-directory="FileLinkCard/"]');
+    await focus('[data-test-file-tree-nav]');
+
+    await moveCursorToDirectory('FileLinkCard/');
+    assert
+      .dom('[data-test-file-chooser-preview-empty]')
+      .exists('a directory under the cursor shows no preview');
+
+    await click('[data-test-file="README.txt"]');
+    assert
+      .dom(`[data-test-file-chooser-preview-file="${testRealmURL}README.txt"]`)
+      .exists('a clicked file is previewed');
+
+    await click('[data-test-directory="FileLinkCard/"]');
+    assert
+      .dom('[data-test-file-chooser-preview-empty]')
+      .exists('moving the cursor back to a directory clears the pane');
+
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('in multi-select the preview pane shows the file under the cursor before it is selected', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+
+    (globalThis as any)._CARDSTACK_FILE_CHOOSER.chooseFile({
+      multiSelect: true,
+    });
+    await waitFor('[data-test-file="README.txt"]');
+    await focus('[data-test-file-tree-nav]');
+
+    // In multi-select, arrow keys move only the cursor; Space selects.
+    for (let i = 0; i < 40; i++) {
+      if (document.querySelector('[data-test-file="README.txt"].cursor')) {
+        break;
+      }
+      await triggerKeyEvent(
+        '[data-test-file-tree-nav]',
+        'keydown',
+        'ArrowDown',
+      );
+    }
+    assert
+      .dom('[data-test-file="README.txt"]')
+      .hasClass('cursor')
+      .doesNotHaveClass('selected');
+    assert
+      .dom(`[data-test-file-chooser-preview-file="${testRealmURL}README.txt"]`)
+      .exists('the file under the cursor is previewed');
+
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
   test('realm chooser is keyboard focusable', async function (assert) {
     await visitOperatorMode({
       stacks: [

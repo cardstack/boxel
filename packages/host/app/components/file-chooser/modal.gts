@@ -9,7 +9,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { eq } from '@cardstack/pretui/helpers';
-import { task } from 'ember-concurrency';
+import { didCancel, restartableTask, task, timeout } from 'ember-concurrency';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
 import window from 'ember-window-mock';
 import pluralize from 'pluralize';
@@ -41,6 +41,7 @@ import type StoreService from '@cardstack/host/services/store';
 import { FileChooserLastRealm } from '@cardstack/host/utils/local-storage-keys';
 
 import FileChooser, { type FileChooserRealm } from './panel';
+import FileChooserPreview from './preview';
 
 import type { FileDef } from '@cardstack/base/file-api';
 
@@ -86,6 +87,8 @@ function saveLastPickedRealm(kind: string, realm: RealmIdentifier) {
   }
 }
 
+const PREVIEW_DEBOUNCE_MS = 150;
+
 function fileName(path: LocalPath): string {
   return path.split('/').pop() ?? path;
 }
@@ -106,6 +109,10 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked fileTypeName?: string;
   @tracked acceptTypes?: string;
   @tracked initialRealmURL?: string;
+  // The file under the tree's cursor, shown in the preview pane.
+  @tracked private previewPath?: LocalPath;
+  @tracked private previewFile?: FileDef;
+  @tracked private previewFailed = false;
   private kind = chooserKind();
   @service declare private realm: RealmService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -125,6 +132,10 @@ export default class FileChooserModal extends Component<Signature> {
       return `Choose ${this.fileTypeName}`;
     }
     return this.multiSelect ? 'Choose Files' : 'Choose a File';
+  }
+
+  private get previewFileName(): string | undefined {
+    return this.previewPath ? fileName(this.previewPath) : undefined;
   }
 
   private get addButtonText(): string {
@@ -296,8 +307,57 @@ export default class FileChooserModal extends Component<Signature> {
     this.pickTask.perform(undefined, [], []);
   }
 
+  // Directories and an empty cursor clear the pane. A file loads after a
+  // short pause, so holding an arrow key down the tree doesn't fetch every
+  // file it passes.
+  @action
+  private handleCursorChange(
+    path: string | undefined,
+    realm: FileChooserRealm | undefined,
+  ) {
+    if (!path || path.endsWith('/') || !realm) {
+      this.clearPreview();
+      return;
+    }
+    this.previewPath = path as LocalPath;
+    this.loadPreview.perform(realm, path as LocalPath);
+  }
+
+  private loadPreview = restartableTask(
+    async (realm: FileChooserRealm, path: LocalPath) => {
+      await timeout(PREVIEW_DEBOUNCE_MS);
+      try {
+        let file = await this.store.get(
+          new RealmPaths(realm.id).fileRRI(path),
+          { type: 'file-meta' },
+        );
+        if (isCardErrorJSONAPI(file)) {
+          this.previewFile = undefined;
+          this.previewFailed = true;
+        } else {
+          this.previewFile = file;
+          this.previewFailed = false;
+        }
+      } catch (e) {
+        if (didCancel(e)) {
+          throw e;
+        }
+        this.previewFile = undefined;
+        this.previewFailed = true;
+      }
+    },
+  );
+
+  private clearPreview() {
+    this.loadPreview.cancelAll();
+    this.previewPath = undefined;
+    this.previewFile = undefined;
+    this.previewFailed = false;
+  }
+
   @action
   private handleRealmChange(realm: FileChooserRealm) {
+    this.clearPreview();
     // Kept only in storage, so signing out (which clears storage) forgets it.
     saveLastPickedRealm(this.kind, realm.id);
     // Stage cleared on workspace switch — the previous pick lived in a
@@ -336,6 +396,7 @@ export default class FileChooserModal extends Component<Signature> {
     this.fileTypeName = undefined;
     this.acceptTypes = undefined;
     this.initialRealmURL = undefined;
+    this.clearPreview();
     this.deferred = undefined;
   }
 
@@ -426,7 +487,7 @@ export default class FileChooserModal extends Component<Signature> {
         z-index: 1;
       }
       :deep(.choose-file-modal__container) {
-        height: 32rem;
+        height: 34rem;
       }
       .field + .field {
         margin-top: var(--boxel-sp-sm);
@@ -472,19 +533,39 @@ export default class FileChooserModal extends Component<Signature> {
       .choose-file :deep(.label-container) {
         flex: 0 0 8rem;
       }
+      /* FieldContainer offers no argument for its content box's sizing; it
+         must shrink so the tree and preview share the row. */
       .choose-file :deep(.content) {
-        height: 230px;
-        overflow: auto;
-        align-items: flex-start;
-        border: var(--boxel-border);
-        border-radius: var(--boxel-border-radius);
-        padding: var(--boxel-sp-xxs);
         flex: 1 1 auto;
         min-width: 0;
       }
-      .choose-file :deep(.content:has(:focus-visible)) {
+      .browser {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--boxel-sp-xs);
+        width: 100%;
+      }
+      .tree-box,
+      .preview-box {
+        height: 20rem;
+      }
+      .tree-box {
+        flex: 1 1 14rem;
+        min-width: 0;
+        overflow: auto;
+        border: var(--boxel-border);
+        border-radius: var(--boxel-border-radius);
+        padding: var(--boxel-sp-xxs);
+      }
+      .tree-box:has(:focus-visible) {
         outline: 2px solid var(--ring, var(--boxel-highlight-hover));
         outline-offset: 2px;
+      }
+      /* Close to 4:3, the shape most photos and the image renditions share,
+         so the fitted format crops them as little as it can. */
+      .preview-box {
+        flex: 0 1 26rem;
+        min-width: 14rem;
       }
       .upload-progress {
         display: flex;
@@ -539,12 +620,13 @@ export default class FileChooserModal extends Component<Signature> {
         @onRealmChange={{this.handleRealmChange}}
         @onFileSelected={{this.handleFileSelected}}
         @onUploadComplete={{this.handleUploadComplete}}
+        @onCursorChange={{this.handleCursorChange}}
         as |chooser|
       >
         <ModalContainer
           @title={{this.modalTitle}}
           @onClose={{this.cancel}}
-          @size='medium'
+          @size='large'
           @centered={{true}}
           {{on 'keydown' this.handleKeydown}}
           {{on 'dragenter' chooser.onDragEnter}}
@@ -569,19 +651,30 @@ export default class FileChooserModal extends Component<Signature> {
               @label='Choose File'
               @tag='div'
             >
-              {{#if chooser.selectedRealm}}
-                {{! Force recreation when realm changes or chooser reopens }}
-                {{#each (array chooser.fileTreeKey)}}
-                  <chooser.FileTree
-                    @realmURL={{chooser.selectedRealm.id}}
-                    @onFileConfirmed={{fn
-                      this.handleFileConfirmed
-                      chooser.selectedRealm
-                    }}
-                    @autoFocus={{true}}
-                  />
-                {{/each}}
-              {{/if}}
+              <div class='browser'>
+                <div class='tree-box'>
+                  {{#if chooser.selectedRealm}}
+                    {{! Force recreation when realm changes or chooser reopens }}
+                    {{#each (array chooser.fileTreeKey)}}
+                      <chooser.FileTree
+                        @realmURL={{chooser.selectedRealm.id}}
+                        @onFileConfirmed={{fn
+                          this.handleFileConfirmed
+                          chooser.selectedRealm
+                        }}
+                        @autoFocus={{true}}
+                      />
+                    {{/each}}
+                  {{/if}}
+                </div>
+                <FileChooserPreview
+                  class='preview-box'
+                  @file={{this.previewFile}}
+                  @fileName={{this.previewFileName}}
+                  @isLoading={{this.loadPreview.isRunning}}
+                  @hasError={{this.previewFailed}}
+                />
+              </div>
             </FieldContainer>
           </:content>
           <:footer>
