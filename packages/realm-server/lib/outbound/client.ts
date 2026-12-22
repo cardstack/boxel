@@ -335,6 +335,20 @@ export function recordedURL(url: string): string {
   }
 }
 
+// The URL an `outboundFetch` records. A file the MCP connector downloads may
+// carry its secret in the path, so for `mcp-upload` only the origin is
+// recorded.
+function recordedDestination(request: OutboundRequest): string {
+  if (request.sizePath !== 'mcp-upload') {
+    return recordedURL(request.url);
+  }
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return '(invalid URL)';
+  }
+}
+
 // The context a send's errors and log lines carry. Build every one through
 // this, so the URL is always the recorded form.
 export function sendContext(
@@ -797,7 +811,10 @@ export async function outboundFetch(
   request: OutboundRequest,
 ): Promise<Response> {
   let scrubber = request.scrubber ?? new CredentialScrubber();
-  let context = sendContext(request.credential?.name, request.url);
+  let context = {
+    keyName: request.credential?.name,
+    url: recordedDestination(request),
+  };
   try {
     return await send(request, scrubber, context);
   } catch (error) {
@@ -895,7 +912,7 @@ async function send(
         request.responseByteBudget !== undefined &&
         request.responseByteBudget < sizeCap;
       let capped = await capResponseSize(response, {
-        destination: recordedURL(request.url),
+        destination: recordedDestination(request),
         sizePath: request.sizePath,
         cap: byBudget ? request.responseByteBudget! : sizeCap,
         byBudget,

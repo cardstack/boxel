@@ -76,7 +76,8 @@ errors, Sentry, Grafana — is the origin and path of the URL the caller sent,
 before the credential was attached (`recordedURL` in `lib/outbound/client.ts`).
 A `url-parameter` system key is never in a recorded URL, and neither is the
 caller's own query string or userinfo, which can carry a token or user
-content. If you ever find a recorded URL with a key or a query string in it,
+content. On the `mcp-upload` path only the origin is recorded, since a file
+link can carry its secret in the path. If you ever find a recorded URL with a key or a query string in it,
 that is a leak to report, not a format to parse.
 
 What enforces it:

@@ -53,8 +53,7 @@ export const uploadFileTool: McpTool = {
       'Stores one file in a workspace at `path`: an image, audio, video, ' +
       'PDF or other binary file. Give exactly one of `content` (base64, up ' +
       'to 2 MB), `url` (a public https URL, up to 10 MB) or `file` (a file ' +
-      "the user attached). For text files, such as a card's .json or a " +
-      '.gts definition, use `boxel_create_files`. It replaces a file ' +
+      'the user attached). It replaces a file ' +
       "already at `path`. The workspace's limits: 5 MB a file, 20 MB for " +
       'audio, 50 MB for video. It answers what was `saved`, then how its ' +
       'check went (`checks`); when `checks` is `pending`, call `boxel_check` ' +

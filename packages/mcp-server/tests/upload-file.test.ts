@@ -105,8 +105,18 @@ test('is served for boxel:write, annotated as a write that replaces, and takes C
   });
   assert.deepEqual(definition._meta, { 'openai/fileParams': ['file'] });
   let description = definition.description ?? '';
-  assert.match(description, /boxel_create_files/);
   assert.match(description, /Safe to retry/);
+});
+
+test('every tool a served description names is itself served', () => {
+  let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
+  for (let tool of MCP_TOOLS) {
+    for (let [name] of (tool.definition.description ?? '').matchAll(
+      /boxel_[a-z_]+/g,
+    )) {
+      assert.ok(served.has(name), `${tool.definition.name} names ${name}`);
+    }
+  }
 });
 
 test('stores inline base64 at the path, and answers the save apart from its check', async () => {

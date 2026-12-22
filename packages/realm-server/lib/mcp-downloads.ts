@@ -7,8 +7,8 @@
 //
 // The answers name the destination's host only: an attached file's URL lets
 // anyone holding it read the file, so neither its path nor its query goes
-// back to the model. The outbound client's own log lines record its origin
-// and path, never its query (`recordedURL`).
+// back to the model. The outbound client's own log lines record only its
+// origin for these downloads.
 
 import type {
   Download,
@@ -70,7 +70,7 @@ async function download(
     if (refused) {
       return invalid(
         refused.reason === 'address'
-          ? `${host} is not a public address.`
+          ? `${host} is not a public address, or redirects to one that isn't.`
           : refused.reason === 'scheme'
             ? 'Only https URLs are fetched.'
             : refused.reason === 'too-many-redirects'

@@ -64,7 +64,8 @@ interface ToolAnswer {
   structuredContent?: Record<string, any>;
 }
 
-// Serves `/logo.png`, and a body over the 10 MiB cap at `/huge` (declaring
+// Serves `/logo.png`, a redirect to it by loopback address at
+// `/redirect-private`, and a body over the 10 MiB cap at `/huge` (declaring
 // its length) and at `/huge-streamed` (not declaring it), counting the bytes
 // it sent.
 function startFileServer(): Promise<{
@@ -78,6 +79,12 @@ function startFileServer(): Promise<{
       res.writeHead(200, { 'Content-Type': 'image/png' });
       sent.bytes += PNG.length;
       res.end(PNG);
+      return;
+    }
+    if (req.url === '/redirect-private') {
+      let { port } = server.address() as AddressInfo;
+      res.writeHead(302, { Location: `https://127.0.0.1:${port}/logo.png` });
+      res.end();
       return;
     }
     if (req.url === '/huge' || req.url === '/huge-streamed') {
@@ -254,11 +261,12 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(bytesOf(await stored('images/fetched.png')), [...PNG]);
   });
 
-  test('refuses a URL at a private address, by literal or by a name that resolves to one, storing nothing', async function (assert) {
+  test('refuses a URL at a private address, by literal, by a name that resolves to one or by a redirect to one, storing nothing', async function (assert) {
     let port = new URL(files.origin).port;
     // `files.example` resolves to the file server's loopback address and is
     // not on the allowlist, so only the address check stands between the
-    // fetch and the file.
+    // fetch and the file. `localhost` is on it, and redirects to the
+    // loopback address, which isn't.
     configureOutbound({
       devAllowlist: ['localhost'],
       resolveHost: async () => ['127.0.0.1'],
@@ -267,6 +275,7 @@ module(basename(import.meta.filename), function (hooks) {
     for (let url of [
       `https://127.0.0.1:${port}/logo.png`,
       `https://files.example:${port}/logo.png`,
+      `${files.origin}/redirect-private`,
     ]) {
       let answer = await upload(client, { path: 'images/private.png', url });
       assert.true(answer.isError, `${url}: ${JSON.stringify(answer)}`);
