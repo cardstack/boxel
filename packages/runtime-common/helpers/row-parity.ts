@@ -45,6 +45,13 @@ export function assertRowParity(
   } = node;
   let browserCard = comparedResult(browser);
   let nodeCard = comparedResult(node);
+  // Every visited file gets a file result or an error, so two empty outputs
+  // mean the fixture was never visited, not that the producers agree.
+  if (!browserCard && !nodeCard && !browser.fileExtract && !node.fileExtract) {
+    throw new Error(
+      'assertRowParity: neither producer returned a result for the file',
+    );
+  }
   let comparison: IndexResultComparison =
     browserCard && nodeCard
       ? compareIndexResults(
@@ -65,7 +72,8 @@ export function assertRowParity(
             verdict: 'mismatch',
             differences: [{ column: 'pristine_doc', path: '' }],
           }
-        : { verdict: 'match', differences: [] };
+        : // Neither returned a card result; the file rows decide.
+          { verdict: 'match', differences: [] };
   let fileDifferences = compareFileResults(
     comparedFile(browser),
     comparedFile(node),
@@ -141,7 +149,9 @@ function comparedFile(
   }
   return {
     status: extract.status,
-    errorStatus: extract.error?.error.status,
+    ...(extract.error
+      ? { error: errorKind(extract.error.type, extract.error.error) }
+      : {}),
     searchDoc: extract.searchDoc,
     resource: extract.resource ?? null,
     types: extract.types ?? null,

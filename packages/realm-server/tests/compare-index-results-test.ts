@@ -402,6 +402,34 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a broken link to a target the browser failed to load through another field is extra-broken-links', function (assert) {
+      // The render tried the target, so it is in the browser's deps, but the
+      // load failed: the browser lists it broken under the field it loaded.
+      let viaFriend = {
+        fieldName: 'friend',
+        reference: `${realm}Person/2`,
+        kind: 'not-found' as const,
+      };
+      let viaBestFriend = { ...viaFriend, fieldName: 'bestFriend' };
+      assert.deepEqual(
+        compare(
+          cardResult({ brokenLinks: [viaFriend] }),
+          cardResult({ brokenLinks: [viaFriend, viaBestFriend] }),
+        ),
+        {
+          verdict: 'match',
+          differences: [
+            {
+              column: 'diagnostics.brokenLinks',
+              path: 'bestFriend',
+              url: viaFriend.reference,
+              code: 'extra-broken-links',
+            },
+          ],
+        },
+      );
+    });
+
     test('a broken link only the browser found is a mismatch', function (assert) {
       let browser = cardResult({ brokenLinks: [missing] });
       assert.deepEqual(compare(browser, cardResult()), {
@@ -599,6 +627,56 @@ module(basename(import.meta.filename), function () {
         }).differences.map((d) => d.code),
         ['fallback-null-unverified', 'fallback-null-unverified'],
         'without the fallback text, the difference is counted as unverified',
+      );
+    });
+
+    test('a nulled field inside a containsMany item is matched by its index', function (assert) {
+      let items = (title: string | null) => [{ title: 'kept' }, { title }];
+      assert.deepEqual(
+        compare(
+          cardResult({
+            serialized: { data: { attributes: { items: items('n/a') } } },
+            searchDoc: { items: items('n/a') },
+          }),
+          {
+            ...cardResult({
+              serialized: { data: { attributes: { items: items(null) } } },
+              searchDoc: { items: items(null) },
+            }),
+            nulledFields: [
+              {
+                field: 'items[1].title',
+                reason: 'fallback-null',
+                fallback: 'n/a',
+              },
+            ],
+          },
+        ),
+        {
+          verdict: 'match',
+          differences: [
+            {
+              column: 'pristine_doc',
+              path: 'data.attributes.items[1].title',
+              code: 'fallback-null',
+            },
+            {
+              column: 'search_doc',
+              path: 'items[1].title',
+              code: 'fallback-null',
+            },
+          ],
+        },
+      );
+      assert.deepEqual(
+        compare(errorResult({ code: 'stack-overflow' }), {
+          ...cardResult({ searchDoc: { items: [{ summary: null }] } }),
+          nulledFields: [
+            { field: 'items[0].summary', reason: 'computed-cycle' },
+          ],
+        }).differences.map((d) => d.code),
+        ['computed-cycle'],
+        'a computed cycle inside an item is found in the Node search doc',
       );
     });
 
@@ -975,12 +1053,16 @@ module(basename(import.meta.filename), function () {
       let browser = cardResult({
         searchDoc: { name: 'Mango', friend: { name: 'old' } },
         generation: 7,
+        indexedAt: 5000,
       });
-      let node = (generation: number | null): NodeIndexResult => ({
+      let node = (
+        generation: number | null,
+        writtenAt: number | null = generation === null ? null : 1000,
+      ): NodeIndexResult => ({
         ...cardResult({
           searchDoc: { name: 'Mango', friend: { name: 'new' } },
         }),
-        sameRealmReads: [{ id: `${realm}Person/2`, generation }],
+        sameRealmReads: [{ id: `${realm}Person/2`, generation, writtenAt }],
       });
       assert.deepEqual(compare(browser, node(8)), {
         verdict: 'superseded',
@@ -996,9 +1078,19 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(
           compare(browser, node(notNewer)).verdict,
           'mismatch',
-          `a target at generation ${notNewer} excuses nothing`,
+          `a target at generation ${notNewer} written before the row excuses nothing`,
         );
       }
+      assert.strictEqual(
+        compare(browser, node(6, 6000)).verdict,
+        'superseded',
+        'a target at a lower generation written after the row was committed by a peer while the row was revisited',
+      );
+      assert.strictEqual(
+        compare(browser, node(7, 6000)).verdict,
+        'mismatch',
+        'a target at the same generation was written by the same pass',
+      );
     });
 
     test('differences in a result that read a card unreadable under a policy are set aside', function (assert) {
@@ -1310,6 +1402,37 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(comparison.differences, [
         { row: 'file', column: 'search_doc', path: 'title' },
       ]);
+
+      let fileError = (renderTimeout?: true): IndexVisitOutput => ({
+        ...fileOnly('a'),
+        fileExtract: {
+          ...extract('a'),
+          status: 'error',
+          error: {
+            type: 'file-error',
+            error: {
+              message: 'failed',
+              status: 500,
+              additionalErrors: null,
+              ...(renderTimeout ? { renderTimeout } : {}),
+            },
+          },
+        },
+      });
+      assert.deepEqual(
+        assertRowParity(recording, fileError(true), fileError(), options)
+          .differences,
+        [{ row: 'file', column: 'error_doc', path: '' }],
+        'a timed-out file error differs from a plain one with the same status',
+      );
+    });
+
+    test('throws when neither producer returned a result', function (assert) {
+      let empty: IndexVisitOutput = { ...visitOutput({}), card: undefined };
+      assert.throws(
+        () => assertRowParity(recordingAssert().assert, empty, empty, options),
+        /neither producer returned a result/,
+      );
     });
 
     test('reports broken links from each producer’s diagnostics', function (assert) {
