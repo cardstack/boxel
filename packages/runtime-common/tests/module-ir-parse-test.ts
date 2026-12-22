@@ -728,6 +728,83 @@ export const E = enumField(pick(), {});
     );
   },
 
+  'reads an enumField written as a field type as a class private to the module':
+    async (assert) => {
+      let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import { markDefinition } from '@cardstack/base/mark-definition';
+import StringField from '@cardstack/base/string';
+import { makeField } from './elsewhere';
+
+export class Ticket extends CardDef {
+  @field kind = contains(enumField(StringField, { displayName: 'Kind', options: ['a'] }));
+  @field tone = contains(markDefinition(enumField(StringField, { options: ['b'] })));
+  @field other = contains(makeField(StringField));
+}
+`;
+      let ir = await parseModuleIR('https://realm/ticket.gts', source);
+      let stringField: Ref = {
+        kind: 'import',
+        specifier: '@cardstack/base/string',
+        imported: 'default',
+      };
+      // The owner first, then each inline class in source order; none is
+      // exported.
+      assert.deepEqual(
+        ir.classes.map((c) => [c.local, c.form, c.extends, c.marked, c.span]),
+        [
+          [
+            'Ticket',
+            'class',
+            CARD_DEF,
+            undefined,
+            {
+              start: source.indexOf('class Ticket'),
+              end: source.lastIndexOf('}') + 1,
+            },
+          ],
+          [
+            'Ticket.kind',
+            'enumField',
+            stringField,
+            undefined,
+            at(
+              source,
+              "enumField(StringField, { displayName: 'Kind', options: ['a'] })",
+            ),
+          ],
+          [
+            'Ticket.tone',
+            'enumField',
+            stringField,
+            true,
+            at(
+              source,
+              "markDefinition(enumField(StringField, { options: ['b'] }))",
+            ),
+          ],
+        ],
+      );
+      assert.strictEqual(ir.classes[1].displayName, 'Kind');
+      assert.deepEqual(ir.exports, [{ exported: 'Ticket', local: 'Ticket' }]);
+      assert.deepEqual(
+        ir.classes[0].fields.map((f) => [f.name, f.type]),
+        [
+          ['kind', { kind: 'local', name: 'Ticket.kind' }],
+          ['tone', { kind: 'local', name: 'Ticket.tone' }],
+          [
+            'other',
+            unread('non-reference-type', at(source, 'makeField(StringField)')),
+          ],
+        ],
+      );
+      // Only the other call is unread: an enumField inside a field's type is
+      // a static use, not platform-name-not-static.
+      assert.deepEqual(ir.unread, [
+        unread('non-reference-type', at(source, 'makeField(StringField)')),
+      ]);
+    },
+
   'reads exports, aliases and re-exports': async (assert) => {
     let source = `import { CardDef } from '@cardstack/base/card-api';
 import type { Thing } from './thing';
