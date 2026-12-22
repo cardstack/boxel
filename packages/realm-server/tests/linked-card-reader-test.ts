@@ -330,15 +330,21 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(fetched, [`${ALIASED_SERVED}Theme/x.json`]);
     });
 
-    test("reports each target read from the indexing realm with its row's generation", async function (assert) {
-      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+    test("reports each target read from the indexing realm with its row's generation and commit time", async function (assert) {
+      // Its commit has been pruned from the ledger.
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'), {
+        indexedAt: 500,
+      });
       await indexCard(REALM, `${REALM}Person/van-gogh`, cardFile('Van Gogh'), {
         generation: 3,
+        indexedAt: 1_000,
       });
+      await recordCommit(REALM, 3, 2_000);
       await indexCard(REALM, `${REALM}Person/gone`, cardFile('Gone'), {
         generation: 4,
         deleted: true,
       });
+      await recordCommit(REALM, 4, 3_000);
       await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/1`, cardFile('P'));
 
       await snapshot(async ({ links }) => {
@@ -348,10 +354,10 @@ module(basename(import.meta.filename), function () {
         await links.read(`${REALM}Person/never`);
         await links.read(`${PUBLIC_REALM}Person/1`);
         assert.deepEqual(links.sameRealmReads, [
-          { id: `${REALM}Person/van-gogh`, generation: 3 },
-          { id: `${REALM}Person/mango`, generation: 1 },
-          { id: `${REALM}Person/gone`, generation: 4 },
-          { id: `${REALM}Person/never`, generation: null },
+          { id: `${REALM}Person/van-gogh`, generation: 3, writtenAt: 2_000 },
+          { id: `${REALM}Person/mango`, generation: 1, writtenAt: 500 },
+          { id: `${REALM}Person/gone`, generation: 4, writtenAt: 3_000 },
+          { id: `${REALM}Person/never`, generation: null, writtenAt: null },
         ]);
         assert.deepEqual(
           links.crossRealmReads.map(({ id }) => id),

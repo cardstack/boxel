@@ -13,9 +13,9 @@ import type { VirtualNetwork } from '../virtual-network.ts';
 // meeting peer commits gives up after a few rounds, commits with some rows
 // still stale and leaves them to a follow-up job. And a pass never re-indexes
 // another realm. So the reader says when each target it read from the index
-// was written: its generation for a target in the indexing realm
-// (`sameRealmReads`), and its commit time for one in another realm
-// (`crossRealmReads`).
+// was written: its commit time, and also its generation for a target in the
+// indexing realm (`sameRealmReads`, beside `crossRealmReads` for one in
+// another realm).
 //
 // `withLinkedCardSnapshot` opens one read-only, repeatable-read transaction
 // and hands its callback a reader whose every database read runs inside it,
@@ -97,17 +97,26 @@ export interface LinkedCardReader {
   // row at all, so no older row of it could have been read either.
   readonly crossRealmReads: readonly CrossRealmRead[];
   // The ids read from the committed rows of the indexing realm, whatever they
-  // held, in the order first read, each with its row's generation, live or
-  // deleted. A target whose generation is above the linking card's row was
-  // committed by a pass that didn't re-index that card, so the card's row may
-  // have been built from an older row of it. Null when the target has no row
-  // at all.
+  // held, in the order first read, each with its row's generation and
+  // `writtenAt` (as for `crossRealmReads`), live or deleted. Both are null
+  // when the target has no row at all.
+  //
+  // A pass that gives up on its commit leaves two kinds of stale row. A card
+  // outside the pass that read a target the pass re-indexed (`extend`) has a
+  // generation below that target's. A card the pass visited before a peer
+  // committed one of its targets (`revisit`) is committed after the peer,
+  // with the pass's own, higher generation. So the linking card's row may
+  // have been built from an older row of a target whose generation is above
+  // its own, or whose generation differs from its own and whose `writtenAt`
+  // is after the card's visit (its `diagnostics.indexedAt`). Rows committed
+  // together share a generation, which is why the second test needs it.
   readonly sameRealmReads: readonly SameRealmRead[];
 }
 
 export interface SameRealmRead {
   id: string;
   generation: number | null;
+  writtenAt: number | null;
 }
 
 export interface CrossRealmRead {
@@ -203,7 +212,10 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   #fetchTimeoutMs: number;
   #offSnapshotReads = new Set<string>();
   #crossRealmReads = new Map<string, number | null>();
-  #sameRealmReads = new Map<string, number | null>();
+  #sameRealmReads = new Map<
+    string,
+    { generation: number | null; writtenAt: number | null }
+  >();
   // One answer per target for the life of the snapshot, so a target read
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
@@ -237,10 +249,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   }
 
   get sameRealmReads(): readonly SameRealmRead[] {
-    return [...this.#sameRealmReads].map(([id, generation]) => ({
-      id,
-      generation,
-    }));
+    return [...this.#sameRealmReads].map(([id, read]) => ({ id, ...read }));
   }
 
   read(id: string): Promise<LinkedCardSnapshotRead> {
@@ -302,20 +311,18 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
       indexed_at: string | number | null;
       committed_at: string | number | null;
     }[];
+    // When the row became visible: its commit, or, once the ledger has
+    // pruned that commit, the row's own write, which is at most one pass
+    // earlier.
+    let committedAt = row?.committed_at ?? row?.indexed_at;
+    let writtenAt = committedAt == null ? null : Number(committedAt);
     if (realm.url === this.#realmURL.href) {
-      this.#sameRealmReads.set(
-        cardURL,
-        row?.generation == null ? null : Number(row.generation),
-      );
+      this.#sameRealmReads.set(cardURL, {
+        generation: row?.generation == null ? null : Number(row.generation),
+        writtenAt,
+      });
     } else {
-      // When the row became visible to other realms: its commit, or, once
-      // the ledger has pruned that commit, the row's own write, which is at
-      // most one pass earlier.
-      let writtenAt = row?.committed_at ?? row?.indexed_at;
-      this.#crossRealmReads.set(
-        cardURL,
-        writtenAt == null ? null : Number(writtenAt),
-      );
+      this.#crossRealmReads.set(cardURL, writtenAt);
     }
     if (!row || row.is_deleted) {
       return { status: 'not-found' };
