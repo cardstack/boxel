@@ -29,6 +29,15 @@ export const CREATE_EXISTS_NEXT =
   'call created it: find it with `boxel_list_workspaces`. Otherwise pick ' +
   'another endpoint.';
 
+// The longest endpoint a workspace can have: the realm server stores the
+// workspace in a folder named by it, and a file system names nothing longer.
+export const MAX_ENDPOINT_LENGTH = 255;
+
+// The longest display name a workspace may have, so the answer that echoes it
+// always fits the result's size limit and a created workspace is never
+// answered as too large.
+export const MAX_NAME_LENGTH = 255;
+
 const CREATE_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
   'already-exists': CREATE_EXISTS_NEXT,
   unavailable: CREATE_UNKNOWN_NEXT,
@@ -56,6 +65,7 @@ export const createWorkspaceTool: McpTool = {
         name: {
           type: 'string',
           minLength: 1,
+          maxLength: MAX_NAME_LENGTH,
           description: "The workspace's display name.",
         },
         endpoint: {
@@ -137,10 +147,6 @@ export function deriveEndpoint(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-// The longest endpoint a workspace can have: the realm server stores the
-// workspace in a folder named by it, and a file system names nothing longer.
-export const MAX_ENDPOINT_LENGTH = 255;
-
 // `deburr`'s table, for the letters that are left after lowercasing: each
 // plain spelling, and the letters spelled so.
 const DEBURRED: Record<string, string> = Object.fromEntries(
@@ -189,6 +195,12 @@ function inputOf(
   }
   if (typeof name !== 'string' || name.trim() === '') {
     return invalid("name must be the workspace's display name.");
+  }
+  if (name.trim().length > MAX_NAME_LENGTH) {
+    return invalid(
+      `name is ${name.trim().length} characters, over the limit of ${MAX_NAME_LENGTH}.`,
+      'Call again with a shorter `name`.',
+    );
   }
   if (endpoint !== undefined && typeof endpoint !== 'string') {
     return invalid("endpoint must be the last segment of the workspace's URL.");
