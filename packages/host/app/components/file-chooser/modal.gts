@@ -320,6 +320,8 @@ export default class FileChooserModal extends Component<Signature> {
       return;
     }
     this.previewPath = path as LocalPath;
+    // A failure belongs to the file that failed, not the one now loading.
+    this.previewFailed = false;
     this.loadPreview.perform(realm, path as LocalPath);
   }
 

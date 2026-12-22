@@ -1287,17 +1287,8 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     await waitFor('[data-test-file="README.txt"]');
     await focus('[data-test-file-tree-nav]');
 
-    // In multi-select, arrow keys move only the cursor; Space selects.
-    for (let i = 0; i < 40; i++) {
-      if (document.querySelector('[data-test-file="README.txt"].cursor')) {
-        break;
-      }
-      await triggerKeyEvent(
-        '[data-test-file-tree-nav]',
-        'keydown',
-        'ArrowDown',
-      );
-    }
+    // In multi-select, type-ahead moves only the cursor; Space selects.
+    await triggerEvent('[data-test-file-tree-nav]', 'keydown', { key: 'r' });
     assert
       .dom('[data-test-file="README.txt"]')
       .hasClass('cursor')
