@@ -28,6 +28,7 @@ import {
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  RESOURCE_ALREADY_EXISTS_TITLE,
   rri,
   isPrefixForm,
   SearchBoundError,
@@ -1468,10 +1469,11 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
 
 // The realm's answer to a create through `/_operations`, or a card write, at
 // a path that holds a file: a 409 titled so, told apart from a version
-// conflict only by its title. A retry whose first attempt landed is refused so, and the model
-// is told to read rather than write again, not to reconcile versions.
+// conflict only by its title. A retry whose first attempt landed is refused
+// so, and the model is told to read rather than write again, not to
+// reconcile versions.
 function isAlreadyExists(error: { status: number; title?: string }): boolean {
-  return error.status === 409 && error.title === 'Resource already exists';
+  return error.status === 409 && error.title === RESOURCE_ALREADY_EXISTS_TITLE;
 }
 
 // A refusal the realm words by its status alone (a named query's own
