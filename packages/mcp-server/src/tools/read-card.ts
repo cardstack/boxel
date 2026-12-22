@@ -46,6 +46,7 @@ export const readCardTool: McpTool = {
       '- `can` lists what you may do to the card now (`update`, `delete`). It is advisory: each call is judged again when it is made.',
       '- A card that failed to index answers its `error` instead of its fields. Read its file with `fetch`, fix it, and read the card again.',
       '- A workspace may reshape what a read of its cards answers. Then `projected` is true, and `card` is the card as the workspace gave it, which may lack any of the members above.',
+      '- A card too large for a result is refused `result-too-large`. Read its `.json` file with `fetch`, which cuts it to fit.',
       '- After writing the card, pass the writeId the write answered as `afterWrite`. The read waits up to 5 seconds for the write to index, and `check` says how it went, as `boxel_check` answers it.',
       "- For a file, or a card's `.json` file as it is saved, use `fetch`.",
     ].join('\n'),
@@ -220,8 +221,11 @@ async function checkOf<C extends McpCaller>(
 // A card's answer, or its error, within the size limit. A check whose
 // findings would take it over keeps its result and leaves the findings to
 // `boxel_check`, which cuts them to fit, with `truncated` set on the check and
-// on the call's report; the card itself is never cut, so one too large is
-// left for the handler to refuse.
+// on the call's report. The card itself is never cut: one still too large is
+// refused `result-too-large` here, pointing at its file, which `fetch` cuts
+// to fit, since the handler's own refusal asks for a narrower query or fewer
+// fields, which this tool doesn't take. The limit is the connector's, so this
+// is not a decision the realm makes (ADR 057 §1.2, §1.5).
 function boundedCardAnswer(
   value: Record<string, unknown> & { check?: AfterWriteCheck },
   report: McpCallReport,
@@ -237,7 +241,7 @@ function boundedCardAnswer(
   ) {
     let { errors: _errors, ...rest } = check;
     report.truncated = true;
-    return toolResult({
+    result = toolResult({
       ...value,
       check: {
         ...rest,
@@ -245,6 +249,17 @@ function boundedCardAnswer(
         next: `${rest.next} The errors didn't fit beside the card: call \`boxel_check\` with the card's workspace and this writeId to list them.`,
       },
     });
+  }
+  if (resultTextBytes(result) > resultBytes) {
+    report.refused = 'result-too-large';
+    return {
+      isError: true,
+      ...toolResult({
+        refused: 'result-too-large',
+        message: `The card was larger than the connector's limit of ${resultBytes} bytes.`,
+        next: `Read its file with \`fetch\` (id \`${value.id}.json\`), which cuts it to fit.`,
+      }),
+    };
   }
   return result;
 }

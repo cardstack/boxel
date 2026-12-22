@@ -524,6 +524,30 @@ test("errors that don't fit beside the card are left to boxel_check, and the car
   assert.equal(report.truncated, true, "the call's report says it was cut");
 });
 
+test('a card too large for a result is refused, and the model is pointed at its file, which fetch cuts to fit', async () => {
+  let data = READ.document.data as JsonApiResource;
+  let large: CardRead = {
+    ...READ,
+    document: {
+      data: {
+        ...data,
+        attributes: {
+          ...data.attributes,
+          notes: 'x'.repeat(DEFAULT_LIMITS.resultBytes),
+        },
+      },
+    },
+  };
+  let report: McpCallReport = {};
+  let result = await call({ url: `${CARD}.json` }, answering(large), report);
+  assert.equal(result.isError, true);
+  let value = result.structuredContent as { refused: string; next: string };
+  assert.equal(value.refused, 'result-too-large');
+  assert.match(value.next, /`fetch`/);
+  assert.ok(value.next.includes(`${CARD}.json`), value.next);
+  assert.equal(report.refused, 'result-too-large');
+});
+
 test("errors that don't fit beside a card that failed to index are left to boxel_check, and its error is kept", async () => {
   let many = Array.from({ length: 40 }, (_, n) =>
     finding(`${REALM}Card/${n}`, 'x'.repeat(2000)),
