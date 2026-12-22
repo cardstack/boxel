@@ -338,14 +338,19 @@ class Translator {
 
   // The scope at the start of a block: its `let` and `const` names are
   // uninitialized until their declarations, so an earlier read of one is
-  // rejected rather than reaching a binding of the same name outside.
+  // rejected rather than reaching a binding of the same name outside. So is
+  // a read of a function or class the block declares anywhere.
   private enterBlock(list: t.Statement[], scope: Scope): Scope {
     let names = list.flatMap((statement) =>
       statement.type === 'VariableDeclaration' && statement.kind !== 'var'
         ? statement.declarations.flatMap((declarator) =>
             bindingNames(declarator.id),
           )
-        : [],
+        : (statement.type === 'FunctionDeclaration' ||
+              statement.type === 'ClassDeclaration') &&
+            statement.id
+          ? [statement.id.name]
+          : [],
     );
     if (names.length === 0) {
       return scope;
@@ -946,10 +951,23 @@ class Translator {
           JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
         );
       }
-      if (LIST_METHODS.has(method) && (method === 'join' || args.length > 0)) {
+      // `list.map?.(…)` asks whether the value has the method, which the
+      // translation can't.
+      if (
+        LIST_METHODS.has(method) &&
+        !node.optional &&
+        (method === 'join' || args.length > 0)
+      ) {
         return this.listMethod(method, object, args, scope);
       }
       return rejectCall('method-call', object);
+    }
+    if (
+      callee.type === 'Identifier' &&
+      scope.get(callee.name) === UNINITIALIZED
+    ) {
+      // A function the body declares.
+      return rejectCall('helper-call');
     }
     return rejectCall('method-call', callee);
   }
@@ -980,7 +998,8 @@ class Translator {
   ): Out {
     let receiver = this.expression(object, scope);
     let chain = receiver.chain;
-    if (!chain) {
+    // A `reduce` can give `null` itself, so what follows it tests again.
+    if (!chain || !isNonNull(chain.value)) {
       if (isNonNull(receiver)) {
         chain = { prefix: '', value: receiver };
       } else if (receiver.cheap) {
@@ -1150,12 +1169,8 @@ class Translator {
     let inner = new Map(scope);
     // A `var` is the callback's from its start, `undefined` until assigned.
     for (let statement of block) {
-      if (statement.type === 'VariableDeclaration') {
-        for (let declarator of statement.declarations) {
-          for (let name of bindingNames(declarator.id)) {
-            inner.set(name, UNINITIALIZED);
-          }
-        }
+      for (let name of this.varNames(statement)) {
+        inner.set(name, UNINITIALIZED);
       }
       this.topLevel.add(statement);
     }
@@ -1200,7 +1215,10 @@ class Translator {
 
   // A callback that isn't written where it is passed.
   private rejectCallback(node: t.Node, scope: Scope): void {
-    let root = node.type === 'MemberExpression' ? unwrap(node.object) : node;
+    let root = node;
+    while (root.type === 'MemberExpression') {
+      root = unwrap(root.object);
+    }
     if (
       root.type === 'Identifier' &&
       JS_GLOBALS.has(root.name) &&
@@ -1211,6 +1229,8 @@ class Translator {
     }
     if (node.type !== 'Identifier' && node.type !== 'MemberExpression') {
       this.within(scope, node);
+    } else if (root.type !== 'Identifier' && root.type !== 'ThisExpression') {
+      this.within(scope, root);
     }
     this.reject(node, 'callback-reference');
   }
@@ -1402,6 +1422,25 @@ class Translator {
       default:
         return [];
     }
+  }
+
+  // The names a statement declares with `var` at any depth, all of which
+  // belong to the function around it. Only statements hold statements of the
+  // same function, so expressions aren't searched.
+  private varNames(node: t.Node): string[] {
+    if (node.type === 'VariableDeclaration') {
+      return node.kind === 'var'
+        ? node.declarations.flatMap(({ id }) => this.patternNames(id))
+        : [];
+    }
+    if (!/Statement$|^SwitchCase$|^CatchClause$/.test(node.type)) {
+      return [];
+    }
+    return Object.values(node)
+      .flat()
+      .flatMap((child) =>
+        typeof child?.type === 'string' ? this.varNames(child) : [],
+      );
   }
 
   // A jq variable for `name`, holding `value` when it is known.

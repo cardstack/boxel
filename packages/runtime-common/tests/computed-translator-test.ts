@@ -671,6 +671,18 @@ const translates: Record<string, Translates> = {
     bxl: 'if .answers == null then null else [[.answers[] as $item | if js_truthy($item) then $item else empty end][] as $item_2 | js_number($item_2)] end',
     inputs: [{ answers: ['3', '', 0, null, true, '4.5'] }],
   },
+  'a reduce that gives null, before an optional chain': {
+    source: `function(this: Playlist) {
+      return this.songs.reduce((first, song) => first ?? song.tags, null)?.map((tag) => tag).join(', ') ?? 'None';
+    }`,
+    bxl: '((((if .songs == null then null else reduce .songs[] as $song (null; . as $first | if $first == null then $song.tags else $first end) end) as $list | if $list == null then null else js_join([$list[] as $tag | $tag]; ", ") end)) as $value | if $value == null then "None" else $value end)',
+    inputs: [
+      { songs: [] },
+      { songs: [{ tags: null }] },
+      { songs: [{ tags: [] }] },
+      { songs: [{ tags: null }, { tags: ['a', 'b'] }] },
+    ],
+  },
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
@@ -972,6 +984,35 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source:
       'function() { const n = 1; return this.a.map((x) => { const y = n; var n = x; return y; }); }',
     reasons: [['free-variable', 'n']],
+  },
+  'a function or a nested var a callback declares after its return, which hides the outer constant':
+    {
+      source:
+        'function() { const n = 1; const m = 2; return this.a.map((x) => { return n; function n() {} }).map((x) => { return m; if (x) { var m = 3; } }); }',
+      reasons: [
+        ['free-variable', 'n'],
+        ['free-variable', 'm'],
+      ],
+    },
+  'an optional call, which asks whether the value has the method': {
+    source:
+      "function() { return this.tags?.join?.(', ') ?? this.o.map?.((x) => x); }",
+    reasons: [
+      ['method-call', "this.tags?.join?.(', ')"],
+      ['method-call', 'this.o.map?.((x) => x)'],
+      ['callback', '(x) => x'],
+    ],
+  },
+  "a member of a call's result as a callback": {
+    source: 'function() { return this.a.filter(getHelpers(this.k).is.open); }',
+    reasons: [
+      ['callback-reference', 'getHelpers(this.k).is.open'],
+      ['helper-call', 'getHelpers(this.k)'],
+    ],
+  },
+  'a function the body declares': {
+    source: 'function() { return twice(this.a); function twice(n) {} }',
+    reasons: [['helper-call', 'twice(this.a)']],
   },
   'an accumulator that is changed in place': {
     source:

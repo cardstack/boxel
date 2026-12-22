@@ -80,10 +80,10 @@ that may be `null` gives `null` for the whole chain, as `?.` does.
 | `this-escape`                  | uses `this` other than to read a field: alone, passed on, through `this.constructor`, a private name, or in a function whose `this` isn't the card: an arrow `computeVia` or a `function` callback                       | `this.constructor.displayName` is `cardDisplayName`; the rest are rewrites                                                       |
 | `computed-member`              | reads a key computed from anything but a string or non-negative integer literal                                                                                                                                          | A rewrite                                                                                                                        |
 | `builtin-property`             | reads a JavaScript builtin property such as `.length`                                                                                                                                                                    | A new mapping, when the backlog shows it is worth one                                                                            |
-| `method-call`                  | calls a method the translator doesn't map on a value: `toFixed`, `trim`, `slice`, `find`                                                                                                                                 | A new mapping, when the backlog shows it is worth one                                                                            |
+| `method-call`                  | calls a method the translator doesn't map on a value: `toFixed`, `trim`, `slice`, `find`, or calls one with `?.()`, which asks whether the value has the method                                                          | A new mapping, when the backlog shows it is worth one                                                                            |
 | `helper-call`                  | calls a function the author wrote: a module function, an import, or a method of the card or another class                                                                                                                | The helper becomes an exported BXL `def` passed with `bxl.with`                                                                  |
 | `unsupported-builtin`          | uses a JavaScript global the translator doesn't map: `Math.trunc`, `parseFloat`, `JSON`, `Object.keys`                                                                                                                   | A new mapping, when the backlog shows it is worth one                                                                            |
-| `free-variable`                | reads an identifier that isn't a local constant, such as a module constant or an import, or reads a block's `let` or `const` before its declaration                                                                      | Inline the value                                                                                                                 |
+| `free-variable`                | reads an identifier that isn't a local constant, such as a module constant or an import, or reads a name of its own before its declaration                                                                               | Inline the value                                                                                                                 |
 | `reads-clock`                  | reads the current time: `new Date()`, `Date.now()`                                                                                                                                                                       | None by design: move it to a template                                                                                            |
 | `reads-random`                 | reads `Math.random()`                                                                                                                                                                                                    | None by design: store the value                                                                                                  |
 | `array-literal`                | builds an array with a spread or a hole                                                                                                                                                                                  | A rewrite                                                                                                                        |
@@ -136,11 +136,18 @@ will show them if they matter:
   host's time zone, so `js_string`, `js_add` and `js_join` refuse one. The
   translator can't tell a date from other values, so it translates the body
   and the evaluation fails.
-- **A property of the wrong kind of value is an error.** Reading `.name` from
+- **A value of the wrong kind can convert differently.** Reading `.name` from
   a string, a number or an array, or `['0']` from an array, gives a value or
-  `undefined` in JavaScript and an evaluation error in BXL. A typed field
-  holds the kind its type says, so this takes a field whose value doesn't
-  match its type.
+  `undefined` in JavaScript and an evaluation error in BXL. `map`, `filter`
+  or `reduce` on an object throws in JavaScript, and in BXL runs over the
+  object's values: `this.o.map((x) => x)` with `o` holding `{ z: 1 }` gives
+  `[1]`. A typed field holds the kind its type says, so this takes a field
+  whose value doesn't match its type.
+- **A long list can pass the evaluator's step limit.** An evaluation stops
+  with an error after 250,000 steps by default, where JavaScript gives a
+  value. A `reduce` that sums a list reaches it at around ten thousand items.
+  A callback that goes through the whole list again for each item reaches it
+  at around a hundred.
 - **The translator doesn't know the card's fields.** `this.anything` reads
   `.anything`; the resolver checks each read against the definition and marks
   a read it can't resolve as tainted.
