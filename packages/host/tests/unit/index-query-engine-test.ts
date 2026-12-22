@@ -274,6 +274,9 @@ module('Unit | query', function (hooks) {
       async lookupCachedDefinitionEntry() {
         return { status: 'not-cached' as const };
       },
+      async lookupCachedModuleEntry() {
+        return undefined;
+      },
       async invalidate(_realmURL: string): Promise<string[]> {
         // no-op for tests
         return [];

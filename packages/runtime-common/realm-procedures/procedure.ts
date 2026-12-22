@@ -9,7 +9,10 @@ import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
 import type { ResolvedCodeRef } from '../code-ref.ts';
-import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
+import type {
+  CachedDefinitionEntryResult,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -258,6 +261,17 @@ export interface RealmProcedureHost {
   // isn't built in time or the lookup failed transiently, and
   // `FilterRefersToNonexistentTypeError` where there is no such type.
   definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
+  // A module's whole entry in the realm's definition cache, every export it
+  // defines, read without rendering anything. Undefined when the cache
+  // doesn't hold the module yet.
+  cachedModuleDefinitions(
+    module: string,
+  ): Promise<DefinitionCacheEntry | undefined>;
+  // A module's whole entry, read through the cache as a request reads it: a
+  // miss renders the module, bounded by the request deadline, and throws
+  // `definition-not-ready` as `definitionEntry` does. Undefined where no such
+  // module exists.
+  moduleDefinitions(module: string): Promise<DefinitionCacheEntry | undefined>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;

@@ -515,7 +515,10 @@ import {
 } from './card-operations/explain.ts';
 import type { CallApiSender } from './card-operations/call-api.ts';
 import { withLocksAfterDrain } from './drain-before-locks.ts';
-import { requestDefinitionLookup } from './card-operations/request-definition-lookup.ts';
+import {
+  requestDefinitionLookup,
+  requestModuleDefinitions,
+} from './card-operations/request-definition-lookup.ts';
 import {
   assertCreationPathEntry,
   assertTravelsInEnvelope,
@@ -750,6 +753,12 @@ import {
   type DefinitionRead,
   type ReadDefinitionInput,
 } from './realm-procedures/procedures/read-definition.ts';
+import {
+  moduleDefinitionsDocument,
+  readModuleDefinitions,
+  type ModuleDefinitionsRead,
+  type ReadModuleDefinitionsInput,
+} from './realm-procedures/procedures/read-module-definitions.ts';
 import {
   indexingErrors,
   runStagedMessage,
@@ -4422,6 +4431,43 @@ const definitionCodec: RealmCodec<ReadDefinitionInput, DefinitionRead> = {
   },
 };
 
+// The module definitions route's codec around `readModuleDefinitions`: the
+// module is named by the `module` query parameter, as on the definition route.
+// No such module is the realm's 404, and a module not rendered in time a 503
+// that says when to retry.
+const moduleDefinitionsCodec: RealmCodec<
+  ReadModuleDefinitionsInput,
+  ModuleDefinitionsRead
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ module: codeRefNamedBy(request).module }),
+  encode: (read, { request, requestContext }) => {
+    if (!read) {
+      return notFound(
+        request,
+        requestContext,
+        `${codeRefNamedBy(request).module} is not a module`,
+      );
+    }
+    if (read.kind === 'not-ready') {
+      let error = new CardError(read.detail, {
+        status: 503,
+        title: read.title,
+        id: request.url,
+      });
+      if (read.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: read.retryAfterSeconds };
+      }
+      return responseWithError(error, requestContext);
+    }
+    return createResponse({
+      body: JSON.stringify(moduleDefinitionsDocument(read), null, 2),
+      init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+      requestContext,
+    });
+  },
+};
+
 // The type a definition request names. A parameter left out is empty, which
 // the procedure refuses.
 function codeRefNamedBy(request: Request): ResolvedCodeRef {
@@ -5819,6 +5865,11 @@ export class Realm {
         '/_definition',
         SupportedMimeType.JSONAPI,
         this.serve(readDefinition, definitionCodec),
+      )
+      .get(
+        '/_module-definitions',
+        SupportedMimeType.JSONAPI,
+        this.serve(readModuleDefinitions, moduleDefinitionsCodec),
       )
       // The realm's validated host routes, which answer for the whole realm
       // at once, so they are answered on the realm ACL alone too.
@@ -26000,6 +26051,10 @@ export class Realm {
         this.#definitionLookup.lookupCachedDefinitionEntry(codeRef),
       definitionEntry: (codeRef) =>
         this.#requestDefinitionLookup.lookupDefinitionEntry(codeRef),
+      cachedModuleDefinitions: (module) =>
+        this.#definitionLookup.lookupCachedModuleEntry(module),
+      moduleDefinitions: (module) =>
+        requestModuleDefinitions(this.#definitionLookup, module),
       stagedFile: async (run, path) => {
         let key = overlay(run);
         return key
