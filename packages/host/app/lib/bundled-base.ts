@@ -44,6 +44,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'card-serialization': () => import('@cardstack/base/card-serialization'),
   'cards-grid': () => import('@cardstack/base/cards-grid'),
   'code-ref': () => import('@cardstack/base/code-ref'),
+  'code-ref-browser': () => import('@cardstack/base/code-ref-browser'),
   'codemirror-editor': () => import('@cardstack/base/codemirror-editor'),
   color: () => import('@cardstack/base/color'),
   'color-field/components/advanced-color-picker': () =>
