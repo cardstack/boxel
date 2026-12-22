@@ -24,7 +24,7 @@ An editable JSON document: **JsonTree**'s treegrid with editing, undo, and a str
 
 **The document is owned after parsing.** `@json` and `@value` are starting points; later changes to them do not push into a live editor.
 
-**A blank document is a paste box.** With no `@json` or `@value`, or an empty `{}` or `[]`, an editable editor shows a textarea in place of the grid. Text that parses into a non-empty document becomes the tree on that keystroke, takes focus on its first row, and goes out through `@onChange`; text that still doesn't parse when the textarea loses focus shows the parser's message under it. A read-only or filtered blank document shows a notice instead, and `<:empty>` replaces both.
+**A blank document is a paste box.** With no `@json` or `@value`, or an empty `{}` or `[]`, an editable editor shows a textarea in place of the grid. Text that parses into a non-empty object or array becomes the tree on that keystroke, takes focus on its first row, and goes out through `@onChange`; a lone number, string, boolean or `null` waits until the textarea loses focus, since `1` is also the start of `123`. Text that still doesn't parse on blur shows the parser's message under it. Removing the last entry, or undoing back to an empty document, brings the paste box back and moves focus into it when focus was in the grid. A read-only or filtered blank document shows a notice instead, and `<:empty>` replaces both.
 
 **`@readonly` keeps navigation and copying.** A read-only JSON view is still a view you want to move around in.
 

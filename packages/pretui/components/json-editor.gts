@@ -169,6 +169,9 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   @tracked private seedText = '';
   /** Set on blur only — a half-typed `{` is not an error while you type. */
   @tracked private seedIssue: string | undefined = undefined;
+  /** An edit emptied the document while focus was in the grid, which is
+   * about to unmount; focus follows to the paste box. */
+  @tracked focusSeed = false;
 
   /** Editable and unfiltered: show the input. A no-match search or a
    * read-only document still wants a notice, because in those cases the
@@ -196,31 +199,51 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     const result = parseJson(text);
     // An empty `{}` parses fine but yields no rows, which would silently
     // swallow what was typed and leave the field looking untouched. Hold it
-    // until there is something to show.
-    if (result.ok && !isEmptyContainer(result.root)) {
-      this.history.push(this.doc);
-      this.edited = result.root;
-      this.historyTick = this.historyTick + 1;
-      this.seedText = '';
-      // The textarea that held focus is about to unmount; hand focus to the
+    // until there is something to show. A scalar waits for blur: `1` is
+    // valid JSON, and so is every prefix of `123`.
+    if (result.ok && (result.root.kind === 'object' || result.root.kind === 'array') && !isEmptyContainer(result.root)) {
+      // The textarea that holds focus is about to unmount; hand focus to the
       // tree's first row so a keyboard user isn't dropped onto the page.
-      this.navigating = true;
-      this.announce('JSON parsed into the editor.');
-      this.emit(result.root);
+      this.commitSeed(result.root, true);
     }
   };
 
   seedBlur = (): void => {
+    this.focusSeed = false;
     const text = this.seedText.trim();
     if (text === '') {
       this.seedIssue = undefined;
       return;
     }
     const result = parseJson(text);
+    if (result.ok && !isEmptyContainer(result.root)) {
+      this.commitSeed(result.root, false);
+      return;
+    }
     this.seedIssue = result.ok
       ? undefined
       : (result.diagnostics[0]?.message ?? 'That is not valid JSON.');
   };
+
+  private commitSeed(root: JsonNode, focusTree: boolean): void {
+    this.history.push(this.doc);
+    this.edited = root;
+    this.historyTick = this.historyTick + 1;
+    this.seedText = '';
+    this.focusSeed = false;
+    this.editingId = undefined;
+    this.focusId = undefined;
+    this.navigating = focusTree;
+    this.announce('JSON parsed into the editor.');
+    this.emit(root);
+  }
+
+  /** Call after any edit that replaces the document. */
+  private followFocusToSeed(next: JsonNode): void {
+    this.focusSeed =
+      isEmptyContainer(next) &&
+      document.activeElement?.closest('[role="treegrid"]') != null;
+  }
 
   get cannotUndo(): boolean {
     return !this.canUndo;
@@ -284,6 +307,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
       return false;
     }
     this.history.push(this.doc);
+    this.followFocusToSeed(result.root);
     this.edited = result.root;
     this.historyTick = this.historyTick + 1;
     this.announce(result.announcement);
@@ -409,6 +433,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     }
     this.clearPending();
     this.clearKeyDraft();
+    this.followFocusToSeed(previous);
     this.edited = previous;
     this.historyTick = this.historyTick + 1;
     this.announce('Undone.');
@@ -423,6 +448,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     }
     this.clearPending();
     this.clearKeyDraft();
+    this.followFocusToSeed(next);
     this.edited = next;
     this.historyTick = this.historyTick + 1;
     this.announce('Redone.');
@@ -747,6 +773,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
             @onInput={{this.seedInput}}
             aria-label={{this.seedLabel}}
             {{on 'blur' this.seedBlur}}
+            {{focusWhen this.focusSeed}}
             data-test-pretui-json-seed
           />
         </div>

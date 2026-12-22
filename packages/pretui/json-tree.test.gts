@@ -695,6 +695,29 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(state.lastJson, '{\n  "a": 1\n}', 'and the document is emitted');
   });
 
+  test('removing the last property brings back the paste box and moves focus into it', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1}';
+    await render(
+      <template><JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}} /></template>,
+    );
+    await click(rows('[data-json-action="remove"]')[0] as HTMLElement);
+    const seed = document.querySelector('[data-test-pretui-json-seed]');
+    assert.ok(seed, 'the paste box is back');
+    assert.strictEqual(document.activeElement, seed, 'and focus followed into it');
+    assert.strictEqual(state.lastJson, '{}', 'the empty document is emitted');
+  });
+
+  test('a scalar in the paste box waits for blur instead of committing on the first digit', async function (assert) {
+    const state = new Harness();
+    await render(<template><JsonEditor @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '1');
+    assert.ok(document.querySelector('[data-test-pretui-json-seed]'), 'still typing');
+    await fillIn('[data-test-pretui-json-seed]', '123');
+    await blur('[data-test-pretui-json-seed]');
+    assert.strictEqual(state.lastJson, '123', 'the whole number commits on blur');
+  });
+
   test('an invalid paste shows the parse error on blur and emits nothing', async function (assert) {
     const state = new Harness();
     await render(
@@ -706,8 +729,12 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(seed?.getAttribute('aria-invalid'), 'true', 'the paste box is marked invalid');
     const parsed = parseJson('{"a":}');
     const expected = parsed.ok ? '' : (parsed.diagnostics[0]?.message ?? '');
-    const description = (seed?.getAttribute('aria-describedby') ?? '')
+    // Read both, so the check holds whether the message is wired as a
+    // description or as an error message.
+    const description = [seed?.getAttribute('aria-describedby'), seed?.getAttribute('aria-errormessage')]
+      .join(' ')
       .split(/\s+/)
+      .filter(Boolean)
       .map((id) => document.getElementById(id)?.textContent ?? '')
       .join(' ');
     assert.true(expected !== '' && description.includes(expected), `the parser's message is shown: ${expected}`);
