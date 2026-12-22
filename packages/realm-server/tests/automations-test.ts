@@ -292,7 +292,7 @@ module(basename(import.meta.filename), function () {
           ['Block/3.json', 'Block/4.json'],
           rri(`${REALM_URL}Automation/other`),
         );
-        let limits = { folder: 3, total: 100 };
+        let limits = { folder: 2, total: 100 };
         assert.strictEqual(await pausedBy(limits), 'active');
 
         await created(['Block/5.json']);
@@ -307,7 +307,7 @@ module(basename(import.meta.filename), function () {
 
       test('the files of every folder together pause it', async function (assert) {
         await switchOn();
-        let limits = { folder: 100, total: 3 };
+        let limits = { folder: 100, total: 2 };
         await created(['a/1.json', 'b/1.json']);
         assert.strictEqual(await pausedBy(limits), 'active');
         await created(['c/1.json']);
@@ -323,7 +323,7 @@ module(basename(import.meta.filename), function () {
         );
         await created(['a/1.json']);
         assert.strictEqual(
-          await pausedBy({ folder: 1, total: 1 }),
+          await pausedBy({ folder: 0, total: 0 }),
           'requested',
         );
       });

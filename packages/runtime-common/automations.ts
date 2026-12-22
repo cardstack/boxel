@@ -180,7 +180,7 @@ export type AutomationState =
 // - `realm-archived`: its realm was archived.
 // - `repeated-failures`: its own runs failed `AUTOMATION_FAILURES_BEFORE_PAUSE`
 //   times in a row (see `pauseAfterRepeatedFailures`).
-// - `too-many-files`: the files its runs created reached a limit (see
+// - `too-many-files`: the files its runs created passed a limit (see
 //   `pauseForTooManyFiles`).
 // - `invalid-declaration`: a run came due while its card didn't read as a
 //   declaration, such as a cron trigger that fires more often than the
@@ -1299,7 +1299,7 @@ export async function pauseAfterRepeatedFailures(
 }
 
 // Pauses the automation with `too-many-files` when the files its runs created
-// that still exist have reached one of `limits`, as
+// that still exist have passed one of `limits`, as
 // `pauseAfterRepeatedFailures` pauses it for its failures: only an active
 // automation, or one waiting for credits, pauses, and `reporters` hear of it.
 // A resume doesn't ask for files to be deleted first. An automation resumed

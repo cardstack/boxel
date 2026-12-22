@@ -239,12 +239,14 @@ export async function runAutomationAttempt(
 
 // Once the run has ended, however it ended (this attempt's finish, a cap or a
 // refused credential that the realm server ended it at, or an earlier
-// attempt), pauses its automation when the run shows it should stop: an error
-// when its own runs have now failed `failuresBeforePause` times in a row, and
-// a complete run when the files its runs created have reached a limit. Both
-// are read from what the runs recorded, so an attempt that finds the run
-// already over asks again harmlessly. A failure to pause is logged: the run's
-// outcome is recorded already, and the next run asks again.
+// attempt), pauses its automation when the run shows it should stop: when the
+// files its runs created have passed a limit, or else, after an error, when
+// its own runs have now failed `failuresBeforePause` times in a row. A run
+// that failed can have created files too, since a commit that fails partway
+// keeps the ones it wrote. Both are read from what the runs recorded, so an
+// attempt that finds the run already over asks again harmlessly. A failure to
+// pause is logged: the run's outcome is recorded already, and the next run
+// asks again.
 async function pauseIfRunShows(
   ctx: AutomationAttemptContext,
   runId: string,
@@ -255,22 +257,23 @@ async function pauseIfRunShows(
   };
   try {
     let run = await getAutomationRun(ctx.dbAdapter, runId);
-    if (run?.state === 'complete') {
-      if (
-        await pauseForTooManyFiles(
-          ctx.dbAdapter,
-          run.automationId,
-          ctx.fileLimits,
-          reporters,
-        )
-      ) {
-        ctx.log.warn(
-          `automation ${run.automationId} paused: its runs created too many files; the last was run ${runId}`,
-        );
-      }
+    if (!run?.finishedAt) {
       return;
     }
-    if (run?.state !== 'error') {
+    if (
+      await pauseForTooManyFiles(
+        ctx.dbAdapter,
+        run.automationId,
+        ctx.fileLimits,
+        reporters,
+      )
+    ) {
+      ctx.log.warn(
+        `automation ${run.automationId} paused: its runs created too many files; the last was run ${runId}`,
+      );
+      return;
+    }
+    if (run.state !== 'error') {
       return;
     }
     let result = await pauseAfterRepeatedFailures(

@@ -1,7 +1,8 @@
 import QUnit from 'qunit';
 import type { Readable } from 'stream';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { mkdirSync } from 'fs';
+import { basename, join } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -35,6 +36,10 @@ import {
 } from '@cardstack/runtime-common';
 import type { JobEventContent } from '@cardstack/base/matrix-event';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  partialWritePath,
+  type LocalPath,
+} from '@cardstack/runtime-common/paths';
 import { presentsAsRunToken } from '@cardstack/runtime-common/run-token';
 import {
   setAutomationRunTelemetrySink,
@@ -1011,7 +1016,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a run that takes its automation to the file limit completes, and pauses the automation', async function (assert) {
+  test('a run that takes its automation past the file limit completes, and pauses the automation', async function (assert) {
     let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
     await query(dbAdapter, [
       'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
@@ -1033,7 +1038,7 @@ module(basename(import.meta.filename), function (hooks) {
         }),
         {
           input: { triggerKind: undefined },
-          fileLimits: { folder: 2, total: 100 },
+          fileLimits: { folder: 1, total: 100 },
         },
       );
       let [row] = await query(dbAdapter, [
@@ -1046,8 +1051,53 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       await readFile('out/second.txt'),
       'second',
-      'the run that reached the limit keeps what it wrote',
+      'the run that passed the limit keeps what it wrote',
     );
+  });
+
+  test('a run whose commit fails partway pauses its automation for the files it had written', async function (assert) {
+    let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
+    await query(dbAdapter, [
+      'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
+      param(automationId),
+      ',',
+      param(ri(realm.url)),
+      ',',
+      param(OWNER),
+      ", 'active', '{}'::jsonb, '{}'::jsonb, now())",
+    ]);
+    // A directory where the realm assembles the run's last file before moving
+    // it into place, so writing that file fails after the others are written.
+    mkdirSync(
+      join(
+        realm.dir!,
+        partialWritePath('out/c.txt' as LocalPath),
+        'in-the-way',
+      ),
+      { recursive: true },
+    );
+    let run = await newRun({ trigger: 'nightly' });
+    let result = await attempt(
+      run,
+      stubTab([], {
+        writes: { 'out/a.txt': 'a', 'out/b.txt': 'b', 'out/c.txt': 'c' },
+        answer: { state: 'complete' },
+      }),
+      {
+        input: { triggerKind: undefined },
+        fileLimits: { folder: 1, total: 100 },
+      },
+    );
+    assert.strictEqual(result.state, 'error');
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+      'commit-failed',
+    );
+    let [row] = await query(dbAdapter, [
+      'SELECT pause_reason FROM automations WHERE automation_id =',
+      param(automationId),
+    ]);
+    assert.strictEqual(row?.pause_reason, 'too-many-files');
   });
 
   test("five runs in a row that end on a realm call the script didn't catch pause the automation", async function (assert) {

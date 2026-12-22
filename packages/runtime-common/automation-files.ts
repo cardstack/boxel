@@ -85,7 +85,7 @@ export async function forgetAutomationFiles(
 }
 
 // How many files that exist an automation's runs may have created: in one
-// folder, and in all. A run after which the automation is at either pauses it
+// folder, and in all. A run after which the automation is past either pauses it
 // (see `pauseForTooManyFiles`).
 //
 // Credits don't bound this. Small files cost almost nothing to store, while
@@ -98,8 +98,8 @@ export interface AutomationFileLimits {
   total: number;
 }
 
-// Whether the files the automation's runs created that still exist have
-// reached one of `limits`.
+// Whether the files the automation's runs created that still exist number more
+// than one of `limits` allows.
 export async function hasTooManyAutomationFiles(
   querier: Querier,
   automationId: RealmResourceIdentifier,
@@ -111,7 +111,7 @@ export async function hasTooManyAutomationFiles(
     param(automationId),
     `GROUP BY realm_url, regexp_replace(file_path, '[^/]*$', '')) folders`,
   ]);
-  return Number(row!.total) >= total || Number(row!.folder) >= folder;
+  return Number(row!.total) > total || Number(row!.folder) > folder;
 }
 
 // One file an automation's runs created, and the bytes it takes:

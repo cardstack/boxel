@@ -6,6 +6,7 @@ scope:
   - packages/realm-server/node-realm.ts
   - packages/realm-server/lib/upload-staging.ts
   - packages/realm-server/lib/realm-policy-pointer.ts
+  - packages/realm-server/lib/realm-registry-backfill.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
   - packages/realm-server/handlers/handle-download-realm.ts
   - packages/realm-server/scripts/start-*.sh
@@ -46,8 +47,8 @@ directory or read the whole directory.
 ### 1.3. An automation has a file limit
 
 An automation MUST pause once the files its runs created that still exist
-reach a limit, for one folder or in all. The limit counts files, not bytes or
-credits.
+pass a limit, for one folder or in all, whether the run that passed it
+succeeded or failed. The limit counts files, not bytes or credits.
 
 ## 2. Rationale
 
