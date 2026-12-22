@@ -731,6 +731,25 @@ function olderPendingExclusive(): string {
              AND (p.created_at, p.id) < (j.created_at, j.id)`;
 }
 
+// How long a job waited before a worker claimed it, for the claim's log line:
+// its wait since it was created and, when a coalesce join raised its priority,
+// its wait since then. Postgres returns the bigint waits as strings on some
+// adapters, and `waitAtPriorityMs` is null for a job never raised, which logs
+// exactly as it did before the raise time was recorded.
+export function describeQueueWait(
+  queueWaitMs: number | string | null,
+  waitAtPriorityMs: number | string | null,
+  priority: number,
+): string {
+  let wait = queueWaitMs == null ? NaN : Number(queueWaitMs);
+  let atPriority = waitAtPriorityMs == null ? NaN : Number(waitAtPriorityMs);
+  return `${Number.isFinite(wait) ? `${wait}ms` : 'an unknown wait'} in queue${
+    Number.isFinite(atPriority)
+      ? ` (${atPriority}ms since its priority was raised to ${priority})`
+      : ''
+  }`;
+}
+
 // Called as a worker starts running a job; the function it returns is called
 // once the job settles or is abandoned at its deadline. Lets the process that
 // hosts the runner record what a job costs it (memory, for one) without the
@@ -1169,23 +1188,19 @@ export class PgQueueRunner implements QueueRunner {
           // user's publish joined reads as a user who waited for the sweep's
           // whole age.
           let queueWaitMs = Number(jobIsStillEligible[0].queue_wait_ms);
-          let rawWaitAtPriority = jobIsStillEligible[0].wait_at_priority_ms;
-          let waitAtPriorityMs =
-            rawWaitAtPriority == null ? NaN : Number(rawWaitAtPriority);
           log.info(
-            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s in queue%s`,
+            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s`,
             this.#workerId,
             jobToRun.id,
             jobToRun.job_type,
             jobToRun.priority,
             jobToRun.concurrency_group,
             jobToRun.lane_family ?? jobToRun.concurrency_group,
-            Number.isFinite(queueWaitMs)
-              ? `${queueWaitMs}ms`
-              : 'an unknown wait',
-            Number.isFinite(waitAtPriorityMs)
-              ? ` (${waitAtPriorityMs}ms since its priority was raised to ${jobToRun.priority})`
-              : '',
+            describeQueueWait(
+              jobIsStillEligible[0].queue_wait_ms,
+              jobIsStillEligible[0].wait_at_priority_ms,
+              jobToRun.priority,
+            ),
           );
           log.debug(
             `%s: claimed job %s, reservation %s`,

@@ -7,6 +7,7 @@ import {
 } from './helpers/index.ts';
 
 import {
+  describeQueueWait,
   PgAdapter,
   PgQueuePublisher,
   PgQueueRunner,
@@ -1334,6 +1335,23 @@ module(basename(import.meta.filename), function () {
         String(afterLowerJoin.priority_raised_at),
         String(raised.priority_raised_at),
         'a join at a lower priority keeps the earlier raise time',
+      );
+    });
+    test('the claim log reports the wait since a raise only for a raised job', function (assert) {
+      assert.strictEqual(
+        describeQueueWait('1500', null, systemInitiatedPriority),
+        '1500ms in queue',
+        'a job never raised logs its wait as before',
+      );
+      assert.strictEqual(
+        describeQueueWait('7200000', '3000', userInitiatedPriority),
+        `7200000ms in queue (3000ms since its priority was raised to ${userInitiatedPriority})`,
+        'a raised job also logs its wait at its new priority',
+      );
+      assert.strictEqual(
+        describeQueueWait(null, 0, userInitiatedPriority),
+        `an unknown wait in queue (0ms since its priority was raised to ${userInitiatedPriority})`,
+        'a raise just now is still reported, and a missing wait is not read as 0',
       );
     });
 
