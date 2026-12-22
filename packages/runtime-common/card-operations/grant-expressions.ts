@@ -6,7 +6,11 @@ import {
 } from '../anonymous-access.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
 import { profileRefusals, type RequestContextCall } from './policy-profile.ts';
-import { requestBxl, type RequestTransformProgram } from './request-bxl.ts';
+import {
+  RequestBxlFault,
+  requestBxl,
+  type RequestTransformProgram,
+} from './request-bxl.ts';
 
 // ============================================================================
 // The expressions a grant carries besides its `where`, which settle how it
@@ -87,6 +91,12 @@ async function evaluateGrantExpression(
     );
     return { value };
   } catch (e: unknown) {
+    // The runner couldn't run the expression at all, which is the server's
+    // failure, not a fault in the policy, so it isn't reported as the
+    // expression failing.
+    if (e instanceof RequestBxlFault) {
+      throw e;
+    }
     return { failed: errorKind(e) };
   }
 }

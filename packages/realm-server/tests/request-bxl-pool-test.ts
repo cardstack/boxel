@@ -232,4 +232,58 @@ module(basename(import.meta.filename), function (hooks) {
       await starved.close();
     }
   });
+
+  test("realms take turns, so two realms' runaway backlogs leave a third waiting about one budget", async function (assert) {
+    await Promise.all([
+      pool.runTransform('1', null, {}, REALM_A),
+      pool.runTransform('1', null, {}, REALM_B),
+    ]);
+    let runaways = [];
+    for (let realm of [REALM_A, REALM_B]) {
+      for (let i = 0; i < 4; i++) {
+        runaways.push(
+          pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}, realm).catch((e) => e),
+        );
+      }
+    }
+    let started = performance.now();
+    assert.strictEqual(
+      await pool.runTransform('.n', { n: 7 }, {}, 'https://realm-c.example/'),
+      7,
+    );
+    let waited = performance.now() - started;
+    // Behind eight queued runaways first-in, first-out, it would wait four
+    // budgets; taking turns, it runs when the first budget runs out.
+    assert.ok(
+      waited < 600,
+      `answered after about one budget (${Math.round(waited)} ms)`,
+    );
+    await Promise.all(runaways);
+  });
+
+  test("a grant expression the runner can't run is the server's failure, not the expression's", async function (assert) {
+    let compiled = compileGrantExpression(
+      bxl as unknown as GrantExpressionParser,
+      'blocklist',
+      '"192.0.2.1"',
+    );
+    if ('problem' in compiled) {
+      throw new Error(`fixture does not compile: ${compiled.problem}`);
+    }
+    let previous = requestBxl();
+    await pool.close();
+    setRequestBxlRunner(pool);
+    try {
+      await assert.rejects(
+        settleTraffic(
+          { blocklist: compiled },
+          { realmURL: REALM_A },
+          { requests: 300, windowSeconds: 60 },
+        ),
+        (e: unknown) => e instanceof RequestBxlFault,
+      );
+    } finally {
+      setRequestBxlRunner(previous);
+    }
+  });
 });

@@ -25,8 +25,9 @@
 //
 // A thread runs one program at a time, so terminating it fails only that
 // program. No realm, the one each program is evaluated for, holds more than
-// all but one of the threads at once, so one realm's runaway programs leave a
-// thread for every other realm.
+// all but one of the threads at once, and realms take turns for a free
+// thread, so other realms' programs wait at most about one budget behind any
+// number of runaway ones.
 //
 // A thread that can't start, because it dies before BXL has loaded, fails the
 // programs waiting for it with a `RequestBxlFault`, and the pool waits
@@ -139,6 +140,10 @@ export class RequestBxlPool implements RequestBxlRunner {
   #queue: Job[] = [];
   #nextJobId = 0;
   #closed = false;
+  // When each realm last had a job taken by a thread, as a count of jobs
+  // taken. A realm's entry goes once it has nothing queued or running.
+  #lastTurn = new Map<string, number>();
+  #turns = 0;
   // Until when no thread is started, after one failed to start, and why it
   // failed.
   #startBlockedUntil = 0;
@@ -281,9 +286,7 @@ export class RequestBxlPool implements RequestBxlRunner {
 
   #dispatch() {
     while (this.#queue.length > 0) {
-      let index = this.#queue.findIndex(
-        (job) => this.#held(job.realm) < this.perRealm,
-      );
+      let index = this.#next();
       if (index === -1) {
         return;
       }
@@ -312,6 +315,32 @@ export class RequestBxlPool implements RequestBxlRunner {
     }
   }
 
+  // The queued job to run next: from the realm under its cap that a thread
+  // last took a job from longest ago, so realms take turns and one realm's
+  // backlog never makes another wait longer than one budget for a thread.
+  // Within a realm, jobs run in the order they were queued.
+  #next(): number {
+    let best = -1;
+    let bestTurn = Infinity;
+    let seen = new Set<string>();
+    for (let i = 0; i < this.#queue.length; i++) {
+      let { realm } = this.#queue[i];
+      if (seen.has(realm)) {
+        continue;
+      }
+      seen.add(realm);
+      if (this.#held(realm) >= this.perRealm) {
+        continue;
+      }
+      let turn = this.#lastTurn.get(realm) ?? -1;
+      if (turn < bestTurn) {
+        best = i;
+        bestTurn = turn;
+      }
+    }
+    return best;
+  }
+
   #held(realm: string): number {
     let held = 0;
     for (let thread of this.#threads) {
@@ -323,6 +352,7 @@ export class RequestBxlPool implements RequestBxlRunner {
   }
 
   #run(thread: Thread, job: Job) {
+    this.#lastTurn.set(job.realm, this.#turns++);
     thread.job = job;
     job.thread = thread;
     // A busy thread holds the process open, so a caller awaiting its answer
@@ -567,6 +597,12 @@ export class RequestBxlPool implements RequestBxlRunner {
       thread.worker.unref();
     }
     this.#jobs++;
+    if (
+      this.#held(job.realm) === 0 &&
+      !this.#queue.some((queued) => queued.realm === job.realm)
+    ) {
+      this.#lastTurn.delete(job.realm);
+    }
     finish(job);
     if (!this.#closed) {
       this.#dispatch();
