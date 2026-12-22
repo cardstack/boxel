@@ -178,12 +178,6 @@ export class TabsUsage extends GlimmerComponent {
       }
       .tabs-usage-title {
         margin: var(--boxel-sp-xl) 0 var(--boxel-sp-xs);
-        font-family: var(--boxel-section-heading-font-family);
-        font-size: var(--boxel-section-heading-font-size);
-        font-weight: var(--boxel-section-heading-font-weight);
-        line-height: var(--boxel-section-heading-line-height);
-        letter-spacing: var(--boxel-section-heading-letter-spacing);
-        color: var(--foreground);
       }
       .tabs-header {
         display: flex;
@@ -191,10 +185,8 @@ export class TabsUsage extends GlimmerComponent {
         gap: var(--boxel-sp-xs);
       }
       .tabs-title {
-        margin: 0;
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
-        color: var(--foreground);
       }
       .tabs-panel {
         margin-top: var(--boxel-sp);

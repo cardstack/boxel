@@ -41,6 +41,7 @@ class Dashboard extends Component {
         @value={{this.active}}
         @onValueChange={{this.select}}
         @panelId={{this.panelId}}
+        @label='Dashboard'
       />
     </header>
     <section
