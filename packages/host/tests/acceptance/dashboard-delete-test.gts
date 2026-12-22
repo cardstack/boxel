@@ -1,5 +1,6 @@
 import {
   click,
+  find,
   findAll,
   settled,
   waitFor,
@@ -244,6 +245,48 @@ export class Person extends CardDef {}
       recentFilesService.recentFiles,
       [`${sharedRealmURL}index.json`],
       'deleting a workspace removes its files from recent files',
+    );
+  });
+
+  // An open modal dialog whose ancestor moves leaves the top layer without
+  // closing, so a tile that re-sorts must not carry its dialog with it.
+  test('the delete confirmation stays modal when another workspace moves ahead of it', async function (assert) {
+    setDashboardWidth('40rem');
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    let hour = 60 * 60 * 1000;
+    for (let [i, url] of [
+      ownedRealmURL,
+      sharedRealmURL,
+      readOnlyRealmURL,
+      delegatedOwnerRealmURL,
+    ].entries()) {
+      overrideRealmInfo(url, {
+        updatedAt: new Date(TEST_CLOCK_INSTANT - i * hour).toISOString(),
+      });
+    }
+    await settled();
+
+    let modal = `[data-test-delete-modal="${ownedRealmURL}"]`;
+    await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
+    await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+    await waitFor(modal);
+
+    // A write to another workspace makes it the most recently updated.
+    overrideRealmInfo(sharedRealmURL, {
+      updatedAt: new Date(TEST_CLOCK_INSTANT + hour).toISOString(),
+    });
+    await settled();
+
+    assert.deepEqual(
+      findAll(RECENT_TILES)
+        .slice(0, 2)
+        .map((el) => el.getAttribute('data-test-workspace')),
+      ['Shared Workspace', 'Owned Workspace'],
+      'the other workspace moves ahead of the open one',
+    );
+    assert.true(
+      find(modal)?.matches(':modal'),
+      'the confirmation is still modal',
     );
   });
 
