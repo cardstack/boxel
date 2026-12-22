@@ -5,6 +5,7 @@ import type Router from '@koa/router';
 import { CLIENT_IP_HEADER, DBRateLimitStore } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { fullRequestURL } from '../../middleware/index.ts';
+import { sizeLimitsFromEnv } from '../size-limits.ts';
 import { checksItself } from '../route-guards.ts';
 import {
   handleMCPMethodNotAllowed,
@@ -153,8 +154,13 @@ export function registerOAuthProviderRoutes(
     // One configuration for every limit a tool call is held to: the handler
     // applies its size and time limits and takes each call's token from the
     // `call` bucket, and the in-process access the prerender pool's buckets,
-    // all counted in the database so every replica shares them.
-    let limits = DEFAULT_LIMITS;
+    // all counted in the database so every replica shares them. A write's
+    // files are held to the realm's own size limits, read as the server
+    // reads them, so the connector refuses what the realm would.
+    let limits = {
+      ...DEFAULT_LIMITS,
+      writeBytes: sizeLimitsFromEnv(),
+    };
     let mcpLimits = {
       rate: limits.rate,
       resultBytes: limits.resultBytes,
