@@ -462,7 +462,8 @@ export default class CardChooserModal extends Component<Signature> {
           preselectConsumingRealm: opts.preselectConsumingRealm,
           lockConsumingRealm: opts.lockConsumingRealm,
         });
-        // Text still waiting for the chooser underneath belongs to that one.
+        // One task serves the whole stack, so a chooser opening on top must not
+        // read as searching for text typed in the one underneath.
         this.debouncedSetSearchKey.cancelAll();
         this.stateStack.push(cardChooserState);
       } finally {

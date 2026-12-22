@@ -544,7 +544,7 @@ module('Integration | card-chooser', function (hooks) {
       );
     });
 
-    test('closing the chooser while typing leaves the next one empty', async function (assert) {
+    test('a chooser reopened after closing mid-typing starts empty', async function (assert) {
       await waitFor('[data-test-card-chooser-modal]');
       await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
       await settled();
