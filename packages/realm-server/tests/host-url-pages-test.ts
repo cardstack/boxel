@@ -414,6 +414,7 @@ module(basename(import.meta.filename), function (hooks) {
           fileSystem: {
             'realm.json': openRealmConfig(),
             'home.gts': HOME_MODULE,
+            'notes.md': '# Open notes\n\nThe owner drew this file.\n',
             'member.gts': MEMBER_MODULE,
             'staff/ada.json': card('../member', 'Member', {
               slug: 'ada-lovelace',
@@ -986,6 +987,25 @@ module(basename(import.meta.filename), function (hooks) {
       markup(after.text),
       0,
       'the markup rendered before the move is not served, though the search was just answered',
+    );
+  });
+
+  test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {
+    let [row] = (await query(db, [
+      `SELECT isolated_html FROM prerendered_html WHERE url =`,
+      param(`${OPEN}notes.md`),
+      `AND type = 'file'`,
+    ])) as { isolated_html: string | null }[];
+    assert.true(
+      Boolean(row?.isolated_html?.includes('The owner drew this file')),
+      "the realm's own rendering of the file holds its markup",
+    );
+
+    let response = await page('/notes.md', OPEN_HOST);
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.false(
+      response.text.includes('The owner drew this file'),
+      'the page renders in the browser as the visitor',
     );
   });
 
