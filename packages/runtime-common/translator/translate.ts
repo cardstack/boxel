@@ -8,9 +8,10 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // value the JavaScript did. It is deterministic and runs no code: an AST
 // pattern matcher over the forms the computed-fields survey found most often
 // (field picks, `??`, `&&` and `||`, ternaries, `if` chains and `switch`
-// over literals, local constants, arithmetic and comparisons). Anything else
-// is rejected with a reason code from `reasons.ts`, every reason the body
-// holds, so the backlog sees all of what stands between a body and BXL.
+// over literals, local constants, arithmetic and comparisons, string
+// building, and list `map`, `filter`, `reduce` and `join`). Anything else is
+// rejected with a reason code from `reasons.ts`, every reason the body holds,
+// so the backlog sees all of what stands between a body and BXL.
 //
 // The output is plain jq (`bxl(jq`…`)`), so a field name never resolves
 // against a label. JavaScript's coercions come from the js-semantics helpers
@@ -18,8 +19,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
 // `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
-// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`, and
-// `js_index` for a numeric index.
+// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
+// `js_index` for a numeric index, and `js_join` for `join`.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -104,15 +105,32 @@ function parseFunction(
 class TooLarge extends Error {}
 
 // A translated expression. `kind` is `bool` when the value is always a
-// boolean, so a condition can use it without `js_truthy`. `cheap` is true for
-// a path, a variable or a literal, which can be repeated rather than bound.
+// boolean, so a condition can use it without `js_truthy`, and `string` when
+// it is always a string, so a template literal can use it without
+// `js_string`. `cheap` is true for a path, a variable or a literal, which can
+// be repeated rather than bound. `nonNull` is true for a value of another
+// kind that is never `null`, such as a list the body builds.
 interface Out {
   code: string;
-  kind: 'bool' | 'value';
+  kind: 'bool' | 'string' | 'value';
   cheap: boolean;
+  nonNull?: boolean;
+  chain?: Chain;
 }
 
-type Scope = ReadonlyMap<string, string>;
+// The parts of a list method's result, kept so the next method in the chain
+// extends `value` instead of testing for `null` again. When `test` is set,
+// the result is `null` if `test` is, as optional chaining skips the rest of
+// its chain, and `value` otherwise. `prefix` binds what `test` names.
+interface Chain {
+  prefix: string;
+  test?: string;
+  value: Out;
+}
+
+type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
+
+type Scope = ReadonlyMap<string, Out>;
 
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
 
@@ -171,9 +189,19 @@ const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
   pow: { builtin: 'js_pow', arity: 2 },
 };
 
-// Marks a block's `let` or `const` name before its declaration, where
-// JavaScript refuses to read it.
-const UNINITIALIZED = '';
+// The functions with a js-semantics builtin that a list method can take by
+// name: each reads only its first argument.
+const CALLBACK_BUILTINS = new Map([
+  ['Boolean', 'js_truthy'],
+  ['Number', 'js_number'],
+  ['String', 'js_string'],
+]);
+
+const LIST_METHODS = new Set(['map', 'filter', 'reduce', 'join']);
+
+// Marks a name before its declaration: a `let` or `const`, which JavaScript
+// refuses to read, or a callback's `var`, which hides an outer constant.
+const UNINITIALIZED: Out = { code: '', kind: 'value', cheap: true };
 
 const JQ_KEYWORDS = new Set([
   'and',
@@ -205,7 +233,10 @@ class Translator {
   private offset: number;
   // An arrow function's `this` is its definition's, not the card.
   private thisIsCard = true;
-  // The function body's own statements, the only place a `var` is scoped
+  // Set inside a `reduce` body, where jq's `.` is the accumulator: the
+  // variable that holds the card, named once a field is read through it.
+  private card: { variable?: Out } | undefined;
+  // The function bodies' own statements, the only place a `var` is scoped
   // the way a translated binding is.
   private topLevel = new Set<t.Statement>();
   // Inside a rejected loop, whose `break` and `continue` are its own.
@@ -224,8 +255,8 @@ class Translator {
   }
 
   // Translates `nodes` only for the reasons they hold, so a rejected node's
-  // children still report theirs. A function's body isn't visited: the
-  // function is already a `callback`.
+  // children still report theirs. The body of a function that is itself a
+  // `callback` reason isn't visited.
   private within(scope: Scope, ...nodes: (t.Node | null | undefined)[]): void {
     for (let node of nodes) {
       if (!node) {
@@ -254,9 +285,18 @@ class Translator {
   private bound(scope: Scope, names: string[]): Scope {
     let inner = new Map(scope);
     for (let name of names) {
-      inner.set(name, this.fresh(name));
+      inner.set(name, this.variable(name));
     }
     return inner;
+  }
+
+  // A field of the card.
+  private field(key: string): Out {
+    if (!this.card) {
+      return memberOf(undefined, key);
+    }
+    this.card.variable ??= this.variable('card');
+    return memberOf(this.card.variable, key);
   }
 
   translateFunction(node: t.Node): string {
@@ -494,9 +534,9 @@ class Translator {
         let init = declarator.init
           ? this.expression(declarator.init, inner)
           : NULL;
-        let name = this.fresh(id.name);
-        bindings.push(`${term(init)} as ${name}`);
-        inner.set(id.name, name);
+        let variable = this.variable(id.name, init);
+        bindings.push(`${term(init)} as ${variable.code}`);
+        inner.set(id.name, variable);
       } else if (id.type === 'ObjectPattern' && declarator.init) {
         // `const { a, b } = this` reads fields of the card.
         let fromCard =
@@ -505,56 +545,64 @@ class Translator {
           ? undefined
           : this.expression(declarator.init, inner);
         if (base && !base.cheap) {
-          let temp = this.fresh('value');
-          bindings.push(`${term(base)} as ${temp}`);
-          base = { code: temp, kind: 'value', cheap: true };
+          let temp = this.variable('value', base);
+          bindings.push(`${term(base)} as ${temp.code}`);
+          base = temp;
         }
-        for (let property of id.properties) {
-          if (
-            property.type !== 'ObjectProperty' ||
-            property.computed ||
-            property.value.type !== 'Identifier' ||
-            (property.key.type !== 'Identifier' &&
-              property.key.type !== 'StringLiteral')
-          ) {
-            this.reject(property, 'destructuring');
-            this.within(
-              inner,
-              property.type === 'ObjectProperty' && property.computed
-                ? property.key
-                : undefined,
-            );
-            for (let name of this.patternNames(property)) {
-              inner.set(name, this.fresh(name));
-            }
-            continue;
-          }
-          let key =
-            property.key.type === 'Identifier'
-              ? property.key.name
-              : property.key.value;
-          if (BUILTIN_PROPERTIES.has(key)) {
-            this.reject(
-              property,
-              fromCard ? 'this-escape' : 'builtin-property',
-            );
-            inner.set(property.value.name, this.fresh(property.value.name));
-            continue;
-          }
-          let name = this.fresh(property.value.name);
-          bindings.push(`${term(memberOf(base, key))} as ${name}`);
-          inner.set(property.value.name, name);
-        }
+        bindings.push(...this.destructure(id, base, inner));
       } else {
         this.reject(id, 'destructuring');
         this.within(inner, declarator.init);
         for (let name of this.patternNames(id)) {
-          inner.set(name, this.fresh(name));
+          inner.set(name, this.variable(name));
         }
       }
     }
-    let body = next(inner);
-    return bindings.map((binding) => `${binding} | `).join('') + body;
+    return bound(bindings, next(inner));
+  }
+
+  // Binds each name in `pattern` to its property of `base`, or to a field of
+  // the card when `base` is undefined, and returns the jq bindings.
+  private destructure(
+    pattern: t.ObjectPattern,
+    base: Out | undefined,
+    inner: Map<string, Out>,
+  ): string[] {
+    let bindings: string[] = [];
+    for (let property of pattern.properties) {
+      if (
+        property.type !== 'ObjectProperty' ||
+        property.computed ||
+        property.value.type !== 'Identifier' ||
+        (property.key.type !== 'Identifier' &&
+          property.key.type !== 'StringLiteral')
+      ) {
+        this.reject(property, 'destructuring');
+        this.within(
+          inner,
+          property.type === 'ObjectProperty' && property.computed
+            ? property.key
+            : undefined,
+        );
+        for (let name of this.patternNames(property)) {
+          inner.set(name, this.variable(name));
+        }
+        continue;
+      }
+      let key =
+        property.key.type === 'Identifier'
+          ? property.key.name
+          : property.key.value;
+      let variable = this.variable(property.value.name);
+      inner.set(property.value.name, variable);
+      if (BUILTIN_PROPERTIES.has(key)) {
+        this.reject(property, base ? 'builtin-property' : 'this-escape');
+        continue;
+      }
+      let value = base ? memberOf(base, key) : this.field(key);
+      bindings.push(`${term(value)} as ${variable.code}`);
+    }
+    return bindings;
   }
 
   private ifStatement(
@@ -612,9 +660,9 @@ class Translator {
     let discriminant = this.expression(statement.discriminant, scope);
     let prefix = '';
     if (!discriminant.cheap) {
-      let temp = this.fresh('value');
-      prefix = `${term(discriminant)} as ${temp} | `;
-      discriminant = { code: temp, kind: 'value', cheap: true };
+      let temp = this.variable('value', discriminant);
+      prefix = `${term(discriminant)} as ${temp.code} | `;
+      discriminant = temp;
     }
 
     let translateBody = (body: t.Statement[], isLast: boolean) => {
@@ -664,7 +712,7 @@ class Translator {
       case 'NumericLiteral':
         return literal(numberLiteral(node.value));
       case 'StringLiteral':
-        return literal(stringLiteral(node.value));
+        return text(stringLiteral(node.value));
       case 'BooleanLiteral':
         return { code: String(node.value), kind: 'bool', cheap: true };
       case 'NullLiteral':
@@ -674,11 +722,7 @@ class Translator {
       case 'RegExpLiteral':
         return this.reject(node, 'regex-literal');
       case 'TemplateLiteral':
-        if (node.expressions.length === 0) {
-          return literal(stringLiteral(node.quasis[0].value.cooked ?? ''));
-        }
-        this.within(scope, ...node.expressions);
-        return this.reject(node, 'template-literal');
+        return this.template(node, scope);
       case 'Identifier':
         return this.identifier(node, scope);
       case 'ThisExpression':
@@ -712,13 +756,25 @@ class Translator {
         let alternate = this.expression(node.alternate, scope);
         return {
           code: `if ${test} then ${consequent.code} else ${alternate.code} end`,
-          kind: bothBool(consequent, alternate),
+          kind: sharedKind(consequent, alternate),
           cheap: false,
+          nonNull: isNonNull(consequent) && isNonNull(alternate),
         };
       }
       case 'ArrayExpression':
-        this.within(scope, ...node.elements);
-        return this.reject(node, 'array-literal');
+        if (
+          node.elements.some(
+            (element) => !element || element.type === 'SpreadElement',
+          )
+        ) {
+          this.within(scope, ...node.elements);
+          return this.reject(node, 'array-literal');
+        }
+        return list(
+          `[${node.elements
+            .map((element) => this.expression(element!, scope).code)
+            .join(', ')}]`,
+        );
       case 'ObjectExpression':
         for (let property of node.properties) {
           if (property.type === 'ObjectProperty') {
@@ -754,7 +810,7 @@ class Translator {
       return this.reject(node, 'free-variable');
     }
     if (bound) {
-      return { code: bound, kind: 'value', cheap: true };
+      return bound;
     }
     switch (node.name) {
       case 'undefined':
@@ -784,7 +840,7 @@ class Translator {
       ) {
         return this.reject(node, 'this-escape');
       }
-      return memberOf(undefined, key);
+      return this.field(key);
     }
     if (key === undefined) {
       this.within(scope, object, node.property);
@@ -831,8 +887,8 @@ class Translator {
             : call('js_number', ...leading(1));
         case 'String':
           return args.length === 0
-            ? literal('""')
-            : call('js_string', ...leading(1));
+            ? text('""')
+            : { ...call('js_string', ...leading(1)), kind: 'string' };
         case 'Boolean': {
           if (args.length === 0) {
             return { code: 'false', kind: 'bool', cheap: true };
@@ -890,9 +946,273 @@ class Translator {
           JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
         );
       }
+      if (LIST_METHODS.has(method) && (method === 'join' || args.length > 0)) {
+        return this.listMethod(method, object, args, scope);
+      }
       return rejectCall('method-call', object);
     }
     return rejectCall('method-call', callee);
+  }
+
+  // A template literal is a jq string with an interpolation for each value.
+  private template(node: t.TemplateLiteral, scope: Scope): Out {
+    let parts = node.quasis.map((quasi, index) => {
+      let chunk = stringLiteral(quasi.value.cooked ?? '').slice(1, -1);
+      if (index === node.expressions.length) {
+        return chunk;
+      }
+      let value = this.expression(node.expressions[index], scope);
+      let code =
+        value.kind === 'string' ? value.code : `js_string(${value.code})`;
+      return `${chunk}\\(${code})`;
+    });
+    return { ...text(`"${parts.join('')}"`), cheap: parts.length === 1 };
+  }
+
+  // `map`, `filter`, `reduce` or `join` on a list. An object with a method of
+  // that name of its own can't be told from a list here, but no card value
+  // holds one: a method of the card itself is a `helper-call`.
+  private listMethod(
+    method: string,
+    object: t.Node,
+    args: t.Expression[],
+    scope: Scope,
+  ): Out {
+    let receiver = this.expression(object, scope);
+    let chain = receiver.chain;
+    if (!chain) {
+      if (isNonNull(receiver)) {
+        chain = { prefix: '', value: receiver };
+      } else if (receiver.cheap) {
+        chain = { prefix: '', test: receiver.code, value: receiver };
+      } else {
+        let variable = this.variable('list');
+        chain = {
+          prefix: `${term(receiver)} as ${variable.code} | `,
+          test: variable.code,
+          value: variable,
+        };
+      }
+    }
+    let value =
+      method === 'join'
+        ? this.join(chain.value, args, scope)
+        : method === 'reduce'
+          ? this.reduce(chain.value, args, scope)
+          : this.mapOrFilter(method, chain.value, args, scope);
+    if (!chain.test) {
+      return value;
+    }
+    let code = `if ${chain.test} == null then null else ${value.code} end`;
+    return {
+      code: chain.prefix ? `(${chain.prefix}${code})` : code,
+      kind: 'value',
+      cheap: false,
+      chain: { ...chain, value },
+    };
+  }
+
+  private join(value: Out, args: t.Expression[], scope: Scope): Out {
+    let [separator, ...rest] = args;
+    let out =
+      separator && !isUndefined(separator, scope)
+        ? this.expression(separator, scope)
+        : text('","');
+    this.within(scope, ...rest);
+    return { ...call('js_join', value, out), kind: 'string' };
+  }
+
+  private mapOrFilter(
+    method: string,
+    value: Out,
+    args: t.Expression[],
+    scope: Scope,
+  ): Out {
+    let [argument, ...rest] = args;
+    let fn = unwrap(argument);
+    let source: string;
+    let item: Out;
+    let result: Out;
+    let builtin =
+      fn.type === 'Identifier' && !scope.has(fn.name)
+        ? CALLBACK_BUILTINS.get(fn.name)
+        : undefined;
+    if (builtin) {
+      item = this.variable('item');
+      source = `${term(value)}[] as ${item.code}`;
+      result = call(builtin, item);
+      if (builtin === 'js_truthy') {
+        result.kind = 'bool';
+      }
+    } else if (isInlineFunction(fn)) {
+      let [itemParam, indexParam, listParam] = parameters(fn);
+      let bindings: string[] = [];
+      if (listParam) {
+        value = this.bindList(value, bindings);
+      }
+      item = this.parameter(itemParam, 'item');
+      let index = this.parameter(indexParam, 'index');
+      source = indexParam
+        ? `(${value.code} | to_entries[]) as {key: ${index.code}, value: ${item.code}}`
+        : `${term(value)}[] as ${item.code}`;
+      source = bound(bindings, source);
+      result = this.callback(fn, [item, index, value], scope);
+    } else {
+      this.rejectCallback(fn, scope);
+      this.within(scope, ...rest);
+      return NULL;
+    }
+    this.within(scope, ...rest);
+    return list(
+      method === 'map'
+        ? `[${source} | ${result.code}]`
+        : `[${source} | if ${condition(result)} then ${item.code} else empty end]`,
+    );
+  }
+
+  // jq's `reduce` runs its body on the accumulator, so the body binds that
+  // to a variable and reads the card's fields through another.
+  private reduce(value: Out, args: t.Expression[], scope: Scope): Out {
+    let [argument, initial, ...rest] = args;
+    let fn = unwrap(argument);
+    let start = initial ? this.expression(initial, scope) : NULL;
+    this.within(scope, ...rest);
+    if (!isInlineFunction(fn)) {
+      this.rejectCallback(fn, scope);
+      return NULL;
+    }
+    if (!initial) {
+      this.reject(fn, 'reduce-without-initial-value');
+    }
+    let [accumulatorParam, itemParam, indexParam, listParam] = parameters(fn);
+    let bindings: string[] = [];
+    if (listParam) {
+      value = this.bindList(value, bindings);
+    }
+    let accumulator = this.parameter(accumulatorParam, 'result');
+    let item = this.parameter(itemParam, 'item');
+    let index = this.parameter(indexParam, 'index');
+    let outerCard = this.card;
+    let card = (this.card ??= {});
+    let body: string;
+    try {
+      body = this.callback(fn, [accumulator, item, index, value], scope).code;
+    } finally {
+      this.card = outerCard;
+    }
+    let source = `${term(value)}[] as ${item.code}`;
+    let inner = [`. as ${accumulator.code}`];
+    if (indexParam) {
+      // jq's `reduce` binds one variable, not a pattern.
+      let entry = this.variable('entry');
+      source = `(${value.code} | to_entries[]) as ${entry.code}`;
+      inner.push(
+        `${entry.code}.key as ${index.code}`,
+        `${entry.code}.value as ${item.code}`,
+      );
+    }
+    if (!outerCard && card.variable) {
+      bindings.push(`. as ${card.variable.code}`);
+    }
+    let code = bound(
+      bindings,
+      `reduce ${source} (${start.code}; ${bound(inner, body)})`,
+    );
+    return {
+      code: bindings.length > 0 ? `(${code})` : code,
+      kind: 'value',
+      cheap: false,
+    };
+  }
+
+  // The list as a variable, for a callback that takes it as a parameter: a
+  // path would read the accumulator inside a `reduce` body.
+  private bindList(value: Out, bindings: string[]): Out {
+    let variable = this.variable('list');
+    variable.nonNull = true;
+    bindings.push(`${term(value)} as ${variable.code}`);
+    return variable;
+  }
+
+  // The variable a list method passes for `param`, named for it when it is a
+  // plain name.
+  private parameter(param: t.Node | undefined, fallback: string): Out {
+    return this.variable(param?.type === 'Identifier' ? param.name : fallback);
+  }
+
+  // Translates an inline callback's body with its parameters bound to
+  // `values`, which are variables or paths.
+  private callback(fn: InlineFunction, values: Out[], scope: Scope): Out {
+    if (fn.async || fn.generator) {
+      this.reject(fn, 'async-or-generator');
+    }
+    let block = fn.body.type === 'BlockStatement' ? fn.body.body : [];
+    let inner = new Map(scope);
+    // A `var` is the callback's from its start, `undefined` until assigned.
+    for (let statement of block) {
+      if (statement.type === 'VariableDeclaration') {
+        for (let declarator of statement.declarations) {
+          for (let name of bindingNames(declarator.id)) {
+            inner.set(name, UNINITIALIZED);
+          }
+        }
+      }
+      this.topLevel.add(statement);
+    }
+    if (fn.type === 'FunctionExpression' && fn.id) {
+      inner.set(fn.id.name, UNINITIALIZED);
+    }
+    let bindings: string[] = [];
+    parameters(fn).forEach((param, index) => {
+      let value = values[index] ?? NULL;
+      if (param.type === 'Identifier') {
+        inner.set(param.name, value);
+      } else if (param.type === 'ObjectPattern') {
+        bindings.push(...this.destructure(param, value, inner));
+      } else {
+        this.reject(param, 'destructuring');
+        for (let name of this.patternNames(param)) {
+          inner.set(name, this.variable(name));
+        }
+      }
+    });
+    let { thisIsCard, loopDepth } = this;
+    // A `function`'s `this` is not the card's; an arrow function keeps it.
+    this.thisIsCard = thisIsCard && fn.type === 'ArrowFunctionExpression';
+    this.loopDepth = 0;
+    try {
+      if (fn.body.type !== 'BlockStatement') {
+        let body = this.expression(fn.body, inner);
+        return { ...body, code: bound(bindings, body.code) };
+      }
+      let code = this.statements(
+        block,
+        0,
+        this.enterBlock(block, inner),
+        () => 'null',
+      );
+      return { code: bound(bindings, code), kind: 'value', cheap: false };
+    } finally {
+      this.thisIsCard = thisIsCard;
+      this.loopDepth = loopDepth;
+    }
+  }
+
+  // A callback that isn't written where it is passed.
+  private rejectCallback(node: t.Node, scope: Scope): void {
+    let root = node.type === 'MemberExpression' ? unwrap(node.object) : node;
+    if (
+      root.type === 'Identifier' &&
+      JS_GLOBALS.has(root.name) &&
+      !scope.has(root.name)
+    ) {
+      this.reject(node, 'unsupported-builtin');
+      return;
+    }
+    if (node.type !== 'Identifier' && node.type !== 'MemberExpression') {
+      this.within(scope, node);
+    }
+    this.reject(node, 'callback-reference');
   }
 
   private unary(node: t.UnaryExpression, scope: Scope): Out {
@@ -934,8 +1254,16 @@ class Translator {
       this.expression(node.right, scope),
     ];
     switch (node.operator) {
-      case '+':
-        return call('js_add', ...operands());
+      case '+': {
+        let [left, right] = operands();
+        return {
+          ...call('js_add', left, right),
+          kind:
+            left.kind === 'string' || right.kind === 'string'
+              ? 'string'
+              : 'value',
+        };
+      }
       case '-':
         return call('js_sub', ...operands());
       case '*':
@@ -1029,9 +1357,8 @@ class Translator {
     let prefix = '';
     let value = left;
     if (!left.cheap) {
-      let temp = this.fresh('value');
-      prefix = `${term(left)} as ${temp} | `;
-      value = { code: temp, kind: left.kind, cheap: true };
+      value = this.variable('value', left);
+      prefix = `${term(left)} as ${value.code} | `;
     }
     let test =
       node.operator === '??' ? `${value.code} == null` : condition(value);
@@ -1044,8 +1371,10 @@ class Translator {
     let code = `if ${test} then ${whenTrue} else ${whenFalse} end`;
     return {
       code: prefix ? `(${prefix}${code})` : code,
-      kind: bothBool(left, right),
+      kind: sharedKind(left, right),
       cheap: false,
+      // `??` and `||` never give a `null` left operand.
+      nonNull: isNonNull(right) && (node.operator !== '&&' || isNonNull(left)),
     };
   }
 
@@ -1075,8 +1404,18 @@ class Translator {
     }
   }
 
-  // A jq variable for a JavaScript binding, unique across the whole body so
-  // a block's constants never shadow the statements spliced in after it.
+  // A jq variable for `name`, holding `value` when it is known.
+  private variable(name: string, value?: Out): Out {
+    return {
+      code: this.fresh(name),
+      kind: value?.kind ?? 'value',
+      cheap: true,
+      nonNull: value?.nonNull,
+    };
+  }
+
+  // A jq variable name for a JavaScript binding, unique across the whole body
+  // so a block's constants never shadow the statements spliced in after it.
   private fresh(name: string): string {
     let base = name.replace(/[^A-Za-z0-9_]/g, '_');
     if (!/^[A-Za-z_]/.test(base) || JQ_KEYWORDS.has(base)) {
@@ -1175,6 +1514,20 @@ function withoutBreak(body: t.Statement[]): t.Statement[] {
     : body;
 }
 
+function isInlineFunction(node: t.Node): node is InlineFunction {
+  return (
+    node.type === 'ArrowFunctionExpression' ||
+    node.type === 'FunctionExpression'
+  );
+}
+
+// A callback's parameters, without a TypeScript `this:` annotation.
+function parameters(fn: InlineFunction): t.Node[] {
+  return fn.params.filter(
+    (param) => param.type !== 'Identifier' || param.name !== 'this',
+  );
+}
+
 function bindingNames(id: t.Node): string[] {
   if (id.type === 'Identifier') {
     return [id.name];
@@ -1212,12 +1565,15 @@ function isEqualityLiteral(node: t.Node, scope: Scope): boolean {
 }
 
 function isNullish(node: t.Node, scope: Scope): boolean {
+  return unwrap(node).type === 'NullLiteral' || isUndefined(node, scope);
+}
+
+function isUndefined(node: t.Node, scope: Scope): boolean {
   node = unwrap(node);
   return (
-    node.type === 'NullLiteral' ||
-    (node.type === 'Identifier' &&
-      node.name === 'undefined' &&
-      !scope.has('undefined'))
+    node.type === 'Identifier' &&
+    node.name === 'undefined' &&
+    !scope.has('undefined')
   );
 }
 
@@ -1258,14 +1614,32 @@ function literal(code: string): Out {
   return { code, kind: 'value', cheap: true };
 }
 
-function bothBool(a: Out, b: Out): 'bool' | 'value' {
-  return a.kind === 'bool' && b.kind === 'bool' ? 'bool' : 'value';
+function text(code: string): Out {
+  return { code, kind: 'string', cheap: true };
 }
 
-// The expression as a jq term, for the left of `as`: a path, a variable or a
-// non-negative literal as is, anything else in parentheses.
+function list(code: string): Out {
+  return { code, kind: 'value', cheap: false, nonNull: true };
+}
+
+function isNonNull(out: Out): boolean {
+  return out.kind !== 'value' || out.nonNull === true;
+}
+
+function sharedKind(a: Out, b: Out): Out['kind'] {
+  return a.kind === b.kind ? a.kind : 'value';
+}
+
+function bound(bindings: string[], body: string): string {
+  return bindings.map((binding) => `${binding} | `).join('') + body;
+}
+
+// The expression as a jq term, for the left of `as`: a path, a variable, a
+// list or a non-negative literal as is, anything else in parentheses.
 function term(out: Out): string {
-  return out.cheap && !out.code.startsWith('-') ? out.code : `(${out.code})`;
+  return (out.cheap && !out.code.startsWith('-')) || out.code.startsWith('[')
+    ? out.code
+    : `(${out.code})`;
 }
 
 function checked(code: string): string {

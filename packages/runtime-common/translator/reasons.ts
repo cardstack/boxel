@@ -7,17 +7,18 @@ export const TRANSLATOR_REASONS = {
   'parse-error': 'The source is not a function expression that parses.',
   'not-a-function':
     'The computeVia value is not a function, arrow function or method.',
-  'async-or-generator': 'The function is async or a generator.',
+  'async-or-generator':
+    'The function, or a callback in it, is async or a generator.',
   'has-parameters':
     'The function declares parameters; a computeVia receives none.',
   'this-escape':
-    'The body uses `this` other than to read a field: alone, passed along, or through a builtin such as `this.constructor`.',
+    'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
     'A property is read with a computed key other than a string or a non-negative integer literal.',
   'builtin-property':
     'A JavaScript builtin property such as `length` is read from a value.',
   'method-call':
-    'A method is called on a value, such as `toFixed`, `trim` or `map`.',
+    'A method is called on a value, such as `toFixed`, `trim` or `find`.',
   'helper-call':
     'A function the author wrote is called: a module or imported function, or a method of the card or another class.',
   'unsupported-builtin':
@@ -27,8 +28,7 @@ export const TRANSLATOR_REASONS = {
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
-  'template-literal': 'A template literal interpolates values.',
-  'array-literal': 'The body builds an array.',
+  'array-literal': 'An array literal has a spread or a hole.',
   'object-literal': 'The body builds an object.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
@@ -42,14 +42,18 @@ export const TRANSLATOR_REASONS = {
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
   'new-expression': 'The body constructs an object with `new`.',
   callback:
-    'The body defines a function, such as a callback or a nested helper.',
+    'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
+  'callback-reference':
+    '`map`, `filter` or `reduce` is passed a function defined elsewhere rather than one written inline.',
+  'reduce-without-initial-value':
+    '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
   mutation:
     "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
   'try-catch': 'The body uses `try`.',
   throw: 'The body throws.',
   destructuring:
-    'A destructuring pattern uses defaults, rest, nesting or computed keys.',
+    'A destructuring pattern uses defaults, rest, nesting or computed keys, or a callback parameter is a list pattern or has a default or rest.',
   'unsupported-statement':
     'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
   'unsupported-expression':
