@@ -47,10 +47,13 @@ type Override = (typeof OVERRIDES)[number];
 
 // A class body's members, as far as the index row depends on them: `@field`
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
-// overrides of the serialization hooks, and `static icon`. `static displayName` is read with the class header. Templates,
-// methods, getters and other statics are ignored.
+// overrides of the serialization hooks, and `static icon`. `static
+// displayName` is read with the class header. Templates, methods, getters and
+// other statics are ignored. `owner` is the class's local name, which names an
+// `enumField(…)` written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
+  owner: string,
   ctx: ReaderContext,
 ): Members {
   let fields: FieldIR[] = [];
@@ -75,7 +78,7 @@ export function readClassMembers(
     if (
       decorators.some((d) => ctx.platform.is(d.expression, 'card-api', 'field'))
     ) {
-      let field = readField(member, ctx);
+      let field = readField(member, owner, ctx);
       if (field) {
         putLast(fields, field);
       }
@@ -149,10 +152,13 @@ function putLast<T extends { name: string }>(list: T[], item: T) {
 
 // `@field name = contains(Type, options?)`, and the same for `containsMany`,
 // `linksTo` and `linksToMany`, called directly or through a namespace import.
-// Any other initializer is a `field-initializer` marker, and the field is left
+// `Type` may also be an `enumField(…)` call, read as a class private to the
+// module named `Owner.name` (ADR 066 §1.5): a `.` can't appear in a binding,
+// so that name never collides with one. Any other initializer is a `field-initializer` marker, and the field is left
 // out: the marker sits inside the class's span.
 function readField(
   member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
+  owner: string,
   ctx: ReaderContext,
 ): FieldIR | undefined {
   let name = memberName(member);
@@ -181,7 +187,9 @@ function readField(
   let typeNode = typeArg ? unwrap(typeArg) : undefined;
   if (
     typeNode?.type === 'ArrowFunctionExpression' &&
-    (call === 'linksTo' || call === 'linksToMany') &&
+    // A base realm module may defer a contained type too: the card API
+    // resolves the thunk, though its type accepts only the class.
+    (call === 'linksTo' || call === 'linksToMany' || ctx.inBaseRealm) &&
     typeNode.params.length === 0 &&
     typeNode.body.type !== 'BlockStatement'
   ) {
@@ -192,7 +200,11 @@ function readField(
     (typeNode &&
     (typeNode.type === 'Identifier' || typeNode.type === 'MemberExpression')
       ? ctx.refOf(typeNode)
-      : undefined) ?? ctx.marker('non-reference-type', typeArg ?? value);
+      : undefined) ??
+    (typeNode && !thunk
+      ? ctx.inlineDefinition(typeNode, `${owner}.${name}`)
+      : undefined) ??
+    ctx.marker('non-reference-type', typeArg ?? value);
 
   let { options, unknownOptions } = optionsArg
     ? readOptions(optionsArg, ctx)
@@ -301,16 +313,16 @@ function literalOption<T>(
   return value;
 }
 
-// `true`, a string literal (stored as a one-item array), or an array of
-// string literals.
-function searchableOf(node: t.Node): true | string[] | undefined {
+// `true`, a string literal, or an array of string literals, each kept as
+// written.
+function searchableOf(node: t.Node): true | string | string[] | undefined {
   let value = unwrap(node);
   if (value.type === 'BooleanLiteral') {
     return value.value ? true : undefined;
   }
   let single = stringValue(value);
   if (single !== undefined) {
-    return [single];
+    return single;
   }
   if (value.type !== 'ArrayExpression') {
     return undefined;

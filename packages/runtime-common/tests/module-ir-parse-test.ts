@@ -43,7 +43,7 @@ type Members = Partial<
 // unless given.
 function cls(
   head: Pick<ClassIR, 'local' | 'form' | 'extends'> &
-    Partial<Pick<ClassIR, 'marked' | 'displayName'>>,
+    Partial<Pick<ClassIR, 'exportedAs' | 'marked' | 'displayName'>>,
   span: Span,
   members: Members = {},
 ): ClassIR {
@@ -295,6 +295,7 @@ const tests = Object.freeze({
             {
               local: 'Invoice',
               form: 'class',
+              exportedAs: 'Invoice',
               extends: CARD_DEF,
               displayName: 'Invoice',
             },
@@ -332,7 +333,7 @@ const tests = Object.freeze({
                     INVOICE,
                     "@field customer = linksTo(() => Customer, { searchable: 'name' });",
                   ),
-                  { thunk: true, options: { searchable: ['name'] } },
+                  { thunk: true, options: { searchable: 'name' } },
                 ),
                 fieldIR(
                   'total',
@@ -442,6 +443,7 @@ const tests = Object.freeze({
             {
               local: 'Status',
               form: 'enumField',
+              exportedAs: 'Status',
               extends: {
                 kind: 'import',
                 specifier: '@cardstack/base/string',
@@ -458,6 +460,7 @@ const tests = Object.freeze({
             {
               local: 'Ticket',
               form: 'class',
+              exportedAs: 'Ticket',
               extends: unread('non-literal-extends', extendsSpan),
             },
             {
@@ -634,6 +637,7 @@ export class Mine extends CardDef {}
         {
           local: 'Loud',
           form: 'class',
+          exportedAs: 'Loud',
           extends: unread('class-factory', factorySpan),
         },
         at(
@@ -645,6 +649,7 @@ export class Mine extends CardDef {}
         {
           local: 'Mine',
           form: 'class',
+          exportedAs: 'Mine',
           extends: {
             kind: 'import',
             specifier: './my-card-api',
@@ -732,6 +737,86 @@ export const E = enumField(pick(), {});
       'class extends CardDef {}',
     );
   },
+
+  'reads an enumField written as a field type as a class private to the module':
+    async (assert) => {
+      let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import { markDefinition } from '@cardstack/base/mark-definition';
+import StringField from '@cardstack/base/string';
+import { makeField } from './elsewhere';
+
+const Dot = <template><svg ...attributes></svg></template>;
+export class Ticket extends CardDef {
+  @field kind = contains(enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] }));
+  @field tone = contains(markDefinition(enumField(StringField, { options: ['b'] })));
+  @field other = contains(makeField(StringField));
+}
+`;
+      let ir = await parseModuleIR('https://realm/ticket.gts', source);
+      let stringField: Ref = {
+        kind: 'import',
+        specifier: '@cardstack/base/string',
+        imported: 'default',
+      };
+      // The owner first, then each inline class in source order; none is
+      // exported.
+      assert.deepEqual(
+        ir.classes.map((c) => [c.local, c.form, c.extends, c.marked, c.span]),
+        [
+          [
+            'Ticket',
+            'class',
+            CARD_DEF,
+            undefined,
+            {
+              start: source.indexOf('class Ticket'),
+              end: source.lastIndexOf('}') + 1,
+            },
+          ],
+          [
+            'Ticket.kind',
+            'enumField',
+            stringField,
+            undefined,
+            at(
+              source,
+              "enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] })",
+            ),
+          ],
+          [
+            'Ticket.tone',
+            'enumField',
+            stringField,
+            true,
+            at(
+              source,
+              "markDefinition(enumField(StringField, { options: ['b'] }))",
+            ),
+          ],
+        ],
+      );
+      assert.strictEqual(ir.classes[1].displayName, 'Kind');
+      assert.deepEqual(ir.classes[1].icon, { local: 'Dot' });
+      assert.deepEqual(ir.icons, { Dot: '<svg></svg>' });
+      assert.deepEqual(ir.exports, [{ exported: 'Ticket', local: 'Ticket' }]);
+      assert.deepEqual(
+        ir.classes[0].fields.map((f) => [f.name, f.type]),
+        [
+          ['kind', { kind: 'local', name: 'Ticket.kind' }],
+          ['tone', { kind: 'local', name: 'Ticket.tone' }],
+          [
+            'other',
+            unread('non-reference-type', at(source, 'makeField(StringField)')),
+          ],
+        ],
+      );
+      // Only the other call is unread: an enumField inside a field's type is
+      // a static use, not platform-name-not-static.
+      assert.deepEqual(ir.unread, [
+        unread('non-reference-type', at(source, 'makeField(StringField)')),
+      ]);
+    },
 
   'reads exports, aliases and re-exports': async (assert) => {
     let source = `import { CardDef } from '@cardstack/base/card-api';
@@ -940,10 +1025,15 @@ const Plain = class {};
     assert.deepEqual(
       ir.classes.map((c) => [c.local, c.extends]),
       [
-        ['Inline', unread('class-factory', first)],
-        ['default', unread('class-factory', second)],
+        ['Inline', CARD_DEF],
+        ['default', CARD_DEF],
       ],
+      'each keeps its parent',
     );
+    assert.deepEqual(ir.unread, [
+      unread('class-factory', first),
+      unread('class-factory', second),
+    ]);
     assert.deepEqual(ir.exports, [
       { exported: 'Inline', local: 'Inline' },
       { exported: 'default', local: 'default' },
@@ -2026,13 +2116,7 @@ export class FromInline extends Inline {}
           },
         ],
         ['FromEnum', local('Tone')],
-        [
-          'Inline',
-          unread(
-            'class-factory',
-            at(source, 'class extends CardDef {}', 'const Inline'),
-          ),
-        ],
+        ['Inline', CARD_DEF],
         ['FromInline', local('Inline')],
       ],
     );

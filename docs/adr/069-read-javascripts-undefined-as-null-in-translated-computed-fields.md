@@ -1,0 +1,124 @@
+---
+status: proposed
+date: 2026-12-21
+scope:
+  - packages/bxl/src/bxl/bridge/card-input.ts
+  - packages/bxl/src/bxl/bridge/js-semantics-native.ts
+  - packages/runtime-common/translator/**
+  - packages/runtime-common/index-runner/compare-index-results.ts
+  - packages/runtime-common/helpers/row-parity.ts
+---
+
+# 069. Read JavaScript's `undefined` as `null` in translated computed fields
+
+A computed field translated from a JavaScript `computeVia` reads every value
+the JavaScript saw as `undefined` as `null`, because BXL has no `undefined`.
+The translation then gives a different value wherever the body coerced such a
+read: `price + tax` with `tax` omitted is `NaN` in JavaScript and `price` in
+BXL, and a template literal prints "undefined" where BXL prints "null". This
+difference is accepted, not reproduced. Row parity codes it as an allowed
+difference only where the Node indexer reports such a read and only in the
+shapes the divergence produces, so a wrong translation still counts as a
+mismatch.
+
+## 1. Decision
+
+### 1.1. BXL has no `undefined`
+
+BXL MUST NOT add an `undefined` value, or a sentinel that stands for one, to
+the values a formula sees. The card-input view and the Node indexer MUST give
+`null` for a field the card's file omits. A path read through an empty link,
+an empty compound field or an index past the end of a list MUST give `null`.
+
+### 1.2. The translator rejects what only `undefined` can decide
+
+The translator MUST reject a comparison whose answer depends on telling
+`undefined` from `null`, such as `=== null`, `!== undefined` and `typeof`. It
+SHOULD translate `== null` and `!= null`, which treat the two alike.
+
+### 1.3. The Node indexer reports the reads
+
+For each computed field translated from JavaScript, the Node indexer MUST
+report in `undefinedReads` the field's search-doc path, without array
+indices, when a value the JavaScript saw as `undefined` reached its value.
+Such a value reaches it when a `js_*` conversion or operator takes it, or
+when the body returns it, directly or through another computed field. A value
+read only through `??`, `||` or a truthiness test MUST NOT be reported.
+
+### 1.4. Row parity codes only the divergence's shapes
+
+`compareIndexResults` MUST code a difference `undefined-read` only at a
+reported field or inside its value, and only when the browser and Node values
+differ in one of these ways:
+
+- the browser holds `null` or `NaN`, and Node a number;
+- both hold text that is equal once each "undefined" in the browser's text
+  may read "null";
+- the browser holds `false`, and Node `true`;
+- the browser leaves the key out, and Node holds `null`.
+
+Any other difference MUST stay a mismatch, including a comparison that changed
+which branch of a condition ran.
+
+## 2. Rationale
+
+A JavaScript body reads an omitted field through card-api's getter, which
+returns the field type's empty value, `undefined` for every primitive but
+`BooleanField` [1]. BXL's card-input view turns `undefined` into `null`,
+because jq's data model has no `undefined` and treats it as an alien value
+that breaks equality and `unique` [2]. The JavaScript-semantics builtins
+reproduce JavaScript's coercions over BXL values, but by the time a program
+runs the `undefined` is gone, so neither they nor the translator can restore
+it [3].
+
+Reproducing it would cost more than the difference is worth. A sentinel would
+have to behave as `null` in every builtin, in `==`, `//` and `tojson`, in
+program outputs, and in both evaluator routes, indefinitely, to keep a
+quirk of code the codemod removes. For an omitted field, JavaScript's own
+answer isn't stable either: saving the card through the host serializes every
+field and writes `null` for an unset one [4], after which the JavaScript gives
+what BXL gives. The other two reads, through an empty link or past the end of
+a list, stay `undefined` after a save. They are accepted for the sentinel's
+cost alone.
+
+Accepting the difference without classifying it would leave every such row a
+permanent parity mismatch, which would keep its definition on the browser
+indexer. Classifying it loosely would hide real translator bugs behind it, so
+the code is limited to fields the Node indexer reports and to the value shapes
+the divergence can produce.
+
+## 3. Considered options
+
+- **Accept the difference and code its shapes (chosen).** It changes no
+  formula's value model, and parity still catches a wrong translation.
+- **Carry `undefined` as a sentinel the `js_*` builtins understand.**
+  Rejected because every other builtin and both evaluator routes would have
+  to treat it as `null` forever.
+- **Reject every body that coerces a field without a nullish guard.** It
+  would block string building, one of the most common body shapes in the
+  computed-fields survey.
+- **Code every difference at a reported field, whatever its values.** It would
+  let a translation that returns the wrong value pass as a match whenever the
+  body also read an omitted field.
+
+## 4. Consequences
+
+Once the codemod commits a translation, the card shows BXL's value: "null"
+where it printed "undefined", a number where it computed `NaN`, and, for a
+comparison feeding a condition, the other branch. A shadow mismatch on a
+field that read an omitted field or an empty link can be this divergence
+rather than a translator bug.
+
+## 5. Sources
+
+1. `packages/base/card-api.gts` (`emptyValue`), `packages/base/boolean.gts`.
+2. `packages/bxl/src/bxl/bridge/card-input.ts` (`readChild`).
+3. #8285, `packages/bxl/src/bxl/bridge/js-semantics-native.ts`.
+4. `packages/base/card-serialization.ts` (`serializeCardResource`,
+   `callSerializeHook`).
+5. #8368 (the translator's `strict-nullish-equality` rejection), #8370 (row
+   parity's `undefined-read`).
+
+## 6. Remediation
+
+Known gaps are listed in [remediation/069.md](remediation/069.md).

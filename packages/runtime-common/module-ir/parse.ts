@@ -225,6 +225,8 @@ class ModuleReader {
   icons: Record<string, string> = {};
   unread: Unread[] = [];
   #importsByLocal = new Map<string, ImportBinding>();
+  // Local name → the name its own declaration exports it under.
+  #declaredExports = new Map<string, string>();
   // Top-level names bound to a class in the module: the only names an
   // `extends` may name as a local Ref.
   #classBound = new Set<string>();
@@ -269,11 +271,22 @@ class ModuleReader {
       refOf: (node) => this.#refOf(node),
       marker: (reason, node) => this.#marker(reason, node),
       consts,
+      inlineDefinition: (node, local) =>
+        this.#readInlineDefinition(node, local),
       inBaseRealm: baseModuleURL !== undefined,
     };
     for (let statement of program.body) {
       this.#readStatement(statement);
     }
+    this.classes = this.classes.map(({ local, form, ...rest }) => {
+      let exportedAs = this.#declaredExports.get(local);
+      return {
+        local,
+        form,
+        ...(exportedAs !== undefined ? { exportedAs } : {}),
+        ...rest,
+      };
+    });
     this.#readHelpers();
     this.#liftIcons(programPath);
     // A use inside a form that already has a marker isn't reported again:
@@ -446,6 +459,13 @@ class ModuleReader {
     }
   }
 
+  // An export written on the declaration itself, as opposed to a separate
+  // `export { … }` or `export default Name`.
+  #exportDeclared(exported: string, local: string) {
+    this.exports.push({ exported, local });
+    this.#declaredExports.set(local, exported);
+  }
+
   #readExportNamed(node: t.ExportNamedDeclaration) {
     if (node.exportKind === 'type') {
       return;
@@ -467,13 +487,13 @@ class ModuleReader {
           if (declaration.type === 'ClassDeclaration') {
             this.#readClass(declaration, local);
           }
-          this.exports.push({ exported: local, local });
+          this.#exportDeclared(local, local);
           return;
         }
         case 'VariableDeclaration':
           for (let declarator of declaration.declarations) {
             for (let local of bindingNames(declarator.id)) {
-              this.exports.push({ exported: local, local });
+              this.#exportDeclared(local, local);
             }
           }
           this.#readVariables(declaration);
@@ -519,7 +539,7 @@ class ModuleReader {
         if (declaration.type === 'ClassDeclaration') {
           this.#readClass(declaration, local);
         }
-        this.exports.push({ exported: 'default', local });
+        this.#exportDeclared('default', local);
         return;
       }
       case 'TSDeclareFunction':
@@ -544,7 +564,7 @@ class ModuleReader {
         }
         // A default export built by a call has no binding of its own.
         this.#readBuilt(expression, 'default', spanOf(declaration));
-        this.exports.push({ exported: 'default', local: 'default' });
+        this.#exportDeclared('default', 'default');
       }
     }
   }
@@ -576,15 +596,17 @@ class ModuleReader {
   // `enumField(Base, { … })` is read, alone or inside `markDefinition(…)`.
   // The parser sees through `markDefinition` and judges what is inside:
   // anything else there is a class built by a function, which no definition
-  // can depend on and still be read. A class expression is not read either,
-  // though the compiler gives it an identity, so it gets the same marker. Any
-  // other call is ordinary code and passed over quietly, since the compiler
+  // can depend on and still be read. A class expression gets the same marker,
+  // but is read as a declaration is: its parent says whether it is a
+  // definition at all, since a component may be written as one too. Any other
+  // call is ordinary code and passed over quietly, since the compiler
   // requires `markDefinition` around every export built by a call.
   #readBuilt(expression: t.Node, local: string, span: Span) {
     if (expression.type === 'ClassExpression') {
       // A class with no `extends` is never a definition (see #readClass).
       if (expression.superClass) {
-        this.#pushFactory(local, expression, span);
+        this.#marker('class-factory', expression);
+        this.#readClass(expression, local);
       }
       return;
     }
@@ -606,6 +628,25 @@ class ModuleReader {
     if (this.#isEnumField(expression)) {
       this.#readEnumField(expression, local, span, false);
     }
+  }
+
+  // `contains(enumField(Base, { … }))`, with or without `markDefinition(…)`
+  // around the call: the same class a binding would give, under `local`. A
+  // later field of the same name replaces it, as it replaces the field.
+  #readInlineDefinition(node: t.Node, local: string): Ref | undefined {
+    let marked =
+      node.type === 'CallExpression' &&
+      this.#platform.is(node.callee, 'mark-definition', 'markDefinition');
+    let call =
+      marked && (node as t.CallExpression).arguments[0]
+        ? unwrap((node as t.CallExpression).arguments[0])
+        : node;
+    if (!this.#isEnumField(call)) {
+      return undefined;
+    }
+    this.classes = this.classes.filter((c) => c.local !== local);
+    this.#readEnumField(call as t.CallExpression, local, spanOf(node), marked);
+    return { kind: 'local', name: local };
   }
 
   // A binding the parser can't read as a class: recorded with a
@@ -681,7 +722,7 @@ class ModuleReader {
 
   // A class with no `extends` can never reach a base realm card or field
   // class, so it is never a definition, and is left out.
-  #readClass(node: t.ClassDeclaration, local: string) {
+  #readClass(node: t.ClassDeclaration | t.ClassExpression, local: string) {
     if (!node.superClass) {
       return;
     }
@@ -708,9 +749,12 @@ class ModuleReader {
         }
       }
     }
+    // Members may record classes of their own, which follow this one in
+    // source order.
+    let at = this.classes.length;
     let { icon, fields, operations, primitive, serializerName, overrides } =
-      readClassMembers(node.body, this.#ctx);
-    this.classes.push({
+      readClassMembers(node.body, local, this.#ctx);
+    this.classes.splice(at, 0, {
       local,
       form: 'class',
       extends: extendsRef,
