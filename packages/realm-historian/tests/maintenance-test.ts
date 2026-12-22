@@ -1813,8 +1813,9 @@ module('maintenance as background work', (hooks) => {
       scheduler.dispatch();
 
       // The realm loads while its first recorder creates the repo, which
-      // has made its directories and opened its HEAD, but written neither
-      // HEAD nor config.
+      // has made its directories but not its config. Its HEAD is empty, as a
+      // process killed while creating it could leave it, which git reads as
+      // no repo at all.
       for (let directory of [
         ['objects', 'info'],
         ['objects', 'pack'],
@@ -1842,8 +1843,6 @@ module('maintenance as background work', (hooks) => {
         'the pass due at load needs nothing',
       );
 
-      // The recorder's own `initRepo` writes HEAD.
-      await rm(join(gitDir, 'HEAD'));
       await revision(recorder, '{"v":0}', 0);
       let head = await readMain(gitDir);
       await dispatchUntil(

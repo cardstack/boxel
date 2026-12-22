@@ -431,6 +431,21 @@ module('reader', (hooks) => {
       await reader().readAtRevision(elsewhere, only, 'card.json'),
       { kind: 'revision-not-found' },
     );
+
+    // A repo the recorder is still creating, with its directories and an
+    // empty HEAD but no config, which git can't read yet.
+    let creating = repoPath(historyRoot, elsewhere);
+    await mkdir(join(creating, 'refs', 'heads'), { recursive: true });
+    await writeFile(join(creating, 'HEAD'), '');
+    try {
+      assert.deepEqual(
+        await reader().readHistory(elsewhere, {}),
+        { kind: 'history', revisions: [], hasMore: false },
+        'a realm whose repo is being created has no history',
+      );
+    } finally {
+      await rm(creating, { recursive: true, force: true });
+    }
   });
 
   test("status D lists the deletions under a directory, and a deleted file's history ends in its D revision", async (assert) => {

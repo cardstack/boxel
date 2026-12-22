@@ -14,6 +14,7 @@
 // in history order.
 
 import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   DEFAULT_HISTORY_LIMIT,
   MAX_HISTORY_LIMIT,
@@ -478,9 +479,11 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   }
 
   // The commit `refs/heads/main` names, or undefined when the realm has no
-  // repo or no revision yet.
+  // repo or no revision yet. A repo is there once its `config` is, which
+  // `initRepo` writes last: git can't read one the recorder is still
+  // creating.
   async #main(gitDir: string): Promise<string | undefined> {
-    if (!(await exists(gitDir))) {
+    if (!(await exists(join(gitDir, 'config')))) {
       return undefined;
     }
     let { stdout, exitCode } = await this.#git.run(
