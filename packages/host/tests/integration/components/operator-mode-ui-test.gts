@@ -795,14 +795,14 @@ module('Integration | operator-mode | ui', function (hooks) {
 
     // Select only the test realm
     assert
-      .dom(`[data-test-boxel-picker-option-label="${ctx.realmName}"]`)
+      .dom(`[data-test-boxel-picker-option-row="${testRealmURL}"]`)
       .exists(`option for "${ctx.realmName}" should exist`);
-    await click(`[data-test-boxel-picker-option-label="${ctx.realmName}"]`);
+    await click(`[data-test-boxel-picker-option-row="${testRealmURL}"]`);
 
     // Verify the test realm checkbox is checked and select-all is unchecked
     assert
       .dom(
-        `[data-test-boxel-picker-option-label="${ctx.realmName}"] .picker-option-row__checkbox--selected`,
+        `[data-test-boxel-picker-option-row="${testRealmURL}"] .picker-option-row__checkbox--selected`,
       )
       .exists('test realm checkbox is checked after clicking');
     assert
@@ -810,6 +810,38 @@ module('Integration | operator-mode | ui', function (hooks) {
         '[data-test-boxel-picker-option-row="select-all"] .picker-option-row__checkbox--selected',
       )
       .doesNotExist('select-all checkbox is unchecked after selecting a realm');
+  });
+
+  test('realm picker lists the current realm first, marked as current', async function (assert) {
+    ctx.setCardInOperatorModeState(`${testRealmURL}grid`);
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await waitFor(`[data-test-stack-card="${testRealmURL}grid"]`);
+
+    await click(`[data-test-open-search-field]`);
+    await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
+    await waitFor('[data-test-boxel-picker-option-row]');
+
+    let realmRows = [
+      ...document.querySelectorAll(
+        '.ember-power-select-options [data-test-boxel-picker-option-row]',
+      ),
+    ];
+    assert.ok(realmRows.length > 1, 'more than one realm is offered');
+    assert.strictEqual(
+      realmRows[0].getAttribute('data-test-boxel-picker-option-row'),
+      testRealmURL,
+      'the current realm is the first realm listed',
+    );
+    assert
+      .dom(realmRows[0])
+      .containsText(`${ctx.realmName} (current)`, 'it is marked as current');
+    assert
+      .dom(realmRows[1])
+      .doesNotContainText('(current)', 'no other realm is marked as current');
   });
 
   test('clicking outside search sheet preserves the realm filter', async function (assert) {
@@ -836,14 +868,14 @@ module('Integration | operator-mode | ui', function (hooks) {
     await waitFor('.ember-power-select-option', { timeout: 3000 });
 
     assert
-      .dom(`[data-test-boxel-picker-option-label="${ctx.realmName}"]`)
+      .dom(`[data-test-boxel-picker-option-row="${testRealmURL}"]`)
       .exists(`option for "${ctx.realmName}" should exist`);
-    await click(`[data-test-boxel-picker-option-label="${ctx.realmName}"]`);
+    await click(`[data-test-boxel-picker-option-row="${testRealmURL}"]`);
 
     // Verify the test realm checkbox is checked
     assert
       .dom(
-        `[data-test-boxel-picker-option-label="${ctx.realmName}"] .picker-option-row__checkbox--selected`,
+        `[data-test-boxel-picker-option-row="${testRealmURL}"] .picker-option-row__checkbox--selected`,
       )
       .exists('test realm checkbox is checked after clicking');
 
@@ -868,7 +900,7 @@ module('Integration | operator-mode | ui', function (hooks) {
     await waitFor('.ember-power-select-option', { timeout: 3000 });
     assert
       .dom(
-        `[data-test-boxel-picker-option-label="${ctx.realmName}"] .picker-option-row__checkbox--selected`,
+        `[data-test-boxel-picker-option-row="${testRealmURL}"] .picker-option-row__checkbox--selected`,
       )
       .exists('realm selection is preserved after clicking outside');
   });

@@ -9,6 +9,7 @@ import { eq } from '@cardstack/pretui/helpers';
 import { Picker, type PickerOption } from '@cardstack/boxel-ui/components';
 
 import type NetworkService from '@cardstack/host/services/network';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 
@@ -41,6 +42,7 @@ interface Signature {
 
 export default class RealmPicker extends Component<Signature> {
   @service declare private network: NetworkService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
 
@@ -81,27 +83,38 @@ export default class RealmPicker extends Component<Signature> {
 
   get realmOptions(): PickerOption[] {
     const identifiers = this.realmServer.availableRealmIdentifiers;
-    const options: PickerOption[] = [this.selectAllOption];
+    const currentRealm = this.operatorModeStateService.openRealmURL;
+    const currentId = currentRealm
+      ? resolvedRealmURLHref(this.network.virtualNetwork, currentRealm)
+      : undefined;
+    const realmOptions: PickerOption[] = [];
     for (const identifier of identifiers) {
       const info = this.realm.info(identifier);
-      const label = info?.name ?? this.realmDisplayNameFromURL(identifier);
+      const name = info?.name ?? this.realmDisplayNameFromURL(identifier);
       const icon = info?.iconURL ?? undefined;
-      options.push({
-        // Minted resolved, because an option id has to survive two things a
-        // realm identifier does not: `Picker` decides which option is selected
-        // by comparing ids against `pickerSelected`, which mints its own from
-        // `URL.href`, and `onChange` parses the id back into a `URL`. Both need
-        // the two ends to spell a realm the same way, and only one of the two
-        // ends gets to choose. `PickerOption.id` is a plain string, so nothing
-        // downstream can tell that a prefix ever arrived.
-        id: resolvedRealmURLHref(this.network.virtualNetwork, identifier),
+      // Minted resolved, because an option id has to survive two things a
+      // realm identifier does not: `Picker` decides which option is selected
+      // by comparing ids against `pickerSelected`, which mints its own from
+      // `URL.href`, and `onChange` parses the id back into a `URL`. Both need
+      // the two ends to spell a realm the same way, and only one of the two
+      // ends gets to choose. `PickerOption.id` is a plain string, so nothing
+      // downstream can tell that a prefix ever arrived.
+      const id = resolvedRealmURLHref(this.network.virtualNetwork, identifier);
+      const option: PickerOption = {
+        id,
         icon,
-        label,
+        label: id === currentId ? `${name} (current)` : name,
         tooltip: realmURLDisplayText(this.network.virtualNetwork, identifier),
         type: 'option',
-      });
+      };
+      // The realm being worked in leads the list, so it needn't be hunted for.
+      if (id === currentId) {
+        realmOptions.unshift(option);
+      } else {
+        realmOptions.push(option);
+      }
     }
-    return options;
+    return [this.selectAllOption, ...realmOptions];
   }
 
   private onChange = (selected: PickerOption[]) => {
