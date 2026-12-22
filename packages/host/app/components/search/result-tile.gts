@@ -347,7 +347,7 @@ export default class SearchResultTile extends Component<Signature> {
         </span>
       {{else if @entry}}
         <@entry.component
-          class='hide-boundaries'
+          class='hide-boundaries tile-card'
           data-test-search-result={{removeCardJsonExtension
             this.resolvedItemId
           }}
@@ -358,6 +358,7 @@ export default class SearchResultTile extends Component<Signature> {
           @format='fitted'
           @codeRef={{defaultResultsCardRef}}
           @displayContainer={{false}}
+          class='tile-card'
           data-test-search-result={{removeCardJsonExtension
             this.resolvedItemId
           }}
@@ -443,27 +444,42 @@ export default class SearchResultTile extends Component<Signature> {
          primitives. The rules below only position the catalog-rendered wrappers
          around those primitives and drop the Button's default border so
          AdornContext's teal outline shows through when adorn is active. */
-      .item-button.adorn:hover,
-      .item-button.adorn.selected {
+      .item-button.adorn:hover {
         border-color: transparent;
       }
-      /* Selection ring for adorn catalog items. Defined here on the item itself
-         (rather than relying on AdornContext's :deep stroke rule, which the
-         portaled catalog item didn't reliably inherit — leaving only the thin
-         1px button border) so the ring stays a full-weight 4px whether or not
-         the item is hovered, darkening on hover to match the rest of the Adorn
-         treatment. `transition: none` makes the ring appear in lockstep with
-         the selection tag/chip (which render instantly) instead of fading in
-         ~0.2s later — and it's needed on the hover variant too, since a card is
+      /* A card takes its corner radius from its own theme, which can differ
+         from the tile's. Pin both to one radius, read here on the tile before
+         the card's theme redefines the radius tokens, so the ring hugs the
+         card with no gap at the corners. The card sits inside the tile's 1px
+         border, so its radius is 1px smaller to stay concentric. */
+      .item-button.adorn {
+        --_tile-radius: var(--boxel-border-radius);
+        --boxel-button-border-radius: var(--_tile-radius);
+      }
+      .item-button.adorn .tile-card {
+        border-radius: calc(var(--_tile-radius) - 1px);
+      }
+      /* Selection ring for adorn catalog items: the tile's own 1px border plus
+         a 2px spread, so the ring starts right at the card's edge. Defined
+         here on the item itself (rather than relying on AdornContext's :deep
+         stroke rule, which the portaled catalog item didn't reliably inherit),
+         darkening on hover to match the rest of the Adorn treatment.
+         `transition: none` makes the ring appear in lockstep with the
+         selection chip (which renders instantly) instead of fading in ~0.2s
+         later — and it's needed on the hover variant too, since a card is
          normally hovered at the moment it's clicked to select, so that rule
-         governs the ring's first paint. */
-      .item-button.adorn.selected,
-      .item-button.adorn.selected:hover {
-        box-shadow: 0 0 0 0.25rem var(--boxel-highlight);
+         governs the ring's first paint. The repeated `.adorn` outranks
+         AdornContext's stroke rule, which would otherwise paint its own 4px
+         ring over this one. */
+      .item-button.adorn.adorn.selected,
+      .item-button.adorn.adorn.selected:hover {
+        border-color: var(--boxel-highlight);
+        box-shadow: 0 0 0 2px var(--boxel-highlight);
         transition: none;
       }
-      .item-button.adorn.selected:hover {
-        box-shadow: 0 0 0 0.25rem var(--boxel-highlight-hover);
+      .item-button.adorn.adorn.selected:hover {
+        border-color: var(--boxel-highlight-hover);
+        box-shadow: 0 0 0 2px var(--boxel-highlight-hover);
       }
       /* The type-label tab is placed by the shared positionAdornLabel modifier
          (inline position/top/left), so this class only carries the consumer's
@@ -477,12 +493,14 @@ export default class SearchResultTile extends Component<Signature> {
       .item-button.adorn:hover .search-type-label {
         opacity: 1;
       }
-      /* Selection chip in the bottom-right corner — purely decorative here, so
-         no button wrapper. */
+      /* Selection chip centered on the tile's bottom-right corner (half the
+         chip's 1.25rem size outside it), so it straddles the ring instead of
+         covering the card's content. Purely decorative here, so no button
+         wrapper. */
       .adorn-select-position {
         position: absolute;
-        bottom: 0.25rem;
-        right: 0.25rem;
+        bottom: -0.625rem;
+        right: -0.625rem;
         pointer-events: none;
         z-index: 1;
       }
