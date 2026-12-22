@@ -10,7 +10,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 
 import { eq, not } from '@cardstack/pretui/helpers';
-import { restartableTask, task } from 'ember-concurrency';
+import { restartableTask, task, timeout } from 'ember-concurrency';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 import { modifier } from 'ember-modifier';
 
@@ -105,6 +105,7 @@ function selectionEquals(
 }
 
 const DEFAULT_CHOOOSE_CARD_TITLE = 'Choose a Card';
+const SEARCH_KEY_DEBOUNCE_MS = 200;
 
 const captureElement = modifier(
   (element: HTMLElement, [callback]: [(element: HTMLElement) => void]) => {
@@ -147,7 +148,7 @@ export default class CardChooserModal extends Component<Signature> {
               <:header>
                 <Bar
                   class='card-chooser-search'
-                  @onInput={{this.setSearchKey}}
+                  @onInput={{fn this.debouncedSetSearchKey.perform state}}
                   @placeholder='Search for a card or enter card URL'
                   @pickerDestination={{this.pickerWormholeId}}
                 />
@@ -155,6 +156,7 @@ export default class CardChooserModal extends Component<Signature> {
               <:content>
                 <Content
                   @isCompact={{false}}
+                  @isSearchPending={{this.debouncedSetSearchKey.isRunning}}
                   @cardsOnly={{true}}
                   @handleSelect={{this.selectFromSearch}}
                   @onSubmit={{this.submitFromSearch}}
@@ -466,17 +468,19 @@ export default class CardChooserModal extends Component<Signature> {
     },
   );
 
-  @action
-  private setSearchKey(searchKey: string) {
-    if (!this.state) {
-      return;
-    }
-    this.state.searchKey = searchKey;
-    if (!this.state.searchKey) {
-      this.state.selectedCards = [];
-      this.state.hasPreselectedCard = false;
-    }
-  }
+  // Typing waits for a pause before searching, so a burst of keystrokes runs
+  // one search instead of one per key. While it waits, `isRunning` tells the
+  // results to show they are searching.
+  private debouncedSetSearchKey = restartableTask(
+    async (state: State, searchKey: string) => {
+      await timeout(SEARCH_KEY_DEBOUNCE_MS);
+      state.searchKey = searchKey;
+      if (!searchKey) {
+        state.selectedCards = [];
+        state.hasPreselectedCard = false;
+      }
+    },
+  );
 
   @action private selectFromSearch(selection: string | NewCardArgs): void {
     if (!this.state || !selection) {

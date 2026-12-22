@@ -56,6 +56,8 @@ interface Signature {
     liveRecentCards: CardDef[];
 
     isCompact: boolean;
+    // Typed text is waiting to be searched (the caller debounces it).
+    isSearchPending?: boolean;
     showHeader: boolean;
     // Opt-in visual variant. 'mini' compresses the summary, hides the view
     // picker + per-section "show only" toggle, and forces single-line rows.
@@ -222,7 +224,7 @@ export default class SheetResults extends Component<Signature> {
     if (this.args.isCompact) {
       return '';
     }
-    if (this.args.mainResults.isLoading) {
+    if (this.args.isSearchPending || this.args.mainResults.isLoading) {
       return 'Searching…';
     }
     if (this.args.searchKeyIsURL) {
@@ -302,6 +304,7 @@ export default class SheetResults extends Component<Signature> {
   private get hasNoResults(): boolean {
     return (
       this.sections.length === 0 &&
+      !this.args.isSearchPending &&
       !this.args.mainResults.isLoading &&
       !this.args.shouldSkipQuery
     );
