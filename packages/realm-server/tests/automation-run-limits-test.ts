@@ -14,7 +14,6 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { HIT_A_CAP_REASON } from '@cardstack/runtime-common/automation-runs';
-import { DEFAULT_RESOLVE_MODEL } from '@cardstack/runtime-common/automation-resolve-models';
 import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import {
   addToCreditsLedger,
@@ -25,9 +24,7 @@ import {
   ROOMY_AUTOMATION_CAPS,
   automationFixture,
   createAutomationRunToken,
-  insertAutomationModels,
   insertPlan,
-  localCatalogRealm,
   insertProxyEndpoints,
   insertUser,
   setupPermissionedRealmCached,
@@ -59,7 +56,7 @@ const REALM_USER = '@node-test_realm:localhost';
 const FEED = { module: rri(`${realmURL.href}feed`), name: 'Feed' };
 const MODEL = 'anthropic/claude-limits-test';
 // A model with a listed price that the AI assistant doesn't offer.
-const NOT_OFFERED_MODEL = 'anthropic/claude-not-offered';
+const OTHER_PRICED_MODEL = 'anthropic/claude-other-priced';
 // What the stubbed OpenRouter reports each generation cost: a whole number of
 // credits, so its spend shows on the ledger.
 const GENERATION_COST_USD = 0.003;
@@ -446,8 +443,7 @@ module(basename(import.meta.filename), function (hooks) {
         subscriptionCycleId: null,
       });
       await insertModelListing(MODEL, 0.000002, 0.00001);
-      await insertModelListing(NOT_OFFERED_MODEL, 0.000002, 0.00001);
-      await insertAutomationModels(dbAdapter, [MODEL]);
+      await insertModelListing(OTHER_PRICED_MODEL, 0.000002, 0.00001);
 
       forwarded = [];
       upstreamAnswer = {
@@ -742,13 +738,13 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(forwarded.length, 0);
     });
 
-    test('a resolve to a model the AI assistant does not offer is refused, naming the models it does, and nothing is sent or counted', async function (assert) {
+    test('a resolve to a model with no listed price is refused, and nothing is sent or counted', async function (assert) {
       let { token, run } = await runOf(ROOMY);
-      let response = await resolve(token, NOT_OFFERED_MODEL);
+      let response = await resolve(token, 'nobody/unlisted-model');
       assert.strictEqual(response.status, 422, JSON.stringify(response.body));
       let message = JSON.stringify(response.body);
-      assert.true(message.includes(NOT_OFFERED_MODEL), message);
-      assert.true(message.includes(MODEL), 'it lists the models offered');
+      assert.true(message.includes('nobody/unlisted-model'), message);
+      assert.true(message.includes('no listed price'), message);
       assert.strictEqual(forwarded.length, 0, 'nothing is sent');
 
       let row = (await getAutomationRun(dbAdapter, run.id))!;
@@ -757,29 +753,21 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(row.aiCreditsReserved, 0);
     });
 
-    test('a resolve to a model the AI assistant offers is forwarded', async function (assert) {
+    test('a resolve to any model with a listed price is forwarded, with no system card indexed', async function (assert) {
       let { token } = await runOf(ROOMY);
-      let response = await resolve(token, MODEL);
-      assert.strictEqual(response.status, 200, JSON.stringify(response.body));
-      assert.strictEqual(
-        JSON.parse(forwarded[0]).model,
-        MODEL,
-        'the request goes to the model the script named',
+      for (let model of [MODEL, OTHER_PRICED_MODEL]) {
+        let response = await resolve(token, model);
+        assert.strictEqual(
+          response.status,
+          200,
+          `${model}: ${JSON.stringify(response.body)}`,
+        );
+      }
+      assert.deepEqual(
+        forwarded.map((body) => JSON.parse(body).model),
+        [MODEL, OTHER_PRICED_MODEL],
+        'each request goes to the model the script named',
       );
-    });
-
-    test("with the AI assistant's list of models unreadable, a run may ask only the default model", async function (assert) {
-      await dbAdapter.execute(`DELETE FROM boxel_index WHERE file_alias = $1`, {
-        bind: [`${localCatalogRealm}SystemCard/default`],
-      });
-      let { token } = await runOf(ROOMY);
-      let response = await resolve(token, MODEL);
-      assert.strictEqual(response.status, 503, JSON.stringify(response.body));
-      assert.true(
-        JSON.stringify(response.body).includes(DEFAULT_RESOLVE_MODEL),
-        JSON.stringify(response.body),
-      );
-      assert.strictEqual(forwarded.length, 0);
     });
 
     test('a run may forward only a chat completion to OpenRouter', async function (assert) {

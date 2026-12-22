@@ -64,7 +64,6 @@ import {
   createVirtualNetwork,
   fixtureDir,
   insertPlan,
-  insertAutomationModels,
   insertProxyEndpoints,
   insertUser,
   realmSecretSeed,
@@ -286,7 +285,6 @@ module(basename(import.meta.filename), function () {
           BATCH_PROMPT_USD,
           BATCH_COMPLETION_USD,
         );
-        await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
         onSubmitSent = undefined;
@@ -671,25 +669,19 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a batch to a model the AI assistant does not offer is refused before anything is sent', async function (assert) {
-      let notOffered = 'anthropic/claude-not-offered';
-      await insertModelListing(notOffered, PROMPT_USD, COMPLETION_USD);
+    test('a batch to any model with a listed price is submitted, with no system card indexed', async function (assert) {
+      let otherModel = 'anthropic/claude-other-priced';
+      await insertModelListing(otherModel, PROMPT_USD, COMPLETION_USD);
       await switchOn();
-      let { token, run } = await runningRun();
+      let { token } = await runningRun();
 
       let response = await submit(token, {
-        model: notOffered,
+        model: otherModel,
         deadlineSeconds: 3600,
         requests: [{ customId: 'one', body: chatBody('Hello') }],
       });
-      assert.strictEqual(response.status, 422, JSON.stringify(response.body));
-      let refusal: string = response.body.errors[0];
-      assert.true(refusal.includes(notOffered), refusal);
-      assert.true(refusal.includes(MODEL), 'it lists the models offered');
-      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
-      let row = (await getAutomationRun(dbAdapter, run.id))!;
-      assert.strictEqual(row.resolveCalls, 0, 'nothing is counted');
-      assert.strictEqual(row.aiCreditsReserved, 0, 'nothing is reserved');
+      assert.strictEqual(response.status, 202, JSON.stringify(response.body));
+      assert.strictEqual(sent.length, 1, 'the batch went to OpenRouter');
     });
 
     test('a batch whose cost has no bound is refused before anything is sent', async function (assert) {
