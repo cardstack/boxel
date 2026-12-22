@@ -32,6 +32,7 @@ import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
 import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
 import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
 import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
 import { READ_CARD_TOOL_NAME } from '../src/tools/read-card.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
@@ -39,6 +40,7 @@ import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
 import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
 import { CREATE_WORKSPACE_TOOL_NAME } from '../src/tools/create-workspace.ts';
+import { UPLOAD_FILE_TOOL_NAME } from '../src/tools/upload-file.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -188,6 +190,8 @@ test("tools/list lists the server's own tools", async () => {
     FETCH_TOOL_NAME,
     CHECK_TOOL_NAME,
     CREATE_WORKSPACE_TOOL_NAME,
+    UPLOAD_FILE_TOOL_NAME,
+    EDIT_FILE_TOOL_NAME,
   ]);
 });
 

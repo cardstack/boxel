@@ -25,7 +25,16 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_read_card`        | Reads one card by its URL: its fields (computed ones included), its `etag` and `contentVersion` for a later write, and what you may do to it (`can`). After a write, pass its writeId as `afterWrite` to read the card once that write has indexed. Where a script calls `realm.cards.get`, call this. |
 | `fetch`                  | Reads any file by its URL as it is saved, such as a result's `id` from `search`: a file's text, or a card's `.json` file, cut to fit, with its `etag`. An image or other binary file answers with its metadata only. Where a script calls `realm.fs.readText`, call this.                              |
 | `boxel_check`            | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`.                                                                           |
+| `boxel_upload_file`      | Stores one binary file (an image, audio, video, a PDF) at a path, from base64 (up to 2 MB), a public https URL (up to 10 MB) or a file the user attached; it replaces a file already there. Use it for binary files, not for a card's JSON or a `.gts`.                                                |
+| `boxel_edit_file`        | Edits one file by exact text: `edits: [{ oldText, newText }]`, applied in order, all or none, from the `etag` `fetch` gave. Lints a module with autofix first and refuses errors it can't fix. Answers what was `saved` and how it `checks`.                                                           |
 | `boxel_create_workspace` | Creates a new workspace on your list, by `name` and an optional `endpoint` (the last segment of its URL, made from the name when not given), and answers its URL. Safe to retry: an endpoint that exists is refused `already-exists`.                                                                  |
+
+## Writing
+
+- A write is saved when its call returns, and answers `saved` apart from `checks`, how indexing went. Never send a saved write again.
+- Follow `next`. On `errors`, fix what they name with the file's exact current text, then check again; after three rounds, show the user.
+- On `pending`, call `boxel_check` with the writeId; don't write again. On `saved: 'unknown'`, read the file before retrying.
+- Put every change to one file in one call. The skills show scripts that loop over writes; here, batch them.
 
 ## Reading the skills here
 

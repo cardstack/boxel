@@ -30,12 +30,12 @@ import {
   KanbanPlane,
   ContextButton,
   Menu,
-  Switch,
   Tooltip,
   type KanbanColumnConfig,
   type KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { bool, cn, cssVar, eq, MenuItem } from '@cardstack/boxel-ui/helpers';
+import { Switch } from '@cardstack/pretui/components/switch';
 
 import BookOpen from '@cardstack/boxel-icons/book-open';
 import CheckboxIcon from '@cardstack/boxel-icons/checkbox';
@@ -3205,8 +3205,8 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
               class='toolbar-field hide-empty-field'
             >
               <Switch
-                @isEnabled={{this.hideEmpty}}
-                @onChange={{this.toggleHideEmptyColumns}}
+                @checked={{this.hideEmpty}}
+                @onCheckedChange={{this.toggleHideEmptyColumns}}
                 @label='Hide empty columns'
                 data-test-hide-empty-switch
               />
@@ -3541,8 +3541,8 @@ class IssueTrackerEdit extends Component<typeof IssueTracker> {
               </FieldContainer>
               <FieldContainer @label='Hide Empty Columns' @vertical={{true}}>
                 <Switch
-                  @isEnabled={{bool @model.hideEmptyColumns}}
-                  @onChange={{this.toggleHideEmptyColumns}}
+                  @checked={{bool @model.hideEmptyColumns}}
+                  @onCheckedChange={{this.toggleHideEmptyColumns}}
                   @label='Hide empty columns'
                 />
               </FieldContainer>

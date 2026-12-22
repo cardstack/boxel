@@ -176,7 +176,7 @@ test.describe('Profile', () => {
     await page.locator('[data-test-confirm-password-button]').click();
     await expect(
       credentialFields(page, 'confirm-password').locator(
-        '[data-test-boxel-input-error-message]',
+        '[data-test-pretui-text-control-error]',
       ),
     ).toContainText('Invalid password');
     await expect(
@@ -188,7 +188,7 @@ test.describe('Profile', () => {
       .fill(user.password);
     await expect(
       credentialFields(page, 'confirm-password').locator(
-        '[data-test-boxel-input-error-message]',
+        '[data-test-pretui-text-control-error]',
       ),
     ).toHaveCount(0);
     await expect(
@@ -403,13 +403,13 @@ test.describe('Profile', () => {
       .fill('newpass');
     await expect(
       credentialFields(page).locator(
-        '[data-test-new-password-field][data-test-boxel-input-validation-state="invalid"]',
+        '[data-test-new-password-field][aria-invalid="true"]',
       ),
       'new password field displays invalid validation state',
     ).toHaveCount(1);
     await expect(
       credentialFields(page).locator(
-        '[data-test-new-password-field] ~ [data-test-boxel-input-error-message]',
+        '[data-test-pretui-input]:has([data-test-new-password-field]) [data-test-pretui-text-control-error]',
       ),
     ).toContainText('Password must be at least 8 characters long');
     await expect(
@@ -427,13 +427,13 @@ test.describe('Profile', () => {
       .fill('newpass123!'); //This line is only for change focus from input
     await expect(
       credentialFields(page).locator(
-        '[data-test-confirm-password-field][data-test-boxel-input-validation-state="invalid"]',
+        '[data-test-confirm-password-field][aria-invalid="true"]',
       ),
       'confirm password field displays invalid validation state',
     ).toHaveCount(1);
     await expect(
       credentialFields(page).locator(
-        '[data-test-confirm-password-field] ~ [data-test-boxel-input-error-message]',
+        '[data-test-pretui-input]:has([data-test-confirm-password-field]) [data-test-pretui-text-control-error]',
       ),
     ).toContainText('Passwords do not match');
     await expect(
@@ -497,13 +497,13 @@ test.describe('Profile', () => {
     await page.locator('[data-test-profile-settings-save-button]').click();
     await expect(
       credentialFields(page).locator(
-        '[data-test-current-password-field][data-test-boxel-input-validation-state="invalid"]',
+        '[data-test-current-password-field][aria-invalid="true"]',
       ),
       'current password field displays invalid validation state',
     ).toHaveCount(1);
     await expect(
       credentialFields(page).locator(
-        '[data-test-current-password-field] ~ [data-test-boxel-input-error-message]',
+        '[data-test-pretui-input]:has([data-test-current-password-field]) [data-test-pretui-text-control-error]',
       ),
     ).toContainText('Invalid password');
     await expect(

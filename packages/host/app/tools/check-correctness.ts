@@ -279,7 +279,7 @@ export default class CheckCorrectnessTool extends HostBaseTool<
     let finish = async (index: number) => {
       let plan = plans[index]!;
       let target = targets[index]!;
-      let errors: string[] = [];
+      let errors: string[];
       let warnings: string[] = [];
       if (plan.kind === 'done') {
         outcomes[index] = { target, errors: plan.errors, warnings: [] };

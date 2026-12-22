@@ -18,12 +18,16 @@ export const MCP_READ_INSTRUCTIONS =
   'Read boxel_docs topic boxel-mcp first; boxel_docs with no input lists ' +
   'the other Boxel skills, and with query finds passages.';
 
-// For a connection that may write.
+// For a connection that may write: the write, check and fix loop too.
 export const MCP_WRITE_INSTRUCTIONS =
   'Boxel workspaces hold cards (.json) and their definitions (.gts). ' +
   'Start with boxel_list_workspaces; boxel_create_workspace makes a new one. ' +
-  'Read boxel_docs topic boxel-mcp before the first write; boxel_docs with ' +
-  'no input lists the other Boxel skills, and with query finds passages.';
+  'Read boxel_docs topic boxel-mcp first; boxel_docs with no input lists ' +
+  'the other Boxel skills, and with query finds passages. ' +
+  'Each write is saved when its call returns; check it, fix what the ' +
+  'check names with exact current text, and check again. The skills show ' +
+  'scripts that loop; here, put every change to one file in one call; ' +
+  'never resend a saved write.';
 
 // The instructions for a connection listed `tools`.
 export function mcpInstructions(tools: readonly Tool[]): string {
