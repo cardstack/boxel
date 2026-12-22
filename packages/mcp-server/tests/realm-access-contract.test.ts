@@ -5,7 +5,7 @@
 // server. The realm server runs the same suite against its in-process
 // implementation.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -61,10 +61,35 @@ function memoryRealmAccess(
       }
       let stored = found.files.get(`${found.path}.json`);
       if (typeof stored !== 'string') {
+        // A path that holds a file is answered with its metadata.
+        let file = found.files.get(found.path);
+        if (file !== undefined) {
+          return {
+            document: {
+              data: {
+                id: url,
+                type: 'file-meta',
+                attributes: {
+                  name: found.path.split('/').pop(),
+                  contentHash: createHash('md5').update(file).digest('hex'),
+                },
+              },
+            },
+            file: true,
+          };
+        }
         return { refused: 'not-found', message: `there is no card at ${url}` };
       }
       let { data } = JSON.parse(stored) as { data: JsonApiResource };
-      return { data: { ...data, id: url } };
+      // The version is the stored file's, as `readFile` answers it; the
+      // validator is whatever this store derives, here from the same bytes.
+      let version = createHash('md5').update(stored).digest('hex');
+      return {
+        document: {
+          data: { ...data, id: url, meta: { ...data.meta, version } },
+        },
+        etag: `W/"${version}"`,
+      };
     },
     async readFile({ url, maxBytes }, caller) {
       if (
@@ -425,8 +450,7 @@ function memorySearch(
 // one no workspace holds is not found, a connection that may only read is
 // refused at its ceiling before the user's permission is asked, and a user
 // who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, its version is the reference's read version, and
-// each write has an id of its own.
+// or the file created, and its version is the reference's read version.
 function memoryWrite(
   store: Map<string, Stored[]>,
   files: Files,
@@ -460,7 +484,6 @@ function memoryWrite(
   return {
     url,
     version: createHash('md5').update(Buffer.from(content)).digest('hex'),
-    writeId: randomUUID(),
   };
 }
 

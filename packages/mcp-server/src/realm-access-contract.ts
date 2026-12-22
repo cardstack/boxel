@@ -16,13 +16,13 @@ import {
   type CaptureInput,
   type RealmAccess,
   type Capabilities,
+  type CardDocument,
   type CheckCapabilitiesInput,
   type CreateWorkspaceInput,
   type LintReport,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
-  type WriteResult,
 } from './realm-access.ts';
 
 // What the suite asserts with: the subset node:assert/strict and QUnit's
@@ -494,11 +494,51 @@ export function realmAccessContract<C extends McpCaller>(
       let card = `${url}${READ_WORKSPACE.card}`;
       let outcome = await reads.readCard(reader, card);
       assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
-      let { data } = outcome as {
+      let { document } = outcome as CardDocument;
+      let { data } = document as {
         data: { id: string; attributes: Record<string, unknown> };
       };
       assert.strictEqual(data.id, card);
       assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+      assert.strictEqual((outcome as CardDocument).file, undefined);
+    };
+    tests[
+      'readCard: a path that holds a file is its metadata, marked as a file'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+      let outcome = await reads.readCard(reader, file);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { document, file: marked } = outcome as CardDocument;
+      assert.strictEqual(marked, true);
+      assert.strictEqual(
+        (document.data as { type?: unknown } | null)?.type,
+        'file-meta',
+      );
+    };
+    tests[
+      'readCard: a card carries its validator, and the version of its stored file that readFile answers'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let card = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await reads.readCard(reader, card);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { document, etag } = outcome as CardDocument;
+      assert.ok(
+        typeof etag === 'string' && etag.length > 0,
+        `a validator: ${etag}`,
+      );
+      let version = (document.data as { meta?: { version?: unknown } } | null)
+        ?.meta?.version;
+      let file = await harness
+        .access()
+        .readFile({ url: `${card}.json` }, reader);
+      assert.ok(!isRealmRefusal(file), JSON.stringify(file));
+      assert.strictEqual(
+        version,
+        (file as SourceFile).version,
+        "the document's version is the stored file's",
+      );
     };
     tests['readCard: a card the workspace does not hold is not found'] = async (
       assert,
@@ -1120,20 +1160,24 @@ export function realmAccessContract<C extends McpCaller>(
   // refusals (a size over the limit, a policy's) are the route's to test;
   // these hold for whatever a workspace stores: a write creates or replaces
   // the file, a read of it returns what was written at the version the write
-  // answered, each write answers an id of its own, and each way a write is
-  // refused. Every write goes to a path of its own, under a directory no read
-  // case lists.
+  // answered, and each way a write is refused. Every write goes to a path of
+  // its own, under a directory no read case lists, with a writeId of its own.
+  let writeIdOf = () => `w-${Math.random().toString(36).slice(2, 10)}`;
   let writes = {
     writeSource: (caller: C, url: string) =>
       harness
         .access()
-        .writeSource({ url, content: `written ${unique()}\n` }, caller),
+        .writeSource(
+          { url, content: `written ${unique()}\n`, writeId: writeIdOf() },
+          caller,
+        ),
     writeBinary: (caller: C, url: string) =>
       harness.access().writeBinary(
         {
           url,
           contentType: 'application/octet-stream',
           bytes: new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
+          writeId: writeIdOf(),
         },
         caller,
       ),
@@ -1153,20 +1197,6 @@ export function realmAccessContract<C extends McpCaller>(
     }
     let write = writes[call];
     let name = call === 'writeSource' ? 'note.md' : 'blob.bin';
-    tests[`${call}: each write answers an id of its own`] = async (assert) => {
-      let { url, writer: caller } = await writer();
-      let target = writtenIn(url, name);
-      let first = await write(caller, target);
-      let second = await write(caller, target);
-      assert.ok(!isRealmRefusal(first), JSON.stringify(first));
-      assert.ok(!isRealmRefusal(second), JSON.stringify(second));
-      let ids = [first, second].map(
-        (answer) => (answer as WriteResult).writeId,
-      );
-      assert.strictEqual(typeof ids[0], 'string');
-      assert.ok(ids[0]!.length > 0, 'the id is not empty');
-      assert.ok(ids[0] !== ids[1], 'the two writes have different ids');
-    };
     tests[`${call}: a URL that is not one is invalid input`] = async (
       assert,
     ) => {
@@ -1221,7 +1251,7 @@ export function realmAccessContract<C extends McpCaller>(
       let content = `# Written ${unique()}\n`;
       let written = await harness
         .access()
-        .writeSource({ url: target, content }, caller);
+        .writeSource({ url: target, content, writeId: writeIdOf() }, caller);
       assert.ok(!isRealmRefusal(written), JSON.stringify(written));
       let { url: at, version } = written as { url: string; version?: string };
       assert.strictEqual(at, target, 'the write answers the file it wrote');
@@ -1240,7 +1270,7 @@ export function realmAccessContract<C extends McpCaller>(
       for (let content of ['first\n', 'second\n']) {
         let written = await harness
           .access()
-          .writeSource({ url: target, content }, caller);
+          .writeSource({ url: target, content, writeId: writeIdOf() }, caller);
         assert.ok(!isRealmRefusal(written), JSON.stringify(written));
       }
       let read = await harness.access().readFile({ url: target }, caller);
@@ -1259,6 +1289,7 @@ export function realmAccessContract<C extends McpCaller>(
           url: target,
           contentType: 'application/octet-stream',
           bytes,
+          writeId: writeIdOf(),
         },
         caller,
       );
@@ -1305,6 +1336,7 @@ export function realmAccessContract<C extends McpCaller>(
       let outcome = await harness.access().atomicWrite(
         {
           realm: url,
+          writeId: writeIdOf(),
           operations: [
             { op: 'add', href: `${dir}/one.md`, data: source('# One\n') },
             { op: 'add', href: `${dir}/two.md`, data: source('# Two\n') },
@@ -1337,6 +1369,7 @@ export function realmAccessContract<C extends McpCaller>(
       let first = await harness.access().atomicWrite(
         {
           realm: url,
+          writeId: writeIdOf(),
           operations: [
             { op: 'add', href: `${dir}/kept.md`, data: source('# Kept\n') },
           ],
@@ -1349,6 +1382,7 @@ export function realmAccessContract<C extends McpCaller>(
         harness.access().atomicWrite(
           {
             realm: url,
+            writeId: writeIdOf(),
             operations: [
               { op: 'add', href: `${dir}/new.md`, data: source('# New\n') },
               { op: 'add', href: `${dir}/kept.md`, data: source('# Over\n') },
@@ -1378,6 +1412,7 @@ export function realmAccessContract<C extends McpCaller>(
         harness.access().atomicWrite(
           {
             realm: url,
+            writeId: writeIdOf(),
             operations: [
               { op: 'add', href: `${dir}/again.md`, data: source('# Again\n') },
             ],
@@ -1408,6 +1443,7 @@ export function realmAccessContract<C extends McpCaller>(
       let added = await harness.access().atomicWrite(
         {
           realm: url,
+          writeId: writeIdOf(),
           operations: [
             { op: 'add', href: `${dir}/page.md`, data: source('# Before\n') },
           ],
@@ -1418,6 +1454,7 @@ export function realmAccessContract<C extends McpCaller>(
       let updated = await harness.access().atomicWrite(
         {
           realm: url,
+          writeId: writeIdOf(),
           operations: [
             {
               op: 'update',
@@ -1438,6 +1475,7 @@ export function realmAccessContract<C extends McpCaller>(
         harness.access().atomicWrite(
           {
             realm: url,
+            writeId: writeIdOf(),
             operations: [
               {
                 op: 'update',
@@ -1458,6 +1496,7 @@ export function realmAccessContract<C extends McpCaller>(
       let dir = batchDirectory();
       let batch = {
         realm: url,
+        writeId: writeIdOf(),
         operations: [
           { op: 'add' as const, href: `${dir}/no.md`, data: source('# No\n') },
         ],
@@ -1486,6 +1525,7 @@ export function realmAccessContract<C extends McpCaller>(
           harness.access().atomicWrite(
             {
               realm: `${unique()}nowhere/`,
+              writeId: writeIdOf(),
               operations: [{ op: 'add', href: 'a.md', data: source('# A\n') }],
             },
             writer,
