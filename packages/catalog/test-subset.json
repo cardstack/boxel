@@ -33,7 +33,8 @@
       "Integration | realm config policy standing",
       "Integration | policy-scoped search",
       "Integration | a realm that checks permissions",
-      "Acceptance | realm config | Automations"
+      "Acceptance | realm config | Automations",
+      "Integration | realm-config | routing rule instance editor"
     ],
     "realmServer": [
       "anonymous-home-page-test",
