@@ -555,10 +555,14 @@ export class Clean extends CardDef {
         ],
       );
       let child = await resolveOne(files, 'a.gts', 'Child');
+      let parentRef = { module: rri(`${REALM}a`), name: 'Parent' };
       assert.deepEqual(
         reasonsOf(child).map(({ code, field, at }) => [code, field, at]),
-        [['js-compute', 'total', { module: rri(`${REALM}a`), name: 'Parent' }]],
-        'what the child declares again is out of reach',
+        [
+          ['non-literal-display-name', undefined, parentRef],
+          ['js-compute', 'total', parentRef],
+        ],
+        'what the child declares again is out of reach, but for a display name',
       );
       assert.true(fieldOf(child, 'total').isComputed);
       let mixed = await resolveOne(files, 'a.gts', 'Mixed');

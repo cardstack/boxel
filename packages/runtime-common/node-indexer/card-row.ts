@@ -44,8 +44,9 @@ const baseDefKey = '@cardstack/base/card-api/BaseDef';
 
 // Computes a card's row without loading its code. It writes the document the
 // browser's index visit does (`packages/host/app/routes/render/meta.ts`,
-// through `serializeCard` in `packages/base/card-serialization.ts`). Throws
-// when the file holds a value its field can't, as hydrating the card does.
+// through `serializeCard` in `packages/base/card-serialization.ts`), but for
+// the links whose targets the browser loaded (see `relativeTo`). Throws when
+// the file holds a value its field can't, as hydrating the card does.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
   let { codeRef, extends: ancestors, displayNames } = stored.definition;
@@ -75,6 +76,10 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
 // How the document spells a reference: a prefix-form one as it is, and any
 // other relative to the card when both are in its realm. This is
 // `relativeReferenceFor` in `packages/base/card-serialization.ts`.
+//
+// `reference` is a link as the file spells it. The browser does the same for a
+// link it didn't load, but spells a loaded target by the target's own `id`,
+// which has no `.json` and is in prefix form for a realm that has one.
 function relativeTo({ id, realmURL }: CardRowInput, reference: string): string {
   return isPrefixForm(reference)
     ? reference

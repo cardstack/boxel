@@ -64,7 +64,8 @@ function isMarker(value: unknown, marker: Unread): boolean {
 
 // The markers in the classes of a definition's own lineage, and where that
 // lineage leaves the realm. A member a nearer class declares again is out of
-// the definition's reach, so its markers don't count.
+// the definition's reach, so its markers don't count. A display name is the
+// exception: `displayNames` holds every ancestor's own.
 export function lineageReasons(
   lineage: Lineage,
   refs: CodeRef[],
@@ -92,7 +93,7 @@ export function lineageReasons(
           ? nearer.some((c) =>
               c.operations.some((o) => o.name === operation.name),
             )
-          : (['displayName', 'icon', 'serializerName'] as const).some(
+          : (['icon', 'serializerName'] as const).some(
               (member) =>
                 isMarker(cls[member], marker) &&
                 nearer.some((c) => c[member] !== undefined),

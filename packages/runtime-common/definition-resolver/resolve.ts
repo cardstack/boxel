@@ -14,6 +14,7 @@ import { isSerializerName, type SerializerName } from '../serializers/names.ts';
 import {
   assertParsed,
   baseDefRef,
+  canonical,
   ClassGraph,
   exportedRefOf,
   familyOf,
@@ -143,7 +144,22 @@ class DefinitionResolver {
 
   async resolveRef(codeRef: CodeRef): Promise<ResolvedDefinition | undefined> {
     let target = await this.#targetOf(codeRef);
-    return target && (await this.resolve(target, codeRef));
+    return (
+      target && (await this.resolve(target, await this.#canonicalRef(codeRef)))
+    );
+  }
+
+  // A code ref as the class it names is identified, whatever module, re-export
+  // or extension its author reached the class by.
+  async #canonicalRef(codeRef: CodeRef): Promise<CodeRef> {
+    let target = await this.#targetOf(codeRef);
+    let exported = target?.kind === 'class' ? exportedRefOf(target) : undefined;
+    if (exported) {
+      return exported;
+    }
+    return 'type' in codeRef
+      ? { ...codeRef, card: await this.#canonicalRef(codeRef.card) }
+      : { ...codeRef, module: canonical(codeRef.module) };
   }
 
   // `address` is where the export was found, which names a definition that

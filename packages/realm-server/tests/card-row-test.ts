@@ -218,9 +218,10 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     {
       customer: link('../people/ann'),
       backup: link(null),
-      'watchers.0': link(`${REALM}people/bob`),
-      'watchers.1': link('../people/ann'),
-      'watchers.2': link(null),
+      // Renumbered in the order the file has them.
+      'watchers.7': link(`${REALM}people/bob`),
+      'watchers.2': link('../people/ann'),
+      'watchers.4': link(null),
       fans: link(null),
       'shipTo.resident': link('../people/bob'),
       'lines.0.buyer': link('../people/ann'),
@@ -241,7 +242,7 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
   'orders/links.json': card(
     '@cardstack/base/card-api',
     'CardDef',
-    {},
+    { cardInfo: {} },
     {
       'cardInfo.theme': link('https://elsewhere.test/themes/none'),
     },
@@ -270,7 +271,11 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
       count: typed('LoudField'),
       price: typed('TaxedMoney', `${REALM}fields`),
       lines: [
-        { ...typed('LongLine'), fields: { price: typed('TaxedMoney') } },
+        {
+          ...typed('LongLine'),
+          // A primitive inside a compound value keeps its declared type.
+          fields: { price: typed('TaxedMoney'), label: typed('LoudField') },
+        },
         { fields: { price: typed('Money') } },
       ],
     },
@@ -373,6 +378,66 @@ export class Report extends Paper {
     assert.deepEqual(displayNames, ['Quarterly Report', 'Paper', 'Card']);
   });
 
+  test('names a type by its own module, however the file reaches it', async function (assert) {
+    let { serialized, types } = await computeCardRow(
+      inputFor(
+        'a.json',
+        {
+          data: {
+            type: 'card',
+            meta: {
+              adoptsFrom: {
+                type: 'ancestorOf',
+                card: { module: rri('./again.gts'), name: 'Again' },
+              },
+            },
+          },
+        },
+        {
+          'again.gts': `export { Report as Again } from './report';`,
+          'report.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+class Paper extends CardDef {}
+export class Report extends Paper {}
+`,
+        },
+      ),
+    );
+    assert.strictEqual(types[0], `${REALM}report/Report/ancestor`);
+    assert.deepEqual(serialized.data.meta.adoptsFrom, {
+      type: 'ancestorOf',
+      card: { module: rri('./report'), name: 'Report' },
+    });
+  });
+
+  test('spells links from a card in a realm with a prefix', async function (assert) {
+    let themeOf = async (reference: string) => {
+      let { serialized } = await computeCardRow({
+        ...inputFor(
+          'a.json',
+          card(
+            '@cardstack/base/card-api',
+            'CardDef',
+            { cardInfo: {} },
+            { 'cardInfo.theme': link(reference) },
+          ),
+        ),
+        id: rri('@cardstack/catalog/cards/one'),
+        realmURL: new URL('https://catalog.test/catalog/'),
+      });
+      return serialized.data.relationships?.['cardInfo.theme'];
+    };
+    for (let [reference, spelled] of [
+      ['../themes/dark', '../themes/dark'],
+      ['./dark', './dark'],
+      ['@cardstack/base/Theme/dark', '@cardstack/base/Theme/dark'],
+      ['@cardstack/catalog/themes/dark', '@cardstack/catalog/themes/dark'],
+      ['https://elsewhere.test/dark', 'https://elsewhere.test/dark'],
+    ]) {
+      assert.deepEqual(await themeOf(reference), link(spelled), reference);
+    }
+  });
+
   test('throws for a value the card could not be hydrated with', async function (assert) {
     let order = (...args: any[]) =>
       computeCardRow(
@@ -384,6 +449,20 @@ export class Report extends Paper {
     await assert.rejects(
       order({ price: {} }, undefined, { price: typed('Line') }),
       /'price' holds a .*Line, which is not a .*Money/,
+    );
+    await assert.rejects(
+      order({ lines: [] }, undefined, { lines: [typed('Missing')] }),
+      /does not export Missing/,
+      'a type past the end of its list',
+    );
+    await assert.rejects(
+      order({ shipTo: {} }, undefined, { shipTo: typed('Money') }),
+      /cannot tell whether .*Money/,
+      'a type for a field whose own is not exported',
+    );
+    await assert.rejects(
+      computeCardRow(inputFor('order1.json', card('order', 'Order'))),
+      /bare package specifier "order"/,
     );
     await assert.rejects(
       computeCardRow(
@@ -428,7 +507,7 @@ export class Tie extends FieldDef {
 
     test('every card in a fixture realm', async function (assert) {
       let rows = (await dbAdapter.execute(
-        `SELECT url, pristine_doc, types, display_names, search_doc, error_doc
+        `SELECT url, pristine_doc, types, display_names, error_doc
          FROM boxel_index WHERE realm_url = $1 AND type = 'instance'`,
         { bind: [REALM] },
       )) as unknown as {

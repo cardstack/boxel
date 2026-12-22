@@ -6,6 +6,8 @@ import type { ResolvedDefinition } from '../definition-resolver/types.ts';
 import type { FieldDefinition } from '../definitions.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
+  isPrefixForm,
+  isUrlLike,
   resolveRRIReference,
   type RealmResourceIdentifier,
 } from '../realm-identifiers.ts';
@@ -86,8 +88,9 @@ async function readFields(
   });
   for (let [name, value] of entries) {
     let field = fieldNamed(definition, name);
-    // An entry the definition has no field for is left out of the row, and a
-    // computed field's is ignored.
+    // An entry the definition has no field for is left out of the row. So is
+    // one for a computed field, though card-api reads it, and fails the card
+    // when it is malformed.
     if (field && !field.isComputed && !(isCard && name === 'id')) {
       values.set(
         name,
@@ -178,6 +181,14 @@ async function readField(
       };
     }
     case 'containsMany': {
+      // Read before the list is, since card-api loads the type of every entry,
+      // those past the end of the list included.
+      let itemTypes: (ResolvedDefinition | undefined)[] = [];
+      if (!field.isPrimitive && Array.isArray(meta)) {
+        for (let itemMeta of meta) {
+          itemTypes.push(await subtypeOf(itemMeta, context));
+        }
+      }
       if (value === null) {
         return field.isPrimitive
           ? { kind: 'primitives', values: null }
@@ -209,7 +220,7 @@ async function readField(
       let declared = await context.lookupDefinition(field.fieldOrCard);
       let values: StoredFields[] = [];
       for (let [i, item] of value.entries()) {
-        let subtype = await subtypeOf(meta?.[i], context);
+        let subtype = itemTypes[i];
         if (subtype) {
           assertSubtype(name, subtype, field);
         }
@@ -391,7 +402,14 @@ async function lookup(
   context: CardContext,
 ): Promise<ResolvedDefinition> {
   return await context.lookupDefinition(
-    mapModule(ref, (module) => resolveRRIReference(module, context.id)),
+    mapModule(ref, (module) => {
+      // A file names a module by URL, by prefix or by a path that starts with
+      // a dot or slash. Anything else is a package, which no realm serves.
+      if (!isUrlLike(module) && !isPrefixForm(module)) {
+        throw new Error(`Cannot resolve bare package specifier "${module}"`);
+      }
+      return resolveRRIReference(module, context.id);
+    }),
   );
 }
 
@@ -415,12 +433,17 @@ function isSubtypeOf(
   definition: ResolvedDefinition,
   { fieldOrCard }: FieldDefinition,
 ): boolean {
-  return (
+  if (typeKeys(definition).includes(internalKeyOf(fieldOrCard))) {
+    return true;
+  }
+  if ('type' in fieldOrCard) {
     // A class its module doesn't export has a different name from each place
-    // that reaches it, so its subtypes can't be told by name.
-    'type' in fieldOrCard ||
-    typeKeys(definition).includes(internalKeyOf(fieldOrCard))
-  );
+    // that reaches it, so a subtype can't be told from an unrelated type.
+    throw new Error(
+      `cannot tell whether ${internalKeyOf(definition.codeRef)} is a ${internalKeyOf(fieldOrCard)}, which its module does not export`,
+    );
+  }
+  return false;
 }
 
 function assertSubtype(

@@ -62,7 +62,7 @@ export function moduleOf(ir: ModuleIR): RealmResourceIdentifier {
   return canonical(ir.moduleURL);
 }
 
-function canonical(identifier: string): RealmResourceIdentifier {
+export function canonical(identifier: string): RealmResourceIdentifier {
   return trimExecutableExtension(
     rri(
       identifier.startsWith(baseRealmAliasURL)
