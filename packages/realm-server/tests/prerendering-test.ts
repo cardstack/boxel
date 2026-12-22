@@ -12,8 +12,9 @@ import type {
   CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
-import { param, query, VirtualNetwork } from '@cardstack/runtime-common';
+import { VirtualNetwork } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
+import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
 import { RenderRunner } from '../prerender/render-runner.ts';
@@ -24,12 +25,18 @@ import Router from '@koa/router';
 import supertest from 'supertest';
 import type { Prerenderer as RuntimePrerenderer } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres/pg-adapter';
-import handlePrerenderProxy, {
+import {
   prerenderModuleCodec,
+  prerenderVisitCodec,
 } from '../handlers/handle-prerender-proxy.ts';
 import { serve } from '../realm-procedures/http.ts';
 import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
+import {
+  prerenderCard as prerenderCardProcedure,
+  prerenderFileExtract as prerenderFileExtractProcedure,
+} from '../realm-procedures/procedures/prerender-visit.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 import { createJWT } from '../utils/jwt.ts';
 
 import {
@@ -928,11 +935,7 @@ module(basename(import.meta.filename), function () {
       };
       // The test server mounts the realm without the `realm_registry` row a
       // deployment gives it, which the route finds its target realm by.
-      await query(dbAdapter, [
-        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
-        param(realmURL),
-        `, 'source', 'test/prerender', 'test-owner') ON CONFLICT (url) DO NOTHING`,
-      ]);
+      await registerServedRealm(dbAdapter, realmURL);
       let app = new Koa();
       let router = new Router();
       router.post(
@@ -1025,7 +1028,7 @@ module(basename(import.meta.filename), function () {
     // the module it evaluated first unless the proxy sends the realm's loader
     // epoch. Each test renders through its proxy, rewrites the module through
     // the realm, and renders again on the same tab.
-    let visitProxy = (kind: 'card' | 'file-extract') => {
+    let visitProxy = async (kind: 'card' | 'file-extract') => {
       // The proxy takes the runtime-common Prerenderer, which answers with the
       // visit response alone. Record the pool metadata beside it so a test can
       // show both renders ran in the same tab.
@@ -1046,28 +1049,42 @@ module(basename(import.meta.filename), function () {
           throw new Error(`not used by the ${kind} proxy`);
         },
       };
+      // The test server mounts the realm without the `realm_registry` row a
+      // deployment gives it, which the route finds its target realm by.
+      await registerServedRealm(dbAdapter, realmURL);
+      let deps = {
+        dbAdapter,
+        matrixServerName: 'localhost',
+        serverURL: new URL(realmURL).origin + '/',
+        virtualNetwork: new VirtualNetwork(),
+        prerenderer: proxiedPrerenderer,
+        // The same origin-level session `auth()` adds for this realm.
+        createPrerenderAuth: (
+          userId: string,
+          realmPermissions: Parameters<typeof testCreatePrerenderAuth>[1],
+        ) => {
+          let sessions = JSON.parse(
+            testCreatePrerenderAuth(userId, realmPermissions),
+          ) as Record<string, string>;
+          let token = sessions[realmURL];
+          if (token) {
+            sessions[new URL(realmURL).origin + '/'] = token;
+          }
+          return JSON.stringify(sessions);
+        },
+      };
       let app = new Koa();
       let router = new Router();
       router.post(
         `/_prerender-${kind}`,
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handlePrerenderProxy({
-          kind,
-          prerenderer: proxiedPrerenderer,
-          dbAdapter,
-          matrixServerName: 'localhost',
-          // The same origin-level session `auth()` adds for this realm.
-          createPrerenderAuth: (userId, realmPermissions) => {
-            let sessions = JSON.parse(
-              testCreatePrerenderAuth(userId, realmPermissions),
-            ) as Record<string, string>;
-            let token = sessions[realmURL];
-            if (token) {
-              sessions[new URL(realmURL).origin + '/'] = token;
-            }
-            return JSON.stringify(sessions);
-          },
-        }),
+        kind === 'card'
+          ? serve(prerenderCardProcedure, deps, prerenderVisitCodec('card'))
+          : serve(
+              prerenderFileExtractProcedure,
+              deps,
+              prerenderVisitCodec('file-extract'),
+            ),
       );
       app.use(router.routes());
       let token = createJWT(
@@ -1102,7 +1119,7 @@ module(basename(import.meta.filename), function () {
           }
         }
       `;
-      let { pools, render } = visitProxy('card');
+      let { pools, render } = await visitProxy('card');
 
       await realm.write(modulePath, moduleSource('Version one'));
       await realm.write(
@@ -1164,7 +1181,7 @@ module(basename(import.meta.filename), function () {
           name: 'ProxyExtractCheck',
         },
       };
-      let { pools, render } = visitProxy('file-extract');
+      let { pools, render } = await visitProxy('file-extract');
 
       await realm.write(modulePath, moduleSource('First Extract'));
       await realm.write('proxy-extract-check.txt', 'some text');
@@ -5189,6 +5206,41 @@ module(basename(import.meta.filename), function () {
         result.pool.evicted,
         'auth failure should not evict prerender page',
       );
+    });
+
+    test('a file visit whose session has expired says so on the extract and the rendering', async function (assert) {
+      // The HTML job keeps a file's last good rendering over a failure of the
+      // render's own session, and reads that from the rendering's error.
+      let createExpiredAuth = buildCreatePrerenderAuth(
+        realmSecretSeed,
+        undefined,
+        undefined,
+        { renderSessionLifetimeSeconds: () => -60 },
+      );
+      let { response } = await prerenderer.prerenderVisit({
+        affinityType: 'realm',
+        affinityValue: providerRealmURL,
+        realm: providerRealmURL,
+        url: `${providerRealmURL}secret.txt`,
+        auth: createExpiredAuth(
+          testUserId,
+          { [providerRealmURL]: ['read', 'realm-owner'] },
+          { realmAuthority: true },
+        ),
+        visitType: 'prerender-html',
+        renderOptions: {
+          fileExtract: true,
+          fileRender: true,
+          fileDefCodeRef: FILEDEF_CODE_REF_BY_EXTENSION['.txt'],
+          fileContentHash: 'content-hash',
+          fileContentSize: 15,
+        },
+      });
+
+      assert.strictEqual(response.fileExtract?.status, 'error');
+      assert.true(response.fileExtract?.error?.error.sessionExpired);
+      assert.strictEqual(response.fileRender?.error?.error.status, 401);
+      assert.true(response.fileRender?.error?.error.sessionExpired);
     });
 
     test('card prerender surfaces auth error without timing out', async function (assert) {

@@ -96,11 +96,57 @@ const roundValues: unknown[] = [
   10n,
 ];
 
+// The operands for `-`, `*`, `/`, `%`, `<`, `<=`, `Math.pow`, `Math.max` and
+// `Math.min`: zero divisors and
+// remainders of fractions, `null` and booleans as numbers, numeric and
+// non-numeric strings, strings compared with strings (by UTF-16 code unit, so
+// an astral character sorts below U+FFFF), and bigints alone and mixed.
+const arithmeticOperands: unknown[] = [
+  5.5,
+  -5,
+  2,
+  0,
+  -0,
+  NaN,
+  Infinity,
+  null,
+  true,
+  '3',
+  '10',
+  '9',
+  'a',
+  '',
+  '\u{1F600}',
+  '\uffff',
+  [],
+  [4],
+  {},
+  10n,
+  3n,
+  0n,
+];
+
 // `any`, because these run JavaScript's own operators on arbitrary values.
 const jsTruthy = (value: any) => !!value;
 const jsString = (value: any) => `${value}`;
 const jsAdd = (a: any, b: any) => a + b;
 const jsRound = (value: any) => Math.round(value);
+const mathFunctions: [string, (value: any) => unknown][] = [
+  ['js_floor', (value) => Math.floor(value)],
+  ['js_ceil', (value) => Math.ceil(value)],
+  ['js_abs', (value) => Math.abs(value)],
+];
+const binaryOperators: [string, (a: any, b: any) => unknown][] = [
+  ['js_pow', (a, b) => Math.pow(a, b)],
+  ['js_max', (a, b) => Math.max(a, b)],
+  ['js_min', (a, b) => Math.min(a, b)],
+  ['js_sub', (a, b) => a - b],
+  ['js_mul', (a, b) => a * b],
+  ['js_div', (a, b) => a / b],
+  ['js_mod', (a, b) => a % b],
+  ['js_lt', (a, b) => a < b],
+  ['js_le', (a, b) => a <= b],
+];
 
 /** What running `operation` in JavaScript gives: its value, or its error. */
 function javaScriptGives(operation: () => unknown): Expectation {
@@ -203,5 +249,90 @@ export const jsSemanticsCases: CoverageCase[] = [
     source: 'js_add(.value; 1)',
     input: { value: date },
     throws: /host time zone/,
+  },
+  ...coercionValues.map(
+    (value): CoverageCase => ({
+      covers: 'js_number/1',
+      source: 'js_number(.value)',
+      input: { value },
+      ...javaScriptGives(() => Number(value)),
+    }),
+  ),
+  ...coercionValues.map(
+    (value): CoverageCase => ({
+      covers: 'js_neg/1',
+      source: 'js_neg(.value)',
+      input: { value },
+      ...javaScriptGives(() => -(value as any)),
+    }),
+  ),
+  ...mathFunctions.flatMap(([name, fn]) =>
+    roundValues.map(
+      (value): CoverageCase => ({
+        covers: `${name}/1`,
+        source: `${name}(.value)`,
+        input: { value },
+        ...javaScriptGives(() => fn(value)),
+      }),
+    ),
+  ),
+  ...binaryOperators.flatMap(([name, operator]) =>
+    arithmeticOperands.flatMap((left) =>
+      arithmeticOperands.map(
+        (right): CoverageCase => ({
+          covers: `${name}/2`,
+          source: `${name}(.left; .right)`,
+          input: { left, right },
+          ...javaScriptGives(() => operator(left, right)),
+        }),
+      ),
+    ),
+  ),
+  ...[
+    'Sample',
+    '',
+    '\u{1F600}',
+    ['first', 'second'],
+    [],
+    { '0': 'zero', '1': null },
+    {},
+    5,
+    true,
+    null,
+    date,
+  ].flatMap((value) =>
+    [0, 1].map(
+      (index): CoverageCase => ({
+        covers: 'js_index/2',
+        source: `js_index(.value; ${index})`,
+        input: { value },
+        // An index into `null` is `null` here, as BXL reads a property of
+        // `null`, where JavaScript throws.
+        expected: value == null ? null : ((value as any)[index] ?? null),
+      }),
+    ),
+  ),
+  ...['constructor', '0', 1.5, -1].map(
+    (index): CoverageCase => ({
+      covers: 'js_index/2',
+      // Only a non-negative integer indexes, so no key reaches a prototype.
+      source: 'js_index(.value; .index)',
+      input: { value: { constructor: 'own', '0': 'zero' }, index },
+      throws: /js_index takes a non-negative integer index/,
+    }),
+  ),
+  {
+    covers: 'js_sub/2',
+    // Two dates subtract as their epoch milliseconds, as JavaScript does.
+    source: 'js_sub(.later; .earlier)',
+    input: { later: date, earlier: new Date('2026-12-20T15:30:00Z') },
+    expected: (date as any) - (new Date('2026-12-20T15:30:00Z') as any),
+  },
+  {
+    covers: 'js_lt/2',
+    // `>` is `js_lt` with its sides swapped, nested as a translation does.
+    source: 'js_lt(js_mul(.price; .quantity); 100)',
+    input: { price: '12.5', quantity: null },
+    expected: ('12.5' as any) * (null as any) < 100,
   },
 ];

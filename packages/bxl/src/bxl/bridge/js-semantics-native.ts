@@ -1,14 +1,21 @@
 /**
- * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add` and
- * `js_round`.
+ * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
+ * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
+ * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`, and
+ * `js_index` for a numeric index.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
  * own rules differ from JavaScript's in exactly these places: jq truthiness
  * treats `0` and `""` as true, `tostring` prints arrays as JSON, `+` refuses a
  * number and a string together, and Excel's `ROUND` rounds halves away from
- * zero where `Math.round` rounds them up. The translator calls these instead.
- * Hand-written formulas are not expected to use them.
+ * zero where `Math.round` rounds them up. jq's other operators differ too:
+ * `null * 2` and `null - 1` fail where JavaScript reads `null` as `0`,
+ * `"3" * 2` repeats the string, `%` truncates both sides to integers, a zero
+ * divisor fails where JavaScript gives `Infinity` or `NaN`, and `<` orders
+ * `null` below every number where JavaScript compares it as `0`. The
+ * translator calls these instead. Hand-written formulas are not expected to
+ * use them.
  *
  * Each one follows the ECMAScript operation it is named for, over the values
  * a BXL program can hold. BXL has no `undefined`, and this is the one place
@@ -29,6 +36,26 @@
  *   both are converted to numbers (`null` → 0, `true` → 1) and added.
  * - `js_round(v)`: `Math.round(v)`, after converting `v` to a number. Halves
  *   round toward positive infinity, so `-2.5` gives `-2`.
+ * - `js_number(v)`: `Number(v)`. `null` and `""` are `0`, `true` is `1`, a
+ *   numeric string is its number, a bigint is its value as a number, and
+ *   anything else is `NaN`.
+ * - `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a; b)`, `js_max(a; b)`
+ *   and `js_min(a; b)`: the `Math` functions of those names, after
+ *   converting each argument to a number as `Math` does, which refuses a
+ *   bigint where `Number()` converts one. `Math.max(a, b, c)` is
+ *   `js_max(js_max(a; b); c)`.
+ * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
+ *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
+ * - `js_index(v; n)`: `v[n]` for a non-negative integer `n`. A string gives
+ *   its `n`th UTF-16 code unit, an array its `n`th element and an object its
+ *   `"n"` key, and anything missing is `null`; jq refuses a string index.
+ * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
+ *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
+ *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
+ *
+ * The operators and comparisons convert each side to a primitive as
+ * JavaScript does and then apply JavaScript's own operator, so its numeric,
+ * string and bigint rules hold by construction.
  *
  * Two kinds of field value aren't JSON, and follow JavaScript too:
  *
@@ -104,6 +131,26 @@ function jsNumber(value: unknown): number {
   return Number(primitive);
 }
 
+/**
+ * Applies one of JavaScript's own operators to two values after ECMAScript
+ * ToPrimitive, so the operator does the rest exactly as JavaScript does:
+ * ToNumeric, the bigint rules, string comparison by code unit, and the
+ * `TypeError` and `RangeError` it throws, reported as evaluation errors.
+ */
+function jsOperator(
+  left: unknown,
+  right: unknown,
+  operator: (a: any, b: any) => unknown,
+): unknown {
+  const a = jsPrimitive(left, 'number');
+  const b = jsPrimitive(right, 'number');
+  try {
+    return operator(a, b);
+  } catch (error) {
+    throw new JqEvaluateError((error as Error).message);
+  }
+}
+
 const bareNativeFilters: Record<string, BareNativeFilter> = {
   *'js_truthy/1'(_input, value) {
     yield Boolean(value);
@@ -128,6 +175,65 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_round/1'(_input, value) {
     yield Math.round(jsNumber(value));
+  },
+  *'js_number/1'(_input, value) {
+    yield Number(jsPrimitive(value, 'number'));
+  },
+  *'js_neg/1'(_input, value) {
+    yield jsOperator(value, null, (a) => -a);
+  },
+  *'js_sub/2'(_input, left, right) {
+    yield jsOperator(left, right, (a, b) => a - b);
+  },
+  *'js_mul/2'(_input, left, right) {
+    yield jsOperator(left, right, (a, b) => a * b);
+  },
+  *'js_div/2'(_input, left, right) {
+    yield jsOperator(left, right, (a, b) => a / b);
+  },
+  *'js_mod/2'(_input, left, right) {
+    yield jsOperator(left, right, (a, b) => a % b);
+  },
+  *'js_floor/1'(_input, value) {
+    yield Math.floor(jsNumber(value));
+  },
+  *'js_ceil/1'(_input, value) {
+    yield Math.ceil(jsNumber(value));
+  },
+  *'js_abs/1'(_input, value) {
+    yield Math.abs(jsNumber(value));
+  },
+  *'js_pow/2'(_input, base, exponent) {
+    yield Math.pow(jsNumber(base), jsNumber(exponent));
+  },
+  *'js_max/2'(_input, left, right) {
+    yield Math.max(jsNumber(left), jsNumber(right));
+  },
+  *'js_min/2'(_input, left, right) {
+    yield Math.min(jsNumber(left), jsNumber(right));
+  },
+  *'js_index/2'(_input, value, index) {
+    // A string, an array and an object all index as JavaScript does, so
+    // `name[0]` is the first UTF-16 code unit of a string. A missing
+    // element, or an index into `null`, is `null`. Only an own property is
+    // read, as jq paths do, so no index reaches a prototype or a getter.
+    if (!Number.isInteger(index) || (index as number) < 0) {
+      throw new JqEvaluateError('js_index takes a non-negative integer index');
+    }
+    if (value == null) {
+      yield null;
+      return;
+    }
+    const target = Object(value);
+    yield Object.hasOwn(target, index as number)
+      ? (target[index as number] ?? null)
+      : null;
+  },
+  *'js_lt/2'(_input, left, right) {
+    yield jsOperator(left, right, (a, b) => a < b);
+  },
+  *'js_le/2'(_input, left, right) {
+    yield jsOperator(left, right, (a, b) => a <= b);
   },
 };
 

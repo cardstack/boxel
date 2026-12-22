@@ -1,0 +1,61 @@
+// The reasons the computeVia translator rejects a body. Each code is a stable
+// string: the shadow's backlog groups by it, and the codemod writes it into
+// the comment it leaves on a body it can't convert. Add a code with a fixture
+// in `tests/computed-translator-test.ts` and an entry in the bxl-engine
+// skill's translator-reasons reference; never rename or reuse one.
+export const TRANSLATOR_REASONS = {
+  'parse-error': 'The source is not a function expression that parses.',
+  'not-a-function':
+    'The computeVia value is not a function, arrow function or method.',
+  'async-or-generator': 'The function is async or a generator.',
+  'has-parameters':
+    'The function declares parameters; a computeVia receives none.',
+  'this-escape':
+    'The body uses `this` other than to read a field: alone, passed along, or through a builtin such as `this.constructor`.',
+  'computed-member':
+    'A property is read with a computed key other than a string or a non-negative integer literal.',
+  'builtin-property':
+    'A JavaScript builtin property such as `length` is read from a value.',
+  'method-call':
+    'A method is called on a value, such as `toFixed`, `trim` or `map`.',
+  'helper-call':
+    'A function the author wrote is called: a module or imported function, or a method of the card or another class.',
+  'unsupported-builtin':
+    'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
+  'free-variable':
+    'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
+  'reads-clock':
+    'The body reads the current time (`new Date()`, `Date.now()`).',
+  'reads-random': 'The body reads a random value (`Math.random()`).',
+  'template-literal': 'A template literal interpolates values.',
+  'array-literal': 'The body builds an array.',
+  'object-literal': 'The body builds an object.',
+  'regex-literal': 'The body uses a regular expression.',
+  'unsupported-literal': 'The body uses a bigint literal.',
+  'loose-equality':
+    '`==` or `!=` compares with something other than `null` or `undefined`.',
+  'equality-without-literal':
+    '`===`, `!==` or a `switch` case compares two values neither of which is a literal.',
+  'strict-nullish-equality':
+    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
+  'unsupported-operator':
+    'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
+  'new-expression': 'The body constructs an object with `new`.',
+  callback:
+    'The body defines a function, such as a callback or a nested helper.',
+  mutation:
+    "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
+  loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
+  'try-catch': 'The body uses `try`.',
+  throw: 'The body throws.',
+  destructuring:
+    'A destructuring pattern uses defaults, rest, nesting or computed keys.',
+  'unsupported-statement':
+    'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
+  'unsupported-expression':
+    'An expression the translator does not map, such as `await`, a spread or a tagged template.',
+  'too-large':
+    'The translation grows past the size limit, from branches that each repeat the statements after them.',
+} as const;
+
+export type TranslatorReasonCode = keyof typeof TRANSLATOR_REASONS;
