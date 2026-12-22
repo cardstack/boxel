@@ -162,11 +162,20 @@ export class Memo extends CardDef {
     };
   }
 
-  async function writeText(token: string, path: string, content: string) {
+  async function writeText(
+    token: string,
+    path: string,
+    content: string,
+    headers: Record<string, string> = {},
+  ) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${path}`, {
         method: 'POST',
-        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: SOURCE,
+          Authorization: `Bearer ${token}`,
+          ...headers,
+        },
         body: content,
       }),
     ))!;
@@ -2047,6 +2056,32 @@ export class Pal extends CardDef {
     assert.strictEqual(unconditional.status, 200, unconditional.text);
   });
 
+  test('a run’s conditional source write and removal are refused too, and `*` asks that the file be there', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let written = await writeText(token, 'notes.txt', 'staged', {
+      'If-Match': '"some-version"',
+    });
+    assert.strictEqual(written.status, 412, written.text);
+    let removed = await remove(token, 'notes.txt', SOURCE, {
+      'If-Match': '"some-version"',
+    });
+    assert.strictEqual(removed.status, 412, removed.text);
+    let created = await writeText(token, 'absent.txt', 'staged', {
+      'If-Match': '*',
+    });
+    assert.strictEqual(created.status, 412, created.text);
+    assert.deepEqual(await overlayRows(run.id), [], 'nothing is staged');
+
+    let present = await writeText(token, 'notes.txt', 'staged', {
+      'If-Match': '*',
+    });
+    assert.strictEqual(present.status, 204, present.text);
+  });
+
   test('a run’s card patch that changes nothing stages nothing', async function (assert) {
     // Written once through the realm, so the stored file is in the form a
     // patch serializes it in.
@@ -2217,11 +2252,20 @@ export class Pal extends CardDef {
     };
   }
 
-  async function remove(token: string, path: string, accept: string) {
+  async function remove(
+    token: string,
+    path: string,
+    accept: string,
+    headers: Record<string, string> = {},
+  ) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${path}`, {
         method: 'DELETE',
-        headers: { Accept: accept, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: accept,
+          Authorization: `Bearer ${token}`,
+          ...headers,
+        },
       }),
     ))!;
     return { status: response.status, text: await response.text() };

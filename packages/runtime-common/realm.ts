@@ -17380,7 +17380,9 @@ export class Realm {
         ...(code ? { code } : {}),
       });
     // A run's write is staged, so like a run's card write it can't be made
-    // conditional (see `#runConditionalWrite`).
+    // conditional (see `#runConditionalWrite`). `*` still asks that the file
+    // be there, as the files the run sees, since this write would otherwise
+    // create it (see `#sourceConditionalWrite`).
     try {
       await this.#runConditionalWrite(call, new URL(url))?.();
     } catch (err: unknown) {
@@ -17392,6 +17394,14 @@ export class Realm {
         err.error.title,
         err.error.detail,
         err.error.code,
+      );
+    }
+    if (call.ifMatch?.trim() === '*' && !(await this.#runSees(run, path))) {
+      return refuse(
+        412,
+        'Precondition Failed',
+        `${call.method} of ${url} sent If-Match: *, and there is no file there`,
+        'version-conflict',
       );
     }
     let fileLimit = fileSizeLimitFor(path, {
@@ -21263,6 +21273,14 @@ export class Realm {
   // is sampled, followed by whichever variant the read named. Quotes and `W/`
   // are ignored, as for the card's comparison.
   //
+  // Two edges follow from what each value can say. A bare version of a file
+  // large enough for its fingerprint to be sampled carries no modification
+  // time, so it can't tell a same-length edit confined to the middle — the
+  // same limit a batch's `baseVersion` has. And a read that could not
+  // fingerprint the file validated on its modification time alone; such a
+  // validator is refused rather than trusted, since a time kept to the second
+  // can't say the bytes are the ones the caller saw.
+  //
   // `*` asks that the file be there. Unlike a card's, that is not something
   // the route settles itself: a source `POST` creates a file that is missing,
   // so a caller asking to replace only what exists has to be refused here.
@@ -21295,7 +21313,7 @@ export class Realm {
       }
       let file = await this.#adapter.openFile(path);
       if (!file) {
-        refuse(
+        return refuse(
           `${method} of ${url.href} sent If-Match: ${ifMatch}, and there is ` +
             `no file there`,
         );
@@ -21304,18 +21322,20 @@ export class Realm {
         return;
       }
       let version =
-        (await contentHashFromRanges(file!)) ??
-        computeContentHash(await fileContentToBytes(file!));
+        (await contentHashFromRanges(file)) ??
+        computeContentHash(await fileContentToBytes(file));
       let base = totalEtagBase(
         version,
-        file!.lastModifiedMs ?? file!.lastModified,
+        file.lastModifiedMs ?? file.lastModified,
       )!;
       let matches = ifMatch.split(',').some((token) => {
         let value = token
           .trim()
           .replace(/^W\//, '')
           .replace(/^"(.*)"$/, '$1');
-        return value === version || value.startsWith(`${base}:`);
+        return (
+          value === version || value === base || value.startsWith(`${base}:`)
+        );
       });
       if (!matches) {
         refuse(
