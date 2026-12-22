@@ -55,7 +55,8 @@ while the realm's epoch still equals it. The epoch MUST move when the realm's
 public permission changes, when its `realm.json` or the policy card it names
 is indexed with different content, wherever that card is stored, when a card
 that could be read without signing in no longer can, and when the realm gets a
-host URL, since nothing moves it while the realm has none. The reconcile sweep
+host URL while it has no other, since nothing moves it while the realm has
+none. A host URL added beside another SHOULD NOT move it. The reconcile sweep
 MUST render a stale set again. A move for an indexed `realm.json` or policy
 card MUST NOT be lost when the step after the pass's commit fails or never
 runs: the sweep MUST also compare each hosted realm's indexed `realm.json` and
