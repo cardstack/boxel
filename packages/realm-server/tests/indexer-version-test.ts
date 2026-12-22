@@ -169,11 +169,12 @@ module(basename(import.meta.filename), function () {
     assert.throws(() => versionOf(root), /can't hash the symlink/);
   });
 
-  test('covers bxl, the Module IR parser and the definition resolver', function (assert) {
+  test('covers bxl, the Module IR parser, the definition resolver and the Node indexer', function (assert) {
     for (let path of [
       'packages/bxl/src',
       'packages/runtime-common/module-ir',
       'packages/runtime-common/definition-resolver',
+      'packages/runtime-common/node-indexer',
     ]) {
       assert.true(INDEXER_VERSION_INPUTS.includes(path), path);
     }
