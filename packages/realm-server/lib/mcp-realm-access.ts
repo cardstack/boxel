@@ -22,22 +22,29 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
+import { randomUUID } from 'node:crypto';
 import {
   logger,
   param,
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  rri,
+  isPrefixForm,
   SearchBoundError,
   SearchRequestError,
+  SupportedMimeType,
   type DBAdapter,
   type Expression,
   type Query,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
   isRealmRefusal,
   realmAccessWith,
+  type CardRead,
   type Capabilities,
+  type CaptureInput,
   type CaptureResult,
   type JsonApiDocument,
   type RealmAccess,
@@ -45,6 +52,7 @@ import {
   type RealmRefusalCode,
   type SourceFile,
   type Workspace,
+  type WriteResult,
 } from '@cardstack/mcp-server/src/realm-access';
 import { readBytesWithin } from '@cardstack/mcp-server/src/limits';
 import {
@@ -63,8 +71,14 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/procedure';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import {
+  ATOMIC_WRITE,
+  ATOMIC_WRITE_FAILED,
+  atomicWrite,
+  type AtomicWriteCall,
+} from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
+import {
   readCard,
-  type CardRead,
+  type CardRead as ProcedureCardRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-card';
 import {
   indexingErrors,
@@ -74,6 +88,12 @@ import {
   checkCapabilities,
   type CapabilityCheckResult,
 } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import { lint } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
+import {
+  definitionDocument,
+  readDefinition,
+  type DefinitionRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-definition';
 import {
   connectorReadFor,
   type FileRead,
@@ -89,6 +109,12 @@ import {
   type LocalPath,
 } from '@cardstack/runtime-common/paths';
 import { readAutomationRunCard } from '@cardstack/runtime-common/realm-procedures/procedures/read-automation-run-card';
+import {
+  writeBinary,
+  writeSource,
+  type FileWriteInput,
+  type FileWritten,
+} from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -107,6 +133,12 @@ import {
   type CaptureInput as CaptureCallInput,
   type CaptureOutcome,
 } from '../realm-procedures/procedures/capture.ts';
+import {
+  CREATE_WORKSPACE_FAILURE,
+  createdWorkspaceDocument,
+  createWorkspace,
+} from '../realm-procedures/procedures/create-workspace.ts';
+import { realmCreationAttributesProblem } from '../handlers/create-realm.ts';
 import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
@@ -149,7 +181,8 @@ export type InProcessRealmAccessHost = ClearHost &
   ProcedureHost<typeof listWorkspaces> &
   ProcedureHost<typeof searchEntries> &
   ProcedureHost<typeof prerenderModule> &
-  ProcedureHost<typeof captureProcedure> & {
+  ProcedureHost<typeof captureProcedure> &
+  ProcedureHost<typeof createWorkspace> & {
     realmFor(url: URL): Promise<Realm | undefined>;
     // The rate buckets every call is held to, and where they are counted.
     mcpLimits: McpLimits;
@@ -219,7 +252,13 @@ export function inProcessRealmAccess(
                 .slice(AUTOMATION_RUN_CARD_PREFIX.length),
             ),
           }),
-          answer: (document) => document as unknown as JsonApiDocument,
+          // The run card route sends no validator, so the read carries no
+          // `etag`.
+          answer: (document, url, realm) => ({
+            document: document as unknown as JsonApiDocument,
+            url,
+            realm: realm.url,
+          }),
           failure: {
             answer: 'The card could not be read. Try again.',
             log: 'read a card',
@@ -250,28 +289,75 @@ export function inProcessRealmAccess(
     // refused `render-credential-unavailable` until the route has a tab-token
     // path (ADR 021 §1.5).
     prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
+    // Through the realm server's `execute`, as `/_create-realm` is served.
+    // The input mirrors the route's attributes, and is checked as the route
+    // checks them once Clear admits the caller, named from the attribute on.
+    // The answer is the route's document. An endpoint that
+    // exists is `already-exists`, so a retry whose first attempt landed makes
+    // no second workspace.
+    createWorkspace: (input, caller) =>
+      runOnServer(
+        host,
+        createWorkspace,
+        caller,
+        {
+          target: { kind: 'caller' },
+          input: async () => {
+            let problem =
+              typeof input === 'object' && input !== null
+                ? realmCreationAttributesProblem(input)
+                : 'the workspace is named by an object';
+            return problem ? invalidInput(caller, problem) : input;
+          },
+        },
+        {
+          failure: CREATE_WORKSPACE_FAILURE,
+          answer: async (created) => createdWorkspaceDocument(created),
+        },
+      ),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
-    // wait does. The filter to one write's pass is not served.
-    indexingErrors: (input, caller) => {
-      let filter = (['touchedBy', 'waitMs'] as const).filter(
-        (key) => input[key] !== undefined,
-      );
-      if (filter.length > 0) {
-        return Promise.resolve({
-          refused: 'not-implemented',
-          message: `indexingErrors does not take ${filter.join(' or ')}`,
-        });
-      }
-      return runInRealm(host, input.realm, indexingErrors, caller, {
-        input: ({ url }) => ({ url, skipIndexWait: false }),
+    // wait does. `touchedBy` and `waitMs` reach the procedure as the route's
+    // query reads them, so the report on one write, and a filter it refuses
+    // `invalid-input`, are the route's.
+    indexingErrors: (input, caller) =>
+      runInRealm(host, input.realm, indexingErrors, caller, {
+        input: ({ url }) => ({
+          url,
+          skipIndexWait: false,
+          ...(input.touchedBy !== undefined
+            ? { touchedBy: input.touchedBy }
+            : {}),
+          ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
+        }),
         answer: reportOf,
         failure: {
           answer: 'The indexing errors could not be read. Try again.',
           log: 'read indexing errors',
         },
-      });
-    },
+      }),
+    // Through the realm's own `execute`, in the realm that holds the module,
+    // as the definition route is served, so that realm's Clear judges whether
+    // the caller may read the type (ADR 057 §1.1). A module in prefix form, as
+    // a definition names a field's type, reaches the procedure as the URL it
+    // resolves to, and is answered in the form the call named it, as the
+    // route answers it (ADR 002 §1.3).
+    readDefinition: (input, caller) =>
+      runInRealm(host, input.module, readDefinition, caller, {
+        input: ({ url }) => ({
+          codeRef: { module: rri(url), name: input.name },
+        }),
+        answer: (read, url) =>
+          definitionDocumentOf(
+            read,
+            isPrefixForm(input.module) ? rri(input.module) : rri(url),
+            input.name,
+          ),
+        failure: {
+          answer: 'The definition could not be read. Try again.',
+          log: 'read a definition',
+        },
+      }),
     // Through the realm's own `execute`, as the capability check route is
     // served, under the clearance Clear grants the call for the workspace
     // the call names (ADR 057 §1.1). The questions reach the check as the
@@ -293,6 +379,40 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The capabilities could not be checked. Try again.',
           log: 'check capabilities',
+        },
+      }),
+    // Through the realm's own `execute`, as the lint route is served, under
+    // the clearance Clear grants the call for the workspace it names. The
+    // source and the file name reach the lint as the route's body and its
+    // `X-Filename` header carry them, so a source the route refuses as empty
+    // is refused here, as invalid input, and the report is the route's.
+    lint: ({ realm, filename, source }, caller) =>
+      runInRealm(host, realm, lint, caller, {
+        input: () => ({ source, filename }),
+        answer: (report) => report,
+        failure: {
+          answer: 'The source could not be linted. Try again.',
+          log: 'lint a source',
+        },
+      }),
+    // Through the realm's own `execute`, as `POST /_atomic` is served, in the
+    // workspace the call names: the batch reaches the procedure as the
+    // route's body carries it, so a batch the route would refuse is refused
+    // here, all or nothing. It never waits for its index pass; a tool reads
+    // how indexing went separately (`indexingErrors`). An `/mcp` caller is
+    // always a signed-in OAuth caller, so the write is held to the
+    // policy-change guard (ADR 021 §1.6), and no confirmation or history
+    // header goes with it.
+    atomicWrite: ({ realm, operations }, caller) =>
+      runInRealm(host, realm, atomicWrite, caller, {
+        input: ({ url }) => ({
+          body: JSON.stringify({ 'atomic:operations': operations }),
+          call: mcpAtomicCall(url),
+        }),
+        answer: ({ results }) => ({ 'atomic:results': results }),
+        failure: {
+          answer: ATOMIC_WRITE_FAILED,
+          log: 'write files',
         },
       }),
     // Through the realm's own `execute`, as the card+source route is served,
@@ -340,31 +460,66 @@ export function inProcessRealmAccess(
       }
       return answer;
     },
+    // Through the realm's own `execute`, as the card+source and octet-stream
+    // writes are served, so the tool and the route write alike and refuse
+    // alike for one user (ADR 057 §1.1). The realm holds the bytes to its
+    // own size limit for the file's kind, and an OAuth caller's write
+    // that would change what a realm's policy admits is refused `forbidden`
+    // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
+    // does. The answer is where the file now is (where the card's type
+    // declares its own `create`, where that minted the card), the version
+    // the realm recorded for the bytes it holds, the one `readFile` reports,
+    // and the writeId the write carried as its client request id, the one
+    // `indexingErrors` takes as `touchedBy` to report on this write's
+    // indexing.
+    writeSource: (input, caller) => {
+      let writeId = randomUUID();
+      return runInRealm(host, input.url, writeSource, caller, {
+        input: ({ url }) =>
+          fileWriteOf(url, SupportedMimeType.CardSource, {
+            bytes: new TextEncoder().encode(input.content),
+            ifMatch: input.ifMatch,
+            writeId,
+          }),
+        answer: (written, url) => writeResultOf(written, url, writeId),
+        failure: FILE_WRITE_FAILURE,
+      });
+    },
+    writeBinary: (input, caller) => {
+      let writeId = randomUUID();
+      return runInRealm(host, input.url, writeBinary, caller, {
+        input: ({ url }) =>
+          fileWriteOf(url, SupportedMimeType.OctetStream, {
+            bytes: input.bytes,
+            ifMatch: input.ifMatch,
+            writeId,
+          }),
+        answer: (written, url) => writeResultOf(written, url, writeId),
+        failure: FILE_WRITE_FAILURE,
+      });
+    },
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
     // decoded only once Clear admits the caller, with `format` defaulting to
-    // `isolated` where the call names none. The capture's bytes are the
-    // answer. A render that failed is `not-found` where the index holds no
-    // card or file by the name the call gave, and `render-failed` otherwise,
-    // in the words the route gives that caller. One still running when the
-    // wait ran out is `unavailable`: where the job keeps its capture, a retry
-    // answers from the store, and the model is told when to try again; where
-    // it doesn't (a batch, a crop, a `fitted` capture, a source not yet
-    // indexed), the model is told a retry draws it again from the start.
+    // `isolated` where the call names none. A call that names no realm is
+    // about the realm this server serves that holds its card or file, found
+    // as `runInRealm` finds one, with the card or file named as that realm
+    // names it. The capture's bytes are the answer. A render that failed is
+    // `not-found` where the index holds no card or file by the name the call
+    // gave, and `render-failed` otherwise, in the words the route gives that
+    // caller. One still running when the wait ran out is `unavailable`: where
+    // the job keeps its capture, a retry answers from the store, and the
+    // model is told when to try again; where it doesn't (a batch, a crop, a
+    // `fitted` capture, a source not yet indexed), the model is told a retry
+    // draws it again from the start.
     async capture(input, caller) {
       try {
-        let target = await registeredRealm(host.dbAdapter, input.realm);
-        if ('refused' in target) {
-          return {
-            refused:
-              target.refused.code === 'not-found'
-                ? 'not-found'
-                : 'invalid-input',
-            message: target.message,
-          };
+        let found = await captureTarget(host, input);
+        if (isRealmRefusal(found)) {
+          return found;
         }
-        let { realm: _realm, ...attributes } = input;
+        let { target, attributes } = found;
         let named = undefined as CaptureCallInput | undefined;
         let outcome = await runOnServer(
           host,
@@ -524,31 +679,169 @@ async function runInRealm<I, O, T>(
   }
 }
 
+// A file write that failed outright: it may have committed before it failed,
+// so the model reads the file before writing it again.
+const FILE_WRITE_FAILURE = {
+  answer:
+    'The file could not be written. Read it before writing it again: the write may have landed.',
+  log: 'write a file',
+};
+
+// A file write's input, as the route's adapter decodes the route's request:
+// the bytes as its body, and as its call the headers an `/mcp` write has an
+// answer for. The write is made through `/mcp`, which the realm's history
+// records, sends the version the caller read as `If-Match` and the write's
+// id as its client request id. It doesn't wait for the index: a verbatim
+// write never does, whatever `skipsIndexWait` says.
+function fileWriteOf(
+  url: string,
+  accept: SupportedMimeType,
+  {
+    bytes,
+    ifMatch,
+    writeId,
+  }: { bytes: Uint8Array; ifMatch?: string; writeId: string },
+): FileWriteInput {
+  return {
+    url,
+    body: {
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      }),
+      declaredLength: String(bytes.byteLength),
+    },
+    call: {
+      method: 'POST',
+      url,
+      accept,
+      ifMatch: ifMatch ?? null,
+      clientRequestId: writeId,
+      skipsIndexWait: false,
+      writeContext: { channel: 'mcp' },
+      policyAuditConfirmation: null,
+      // An `/mcp` caller always presents a credential, so it is never a
+      // caller the realm admits without one.
+      anonymousSource: {
+        authorization: true,
+        clientIP: null,
+        infra: false,
+        loggedRoute: `MCP POST ${url}`,
+        correlationId: null,
+      },
+    },
+  };
+}
+
+// The contract's answer for a file write: where the file now is, the
+// version of the bytes it holds where the write committed them, and the
+// write's id.
+function writeResultOf(
+  written: FileWritten,
+  url: string,
+  writeId: string,
+): WriteResult {
+  return {
+    url: written.minted ?? url,
+    ...(written.contentHash ? { version: written.contentHash } : {}),
+    writeId,
+  };
+}
+
+// What an atomic batch through `/mcp` reads of its call, where the route
+// reads the request: no conditional, no confirmation and no client request
+// id. The anonymous source is never read, since an `/mcp` caller is always
+// signed in. It never waits for its index pass (`waitForIndex`;
+// `skipsIndexWait` is the card routes' own switch, which a batch doesn't
+// read), broadcasts its realm events as every write does, and is recorded in
+// the realm's history as the connector's.
+function mcpAtomicCall(url: string): AtomicWriteCall {
+  return {
+    method: 'POST',
+    url,
+    accept: null,
+    ifMatch: null,
+    clientRequestId: null,
+    skipsIndexWait: false,
+    writeContext: { channel: 'mcp' },
+    policyAuditConfirmation: null,
+    anonymousSource: {
+      authorization: true,
+      clientIP: null,
+      infra: false,
+      loggedRoute: `MCP ${ATOMIC_WRITE.name}`,
+      correlationId: null,
+    },
+    waitForIndex: false,
+    broadcastRealmEvents: true,
+  };
+}
+
 // The realm this server serves that holds the URL `named`, with the URL as
 // that realm names it: the lookup matches a realm whatever the URL's scheme,
-// so the URL takes the realm's before anything reads it. A name that is no
-// URL is invalid input, and one no realm here holds is not found.
+// so the URL takes the realm's before anything reads it. A name in prefix form
+// (`@cardstack/base/string`) is resolved through the server's realm mappings
+// first (ADR 002 §1.3). A name that is neither is invalid input, and one no
+// realm here holds is not found.
 async function realmHolding(
   host: InProcessRealmAccessHost,
   named: string,
 ): Promise<{ realm: Realm; url: URL } | RealmRefusal> {
   let url: URL;
-  try {
-    url = new URL(named);
-  } catch {
-    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  if (isPrefixForm(named)) {
+    try {
+      url = host.virtualNetwork.toURL(named);
+    } catch {
+      return {
+        refused: 'not-found',
+        message: `no workspace on this server holds ${named}`,
+      };
+    }
+  } else {
+    try {
+      url = new URL(named);
+    } catch {
+      return {
+        refused: 'invalid-input',
+        message: `${named} is not a URL or a prefix-form name`,
+      };
+    }
   }
   let realm = await host.realmFor(url);
   if (realm) {
     url.protocol = new URL(realm.url).protocol;
   }
   if (!realm || !realm.paths.inRealm(url)) {
-    return {
-      refused: 'not-found',
-      message: `no workspace on this server holds ${named}`,
-    };
+    return { refused: 'not-found', message: notHeldHere(named) };
   }
   return { realm, url };
+}
+
+// A URL no realm here holds, in the words every lookup by URL answers it with.
+function notHeldHere(named: string): string {
+  return `no workspace on this server holds ${named}`;
+}
+
+// The registered realm that holds a URL the call named, as the target a
+// realm-server procedure runs against, and the URL as that realm spells it:
+// what a call that names a card, a file or a module and no realm runs on.
+async function serverTargetHolding(
+  host: InProcessRealmAccessHost,
+  named: string,
+): Promise<
+  { target: Extract<Target, { kind: 'realm' }>; url: URL } | RealmRefusal
+> {
+  let holding = await realmHolding(host, named);
+  if ('refused' in holding) {
+    return holding;
+  }
+  let target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+  if (!target) {
+    return { refused: 'not-found', message: notHeldHere(named) };
+  }
+  return { target, url: holding.url };
 }
 
 // Runs a realm-server procedure for a call: the realm server's counterpart of
@@ -633,14 +926,9 @@ async function runModuleCheck(
   named: string,
   caller: RealmServerMcpCaller,
 ): Promise<JsonApiDocument | RealmRefusal> {
-  let holding: Awaited<ReturnType<typeof realmHolding>>;
-  let target: Target | undefined;
+  let held: Awaited<ReturnType<typeof serverTargetHolding>>;
   try {
-    holding = await realmHolding(host, named);
-    if ('refused' in holding) {
-      return holding;
-    }
-    target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+    held = await serverTargetHolding(host, named);
   } catch (e: unknown) {
     reportFailure(
       log,
@@ -649,17 +937,17 @@ async function runModuleCheck(
     );
     return { refused: 'unavailable', message: PRERENDER_MODULE_FAILURE.answer };
   }
-  let notHere = `no workspace on this server holds ${named}`;
-  if (!target) {
-    return { refused: 'not-found', message: notHere };
+  if (isRealmRefusal(held)) {
+    return held;
   }
-  let url = holding.url.href;
+  let { target } = held;
+  let url = held.url.href;
   let checked = await runOnServer(
     host,
     prerenderModule,
     caller,
     { target, input: async () => ({ url }) },
-    { notFound: notHere, failure: PRERENDER_MODULE_FAILURE },
+    { notFound: notHeldHere(named), failure: PRERENDER_MODULE_FAILURE },
   );
   if (isRealmRefusal(checked)) {
     return checked.refused === 'render-credential-unavailable'
@@ -673,15 +961,19 @@ async function runModuleCheck(
 const MODULE_CHECK_UNAVAILABLE =
   'A module check runs the module in a render with all of your Boxel permissions in its workspace, which no credential this connection holds can limit, so the connector does not offer it yet.';
 
-// A card read's answer as the connector's: the card's document, or the
-// refusal the card+json route words as a status. An `/mcp` read is never a
-// run's and offers no validator, so it is never answered from what a run
-// staged or with a 304, and a read the route would redirect elsewhere is a
-// card this URL doesn't name.
+// A card read's answer as the connector's: the card's document with the
+// validator the route sends as its `ETag`, the error a card's own index row
+// records, or the refusal the card+json route words as a status. An `/mcp`
+// read is never a run's and sends no `If-None-Match`, so it is never answered
+// from what a run staged or with a 304, and a read the route would redirect
+// elsewhere is a card this URL doesn't name.
 function cardDocumentOf(
-  read: CardRead,
+  read: ProcedureCardRead,
   url: string,
-): JsonApiDocument | RealmRefusal {
+  realm: Realm,
+): CardRead | RealmRefusal {
+  // The card, as the realm names it: a `.json` spelling names the same card.
+  let where = { url: url.replace(/\.json$/, ''), realm: realm.url };
   let notThere = {
     refused: 'not-found',
     message: `there is no card at ${url}`,
@@ -692,9 +984,18 @@ function cardDocumentOf(
   let { assembly } = read;
   switch (assembly.kind) {
     case 'document':
-      return JSON.parse(read.runBody ?? assembly.body);
+      return {
+        document: JSON.parse(read.runBody ?? assembly.body),
+        ...(assembly.etag !== undefined ? { etag: assembly.etag } : {}),
+        ...(assembly.projected ? { projected: true } : {}),
+        ...where,
+      };
     case 'file-meta':
-      return JSON.parse(assembly.body);
+      return {
+        document: JSON.parse(assembly.body),
+        file: true,
+        realm: realm.url,
+      };
     case 'not-found':
     case 'redirect':
       return notThere;
@@ -709,9 +1010,21 @@ function cardDocumentOf(
         message: `${assembly.title}: ${assembly.detail}`,
       };
     case 'error': {
-      // As the route mirrors the error's status, but for a 404, which it
-      // keeps for a card that isn't there.
       let { error } = assembly;
+      // The card's own row records why it failed to index: what is wrong
+      // with the card, which the route answers as the error.
+      if (error.fromIndexRow) {
+        return {
+          cardError: {
+            status: error.status,
+            ...(error.title !== undefined ? { title: error.title } : {}),
+            message: error.message,
+          },
+          ...where,
+        };
+      }
+      // A refusal of the read, as the route mirrors its status, but for a
+      // 404, which it keeps for a card that isn't there.
       return {
         refused:
           error.status >= 400 && error.status <= 599 && error.status !== 404
@@ -852,6 +1165,51 @@ async function realmsToSearch(
   return realms;
 }
 
+// The realm a capture is about, and the rest of its input as the route's
+// attributes: the realm the call names, read as the route reads it; or, where
+// it names none, the realm this server serves that holds the card or file it
+// names, which is then named as that realm names it. A call naming neither a
+// realm nor a card or file is about no realm, so it is invalid input.
+async function captureTarget(
+  host: InProcessRealmAccessHost,
+  { realm, ...attributes }: CaptureInput,
+): Promise<
+  | {
+      target: Extract<Target, { kind: 'realm' }>;
+      attributes: Omit<CaptureInput, 'realm'>;
+    }
+  | RealmRefusal
+> {
+  if (realm !== undefined) {
+    let target = await registeredRealm(host.dbAdapter, realm);
+    if ('refused' in target) {
+      return {
+        refused:
+          target.refused.code === 'not-found' ? 'not-found' : 'invalid-input',
+        message: target.message,
+      };
+    }
+    return { target, attributes };
+  }
+  let field: 'fileURL' | 'cardId' =
+    attributes.fileURL != null ? 'fileURL' : 'cardId';
+  let named = attributes[field];
+  if (typeof named !== 'string' || !named) {
+    return {
+      refused: 'invalid-input',
+      message: 'a capture names a card (cardId) or a file (fileURL)',
+    };
+  }
+  let held = await serverTargetHolding(host, named);
+  if (isRealmRefusal(held)) {
+    return held;
+  }
+  return {
+    target: held.target,
+    attributes: { ...attributes, [field]: held.url.href },
+  };
+}
+
 const CAPTURE_FAILURE = {
   answer: 'The capture could not be made. Try again.',
   log: 'make a capture',
@@ -926,10 +1284,19 @@ function invalidInput(caller: RealmServerMcpCaller, message: string): Refusal {
   };
 }
 
-// A failure the work worded (ADR 055 §1.3), with its words: the work
-// reported it where it decided it, so it isn't reported again.
+// A failure the work worded (ADR 055 §1.3), with its words, and when to call
+// again where the work said (`meta.retryAfterSeconds`, which HTTP sends as
+// `Retry-After`): the work reported it where it decided it, so it isn't
+// reported again.
 function failureRefusal(failure: ProcedureFailure): RealmRefusal {
-  return { refused: 'unavailable', message: failure.message };
+  let retryAfter = failure.detail.meta?.retryAfterSeconds;
+  return {
+    refused: 'unavailable',
+    message: failure.message,
+    ...(typeof retryAfter === 'number'
+      ? { next: waitThenCallAgain(retryAfter) }
+      : {}),
+  };
 }
 
 // The indexing errors report as the connector's answer: the route's JSON:API
@@ -940,6 +1307,33 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 // never meets that case; no test compares the two on a published realm.
 function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
+}
+
+// A type's definition as the connector's answer: the document the definition
+// route sends, naming the module as `module` spells it. A definition not built
+// in time is `unavailable`, as the card read answers its type's, and says when
+// to call again.
+function definitionDocumentOf(
+  read: DefinitionRead,
+  module: RealmResourceIdentifier,
+  name: string,
+): JsonApiDocument | RealmRefusal {
+  if (!read) {
+    return {
+      refused: 'not-found',
+      message: `${module} exports no card, field or file type named ${name}`,
+    };
+  }
+  if (read.kind === 'not-ready') {
+    return {
+      refused: 'unavailable',
+      message: `${read.title}: ${read.detail}`,
+      ...(read.retryAfterSeconds !== undefined
+        ? { next: `Call again in ${read.retryAfterSeconds} seconds.` }
+        : {}),
+    };
+  }
+  return definitionDocument({ ...read.definition, module });
 }
 
 // A capability check's answer as the connector's: the same answers. A
@@ -1060,6 +1454,9 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     // Named as the connector names the statuses they are answered with.
     case 'conflict':
       return 'version-conflict';
+    // A retry whose first attempt landed is refused so.
+    case 'already-exists':
+      return 'already-exists';
     case 'unprocessable':
       return 'invalid-input';
     case 'too-early':
@@ -1082,10 +1479,32 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'unavailable';
     case 'invalid-query':
     case 'invalid-capability-check':
+    case 'empty-lint-source':
       return 'invalid-input';
     case 'operation-refused':
     case 'card-write-refused':
+    case 'file-write-refused':
       return codeOfStatus(reason.error.status);
+    // An atomic batch's refusal: an `add` of a path that already holds a file
+    // is named for what the caller should do instead (edit it); the rest by
+    // the status the batch answered with. A run whose row stopped it is a
+    // run's refusal, which `/mcp` never makes.
+    case 'atomic-write-refused': {
+      let { refused } = reason;
+      switch (refused.as) {
+        // By the status the route answers the batch with, its lowest: a
+        // batch refused for an existing path and for something else too is
+        // named for the other, as HTTP answers it.
+        case 'errors':
+          return refused.status === 409 && refused.alreadyExists?.length
+            ? 'already-exists'
+            : codeOfStatus(refused.status);
+        case 'card-error':
+          return codeOfStatus(refused.status);
+        case 'run-not-running':
+          return 'authentication-required';
+      }
+    }
   }
 }
 

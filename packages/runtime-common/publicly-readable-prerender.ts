@@ -138,8 +138,10 @@ export async function bumpPubliclyReadablePrerenderEpoch(
 // A `prerendered_html` HTML column as a caller who isn't signed in is served
 // it, for a row aliased `alias` of a realm whose epoch is `epoch` (a number
 // this process read, or a SQL expression): an instance row's publicly readable
-// prerender while it is current, and nothing otherwise. A file row has one
-// rendering, which is served as it is.
+// prerender while it is current, and nothing otherwise. A file row has only
+// the realm's own rendering, which can draw cards the file links to that the
+// caller may not read, so it is served nothing and renders in the browser as
+// them.
 export function publiclyReadablePrerenderColumn(
   alias: string,
   column:
@@ -154,7 +156,7 @@ export function publiclyReadablePrerenderColumn(
   // A number is one this process read from the database, so it is written
   // into the statement rather than bound.
   let epochSQL = typeof epoch === 'number' ? String(Math.trunc(epoch)) : epoch;
-  return `CASE WHEN ${alias}.type = 'file' THEN ${alias}.${column} WHEN ${publiclyReadablePrerenderIsServable(alias, epochSQL)} THEN ${alias}.publicly_readable_prerender_${column} END`;
+  return `CASE WHEN ${alias}.type = 'file' THEN NULL WHEN ${publiclyReadablePrerenderIsServable(alias, epochSQL)} THEN ${alias}.publicly_readable_prerender_${column} END`;
 }
 
 // Whether the publicly readable prerender of a row aliased `alias` was made

@@ -69,7 +69,13 @@ import {
   noteFixedHostRoute,
   withHostRouteTelemetry,
 } from '../lib/host-route-telemetry.ts';
-import { requestHostURL } from '../lib/realm-host-urls.ts';
+import {
+  canonicalHostAddress,
+  hostKey,
+  requestHostURL,
+} from '../lib/realm-host-urls.ts';
+import { redirectToCanonicalHostURL } from '../lib/realm-host-urls-boundary.ts';
+import type { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
   prefixRealmURLsOf,
@@ -215,6 +221,8 @@ export type ServeIndexDeps = {
    * `/_prefix-realms` carries the same map to every other client.
    */
   virtualNetwork: PrefixRealmSource;
+  // The domains a host URL can be on, as the host URL resolver reads them.
+  hostURLDomains: HostURLDomains;
   cardSizeLimitBytes: number;
   fileSizeLimitBytes: number;
   audioSizeLimitBytes: number;
@@ -355,6 +363,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     matrixClient,
     getIndexHTML,
     virtualNetwork,
+    hostURLDomains,
     cardSizeLimitBytes,
     fileSizeLimitBytes,
     audioSizeLimitBytes,
@@ -506,6 +515,21 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       `<link href="${webclipURL}" rel="apple-touch-icon" />`,
     ];
   }
+
+  // Whether a request is on a host that a host URL could be on (a Space
+  // subdomain, a site name or a custom domain), but names no host URL. When
+  // it names no realm either, the host is no site, and its page answers 404
+  // (ADR 033 §1.3). Each caller looks up the realm, since one already has.
+  let isOnHostURLDomain = (ctxt: Koa.Context, requestURL: URL) =>
+    !requestHostURL(ctxt) &&
+    hostURLDomains.mayHaveHostURLs(hostKey(requestURL));
+
+  // The page still carries the app, which shows its not-found page. It isn't
+  // stored, so a host URL added there later is served at once.
+  let answerNoSite = (ctxt: Koa.Context) => {
+    ctxt.status = 404;
+    ctxt.set('Cache-Control', 'no-store');
+  };
 
   let serveRoutedIndex = async (ctxt: Koa.Context, next: Koa.Next) => {
     // Derive the request URL via fullRequestURL so the protocol honors
@@ -752,6 +776,23 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
     }
 
+    // A page on a host URL that isn't the realm's canonical host URL answers
+    // a temporary redirect to the same address on the canonical host URL
+    // (ADR 033 §1.4). Stored HTML is rendered against the canonical host URL
+    // (§1.8), and a root-relative link in it names the canonical host URL's
+    // path prefix, which the response translation can't tell from any other
+    // path. Only a page is redirected: a request this handler passes on, for
+    // a card's JSON, its source, a module or a search, is served on every
+    // host URL. The page's own redirects and routes are left to the
+    // canonical host URL, so the visitor is redirected at most once here.
+    if (hostURL && (ctxt.method === 'GET' || ctxt.method === 'HEAD')) {
+      let canonical = canonicalHostAddress(requestURL, hostURL);
+      if (canonical) {
+        redirectToCanonicalHostURL(ctxt, canonical);
+        return;
+      }
+    }
+
     // If this is a /connect iframe request, is the origin a valid published realm?
     let connectMatch = ctxt.request.path.match(/\/connect\/(.+)$/);
 
@@ -851,6 +892,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         indexHTML,
         `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
       );
+      if (!routedRealm && isOnHostURLDomain(ctxt, requestURL)) {
+        answerNoSite(ctxt);
+      }
       return;
     }
 
@@ -1574,6 +1618,13 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       await retrieveIndexHTML(),
       `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
     );
+    let requestURL = fullRequestURL(ctxt);
+    if (
+      isOnHostURLDomain(ctxt, requestURL) &&
+      !(await findOrMountRealm(requestURL, routingDeps))
+    ) {
+      answerNoSite(ctxt);
+    }
   };
 
   return {

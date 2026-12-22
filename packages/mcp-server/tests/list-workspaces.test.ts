@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import type { McpCallReport, McpCaller } from '../src/types.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type RealmAccess,
@@ -74,6 +75,7 @@ test('answers the workspaces as structured content and as the same text', async 
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(LIST, seen),
     limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
   });
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
   assert.equal(result.isError, undefined);
@@ -93,6 +95,7 @@ test('cuts a list over the size limit short, and marks it truncated', async () =
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(LIST),
     limits: { ...DEFAULT_LIMITS, resultBytes },
+    docs: NO_DOCS,
   });
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent, first);
@@ -108,6 +111,7 @@ test('passes a refusal on as an error result, and reports its code', async () =>
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(refusal),
     limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
   });
   assert.equal(result.isError, true);
   assert.deepEqual(result.structuredContent, refusal);

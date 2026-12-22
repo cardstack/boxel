@@ -14,6 +14,7 @@ import {
   Deferred,
   streamSpliced,
   unixTime,
+  type LintArgs,
   type LintResult,
 } from '@cardstack/runtime-common';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
@@ -620,12 +621,9 @@ export class TestRealmAdapter implements RealmAdapter {
     this.#subscriber = undefined;
   }
 
-  async lintStub(
-    request: Request,
-    _requestContext: RequestContext,
-  ): Promise<LintResult> {
+  async lintStub({ source }: LintArgs): Promise<LintResult> {
     return {
-      output: await request.text(),
+      output: source,
       fixed: false,
       messages: [],
     };

@@ -7,10 +7,14 @@ scope:
   - packages/mcp-server/src/tool-results.ts
   - packages/mcp-server/src/card-results.ts
   - packages/mcp-server/src/limits.ts
+  - packages/mcp-server/src/write-check.ts
   - packages/mcp-server/src/types.ts
   - packages/mcp-server/src/handler.ts
   - packages/mcp-server/src/realm-access.ts
   - packages/mcp-server/src/realm-access-contract.ts
+  - packages/mcp-server/src/docs.ts
+  - packages/mcp-server/plugin/skills/**
+  - packages/realm-server/lib/mcp-docs.ts
   - packages/realm-server/lib/mcp-realm-access.ts
 ---
 
@@ -22,9 +26,10 @@ clients call on a user's behalf. Each tool reaches Boxel only through
 operation, which the realm server implements in its own process over the
 procedures its routes share (ADR 055). So a tool is a thin wrapper: it maps
 the model's arguments to one call, and the call's result or refusal to the
-tool's answer, and decides nothing about permissions itself. The tools are
-few and general, declare what they do honestly, and keep within the
-connector's time and size limits.
+tool's answer, and decides nothing about permissions itself. The one tool
+that reaches no realm, `boxel_docs`, serves the documentation the server is
+handed (§1.7). The tools are few and general, declare what they do
+honestly, and keep within the connector's time and size limits.
 
 ## 1. Decision
 
@@ -32,7 +37,8 @@ connector's time and size limits.
 
 A tool MUST reach Boxel only through the `RealmAccess` it is handed in its
 `ToolContext`, and MUST NOT import from `realm-server`, `runtime-common`,
-`host` or `base`, build an HTTP request, or call a `Realm` directly. Every
+`host` or `base`, build an HTTP request, or call a `Realm` directly. A tool
+that serves documentation reads it as §1.7 says. Every
 `RealmAccess` call MUST take the verified caller and never a token. The realm
 server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`) MUST
 run each call through `executeProcedure` (ADR 055 §1.5), by the `execute` of
@@ -76,7 +82,8 @@ the error tracker and never to the call's record (ADR 054 §1.2).
 
 ### 1.3. Few and general
 
-A tool SHOULD serve one `RealmAccess` call, or a short fixed sequence of them.
+A tool that reaches a realm SHOULD serve one `RealmAccess` call, or a short
+fixed sequence of them.
 A tool for one card type, one workspace, or one field MUST NOT be added: the
 model reaches those through the general calls and the cards' own
 definitions. A new tool MUST be justified by an operation the existing tools
@@ -119,6 +126,42 @@ form the route takes them, canonicalizing what the model sends (ADR 002
 and ChatGPT's `search`/`fetch` convention both name it, so `id` counts as
 such a field where it holds that URL.
 
+A tool MUST NOT list, enter or read a workspace's `.history/` folder, and
+MUST refuse a path inside one as `invalid-input`: it is the connector's rule
+for paths, which no realm makes, so it is the one refusal of its own a tool
+words for a path (§1.2). A tool MUST leave `.git/` to the realm, which hides
+it at any depth.
+
+### 1.7. Documentation
+
+`boxel_docs` (`src/tools/docs.ts`) MUST read only the `docs` in its
+`ToolContext`, and MUST NOT read from disk or reach a realm itself. Whoever
+mounts the handler loads them once with `loadDocs` (`src/docs.ts`) from two
+folders: the server's own skill, `plugin/skills/boxel-mcp/`, at the server's
+commit; and the `skills/` folder of the boxel-skills release the marketplace
+pins (`.claude-plugin/marketplace.json`). The realm server MUST take that
+release from a clone made when its image is built
+(`packages/realm-server/realm-server.Dockerfile`), never from a copy
+committed here and never by fetching it when it starts, so moving the pin is
+the only change a new release needs. A skill whose front matter says
+`boxel.surface: app` MUST be neither listed, read nor searched. The
+`boxel-mcp` skill's Tools table MUST name exactly the tools the server serves.
+
+### 1.8. A write is checked by its workspace and writeId
+
+A tool that checks a write MUST take the workspace the write went to with
+the writeId the write answered, and MUST ask that workspace's report on the
+one write (`indexingErrors` with the writeId as `touchedBy`,
+`src/write-check.ts`). The connector MUST NOT keep a writeId, or what it
+names, between calls: the realm's index jobs hold the write, so any replica
+answers, after a restart too. A tool MUST pass the report's refusal on as
+§1.2 says, `forbidden` included; whom the report admits is the realm's to
+decide. A check MAY ask one report per writeId, all at once, under the one
+call token its call takes, for at most 20 writeIds (`MAX_CHECKED_WRITES`):
+the realm reports on one write at a time, and the check's budget caps every
+report's wait. That departs from §1.3 until the realm can report on several
+writes in one call.
+
 ## 2. Rationale
 
 The connector's tools are the surface an outside model acts through, so what
@@ -133,9 +176,21 @@ import rule than the package (ADR 053 §1.2 allows `runtime-common`): a tool
 that imported a realm type would be a view of the realm server's
 implementation, which the standalone implementation could not serve. Few general tools keep the model's
 tool list short enough to choose from, and the annotations let a client decide
-whether to ask the user before a tool runs.
+whether to ask the user before a tool runs. The documentation comes from the
+release the marketplace pins, so the connector teaches what the Claude Code and
+Codex plugins teach, and a release reaches the connector the way it reaches
+them, by moving one pin.
 
 ## 3. Considered options
+
+- **Commit a copy of the skills to the MCP package.** Rejected: each pin
+  bump would add megabytes of generated text, and a bump would no longer be
+  only the marketplace's two refs.
+- **Fetch the release when the realm server starts.** Rejected: every boot
+  of every replica would depend on GitHub.
+- **Serve the skills realm's content.** Rejected: that realm follows
+  boxel-skills `main`, not the pinned release, and reading it would make each
+  lookup a realm call.
 
 - **Tools call `Realm` or the routes' handlers directly.** Rejected: the
   tools would carry realm-server code into the MCP package, and each tool
@@ -148,6 +203,11 @@ whether to ask the user before a tool runs.
   the first grows a tool list the model cannot choose from and ties the
   connector to the catalog; the second gives the model the whole route table
   with none of the shaping the tools exist for.
+- **A log of the connection's writes, so a check takes only writeIds.**
+  Rejected: a log in the connector's memory is lost to another replica and
+  on restart, and a durable one adds a store that repeats what the realm's
+  index jobs already record. The write's answer names its workspace, so the
+  model passes it back.
 - **Leaving annotations to clients.** Rejected: a client that cannot tell a
   read from a write either asks before every call or before none.
 

@@ -9,7 +9,7 @@ import { service } from '@ember/service';
 
 import { isTesting } from '@embroider/macros';
 
-import RSVP from 'rsvp';
+import { on as onRSVP, off as offRSVP } from 'rsvp';
 
 import { TrackedMap } from 'tracked-built-ins';
 
@@ -26,6 +26,7 @@ import {
   isCardError,
   isJsonContentType,
   rri,
+  unixTime,
   type CardErrorsJSONAPI,
   type CardSourceVisitArgs,
   type DeclaredCaptureRoster,
@@ -898,7 +899,11 @@ export default class RenderRoute extends Route<Model> {
               type: 'card',
               meta: {
                 ...doc.data.meta,
-                lastModified: lastModified.getTime(),
+                // Epoch seconds, as card-api documents `meta.lastModified` and
+                // as every card document the realm serves carries it, so a
+                // computed field that reads it indexes the value a live read
+                // of the card computes.
+                lastModified: unixTime(lastModified.getTime()),
                 realmURL: realmURL as RealmIdentifier,
                 realmInfo: { ...this.realm.info(id) },
                 ...(capturesMeta ? { captures: capturesMeta } : {}),
@@ -2135,7 +2140,7 @@ export default class RenderRoute extends Route<Model> {
     }
     window.addEventListener('error', this.errorHandler);
     window.addEventListener('unhandledrejection', this.errorHandler);
-    RSVP.on('error', this.#handleUnhandledError);
+    onRSVP('error', this.#handleUnhandledError);
     this.#windowListenersAttached = true;
   }
 
@@ -2145,7 +2150,7 @@ export default class RenderRoute extends Route<Model> {
     }
     window.removeEventListener('error', this.errorHandler);
     window.removeEventListener('unhandledrejection', this.errorHandler);
-    RSVP.off('error', this.#handleUnhandledError);
+    offRSVP('error', this.#handleUnhandledError);
     this.#windowListenersAttached = false;
   }
 

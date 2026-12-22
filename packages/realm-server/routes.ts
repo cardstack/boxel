@@ -18,9 +18,8 @@ import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import Router from '@koa/router';
 import handleCreateSessionRequest from './handlers/handle-create-session.ts';
-import handleCreateRealmRequest, {
-  type CreateRealmDeps,
-} from './handlers/create-realm.ts';
+import type { CreateRealmDeps } from './handlers/create-realm.ts';
+import handleCreateRealmRequest from './handlers/handle-create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
   handleFetchDisplayName,
@@ -32,6 +31,7 @@ import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
 import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
+import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
 import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
 import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
@@ -131,6 +131,7 @@ import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
 import {
   handleHostURLHomePageCheck,
+  visitorAccessCodec,
   handleListHostURLs,
   handleMountHostURL,
   handleUnmountHostURL,
@@ -138,10 +139,15 @@ import {
   connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
-import handlePrerenderProxy, {
+import {
   prerenderModuleCodec,
+  prerenderVisitCodec,
 } from './handlers/handle-prerender-proxy.ts';
 import { prerenderModule } from './realm-procedures/procedures/prerender-module.ts';
+import {
+  prerenderCard,
+  prerenderFileExtract,
+} from './realm-procedures/procedures/prerender-visit.ts';
 import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
@@ -528,7 +534,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_create-realm',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateRealmRequest(createRealmDeps, args.sendEvent, args),
+    handleCreateRealmRequest(server),
   );
   router.delete(
     '/_delete-realm',
@@ -1023,20 +1029,14 @@ export function createRoutes(args: CreateRoutesArgs) {
     identifyFederatedCaller(federatedDeps),
     serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
   );
+  // The card render, the module check and the file extract: procedures whose
+  // Clear refuses every credential with a ceiling, since the code each runs
+  // in its tab is the caller's choice (ADR 021 §1.5).
   router.post(
     '/_prerender-card',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'card',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderCard, server, prerenderVisitCodec('card')),
   );
-  // The module check: a procedure whose Clear refuses every credential with
-  // a ceiling, since the module it loads is the caller's choice (ADR 021
-  // §1.5).
   router.post(
     '/_prerender-module',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -1045,13 +1045,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_prerender-file-extract',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'file-extract',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderFileExtract, server, prerenderVisitCodec('file-extract')),
   );
   // Captures a card or a file in a realm (the `capture` procedure). The
   // endpoint's former names answer through the same procedure: `boxel-cli` is
@@ -1364,6 +1358,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_host-urls/home-page-check',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleHostURLHomePageCheck(args),
+  );
+  router.get(
+    '/_host-urls/visitor-access',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(visitorAccess, server, visitorAccessCodec),
   );
   router.post(
     '/_host-urls',

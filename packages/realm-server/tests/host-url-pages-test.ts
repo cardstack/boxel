@@ -21,10 +21,13 @@ import type {
   QueueRunner,
   Realm,
   RealmPermissions,
-  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import {
+  setHostRouteTelemetrySink,
+  type HostRouteTelemetryEvent,
+} from '../lib/host-route-telemetry.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   closeServer,
@@ -410,6 +413,7 @@ module(basename(import.meta.filename), function (hooks) {
           fileSystem: {
             'realm.json': openRealmConfig(),
             'home.gts': HOME_MODULE,
+            'notes.md': '# Open notes\n\nThe owner drew this file.\n',
             'member.gts': MEMBER_MODULE,
             'staff/ada.json': card('../member', 'Member', {
               slug: 'ada-lovelace',
@@ -555,7 +559,7 @@ module(basename(import.meta.filename), function (hooks) {
       indexWriter: null as unknown as IndexWriter,
       prerenderer: null as unknown as Prerenderer,
       definitionLookup: null as unknown as DefinitionLookup,
-      virtualNetwork: null as unknown as VirtualNetwork,
+      virtualNetwork: createVirtualNetwork(),
       matrixURL: matrixURL.href,
       matrixServerName: 'localhost',
       getReader: () => {
@@ -1047,6 +1051,36 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a policy change whose epoch move the index pass missed is made by the reconcile sweep', async function (assert) {
+    let epoch = async () => {
+      let [row] = (await query(db, [
+        `SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =`,
+        param(GOVERNED),
+      ])) as { epoch: number | string }[];
+      return Number(row.epoch);
+    };
+    let before = await epoch();
+
+    // What the realm's epoch row holds when a pass committed a policy change
+    // and its check after the commit failed: the fingerprint of the policy
+    // before it.
+    await query(db, [
+      `UPDATE realm_publicly_readable_prerender_epoch SET policy_fingerprint = 'before the change' WHERE realm_url =`,
+      param(GOVERNED),
+    ]);
+
+    await reconcilePrerenderedHtml(db, queuePublisher);
+
+    assert.true((await epoch()) > before, 'the sweep moves the epoch');
+    let after = await epoch();
+    await reconcilePrerenderedHtml(db, queuePublisher);
+    assert.strictEqual(
+      await epoch(),
+      after,
+      'and records the fingerprint, so the next sweep moves nothing',
+    );
+  });
+
   test("a page whose card's own code the realm's policy stops visitors loading answers as not found once its markup is rendered again", async function (assert) {
     let org = realms.find((realm) => realm.url === ORG)!;
     let writePolicy = async (paths: string[]) => {
@@ -1154,6 +1188,25 @@ module(basename(import.meta.filename), function (hooks) {
       markup(after.text),
       0,
       'the markup rendered before the move is not served, though the search was just answered',
+    );
+  });
+
+  test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {
+    let [row] = (await query(db, [
+      `SELECT isolated_html FROM prerendered_html WHERE url =`,
+      param(`${OPEN}notes.md`),
+      `AND type = 'file'`,
+    ])) as { isolated_html: string | null }[];
+    assert.true(
+      Boolean(row?.isolated_html?.includes('The owner drew this file')),
+      "the realm's own rendering of the file holds its markup",
+    );
+
+    let response = await page('/notes.md', OPEN_HOST);
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.false(
+      response.text.includes('The owner drew this file'),
+      'the page renders in the browser as the visitor',
     );
   });
 
@@ -1432,26 +1485,131 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a page names its address on the canonical host URL as canonical, on every host URL', async function (assert) {
-    for (let [host, path] of [
-      [SPACE_HOST, `${SPACE_PREFIX}landing`],
-      [OPEN_HOST, '/landing'],
-    ]) {
-      let response = await page(path, host);
+  test('a page names its address on the canonical host URL as canonical', async function (assert) {
+    let response = await page('/landing', OPEN_HOST);
 
-      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
-      assert.true(response.text.includes('Open landing'), `${host}: page`);
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.true(response.text.includes('Open landing'), 'the page is served');
+    assert.strictEqual(
+      attr(response.text, /<link [^>]*rel="canonical"[^>]*>/, 'href'),
+      `http://${OPEN_HOST}/landing`,
+      'canonical link',
+    );
+    assert.strictEqual(
+      attr(response.text, /<meta [^>]*property="og:url"[^>]*>/, 'content'),
+      `http://${OPEN_HOST}/landing`,
+      'og:url',
+    );
+  });
+
+  test("a page on a host URL that isn't canonical answers a temporary redirect to the same address on the canonical host URL", async function (assert) {
+    for (let [path, location] of [
+      [`${SPACE_PREFIX}landing?ref=newsletter`, '/landing?ref=newsletter'],
+      [SPACE_PREFIX, '/'],
+      [SPACE_PREFIX.replace(/\/$/, ''), '/'],
+      // A routed address is redirected as it is, and the canonical host URL
+      // resolves the route.
+      [`${SPACE_PREFIX}people/ada-lovelace`, '/people/ada-lovelace'],
+      // So is a path that serves nothing.
+      [`${SPACE_PREFIX}missing`, '/missing'],
+    ]) {
+      let response = await page(path, SPACE_HOST);
+      assert.strictEqual(response.status, 302, `${path}: a 302`);
       assert.strictEqual(
-        attr(response.text, /<link [^>]*rel="canonical"[^>]*>/, 'href'),
-        `http://${OPEN_HOST}/landing`,
-        `${host}: canonical link`,
+        response.headers.location,
+        `http://${OPEN_HOST}${location}`,
+        `${path}: to the same address on the canonical host URL`,
       );
       assert.strictEqual(
-        attr(response.text, /<meta [^>]*property="og:url"[^>]*>/, 'content'),
-        `http://${OPEN_HOST}/landing`,
-        `${host}: og:url`,
+        response.headers['cache-control'],
+        'no-store',
+        `${path}: the redirect is not kept, since the canonical host URL can change`,
       );
     }
+
+    let head = await request
+      .head(`${SPACE_PREFIX}landing`)
+      .set('Host', SPACE_HOST)
+      .set('Accept', 'text/html');
+    assert.strictEqual(head.status, 302, 'a HEAD is redirected too');
+    assert.strictEqual(head.headers.location, `http://${OPEN_HOST}/landing`);
+
+    let generic = await page(`${SPACE_PREFIX}landing`, SPACE_HOST, '*/*');
+    assert.strictEqual(
+      generic.status,
+      302,
+      'a generic Accept request that gets a page is redirected',
+    );
+    assert.strictEqual(generic.headers.location, `http://${OPEN_HOST}/landing`);
+
+    // A generic Accept request resolves the route before it is redirected.
+    // The redirect is not the route's, so no host-routes line credits it.
+    let events: HostRouteTelemetryEvent[] = [];
+    setHostRouteTelemetrySink((event) => events.push(event));
+    try {
+      let routed = await page(
+        `${SPACE_PREFIX}people/ada-lovelace`,
+        SPACE_HOST,
+        '*/*',
+      );
+      assert.strictEqual(routed.status, 302, 'a routed address is redirected');
+      assert.deepEqual(events, [], 'the redirect writes no host-routes line');
+      await page('/people/ada-lovelace', OPEN_HOST, '*/*');
+      assert.strictEqual(
+        events.length,
+        1,
+        'the route on the canonical host URL writes its line',
+      );
+    } finally {
+      setHostRouteTelemetrySink(undefined);
+    }
+
+    let onCanonical = await page('/landing', OPEN_HOST);
+    assert.strictEqual(
+      onCanonical.status,
+      200,
+      'the canonical host URL serves the page',
+    );
+    assert.true(onCanonical.text.includes('Open landing'));
+
+    let onRealmURL = await request
+      .get(`${new URL(OPEN).pathname}landing`)
+      .set('Accept', 'text/html');
+    assert.strictEqual(
+      onRealmURL.status,
+      200,
+      "the realm's own URL serves the page",
+    );
+    assert.true(onRealmURL.text.includes('Open landing'));
+  });
+
+  test("a request for anything other than a page on a host URL that isn't canonical is served there", async function (assert) {
+    let cardJSON = await page(
+      `${SPACE_PREFIX}landing`,
+      SPACE_HOST,
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(cardJSON.status, 200, cardJSON.text.slice(0, 300));
+    assert.strictEqual(
+      JSON.parse(cardJSON.text).data.id,
+      `http://${SPACE_HOST}${SPACE_PREFIX}landing`,
+      "the card's JSON names the host URL it came in on",
+    );
+
+    let source = await page(
+      `${SPACE_PREFIX}landing.json`,
+      SPACE_HOST,
+      SupportedMimeType.CardSource,
+    );
+    assert.strictEqual(source.status, 200, source.text.slice(0, 300));
+    assert.true(source.text.includes('Open landing'), "the card's source");
+
+    let module = await page(`${SPACE_PREFIX}home`, SPACE_HOST, '*/*');
+    assert.strictEqual(module.status, 200, module.text.slice(0, 300));
+    assert.false(
+      (module.headers['content-type'] ?? '').startsWith('text/html'),
+      'a module is served as the module',
+    );
   });
 
   test('a host URL does not serve the default index placeholder', async function (assert) {
@@ -1518,7 +1676,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a generic Accept request on a host URL gets the page for a card, and the module for a module', async function (assert) {
-    let cardResponse = await page(`${SPACE_PREFIX}landing`, SPACE_HOST, '*/*');
+    let cardResponse = await page('/landing', OPEN_HOST, '*/*');
     assert.strictEqual(cardResponse.status, 200, cardResponse.text);
     assert.true(
       (cardResponse.headers['content-type'] ?? '').startsWith('text/html'),
@@ -1526,7 +1684,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.true(cardResponse.text.includes('Open landing'));
 
-    let moduleResponse = await page(`${SPACE_PREFIX}home`, SPACE_HOST, '*/*');
+    let moduleResponse = await page('/home', OPEN_HOST, '*/*');
     assert.strictEqual(moduleResponse.status, 200, moduleResponse.text);
     assert.false(
       (moduleResponse.headers['content-type'] ?? '').startsWith('text/html'),
@@ -1561,18 +1719,10 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(conditional.headers['etag'], etag);
   });
 
-  test("a page's ETag changes with its content and with the host URL it is served on", async function (assert) {
+  test("a page's ETag changes with its content", async function (assert) {
     let first = await page('/landing', OPEN_HOST);
     let etag = first.headers['etag'];
     assert.ok(etag);
-
-    let onSpace = await page(`${SPACE_PREFIX}landing`, SPACE_HOST);
-    assert.ok(onSpace.headers['etag']);
-    assert.notStrictEqual(
-      onSpace.headers['etag'],
-      etag,
-      'each host URL has its own ETag',
-    );
 
     await db.execute(
       `UPDATE prerendered_html SET publicly_readable_prerender_isolated_html = $1

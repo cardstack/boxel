@@ -4,12 +4,12 @@ import Service, { service } from '@ember/service';
 import { TrackedMap } from 'tracked-built-ins';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
-
-import type RealmServerService from '@cardstack/host/services/realm-server';
 import type {
   HostURL,
   HostURLList,
-} from '@cardstack/host/services/realm-server';
+} from '@cardstack/runtime-common/realm-operations';
+
+import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
 
 // What the app knows about a realm's host URLs (ADR 033). `loadError` is set

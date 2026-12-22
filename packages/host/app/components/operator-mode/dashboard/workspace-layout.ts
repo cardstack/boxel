@@ -29,9 +29,3 @@ export function sortByUpdatedAtDesc<T extends string>(
     return aTime === bTime ? 0 : bTime > aTime ? 1 : -1;
   });
 }
-
-// The columns a grid lays out, as CSS resolved them.
-export function gridColumnCount(grid: HTMLElement): number {
-  let columns = getComputedStyle(grid).gridTemplateColumns;
-  return columns && columns !== 'none' ? columns.split(' ').length : 0;
-}

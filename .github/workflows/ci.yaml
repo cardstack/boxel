@@ -120,6 +120,11 @@ jobs:
               - 'packages/host/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
+              # The realm server's image clones the boxel-skills release the
+              # marketplace pins, for `/mcp`'s `boxel_docs`, so moving the pin
+              # deploys.
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
               # The realm server, the worker and realm-historian run this
               # package's code, and the deploy migrates its schema.
               - 'packages/postgres/**'
@@ -147,11 +152,15 @@ jobs:
               - *shared
               - 'packages/postgres/**'
               - 'packages/realm-historian/**'
-            # The package imports no workspace package. A change that adds an
-            # import updates this list (ADR 053 §1.5).
+            # The package's modules import no workspace package. Its docs
+            # suite reads the boxel-skills release the marketplace pins,
+            # through boxel-cli's script, so moving the pin runs it. A change
+            # that adds an import updates this list (ADR 053 §1.5).
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
             eslint-plugin-boxel:
               - *shared
               - 'packages/eslint-plugin-boxel/**'
@@ -240,6 +249,11 @@ jobs:
               - 'packages/matrix/support/synapse/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
+              # The realm server finds the boxel-skills release `/mcp` serves
+              # through this script, from the pin in the marketplace
+              # (`lib/mcp-docs.ts`).
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
               - 'packages/realm-historian/**'
@@ -428,6 +442,10 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
+      # The docs suite serves the boxel-skills release the marketplace pins.
+      - name: Fetch the pinned boxel-skills release
+        run: pnpm fetch:skills
+        working-directory: packages/boxel-cli
       - name: MCP Server test suite
         run: pnpm test
         working-directory: packages/mcp-server
@@ -1496,7 +1514,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: all-realm-server-reports
-          pattern: realm-server-test-report-*
+          # Shard reports only. `realm-server-test-report-*` also matches an
+          # earlier attempt's `realm-server-test-report-merged`, which would
+          # put that attempt's results back into a re-run's report. Each
+          # shard's newest uploaded report wins, since download-artifact keeps
+          # only the latest artifact of each name.
+          pattern: realm-server-test-report-[0-9]*
           merge-multiple: true
       - name: Merge reports
         run: npx junit-report-merger realm-server.xml "./all-realm-server-reports/*.xml"

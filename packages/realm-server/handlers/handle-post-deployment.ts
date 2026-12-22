@@ -15,7 +15,7 @@ import { getFullReindexRealmUrls } from '../lib/full-reindex-realm-urls.ts';
 import {
   listReindexRequests,
   readSeenReindexRequests,
-  recordSeenReindexRequests,
+  stageSeenReindexRequests,
 } from '../lib/reindex-requests.ts';
 
 export default function handlePostDeployment({
@@ -49,22 +49,29 @@ export default function handlePostDeployment({
       boxelUiChangeCheckerResult.currentChecksum !==
       boxelUiChangeCheckerResult.previousChecksum;
 
-    // Requests that can't be read wait for a later deploy rather than keep the
-    // checksum's reindex from being queued. The error goes to Sentry and into
-    // the response body, but the hook still answers 200: a failed hook fails
-    // the whole release, which in production skips the jobs that wait on it
+    // Requests wait for a later deploy when the hook can't read them, or can't
+    // read or write the record of seen requests: requests queued but never
+    // recorded would be queued again on every deploy. Either way the
+    // checksum's reindex is still queued. The error goes to Sentry and into the
+    // response body, but the hook still answers 200: a failed hook fails the
+    // whole release, which in production skips the jobs that wait on it
     // (ADR 063 §1.6).
-    let seenReindexRequests = new Set<string>();
     let newReindexRequests: string[] = [];
+    let recordNewReindexRequests: (() => void) | undefined;
     let reindexRequestsError: string | undefined;
     try {
-      seenReindexRequests = readSeenReindexRequests();
-      newReindexRequests = listReindexRequests().filter(
-        (name) => !seenReindexRequests.has(name),
-      );
+      let seen = readSeenReindexRequests();
+      let unseen = listReindexRequests().filter((name) => !seen.has(name));
+      if (unseen.length > 0) {
+        recordNewReindexRequests = stageSeenReindexRequests([
+          ...seen,
+          ...unseen,
+        ]);
+      }
+      newReindexRequests = unseen;
     } catch (error) {
       Sentry.captureException(error);
-      reindexRequestsError = String(error);
+      reindexRequestsError = `Reindex requests wait for a later deploy: ${error}`;
     }
 
     if (checksumChanged || newReindexRequests.length > 0) {
@@ -86,16 +93,18 @@ export default function handlePostDeployment({
 
       // Recorded only once the queue has the job, so a failed publish leaves
       // both triggers to fire on the next deploy.
+      if (recordNewReindexRequests) {
+        try {
+          recordNewReindexRequests();
+        } catch (error) {
+          Sentry.captureException(error);
+          reindexRequestsError = `Reindex requests were queued but not recorded, so the next deploy queues them again: ${error}`;
+        }
+      }
       if (checksumChanged) {
         boxelUIChecker.writeCurrentBoxelUIChecksum(
           boxelUiChangeCheckerResult.currentChecksum,
         );
-      }
-      if (newReindexRequests.length > 0) {
-        recordSeenReindexRequests([
-          ...seenReindexRequests,
-          ...newReindexRequests,
-        ]);
       }
     }
 
