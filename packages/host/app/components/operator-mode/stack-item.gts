@@ -23,7 +23,6 @@ import {
   CardContainer,
   CardHeader,
   LoadingIndicator,
-  SelectionCheckmark,
 } from '@cardstack/boxel-ui/components';
 import {
   MenuDivider,
@@ -57,6 +56,8 @@ import {
   CardCrudFunctionsContextName,
   baseCardRef,
 } from '@cardstack/runtime-common';
+
+import SelectionCheckmark from '@cardstack/host/components/selection-checkmark';
 
 import {
   stackItemTypeToStoreReadType,

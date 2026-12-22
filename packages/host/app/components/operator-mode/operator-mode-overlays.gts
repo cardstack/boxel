@@ -12,12 +12,7 @@ import { velcro } from 'ember-velcro';
 import { TrackedSet } from 'tracked-built-ins';
 
 import type { BoxelDropdownAPI } from '@cardstack/boxel-ui/components';
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
-
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
@@ -47,6 +42,7 @@ import {
   AdornCheckmarkEmpty,
   AdornCheckmarkSelected,
 } from '@cardstack/host/components/adorn/adorn-select-checkmark';
+import ContextButton from '@cardstack/host/components/context-button';
 
 import SetWorkspacePinTool from '@cardstack/host/tools/set-workspace-pin';
 import { copyOpenableURLToClipboard } from '@cardstack/host/utils/clipboard';

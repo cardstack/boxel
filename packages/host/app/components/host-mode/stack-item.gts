@@ -10,7 +10,7 @@ import { cached, tracked } from '@glimmer/tracking';
 
 import { and, bool } from '@cardstack/pretui/helpers';
 
-import { ContextButton } from '@cardstack/boxel-ui/components';
+import ContextButton from '@cardstack/host/components/context-button';
 
 import { getCard } from '@cardstack/host/resources/card-resource';
 
