@@ -476,6 +476,13 @@ module('Pretui | media extras', function (hooks) {
       root?.querySelector('[data-test-pretui-model-gate]'),
       'no load button',
     );
+    assert.strictEqual(
+      root
+        ?.querySelector('[data-test-pretui-model-poster]')
+        ?.getAttribute('src'),
+      PLATE,
+      'the poster still shows behind the message',
+    );
     assert.ok(
       root
         ?.querySelector('[data-test-pretui-model-error]')

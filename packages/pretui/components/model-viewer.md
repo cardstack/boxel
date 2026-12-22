@@ -9,7 +9,7 @@ It is not routed by **MediaViewer** unless a host opts in: `installModelAdapter(
 ```
 @src (required)  — URL of a .glb or .gltf; passed through untouched
 @alt (required)  — description of the model
-@poster?         — image shown before the model is asked for, and the reserved space while it loads
+@poster?         — image shown before the model is asked for, the reserved space while it loads, and behind the error when the browser has no WebGL
 @iosSrc?         — iOS Quick Look source, for AR on Safari
 @ar?             — offer the AR button where the device supports it. Default false
 @height?         — stage height in px. Default 320
@@ -28,7 +28,7 @@ It is not routed by **MediaViewer** unless a host opts in: `installModelAdapter(
 
 **The phase is public** — poster, loading, ready, error — so a host can reflect it.
 
-**Failure is a state with a message and a link, not a grey box.** A model that will not load is the normal case offline, behind auth, or on a machine with no WebGL, so the error names itself and the file is still offered as a link. A browser that can't create a WebGL2 context, such as one with hardware acceleration turned off, skips the poster: the component starts in the error phase, says WebGL isn't available, and offers the file.
+**Failure is a state with a message and a link, not a grey box.** A model that will not load is the normal case offline, behind auth, or on a machine with no WebGL, so the error names itself and the file is still offered as a link. A browser that can't create a WebGL2 context, such as one with hardware acceleration turned off, skips the load button: the component starts in the error phase, shows `@poster` behind the message when there is one, says WebGL isn't available, and offers the file.
 
 ## Prior art
 
@@ -50,7 +50,7 @@ Where it is thinner: one model at a time, no scene composition, no annotations o
 
 ## Theming
 
-`--pretui-model-h` (the stage height, from `@height`), `--pretui-model-ratio` (the stage ratio, from `@ratio`), `--pretui-primary-ink` (the AR and link affordances), `--destructive-ink` (the error state), `--pretui-shadow-hairline`, `--pretui-z-raised` (the overlay's layer).
+`--pretui-model-h` (the stage height, from `@height`), `--pretui-model-ratio` (the stage ratio, from `@ratio`), `--pretui-primary-ink`, falling back to `--primary-ink` (the link, the ready status and the load button's glyph), `--destructive-ink` (the error state), `--pretui-shadow-hairline`, `--pretui-z-raised` (the overlay's layer).
 
 The environment and lighting come from the engine rather than from tokens, which is the one place in the kit where the theme does not reach: a model lit by the theme would need a lighting model the component does not own. Everything around the stage — the poster, the error state, the AR button — is themed normally, so the frame follows the theme even though the scene inside it does not.
 
