@@ -26,6 +26,13 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/bxl/src',
   // The Module IR parser.
   'packages/runtime-common/module-ir',
+  // What the parser imports from the rest of runtime-common.
+  'packages/runtime-common/babel-options.ts',
+  'packages/runtime-common/content-hash.ts',
+  'packages/runtime-common/content-tag-loader.ts',
+  'packages/runtime-common/executable-extensions.ts',
+  'packages/runtime-common/realm-prefixes.ts',
+  'packages/runtime-common/realm-identifiers.ts',
 ];
 
 // npm packages the inputs import, each resolved from a repo-relative package
@@ -34,7 +41,13 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
 export const INDEXER_VERSION_PACKAGES: readonly {
   from: string;
   names: readonly string[];
-}[] = [{ from: 'packages/bxl', names: ['bessel', 'jstat', 'validator'] }];
+}[] = [
+  { from: 'packages/bxl', names: ['bessel', 'jstat', 'validator'] },
+  {
+    from: 'packages/runtime-common',
+    names: ['@babel/parser', 'content-tag', 'super-fast-md5'],
+  },
+];
 
 let current: string | undefined;
 
