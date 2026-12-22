@@ -14,6 +14,7 @@ import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 
 import {
+  canonicalRealmIdentifier,
   realmIdentifierSegments,
   realmURLDisplayText,
   resolvedRealmURLHref,
@@ -83,9 +84,10 @@ export default class RealmPicker extends Component<Signature> {
 
   get realmOptions(): PickerOption[] {
     const identifiers = this.realmServer.availableRealmIdentifiers;
+    const vn = this.network.virtualNetwork;
     const currentRealm = this.operatorModeStateService.openRealmURL;
-    const currentId = currentRealm
-      ? resolvedRealmURLHref(this.network.virtualNetwork, currentRealm)
+    const current = currentRealm
+      ? canonicalRealmIdentifier(vn, currentRealm)
       : undefined;
     const realmOptions: PickerOption[] = [];
     for (const identifier of identifiers) {
@@ -99,16 +101,17 @@ export default class RealmPicker extends Component<Signature> {
       // the two ends to spell a realm the same way, and only one of the two
       // ends gets to choose. `PickerOption.id` is a plain string, so nothing
       // downstream can tell that a prefix ever arrived.
-      const id = resolvedRealmURLHref(this.network.virtualNetwork, identifier);
+      const id = resolvedRealmURLHref(vn, identifier);
+      const isCurrent = canonicalRealmIdentifier(vn, identifier) === current;
       const option: PickerOption = {
         id,
         icon,
-        label: id === currentId ? `${name} (current)` : name,
-        tooltip: realmURLDisplayText(this.network.virtualNetwork, identifier),
+        label: isCurrent ? `${name} (current)` : name,
+        tooltip: realmURLDisplayText(vn, identifier),
         type: 'option',
       };
       // The realm being worked in leads the list, so it needn't be hunted for.
-      if (id === currentId) {
+      if (isCurrent) {
         realmOptions.unshift(option);
       } else {
         realmOptions.push(option);
