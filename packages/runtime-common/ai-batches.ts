@@ -48,8 +48,9 @@ export interface AIBatch {
   // output-token limit at the model's listed batch price.
   estimatedUsd: number;
   // The reservation the batch holds on the submitting run's AI spending cap,
-  // at twice its requests' worst case at the normal price, for the settle job
-  // to settle when the batch ends.
+  // its requests' worst case at the batch price plus their worst case at the
+  // normal price (ADR 067 §1.1), for the settle job to settle when the batch
+  // ends.
   runAIReservation: string;
   // The credits that reservation holds. Null on a row recorded without them
   // (see `creditsHeldByUnsettledAIBatches` for what such a row holds).
@@ -137,6 +138,9 @@ export interface NewAIBatch {
   estimatedUsd: number;
   runAIReservation: string;
   reservedCredits: number;
+  // What the batch holds against its payer's balance (`aiBatchHoldEstimate`),
+  // no more than `reservedCredits`. Its whole reservation when absent.
+  heldCredits?: number;
   deadline: Date;
   expiresAt: Date | null;
   state: string;
@@ -182,20 +186,28 @@ export interface AIBatchSettlementResult {
 
 // The credits held by unsettled batches: those billed to `actsAs` (the
 // balance check), or those of `automationId` that runs other than Previews
-// and Run nows submitted (the credit caps). A batch is billed only once it
-// ends, so from submit until the settle job bills it, a batch holds what it
-// reserved on its run's AI spending cap: twice its requests' worst case at
-// the normal price, once for the batch and once for the requests the run's
-// next pass sends at the normal price when it misses its deadline (ADR 030
-// §1.4).
+// and Run nows submitted (the credit caps), other than `excludeRunId`'s
+// when one is named. A batch is billed only once it ends, so from submit
+// until the settle job bills it, a batch holds a pessimistic estimate of its
+// bill (`held_credits`, `aiBatchHoldEstimate`), not what it reserved on its
+// run's AI spending cap: its requests' worst case at the batch price, plus
+// their worst case at the normal price for the requests the run's next pass
+// sends when it misses its deadline (ADR 067 §1.1). A batch recorded without
+// `held_credits` holds what it reserved. A run's batches together hold
+// no more than the estimate of its AI its admission held
+// (`ai_hold_credits`), while what the run has spent and reserved is within
+// that estimate (ADR 067 §1.2).
 //
-// A row recorded without `reserved_credits` holds the reservation its run's
+// A row recorded without either holds the reservation its run's
 // row still names (`ai_reservations`). A row whose reservation is gone too
 // holds twice its estimate. The estimate is the most the batch can be
-// billed, so twice it covers the batch's own bill with headroom. When the
-// run's next pass sends the requests at the normal price, the batch gives
-// back the half it held for them, and the requests hold their own
-// reservations on the run's AI spending cap.
+// billed, so twice it covers the batch's own bill with headroom.
+//
+// The admission of a run's next pass names that run in `excludeRunId` for
+// the credit caps: its batches are part of the run that check already let
+// start (ADR 067 §1.3). For the balance it names the run when the pass will
+// hold an estimate of the run's AI, which covers its batches; a pass with no
+// estimate counts them, since its hold doesn't.
 //
 // A batch stops holding `AI_BATCH_HOLD_SECONDS` after it was submitted. By
 // then OpenRouter has deleted its results (a `410`, 30 days after submit),
@@ -205,9 +217,9 @@ export interface AIBatchSettlementResult {
 // longer keeps the payer short or takes from the automation's caps.
 //
 // While the submitting run's own credit hold counts
-// (`creditsHeldByRunsInFlight`), that hold already covers the batch: the
-// run's cost ceiling includes its AI spending cap, which the batch's
-// reservation counts against. So a batch holds only once its run's hold has
+// (`creditsHeldByRunsInFlight`), that hold already covers the batch: it
+// counts what the run has reserved on its AI spending cap, the batch's
+// reservation included. So a batch holds only once its run's hold has
 // stopped counting, or its run's row is gone.
 // 30 days until OpenRouter deletes a batch's results, and a day of slack for
 // the settle pass that bills the `410`.
@@ -215,9 +227,10 @@ export const AI_BATCH_HOLD_SECONDS = 31 * 24 * 60 * 60;
 
 export async function creditsHeldByUnsettledAIBatches(
   querier: Querier,
-  filter:
+  filter: (
     | { actsAs: string; automationId?: undefined }
-    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
 ): Promise<number> {
   return (await creditHoldOfUnsettledAIBatches(querier, filter)).credits;
 }
@@ -231,13 +244,16 @@ export interface BatchCreditHold extends CreditHold {
 
 export async function creditHoldOfUnsettledAIBatches(
   querier: Querier,
-  filter:
+  filter: (
     | { actsAs: string; automationId?: undefined }
-    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
 ): Promise<BatchCreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
-    'SELECT b.run_id, SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
+    // Each batch holds what it recorded holding (`held_credits`), or, for a
+    // batch recorded before batches did, what it reserved.
+    'SELECT b.run_id, SUM(COALESCE(b.held_credits, b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
     ')) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
@@ -252,6 +268,9 @@ export async function creditHoldOfUnsettledAIBatches(
           'AND r.trigger IS DISTINCT FROM',
           param(MANUAL_RUN_TRIGGER),
         ]) as Expression),
+    ...((filter.excludeRunId !== undefined
+      ? ['AND b.run_id IS DISTINCT FROM', param(filter.excludeRunId)]
+      : []) as Expression),
     'AND NOT',
     ...runCreditHoldCounts('r'),
     'GROUP BY b.run_id) per_run',
@@ -261,6 +280,50 @@ export async function creditHoldOfUnsettledAIBatches(
     runs: Number(row?.runs ?? 0),
     largestRun: Number(row?.largest ?? 0),
   };
+}
+
+// How many of an automation's latest billed batches a batch's hold is
+// estimated from, and how far above the most any of them billed per request.
+export const AI_BATCH_HOLD_HISTORY = 20;
+export const AI_BATCH_HOLD_FACTOR = 2;
+
+// A pessimistic estimate of what a batch of `requestCount` requests will be
+// billed, held against its payer's balance in place of `reserved`, its worst
+// case (ADR 067 §1.2): `AI_BATCH_HOLD_FACTOR` times the most any of the
+// automation's last `AI_BATCH_HOLD_HISTORY` billed batches to `model` cost
+// per request, whoever's run sent them, times `requestCount`, and no more than
+// `reserved`. A batch billed at its estimate because it expired without a
+// reported cost isn't read. `reserved` when no batch of the automation to
+// that model has been billed yet, so a switch to a dearer model doesn't
+// estimate from the cheaper one's bills.
+//
+// A request's worst case counts its whole output limit, which for a request
+// that may write 128,000 tokens is about a hundred times what it is billed.
+export async function aiBatchHoldEstimate(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  model: string,
+  requestCount: number,
+  reserved: number,
+): Promise<number> {
+  let [row] = await querier([
+    'SELECT MAX(per_request) AS largest, COUNT(*) AS billed FROM (SELECT billed_usd / request_count AS per_request FROM ai_batches WHERE automation_id =',
+    param(automationId),
+    'AND model =',
+    param(model),
+    'AND settled_at IS NOT NULL AND billed_usd IS NOT NULL AND billed_at_estimate IS NOT TRUE',
+    'ORDER BY settled_at DESC LIMIT',
+    param(AI_BATCH_HOLD_HISTORY),
+    ') recent',
+  ] as Expression);
+  if (!(Number(row?.billed ?? 0) > 0)) {
+    return reserved;
+  }
+  let largest = Number(row?.largest ?? 0);
+  return Math.min(
+    Math.ceil(largest * AI_BATCH_HOLD_FACTOR * requestCount * CREDITS_PER_USD),
+    reserved,
+  );
 }
 
 export function isFinalAIBatchState(state: string): boolean {
@@ -297,7 +360,7 @@ export async function recordAIBatch(
     );
   }
   let [created] = await query(dbAdapter, [
-    'WITH created AS (INSERT INTO ai_batches (batch_id, run_id, acts_as, realm, automation_id, model, request_count, milestone, estimated_usd, run_ai_reservation, reserved_credits, deadline, expires_at, state, submitted_at) VALUES (',
+    'WITH created AS (INSERT INTO ai_batches (batch_id, run_id, acts_as, realm, automation_id, model, request_count, milestone, estimated_usd, run_ai_reservation, reserved_credits, held_credits, deadline, expires_at, state, submitted_at) VALUES (',
     param(batch.batchId),
     ',',
     param(batch.runId),
@@ -319,6 +382,8 @@ export async function recordAIBatch(
     param(batch.runAIReservation),
     ',',
     param(batch.reservedCredits),
+    ',',
+    param(batch.heldCredits ?? null),
     ',',
     param(batch.deadline.toISOString()),
     ',',
@@ -1113,7 +1178,7 @@ export async function recordAIBatchResultsRead(
 // A pass that may batch can still send requests at the normal price: those
 // waiting together that name different models, those past the journal's
 // size, a batch the realm server refuses at submit (such as one whose
-// reservation of twice its worst case would pass `aiCredits`), and a late
+// reservation would pass `aiCredits`), and a late
 // batch's requests. Each of those is named by a log line of its own, and
 // gives no reason here.
 export type UnbatchedAIReason =

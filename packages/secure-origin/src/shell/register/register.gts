@@ -161,7 +161,15 @@ export default class Register extends Component<Signature> {
     this.state.nameError = undefined;
   };
 
-  private checkName = () => {
+  private checkName = (event: Event) => {
+    // The name field has focus as the page loads, so a press on a button
+    // below it blurs it too. Its error line would push that button down
+    // before the press ends, and the click would be lost: only leaving for
+    // another field shows the error. (Safari gives a button press no
+    // `relatedTarget`.)
+    if (!((event as FocusEvent).relatedTarget instanceof HTMLInputElement)) {
+      return;
+    }
     if (!this.state.name) {
       this.state.nameError = 'Your name is missing';
     }

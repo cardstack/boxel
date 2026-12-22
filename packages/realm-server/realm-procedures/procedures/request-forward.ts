@@ -44,6 +44,7 @@ import {
 import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
+import { realmServerAutomationChangeReporter } from '../../lib/run-change-reporter.ts';
 import {
   forbidden,
   invalidInput,
@@ -75,7 +76,10 @@ const log = logger('request-forward');
 export type RequestForwardHost = Pick<
   RealmServerDeps,
   'dbAdapter' | 'definitionLookup' | 'virtualNetwork' | 'reportRunChange'
->;
+> &
+  // Mounts a run's realm to tell its direct writers when ending the run for
+  // credits moves its automation to waiting for credits.
+  Partial<Pick<RealmServerDeps, 'reconciler'>>;
 
 export const requestForwardDescriptor = {
   name: 'requestForward',
@@ -370,14 +374,27 @@ async function requestForwardRun(
     // requester's bearer either way.
     let matrixUserId = requester.bearer;
     if (clearance.admittedRun) {
-      let admission = await admitRunForward(host, {
-        run: clearance.admittedRun,
-        url: json.url,
-        method: json.method,
-        stream: Boolean(json.stream),
-        multipart: Boolean(json.multipart),
-        body: typeof finalBody === 'string' ? finalBody : undefined,
-      });
+      let admission = await admitRunForward(
+        {
+          ...host,
+          ...(host.reconciler
+            ? {
+                reportAutomationChange: realmServerAutomationChangeReporter({
+                  virtualNetwork: host.virtualNetwork,
+                  reconciler: host.reconciler,
+                }),
+              }
+            : {}),
+        },
+        {
+          run: clearance.admittedRun,
+          url: json.url,
+          method: json.method,
+          stream: Boolean(json.stream),
+          multipart: Boolean(json.multipart),
+          body: typeof finalBody === 'string' ? finalBody : undefined,
+        },
+      );
       if (!admission.ok) {
         return refuseOrFail(
           refusalOrFailure(requester, admission.status, admission.message),

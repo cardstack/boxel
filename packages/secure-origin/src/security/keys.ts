@@ -973,6 +973,19 @@ export interface BatchAutomation {
   title: string | null;
   version: string;
   changes: VersionChanges;
+  // Each of the automation's caps, which approving binds as ceilings, as the
+  // realm server words it, beside the ceiling the approval it replaces
+  // recorded.
+  limits: AutomationLimit[];
+}
+
+export interface AutomationLimit {
+  cap: string;
+  label: string;
+  value: number | null;
+  text: string;
+  approved?: { value: number | null; text: string };
+  raised: boolean;
 }
 
 // Across the automations of a batch: how many are approved for the first

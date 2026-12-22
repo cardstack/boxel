@@ -28,7 +28,9 @@ import {
   changeLines,
   changesDigest,
   codeOf,
+  capLimitsOf,
   versionChanges,
+  type AutomationLimit,
   type AutomationVersionChanges,
   type ChangesSummary,
 } from '@cardstack/runtime-common/automation-key-approval-changes';
@@ -200,8 +202,8 @@ export interface ApprovalBatch {
   // (`confirmationOf`), which the confirmation names back.
   automation?: { id: string; version: string };
   // An automation's batch, for one automation or several: each automation
-  // the confirmation approves, with its title, its version and what changed
-  // since the caller last approved it, and what changed across them all
+  // the confirmation approves, with its title, its version, its caps and what
+  // changed since the caller last approved it, and what changed across them all
   // (`changes`), which the confirmation names back by its digest.
   automations?: BatchAutomation[];
   changes?: BatchChanges;
@@ -231,6 +233,9 @@ export interface BatchAutomation {
   title: string | null;
   version: string;
   changes: AutomationVersionChanges;
+  // Each of the automation's caps, which the approval binds as ceilings,
+  // beside the ceiling the approval it replaces recorded.
+  limits: AutomationLimit[];
 }
 
 // What changed across every automation of a batch, as the approve page
@@ -759,10 +764,8 @@ async function automationApprovalBatch(
   let readable = new Map<string, boolean>();
   let automations: BatchAutomation[] = [];
   for (let { automationId, approvals, current } of shown) {
-    let changes = versionChanges(
-      await approvedVersionOf(dbAdapter, automationId, user),
-      current,
-    );
+    let approved = await approvedVersionOf(dbAdapter, automationId, user);
+    let changes = versionChanges(approved, current);
     await keepReadableOperations(deps, user, realm.url, changes, readable);
     automations.push({
       id: virtualNetwork.toURLHref(automationId),
@@ -772,6 +775,7 @@ async function automationApprovalBatch(
       ),
       version: confirmationOf(approvals.version),
       changes,
+      limits: capLimitsOf(approved, current),
     });
   }
   // The calls that wait for reasons the versions don't show. An automation

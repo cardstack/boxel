@@ -20,7 +20,10 @@ import {
   CAP_LABELS,
   type AutomationCaps,
 } from './automation-declaration.ts';
-import type { AutomationVersion } from './automation-key-approval.ts';
+import {
+  capAboveCeiling,
+  type AutomationVersion,
+} from './automation-key-approval.ts';
 
 export interface RaisedCap {
   cap: keyof AutomationCaps;
@@ -80,15 +83,79 @@ export function versionChanges(
     raisedCaps: AUTOMATION_CAP_NAMES.flatMap((cap) => {
       let from = approved.caps?.[cap];
       let to = current.caps[cap];
-      // A ceiling the approval didn't record bounds nothing.
-      if (from === undefined || from === null) {
-        return [];
-      }
-      return to === null || to > from ? [{ cap, from, to }] : [];
+      return capAboveCeiling(to, from) ? [{ cap, from: from!, to }] : [];
     }),
     script: approved.scriptHash !== current.scriptHash,
     params,
   };
+}
+
+// One of an automation's caps as the approve page lists it: what the key's
+// owner binds as a ceiling by approving, and, when the approval replaces
+// another, the ceiling that one recorded and whether the cap is above it.
+export interface AutomationLimit {
+  cap: keyof AutomationCaps;
+  label: string;
+  // The cap now; null is no limit. `text` is how a person reads it.
+  value: number | null;
+  text: string;
+  // Absent on a first approval, and for a cap the `caps` column of the
+  // approval being replaced doesn't name.
+  approved?: { value: number | null; text: string };
+  raised: boolean;
+}
+
+// Every cap of `current`, in the order the automation card lists them, set
+// against the version an approval recorded (undefined when there is none).
+export function capLimitsOf(
+  approved: AutomationVersion | undefined,
+  current: AutomationVersion,
+): AutomationLimit[] {
+  return AUTOMATION_CAP_NAMES.map((cap) => {
+    let value = current.caps[cap];
+    let ceiling = approved?.caps?.[cap];
+    return {
+      cap,
+      label: CAP_LABELS[cap],
+      value,
+      text: capText(cap, value),
+      ...(ceiling !== undefined
+        ? { approved: { value: ceiling, text: capText(cap, ceiling) } }
+        : {}),
+      raised: capAboveCeiling(value, ceiling),
+    };
+  });
+}
+
+// A cap's value in the units the automation card edits it in: data in
+// megabytes, run time in minutes when it is whole minutes, AI spending in
+// credits. Data keeps every digit down to the byte, so two different caps
+// never read the same.
+export function capText(
+  cap: keyof AutomationCaps,
+  value: number | null,
+): string {
+  if (value === null) {
+    return 'no limit';
+  }
+  let count = (n: number) =>
+    n.toLocaleString('en-US', { maximumFractionDigits: 6 });
+  switch (cap) {
+    case 'responseBytes':
+      return value >= 1_000_000
+        ? `${count(value / 1_000_000)} MB`
+        : value >= 1_000
+          ? `${count(value / 1_000)} KB`
+          : `${count(value)} ${value === 1 ? 'byte' : 'bytes'}`;
+    case 'seconds':
+      return value >= 60 && value % 60 === 0
+        ? `${count(value / 60)} ${value === 60 ? 'minute' : 'minutes'}`
+        : `${count(value)} ${value === 1 ? 'second' : 'seconds'}`;
+    case 'aiCredits':
+      return `${count(value)} ${value === 1 ? 'credit' : 'credits'}`;
+    default:
+      return count(value);
+  }
 }
 
 // The digest of a summary, which a confirmation names: the SHA-256 of the
@@ -187,7 +254,7 @@ export function changeLines(summary: ChangesSummary, total: number): string[] {
   }
   for (let { cap, from, to } of summary.raisedCaps) {
     lines.push(
-      `${CAP_LABELS[cap]}: ${to === null ? 'no limit' : to} (was ${from})`,
+      `${CAP_LABELS[cap]}: ${capText(cap, to)} (was ${capText(cap, from)})`,
     );
   }
   if (summary.script > 0) {

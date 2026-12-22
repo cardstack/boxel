@@ -12,6 +12,25 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
+  or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
+  `bxl` tag or `bxl(fx/jq, { as })` call with those helpers in scope:
+  ``bxl.with({ netOf })`netOf(Subtotal; 10)` ``. Only the keys passed are in
+  scope, and a call to any other non-builtin name throws when the compute
+  function is built; each key must equal its helper's `def` name, which
+  can't be an Excel function's; a helper cycle across modules is refused as
+  `derive-def-recursive`. `bxl.with` takes
+  `Record<string, BxlHelper>`, so a non-helper value is a type error. The
+  compute function's `.bxl.helpers` holds each helper's source by key.
+
+- **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
+  `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
+  interpolations are typed `never[]`, so a JavaScript `${…}` fails type
+  checking and throws if it reaches the tag; BXL's own `\(…)`
+  interpolation is kept. The call form, its `{ as }` option, and the
+  `expression` / `expr` aliases are unchanged; the aliases keep the
+  call form's type.
+
 - **Card-input builtins.** A computed field can now read what a JavaScript
   `computeVia` reached for outside the card's fields: `cardDisplayName()`
   (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
@@ -66,6 +85,35 @@ versions may change syntax behavior until `1.0.0`.
   and returns a `run(input, context)` to call many times; `runBxlTransform`
   is now a prepare followed by one run, so a one-shot call parses once
   instead of twice.
+
+- **JavaScript-semantics helpers for translated computed fields.** A new
+  eager `js-semantics` library, in the set cards resolve against, adds
+  `js_truthy(v)`, `js_string(v)`, `js_add(a, b)` and `js_round(v)`. They
+  reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b` and
+  `Math.round(v)`, coercions included, so a `computeVia` body translated
+  from JavaScript gives the value the JavaScript did where BXL's own rules
+  differ (jq truthiness, `tostring` on arrays, `+` on a number and a string,
+  Excel's half-away-from-zero `ROUND`). A `bigint` throws where JavaScript
+  throws, and a `Date` converts to its epoch milliseconds for `js_round`;
+  `js_string` and `js_add` refuse a `Date`, whose JavaScript string depends on
+  the host time zone. They are allowed in `derive`, run on the scalar fast
+  path, and take `,` or `;` between arguments. Hand-written formulas aren't
+  expected to use them.
+
+- **JavaScript arithmetic and comparisons for translated computed fields.**
+  The `js-semantics` library adds `js_number(v)`, `js_neg(v)`,
+  `js_sub(a, b)`, `js_mul(a, b)`, `js_div(a, b)`, `js_mod(a, b)`,
+  `js_lt(a, b)` and `js_le(a, b)`, which give `Number(v)`, `-v`, `a - b`,
+  `a * b`, `a / b`, `a % b`, `a < b` and `a <= b` as JavaScript does, and
+  `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a, b)`, `js_max(a, b)`
+  and `js_min(a, b)`, which give the `Math` functions of those names and
+  refuse a bigint as they do, and `js_index(v, n)`, which gives `v[n]`, a
+  string's character included, where jq refuses to index a string. jq's operators differ there: `null * 2` and
+  `null - 1` fail where JavaScript reads `null` as `0`, `"3" * 2` repeats
+  the string, `%` truncates to integers, a zero divisor fails where JavaScript gives `Infinity` or `NaN`,
+  and `<` orders `null` below every number. Each converts its operands as
+  JavaScript does and then applies JavaScript's own operator, so bigints,
+  dates and string comparison by UTF-16 code unit follow JavaScript too.
 
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
@@ -147,6 +195,10 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- A `def`'s filter parameter shadows a builtin of the same name in its body,
+  as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where
+  it used to call the builtin `floor/0` on the helper's input.
 
 - `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
   on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run

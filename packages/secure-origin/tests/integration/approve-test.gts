@@ -624,6 +624,38 @@ module('Integration | approve pages', function (hooks) {
       .includesText('on every scheduled run, without asking you again');
   });
 
+  // An automation's limits as the realm server lists them: approved for the
+  // first time, or, given `was`, against the ceilings last approved, where
+  // `Outside calls` went from 20 to 40.
+  function limits({ was }: { was?: boolean } = {}) {
+    let rows: [string, string, number | null, string, number | null][] = [
+      ['callApiCalls', 'Outside calls', 40, '40', 20],
+      ['responseBytes', 'Data received', 5_000_000, '5 MB', 5_000_000],
+      ['resolveCalls', 'AI requests', 10, '10', 10],
+      ['aiCredits', 'AI spending', 25, '25 credits', 25],
+      ['writes', 'Saves', 12, '12', 20],
+      ['seconds', 'Run time', 600, '10 minutes', 600],
+      ['dailyCredits', 'Credits a day', 100, '100', 100],
+      ['monthlyCredits', 'Credits a month', null, 'no limit', null],
+    ];
+    let text = (cap: string, value: number | null) =>
+      rows.find(([c, , v]) => c === cap && v === value)?.[3] ??
+      String(value ?? 'no limit');
+    return rows.map(([cap, label, value, shown, approved]) => ({
+      cap,
+      label,
+      value,
+      text: shown,
+      ...(was
+        ? { approved: { value: approved, text: text(cap, approved) } }
+        : {}),
+      raised:
+        Boolean(was) &&
+        approved !== null &&
+        (value === null || value > approved),
+    }));
+  }
+
   // Five automations waiting on one key, which fills every slot and has been
   // sent to the hosts `covers` names. `lines` are the summary's lines, and
   // `changed` names an operation whose request changed since it was approved.
@@ -633,7 +665,13 @@ module('Integration | approve pages', function (hooks) {
       covers = [GRAPHQL, UPLOADS],
       lines = ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
       changed,
-    }: { covers?: string[]; lines?: string[]; changed?: string } = {},
+      limits,
+    }: {
+      covers?: string[];
+      lines?: string[];
+      changed?: string;
+      limits?: (i: number) => unknown[];
+    } = {},
   ) {
     let base = batch();
     let groups = base.groups.map((group) => ({
@@ -665,6 +703,7 @@ module('Integration | approve pages', function (hooks) {
                   title: `Bot ${i + 1}`,
                   version: `v${i + 1}`,
                   changes: {},
+                  ...(limits ? { limits: limits(i) } : {}),
                 })),
                 groups,
                 changes: {
@@ -853,6 +892,116 @@ module('Integration | approve pages', function (hooks) {
       .dom('[data-test-approve-details-toggle]')
       .hasText('Show the 5 automations and 4 calls');
   });
+  test('opened for an automation’s first approval, the page keeps its limits behind the toggle and lists each one there', async function (assert) {
+    const BOTS = [`${REALM}Automation/nightly`];
+    serveBots(BOTS, { lines: ['First approval'], limits: () => limits() });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert
+      .dom('[data-test-approve-limits]')
+      .doesNotExist('the limits wait behind the toggle');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasText('Show the limits and 4 calls');
+    await click('[data-test-approve-details-toggle]');
+    assert.dom('[data-test-approve-automation]').hasText('Bot 1');
+    assert
+      .dom(
+        '[data-test-approve-limits-toggle] [data-test-pretui-collapsible-trigger]',
+      )
+      .hasText('Limits for Bot 1', 'nothing was raised on a first approval')
+      .hasAttribute(
+        'aria-expanded',
+        'true',
+        'one automation’s limits open with the details the toggle names',
+      );
+    assert.deepEqual(
+      [...document.querySelectorAll('[data-test-approve-limits] th')].map((e) =>
+        e.textContent?.trim(),
+      ),
+      [
+        'Limit',
+        'You approve',
+        'Outside calls',
+        'Data received',
+        'AI requests',
+        'AI spending',
+        'Saves',
+        'Run time',
+        'Credits a day',
+        'Credits a month',
+      ],
+      'each limit the approval binds, with no earlier approval to compare',
+    );
+    assert.dom('[data-test-approve-limit="responseBytes"] td').hasText('5 MB');
+    assert
+      .dom('[data-test-approve-limit="monthlyCredits"] td')
+      .hasText('no limit');
+    assert.dom('[data-test-approve-limit-raised]').doesNotExist();
+  });
+
+  test('a re-approval after a limit went up marks that limit beside the one last approved', async function (assert) {
+    const BOTS = [1, 2].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, {
+      lines: ['Outside calls: 40 (was 20)'],
+      limits: (i) => (i === 0 ? limits({ was: true }) : limits()),
+    });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+    await click('[data-test-approve-details-toggle]');
+
+    let [raisedBot, firstBot] = [
+      ...document.querySelectorAll('[data-test-approve-automation-item]'),
+    ];
+    assert
+      .dom('[data-test-approve-limits-raised]', raisedBot)
+      .hasText('· 1 raised');
+    assert.deepEqual(
+      [
+        ...document.querySelectorAll(
+          '[data-test-approve-limits-toggle] [data-test-pretui-collapsible-trigger]',
+        ),
+      ].map((e) => e.textContent?.replace(/\s+/g, ' ').trim()),
+      ['Limits · 1 raised for Bot 1', 'Limits for Bot 2'],
+      'each trigger names its automation to a screen reader',
+    );
+    assert
+      .dom('[data-test-approve-limits-raised]', firstBot)
+      .hasNoText('an automation approved for the first time raised nothing');
+    await click(
+      raisedBot.querySelector(
+        '[data-test-approve-limits-toggle] [data-test-pretui-collapsible-trigger]',
+      )!,
+    );
+    assert
+      .dom('[data-test-pretui-collapsible-trigger]', raisedBot)
+      .hasAttribute('aria-expanded', 'true');
+    assert.deepEqual(
+      [
+        ...raisedBot.querySelectorAll('[data-test-approve-limits] thead th'),
+      ].map((e) => e.textContent?.trim()),
+      ['Limit', 'Now', 'Last approved'],
+    );
+    assert
+      .dom('[data-test-approve-limit="callApiCalls"]', raisedBot)
+      .hasText('Outside calls 40 Raised 20');
+    assert
+      .dom('[data-test-approve-limit="writes"]', raisedBot)
+      .hasText('Saves 12 20', 'a lowered limit isn’t marked');
+    assert.strictEqual(
+      raisedBot.querySelectorAll('[data-test-approve-limit-raised]').length,
+      1,
+      'only the limit above its last approved ceiling is marked',
+    );
+  });
+
   test('an automation approved for open cards says so on the done page', async function (assert) {
     const AUTOMATION = `${REALM}Automation/nightly`;
     serve({
