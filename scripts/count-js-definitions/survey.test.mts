@@ -138,13 +138,26 @@ test('each definition carries the forms it uses, and only definitions count', ()
       'non-literal-option': ['query'],
       'non-reference-type': ['call to enumField (imported)'],
     },
-    'forms#Operations': { 'operation-form': ['call to journal', 'spread'] },
+    'forms#Operations': {
+      'operation-form': [
+        'call to journal',
+        'spread',
+        'Identifier',
+        'ObjectLiteralExpression',
+      ],
+    },
+    'forms#EmptyName': {},
+    'forms#Getter': { 'non-literal-display-name': ['GetAccessor'] },
+    'forms#Named': { 'non-literal-display-name': ['PropertyAssignment'] },
+    'forms#Spread': { 'non-literal-display-name': ['SpreadAssignment'] },
+    'forms#Literal': {},
     'forms#Expressed': { 'class-factory': ['class expression'] },
     'forms#FromAlias': { 'non-literal-extends': ['alias binding'] },
     'forms#FromDestructured': {
       'non-literal-extends': ['destructured binding'],
     },
-    'forms#Passed': { 'platform-name-not-static': ['contains'] },
+    'forms#Passed': {},
+    'forms#Wrapped': { 'platform-name-not-static': ['contains'] },
     'module-level#Tainted': {
       'field-initializer': ['Identifier'],
       'platform-name-not-static': ['contains (module level)'],
