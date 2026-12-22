@@ -1,0 +1,406 @@
+import { parse as babelParse } from '@babel/parser';
+import type * as t from '@babel/types';
+import { compileReadableSyntax } from '@cardstack/bxl/compiler';
+
+import { getBabelOptions } from '../babel-options.ts';
+import { loadContentTag } from '../content-tag-loader.ts';
+import { blankTemplates } from '../module-ir/parse.ts';
+import { programPath } from '../module-ir/static-names.ts';
+import { unwrap } from '../module-ir/syntax.ts';
+import type { ModuleIR } from '../module-ir/types.ts';
+import {
+  inSourceOrder,
+  JQ_KEYWORDS,
+  parameters,
+  translateBody,
+  translateHelper,
+  type ComputeViaTranslation,
+  type FindHelper,
+  type HelperFunction,
+  type HelperNode,
+  type TranslatedFunction,
+  type TranslatedHelper,
+  type TranslatorReason,
+} from './translate.ts';
+
+// A module as authored, and its IR, which says what it imports and exports.
+export interface ModuleSource {
+  ir: ModuleIR;
+  source: string;
+}
+
+// The module a specifier names in the module at `from`, or undefined when no
+// realm serves it, such as a package or a host module. The IR's `moduleURL`
+// must be the same however the module is reached, since it identifies the
+// module's helpers.
+export type LookupModule = (
+  specifier: string,
+  from: string,
+) => Promise<ModuleSource | undefined>;
+
+// Translates `computeVia` bodies together with the JavaScript helpers they
+// call. A helper is a function at the top level of a module: it becomes a BXL
+// `def` in the module that declares it, and a body in another module only
+// names it. A body that reaches a helper that can't be expressed is rejected
+// with that helper's reasons.
+//
+// It keeps the modules it reads and the helpers it translates, so one
+// instance serves every body of a realm, as long as no module changes.
+export class HelperTranslator {
+  #lookupModule: LookupModule;
+  #reading = new Map<string, Promise<HelperModule>>();
+  // The modules read, by URL.
+  #modules = new Map<string, HelperModule>();
+  // What each import read so far names, by importing module and specifier.
+  #imports = new Map<string, HelperModule | undefined>();
+  #translated = new Map<HelperFunction, TranslatedFunction>();
+
+  constructor(lookupModule: LookupModule) {
+    this.#lookupModule = lookupModule;
+  }
+
+  // `source` is the text of a `computeVia` value written in `module`.
+  async translateComputeVia(
+    source: string,
+    module: ModuleSource,
+  ): Promise<ComputeViaTranslation> {
+    let home = await this.#module(module);
+    // Translating is synchronous, and only translating shows which imports a
+    // body calls. So one that meets an import not read yet is translated
+    // again once it has been.
+    for (;;) {
+      let missing = new Map<string, MissingImport>();
+      let result = this.#translate(source, home, missing);
+      if (missing.size === 0) {
+        return result;
+      }
+      await Promise.all(
+        [...missing].map(async ([key, { specifier, from }]) => {
+          let found = await this.#lookupModule(specifier, from);
+          this.#imports.set(key, found && (await this.#module(found)));
+        }),
+      );
+    }
+  }
+
+  async #module(module: ModuleSource): Promise<HelperModule> {
+    let url = module.ir.moduleURL;
+    let reading = this.#reading.get(url);
+    if (!reading) {
+      reading = readHelperModule(module);
+      this.#reading.set(url, reading);
+    }
+    let read = await reading;
+    this.#modules.set(url, read);
+    return read;
+  }
+
+  #translate(
+    source: string,
+    home: HelperModule,
+    missing: Map<string, MissingImport>,
+  ): ComputeViaTranslation {
+    let findIn =
+      (module: HelperModule, missing: Map<string, MissingImport>): FindHelper =>
+      (callee) =>
+        this.#find(callee, module, missing);
+    let translationOf = (helper: HelperFunction): TranslatedFunction => {
+      let translated = this.#translated.get(helper);
+      if (!translated) {
+        let missingHere = new Map<string, MissingImport>();
+        let home = this.#modules.get(helper.module)!;
+        translated = translateHelper(helper, findIn(home, missingHere));
+        if (missingHere.size === 0) {
+          this.#translated.set(helper, translated);
+        }
+        for (let [key, value] of missingHere) {
+          missing.set(key, value);
+        }
+      }
+      return translated;
+    };
+    let body = translateBody(source, findIn(home, missing));
+    let reached = new Map<string, HelperFunction>();
+    let visited = new Set<HelperFunction>();
+    let reasons: TranslatorReason[] = [];
+    let visit = (translated: TranslatedFunction, within?: HelperFunction) => {
+      let at = within && {
+        at: { module: within.module, name: within.local },
+      };
+      let found = [...translated.reasons, ...translated.calls];
+      for (let item of found.sort(inSourceOrder)) {
+        if (!('helper' in item)) {
+          reasons.push({ ...item, ...at });
+          continue;
+        }
+        let { helper, span } = item;
+        if (within && reaches(helper, within, translationOf)) {
+          reasons.push({ code: 'recursive-helper', span, ...at });
+        }
+        let namesake = reached.get(helper.name);
+        if (namesake && namesake !== helper) {
+          reasons.push({ code: 'helper-name-conflict', span, ...at });
+        } else {
+          reached.set(helper.name, helper);
+        }
+        if (!visited.has(helper)) {
+          visited.add(helper);
+          visit(translationOf(helper), helper);
+        }
+      }
+    };
+    visit(body);
+    if (reasons.length > 0) {
+      return { status: 'rejected', reasons };
+    }
+    let helpers: Record<string, TranslatedHelper> = {};
+    for (let [name, helper] of reached) {
+      let { code, calls } = translationOf(helper);
+      helpers[name] = {
+        defined: { module: helper.module, name },
+        function: helper.local,
+        mode: 'jq',
+        source: code,
+        calls: [...new Set(calls.map((call) => call.helper.name))],
+      };
+    }
+    return {
+      status: 'translated',
+      formula: { mode: 'jq', source: body.code },
+      helpers,
+    };
+  }
+
+  // The helper an identifier or `ns.name` names in `module`.
+  #find(
+    callee: t.Node,
+    module: HelperModule,
+    missing: Map<string, MissingImport>,
+  ): HelperFunction | undefined {
+    let importOf = (local: string) =>
+      module.ir.imports.find((binding) => binding.local === local);
+    if (callee.type === 'Identifier') {
+      let binding = importOf(callee.name);
+      return binding
+        ? this.#exportOf(binding, module, missing)
+        : module.functions.get(callee.name);
+    }
+    if (
+      callee.type === 'MemberExpression' &&
+      callee.object.type === 'Identifier' &&
+      !callee.computed &&
+      callee.property.type === 'Identifier'
+    ) {
+      let binding = importOf(callee.object.name);
+      if (binding?.imported === '*') {
+        let { specifier } = binding;
+        let imported = callee.property.name;
+        return this.#exportOf({ specifier, imported }, module, missing);
+      }
+    }
+    return undefined;
+  }
+
+  // The function a module exports under a name, followed through re-exports.
+  // When two `export *` hold the name the loader installs the last one's.
+  #exportOf(
+    { specifier, imported }: { specifier: string; imported: string },
+    importer: HelperModule,
+    missing: Map<string, MissingImport>,
+    visited = new Set<string>(),
+  ): HelperFunction | undefined {
+    let from = importer.ir.moduleURL;
+    let key = JSON.stringify([from, specifier]);
+    if (!this.#imports.has(key)) {
+      missing.set(key, { specifier, from });
+      return undefined;
+    }
+    let module = this.#imports.get(key);
+    if (!module || imported === '*') {
+      return undefined;
+    }
+    let step = JSON.stringify([module.ir.moduleURL, imported]);
+    if (visited.has(step)) {
+      return undefined;
+    }
+    visited.add(step);
+    let { exports, imports } = module.ir;
+    let entry = exports.find((e) => e.exported === imported);
+    if (entry) {
+      let source =
+        'from' in entry
+          ? entry.from
+          : imports.find((binding) => binding.local === entry.local);
+      return source
+        ? this.#exportOf(source, module, missing, visited)
+        : module.functions.get((entry as { local: string }).local);
+    }
+    if (imported === 'default') {
+      return undefined;
+    }
+    for (let star of [...exports].reverse()) {
+      if (star.exported === '*' && 'from' in star) {
+        let { specifier } = star.from;
+        let found = this.#exportOf(
+          { specifier, imported },
+          module,
+          missing,
+          visited,
+        );
+        if (found) {
+          return found;
+        }
+      }
+    }
+    return undefined;
+  }
+}
+
+interface MissingImport {
+  specifier: string;
+  from: string;
+}
+
+// A module's top-level functions, by binding.
+interface HelperModule {
+  ir: ModuleIR;
+  functions: Map<string, HelperFunction>;
+}
+
+// Whether calls lead from one helper to another.
+function reaches(
+  from: HelperFunction,
+  to: HelperFunction,
+  translationOf: (helper: HelperFunction) => TranslatedFunction,
+  visited = new Set<HelperFunction>(),
+): boolean {
+  if (from === to) {
+    return true;
+  }
+  if (visited.has(from)) {
+    return false;
+  }
+  visited.add(from);
+  return translationOf(from).calls.some(({ helper }) =>
+    reaches(helper, to, translationOf, visited),
+  );
+}
+
+async function readHelperModule({
+  ir,
+  source,
+}: ModuleSource): Promise<HelperModule> {
+  let module: HelperModule = { ir, functions: new Map() };
+  if (ir.parseError) {
+    return module;
+  }
+  let js = source;
+  if (source.includes('<template')) {
+    await loadContentTag();
+    js = blankTemplates(source, new Set());
+  }
+  let program = programPath(
+    babelParse(js, { ...getBabelOptions(), tokens: false }),
+  );
+  let { bindings } = program.scope;
+  let found: [string, HelperNode][] = [];
+  let add = (local: string, value: t.Node | null | undefined) => {
+    let node = value && unwrap(value);
+    if (
+      (node?.type === 'FunctionDeclaration' ||
+        node?.type === 'FunctionExpression' ||
+        node?.type === 'ArrowFunctionExpression') &&
+      // A binding assigned again may hold another function when it is called.
+      (local === 'default' || bindings[local]?.constant)
+    ) {
+      found.push([local, node]);
+    }
+  };
+  for (let statement of program.node.body) {
+    let isDefault = statement.type === 'ExportDefaultDeclaration';
+    let declaration =
+      statement.type === 'ExportDefaultDeclaration' ||
+      statement.type === 'ExportNamedDeclaration'
+        ? statement.declaration
+        : statement;
+    if (declaration?.type === 'VariableDeclaration') {
+      for (let { id, init } of declaration.declarations) {
+        if (id.type === 'Identifier') {
+          add(id.name, init);
+        }
+      }
+    } else if (declaration?.type === 'FunctionDeclaration') {
+      add(declaration.id?.name ?? 'default', declaration);
+    } else if (isDefault) {
+      add('default', declaration);
+    }
+  }
+  let taken = new Set(Object.keys(bindings));
+  for (let [local, node] of found) {
+    let name = defName(local, node, ir, taken);
+    taken.add(name);
+    module.functions.set(local, {
+      module: ir.moduleURL,
+      local,
+      name,
+      node,
+    });
+  }
+  return module;
+}
+
+// The name of a helper's `def`, which is also the name it is exported under:
+// the function's own, unless BXL can't call a helper by it or the module
+// exports something else as it.
+function defName(
+  local: string,
+  node: HelperNode,
+  ir: ModuleIR,
+  taken: ReadonlySet<string>,
+): string {
+  let isFree = (name: string) =>
+    isCallable(name, parameters(node).length) &&
+    !ir.exports.some(
+      (entry) =>
+        entry.exported === name && !('local' in entry && entry.local === local),
+    );
+  if (isFree(local)) {
+    return local;
+  }
+  let base = `helper_${local.replace(/[^A-Za-z0-9_]/g, '_')}`;
+  let name = base;
+  for (let suffix = 2; taken.has(name) || !isFree(name); suffix++) {
+    name = `${base}_${suffix}`;
+  }
+  return name;
+}
+
+// The builtins without the `js_` prefix that a translation calls. A helper of
+// the same name would answer in their place.
+const TRANSLATION_BUILTINS = new Set([
+  'empty',
+  'infinite',
+  'nan',
+  'to_entries',
+]);
+
+// Whether a formula can call a helper by this name. `bxl.with` refuses one
+// that a readable formula's call would turn into a builtin, such as `round`,
+// which becomes Excel's `ROUND`.
+function isCallable(name: string, arity: number): boolean {
+  if (
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+    /^(js_.*|null|true|false|default)$/.test(name) ||
+    JQ_KEYWORDS.has(name) ||
+    TRANSLATION_BUILTINS.has(name)
+  ) {
+    return false;
+  }
+  if (arity === 0) {
+    return true;
+  }
+  let args = Array.from({ length: arity }, (_, i) => `a${i}`).join('; ');
+  return (
+    compileReadableSyntax(`${name}(${args})`).source === `${name}(${args})`
+  );
+}

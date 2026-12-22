@@ -20,7 +20,13 @@ export const TRANSLATOR_REASONS = {
   'method-call':
     'A method is called on a value, such as `toFixed`, `trim` or `find`.',
   'helper-call':
-    'A function the author wrote is called: a module or imported function, or a method of the card or another class.',
+    'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
+  'recursive-helper': 'A helper calls itself, directly or through others.',
+  'helper-name-conflict':
+    'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
+  'nullable-argument':
+    'A helper parameter with a default is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+  'parameter-default': 'The default of a helper parameter is not a literal.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
@@ -44,7 +50,7 @@ export const TRANSLATOR_REASONS = {
   callback:
     'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
   'callback-reference':
-    '`map`, `filter` or `reduce` is passed a function defined elsewhere rather than one written inline.',
+    '`map`, `filter` or `reduce` is passed a function that is neither written inline nor a helper the translator can read.',
   'reduce-without-initial-value':
     '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
   'nullable-separator':
@@ -55,7 +61,7 @@ export const TRANSLATOR_REASONS = {
   'try-catch': 'The body uses `try`.',
   throw: 'The body throws.',
   destructuring:
-    'A destructuring pattern uses defaults, rest, nesting or computed keys, or a callback parameter is a list pattern or has a default or rest.',
+    'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a list pattern or rest, or a callback parameter has a default.',
   'unsupported-statement':
     'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
   'unsupported-expression':

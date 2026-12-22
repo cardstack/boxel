@@ -2,6 +2,7 @@ import { parseExpression } from '@babel/parser';
 import type * as t from '@babel/types';
 
 import { getBabelOptions } from '../babel-options.ts';
+import type { Span } from '../module-ir/types.ts';
 import type { TranslatorReasonCode } from './reasons.ts';
 
 // Translates a JavaScript `computeVia` body into a BXL formula that gives the
@@ -12,6 +13,11 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // building, and list `map`, `filter`, `reduce` and `join`). Anything else is
 // rejected with a reason code from `reasons.ts`, every reason the body holds,
 // so the backlog sees all of what stands between a body and BXL.
+//
+// This file translates one function at a time. A call to a function the
+// author wrote at the top of a module becomes a call to a BXL helper when
+// `helpers.ts` can find that function; it also joins the helpers a body
+// reaches to the body.
 //
 // The output is plain jq (`bxl(jq`…`)`), so a field name never resolves
 // against a label. JavaScript's coercions come from the js-semantics helpers
@@ -29,13 +35,61 @@ import type { TranslatorReasonCode } from './reasons.ts';
 
 export interface TranslatorReason {
   code: TranslatorReasonCode;
-  // UTF-16 offsets into the source passed to `translateComputeVia`.
-  span: { start: number; end: number };
+  // UTF-16 offsets into the source passed to `translateComputeVia`, or into
+  // the source of the module `at` names.
+  span: Span;
+  // The JavaScript helper the reason sits in, when the body reaches it
+  // through a call.
+  at?: { module: string; name: string };
 }
 
 export type ComputeViaTranslation =
-  | { status: 'translated'; formula: { mode: 'jq'; source: string } }
+  | {
+      status: 'translated';
+      formula: { mode: 'jq'; source: string };
+      // Every helper the formula reaches, directly or through another, by its
+      // `def` name. All of them go in `bxl.with`, which puts nothing else in
+      // scope for the formula or for the helpers.
+      helpers: Record<string, TranslatedHelper>;
+    }
   | { status: 'rejected'; reasons: TranslatorReason[] };
+
+// A JavaScript helper as a BXL one: an exported `jq` literal holding a `def`.
+export interface TranslatedHelper {
+  // The module that declares it, and the name of both its `def` and its
+  // export.
+  defined: { module: string; name: string };
+  // The JavaScript function it translates, by its binding in that module, or
+  // `default` for a default export with no name.
+  function: string;
+  mode: 'jq';
+  source: string;
+  // The other helpers it calls.
+  calls: string[];
+}
+
+// A function at the top level of a module, as a call to it is translated.
+export interface HelperFunction {
+  module: string;
+  local: string;
+  // The `def` name.
+  name: string;
+  node: HelperNode;
+}
+
+export type HelperNode = InlineFunction | t.FunctionDeclaration;
+
+// The function an expression names in the module the code being translated is
+// written in, or undefined when it isn't one the translator can read.
+export type FindHelper = (callee: t.Node) => HelperFunction | undefined;
+
+// One function's own translation, before the helpers it calls are joined to
+// it. `code` means something only when no reason is found here or in them.
+export interface TranslatedFunction {
+  code: string;
+  reasons: TranslatorReason[];
+  calls: { helper: HelperFunction; span: Span }[];
+}
 
 // A translation past this many characters is rejected as `too-large`. Only a
 // branch that falls through repeats the statements after it, so a real body
@@ -45,37 +99,50 @@ const MAX_SOURCE_LENGTH = 50_000;
 
 // `source` is the text of the `computeVia` value: a function expression, an
 // arrow function, or a method (`computeVia() { … }`), TypeScript included.
+// Only the body is read, so a call to any function the author wrote is
+// rejected; `HelperTranslator` reads the module around it too.
 export function translateComputeVia(source: string): ComputeViaTranslation {
+  let { code, reasons } = translateBody(source, () => undefined);
+  return reasons.length > 0
+    ? { status: 'rejected', reasons: reasons.sort(inSourceOrder) }
+    : {
+        status: 'translated',
+        formula: { mode: 'jq', source: code },
+        helpers: {},
+      };
+}
+
+export function translateBody(
+  source: string,
+  findHelper: FindHelper,
+): TranslatedFunction {
   let parsed = parseFunction(source);
   if (!parsed) {
     return {
-      status: 'rejected',
+      code: '',
       reasons: [
         { code: 'parse-error', span: { start: 0, end: source.length } },
       ],
+      calls: [],
     };
   }
-  let translator = new Translator(parsed.offset);
-  let output: string;
-  try {
-    output = translator.translateFunction(parsed.node);
-  } catch (error) {
-    // A deeply nested expression exhausts the stack before the output
-    // limit; both are a body too large to translate.
-    if (!(error instanceof TooLarge) && !(error instanceof RangeError)) {
-      throw error;
-    }
-    translator.reject(parsed.node, 'too-large');
-    output = '';
-  }
-  if (translator.reasons.length > 0) {
-    // In source order, outer reasons before the ones inside them.
-    let reasons = [...translator.reasons].sort(
-      (a, b) => a.span.start - b.span.start || b.span.end - a.span.end,
-    );
-    return { status: 'rejected', reasons };
-  }
-  return { status: 'translated', formula: { mode: 'jq', source: output } };
+  let { node, offset } = parsed;
+  let translator = new Translator(offset, findHelper);
+  return translator.run(node, () => translator.translateFunction(node));
+}
+
+// The `def` of a helper. Its spans are offsets into its module's source.
+export function translateHelper(
+  helper: HelperFunction,
+  findHelper: FindHelper,
+): TranslatedFunction {
+  let translator = new Translator(0, findHelper);
+  return translator.run(helper.node, () => translator.translateHelper(helper));
+}
+
+// Outer nodes before the ones inside them.
+export function inSourceOrder(a: { span: Span }, b: { span: Span }): number {
+  return a.span.start - b.span.start || b.span.end - a.span.end;
 }
 
 function parseFunction(
@@ -128,9 +195,19 @@ interface Chain {
   value: Out;
 }
 
+// An argument of a helper call. `rejected` is set when translating it gave a
+// reason.
+interface Argument {
+  out: Out;
+  node: t.Node;
+  rejected: boolean;
+}
+
 type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
 
 type Scope = ReadonlyMap<string, Out>;
+
+const NO_SCOPE: Scope = new Map();
 
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
 
@@ -203,7 +280,7 @@ const LIST_METHODS = new Set(['map', 'filter', 'reduce', 'join']);
 // refuses to read, or a callback's `var`, which hides an outer constant.
 const UNINITIALIZED: Out = { code: '', kind: 'value', cheap: true };
 
-const JQ_KEYWORDS = new Set([
+export const JQ_KEYWORDS = new Set([
   'and',
   'as',
   'catch',
@@ -228,11 +305,15 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const JQ_LITERALS = new Set(['null', 'true', 'false']);
 
 class Translator {
-  reasons: TranslatorReason[] = [];
+  private reasons: TranslatorReason[] = [];
+  private calls: TranslatedFunction['calls'] = [];
+  private findHelper: FindHelper;
   private usedNames = new Set<string>();
   private offset: number;
   // An arrow function's `this` is its definition's, not the card.
   private thisIsCard = true;
+  // The helper being translated, whose parameter defaults its calls fill in.
+  private helperNode: HelperNode | undefined;
   // Set inside a `reduce` body, where jq's `.` is the accumulator: the
   // variable that holds the card, named once a field is read through it.
   private card: { variable?: Out } | undefined;
@@ -242,15 +323,34 @@ class Translator {
   // Inside a rejected loop, whose `break` and `continue` are its own.
   private loopDepth = 0;
 
-  constructor(offset: number) {
+  constructor(offset: number, findHelper: FindHelper) {
     this.offset = offset;
+    this.findHelper = findHelper;
   }
 
-  reject(node: t.Node, code: TranslatorReasonCode): Out {
-    this.reasons.push({
-      code,
-      span: { start: node.start! - this.offset, end: node.end! - this.offset },
-    });
+  // Runs `translate` on `node`, the function it translates.
+  run(node: t.Node, translate: () => string): TranslatedFunction {
+    let code: string;
+    try {
+      code = translate();
+    } catch (error) {
+      // A deeply nested expression exhausts the stack before the output
+      // limit; both are a body too large to translate.
+      if (!(error instanceof TooLarge) && !(error instanceof RangeError)) {
+        throw error;
+      }
+      this.reject(node, 'too-large');
+      code = '';
+    }
+    return { code, reasons: this.reasons, calls: this.calls };
+  }
+
+  private spanOf(node: t.Node): Span {
+    return { start: node.start! - this.offset, end: node.end! - this.offset };
+  }
+
+  private reject(node: t.Node, code: TranslatorReasonCode): Out {
+    this.reasons.push({ code, span: this.spanOf(node) });
     return NULL;
   }
 
@@ -334,6 +434,35 @@ class Translator {
       this.enterBlock(fn.body.body, new Map()),
       () => 'null',
     );
+  }
+
+  // A helper's parameters are `$` parameters, which hold a value, so each
+  // argument is evaluated once, where the call is, as JavaScript does. Its
+  // body never reads jq's `.`: that is whatever the caller's is.
+  translateHelper({ name, node }: HelperFunction): string {
+    this.thisIsCard = false;
+    this.helperNode = node;
+    let params = parameters(node);
+    for (let param of params) {
+      if (
+        param.type === 'AssignmentPattern' &&
+        param.left.type === 'Identifier' &&
+        !isEqualityLiteral(param.right, NO_SCOPE)
+      ) {
+        this.reject(param, 'parameter-default');
+      }
+    }
+    let values = params.map((param) =>
+      this.parameter(
+        param.type === 'AssignmentPattern' ? param.left : param,
+        'value',
+      ),
+    );
+    let body = this.callback(node, values, NO_SCOPE).code;
+    let head = values.length
+      ? `${name}(${values.map((value) => value.code).join('; ')})`
+      : name;
+    return checked(`def ${head}: ${body};`);
   }
 
   // The scope at the start of a block: its `let` and `const` names are
@@ -884,6 +1013,14 @@ class Translator {
     let leading = (count: number) =>
       args.map((arg) => this.expression(arg, scope)).slice(0, count);
 
+    let helper = this.helper(callee, scope);
+    if (helper) {
+      let outs = args.map((arg) =>
+        isUndefined(arg, scope) ? undefined : this.argument(arg, scope),
+      );
+      return this.helperCall(helper, node, outs);
+    }
+
     if (callee.type === 'Identifier' && !scope.has(callee.name)) {
       switch (callee.name) {
         case 'Number':
@@ -972,6 +1109,54 @@ class Translator {
     return rejectCall('method-call', callee);
   }
 
+  // The helper `callee` names, unless a name in scope hides it.
+  private helper(callee: t.Node, scope: Scope): HelperFunction | undefined {
+    let root = callee.type === 'MemberExpression' ? callee.object : callee;
+    return root.type === 'Identifier' && !scope.has(root.name)
+      ? this.findHelper(callee)
+      : undefined;
+  }
+
+  // An argument and what a `nullable-argument` reason would point at, which
+  // an argument already rejected doesn't need.
+  private argument(node: t.Node, scope: Scope): Argument {
+    let reasonCount = this.reasons.length;
+    let out = this.expression(node, scope);
+    return { out, node, rejected: this.reasons.length > reasonCount };
+  }
+
+  // A call to a helper, with undefined for an argument that isn't passed.
+  // JavaScript ignores arguments past the last parameter.
+  private helperCall(
+    helper: HelperFunction,
+    node: t.Node,
+    args: (Argument | undefined)[],
+  ): Out {
+    this.calls.push({ helper, span: this.spanOf(node) });
+    let values = parameters(helper.node).map((param, index) => {
+      let arg = args[index];
+      // A default that isn't a literal is a reason of the helper's own.
+      let fallback =
+        param.type === 'AssignmentPattern' &&
+        !isNullish(param.right, NO_SCOPE) &&
+        isEqualityLiteral(param.right, NO_SCOPE)
+          ? this.expression(param.right, NO_SCOPE)
+          : undefined;
+      if (!arg) {
+        return fallback ?? NULL;
+      }
+      if (fallback && !isNonNull(arg.out) && !arg.rejected) {
+        // JavaScript uses the default for `undefined` and not for `null`,
+        // and BXL holds both as `null`.
+        this.reject(arg.node, 'nullable-argument');
+      }
+      return arg.out;
+    });
+    return values.length > 0
+      ? call(helper.name, ...values)
+      : { code: helper.name, kind: 'value', cheap: false };
+  }
+
   // A template literal is a jq string with an interpolation for each value.
   private template(node: t.TemplateLiteral, scope: Scope): Out {
     let parts = node.quasis.map((quasi, index) => {
@@ -1058,8 +1243,9 @@ class Translator {
     let source: string;
     let item: Out;
     let result: Out;
+    let helper = this.helper(fn, scope);
     let builtin =
-      fn.type === 'Identifier' && !scope.has(fn.name)
+      !helper && fn.type === 'Identifier' && !scope.has(fn.name)
         ? CALLBACK_BUILTINS.get(fn.name)
         : undefined;
     if (builtin) {
@@ -1069,19 +1255,20 @@ class Translator {
       if (builtin === 'js_truthy') {
         result.kind = 'bool';
       }
-    } else if (isInlineFunction(fn)) {
-      let [itemParam, indexParam, listParam] = parameters(fn);
+    } else if (isInlineFunction(fn) || helper) {
+      let [itemParam, indexParam, listParam] = parameters(helper?.node ?? fn);
       let bindings: string[] = [];
       if (listParam) {
         value = this.bindList(value, bindings);
       }
       item = this.parameter(itemParam, 'item');
       let index = this.parameter(indexParam, 'index');
+      index.nonNull = true;
       source = indexParam
         ? `(${value.code} | to_entries[]) as {key: ${index.code}, value: ${item.code}}`
         : `${term(value)}[] as ${item.code}`;
       source = bound(bindings, source);
-      result = this.callback(fn, [item, index, value], scope);
+      result = this.applyCallback(fn, helper, [item, index, value], scope);
     } else {
       this.rejectCallback(fn, scope);
       this.within(scope, ...rest);
@@ -1102,14 +1289,17 @@ class Translator {
     let fn = unwrap(argument);
     let start = initial ? this.expression(initial, scope) : NULL;
     this.within(scope, ...rest);
-    if (!isInlineFunction(fn)) {
+    let helper = this.helper(fn, scope);
+    if (!isInlineFunction(fn) && !helper) {
       this.rejectCallback(fn, scope);
       return NULL;
     }
     if (!initial) {
       this.reject(fn, 'reduce-without-initial-value');
     }
-    let [accumulatorParam, itemParam, indexParam, listParam] = parameters(fn);
+    let [accumulatorParam, itemParam, indexParam, listParam] = parameters(
+      helper?.node ?? fn,
+    );
     let bindings: string[] = [];
     if (listParam) {
       value = this.bindList(value, bindings);
@@ -1117,11 +1307,17 @@ class Translator {
     let accumulator = this.parameter(accumulatorParam, 'result');
     let item = this.parameter(itemParam, 'item');
     let index = this.parameter(indexParam, 'index');
+    index.nonNull = true;
     let outerCard = this.card;
     let card = (this.card ??= {});
     let body: string;
     try {
-      body = this.callback(fn, [accumulator, item, index, value], scope).code;
+      body = this.applyCallback(
+        fn,
+        helper,
+        [accumulator, item, index, value],
+        scope,
+      ).code;
     } finally {
       this.card = outerCard;
     }
@@ -1165,9 +1361,26 @@ class Translator {
     return this.variable(param?.type === 'Identifier' ? param.name : fallback);
   }
 
-  // Translates an inline callback's body with its parameters bound to
-  // `values`, which are variables or paths.
-  private callback(fn: InlineFunction, values: Out[], scope: Scope): Out {
+  // What a list method's callback gives for `values`: a call to the helper it
+  // names, or an inline function's body.
+  private applyCallback(
+    fn: t.Node,
+    helper: HelperFunction | undefined,
+    values: Out[],
+    scope: Scope,
+  ): Out {
+    return helper
+      ? this.helperCall(
+          helper,
+          fn,
+          values.map((out) => ({ out, node: fn, rejected: false })),
+        )
+      : this.callback(fn as InlineFunction, values, scope);
+  }
+
+  // Translates the body of an inline callback or a helper with its parameters
+  // bound to `values`, which are variables or paths.
+  private callback(fn: HelperNode, values: Out[], scope: Scope): Out {
     if (fn.async || fn.generator) {
       this.reject(fn, 'async-or-generator');
     }
@@ -1186,6 +1399,14 @@ class Translator {
     let bindings: string[] = [];
     parameters(fn).forEach((param, index) => {
       let value = values[index] ?? NULL;
+      if (
+        fn === this.helperNode &&
+        param.type === 'AssignmentPattern' &&
+        param.left.type === 'Identifier'
+      ) {
+        // The call passes the default.
+        param = param.left;
+      }
       if (param.type === 'Identifier') {
         inner.set(param.name, value);
       } else if (param.type === 'ObjectPattern') {
@@ -1566,9 +1787,10 @@ function isInlineFunction(node: t.Node): node is InlineFunction {
   );
 }
 
-// A callback's parameters, without a TypeScript `this:` annotation.
-function parameters(fn: InlineFunction): t.Node[] {
-  return fn.params.filter(
+// The parameters of a callback or helper, without a TypeScript `this:`
+// annotation. `fn` is any other node only when it is rejected as one.
+export function parameters(fn: t.Node): t.Node[] {
+  return ((fn as HelperNode).params as t.Node[]).filter(
     (param) => param.type !== 'Identifier' || param.name !== 'this',
   );
 }

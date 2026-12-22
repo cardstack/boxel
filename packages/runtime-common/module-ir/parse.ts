@@ -113,7 +113,10 @@ export async function parseModuleIR(
 // becomes an empty static block. Line breaks are kept, so line numbers in a
 // parse error stay right too. The offset of each expression template is added
 // to `templateStarts`.
-function blankTemplates(source: string, templateStarts: Set<number>): string {
+export function blankTemplates(
+  source: string,
+  templateStarts: Set<number>,
+): string {
   // content-tag's offsets come out short when the source starts with a byte
   // order mark, so it parses the source without one and the offsets are
   // moved back.
