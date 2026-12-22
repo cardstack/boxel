@@ -369,3 +369,26 @@ test("answers only the changed files' paths when their contents don't fit the si
   assert.deepEqual(answer.fixed, [{ path: 'big.ts' }]);
   assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
 });
+
+test('cuts the changed paths to the size limit rather than lose a saved write', async () => {
+  let files = Array.from({ length: 20 }, (_, i) => ({
+    path: `${'deeply/nested/'.repeat(6)}file-${String(i).padStart(2, '0')}.ts`,
+    content: 'a',
+  }));
+  let { result, answer, report } = await create(files, {
+    lint: async () => ({ output: 'b', fixed: true, messages: [] }),
+    limits: { ...DEFAULT_LIMITS, resultBytes: 2_000 },
+  });
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(result.structuredContent)) <= 2_000,
+  );
+  assert.equal(typeof answer.writeId, 'string');
+  assert.equal(answer.savedCount, 20);
+  assert.equal(answer.fixedCount, 20);
+  assert.ok(answer.fixed.length > 0 && answer.fixed.length < 20);
+  assert.deepEqual(
+    answer.fixed,
+    files.slice(0, answer.fixed.length).map(({ path }) => ({ path })),
+  );
+  assert.equal(report.truncated, true);
+});

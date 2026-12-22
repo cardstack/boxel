@@ -35,7 +35,8 @@ export const EXISTING_PATH_NEXT =
 // Added to `next` when autofix changed files whose content the answer has no
 // room for.
 export const FIXED_UNSHOWN_NEXT =
-  ' Autofix changed the files listed in `fixed`; read them before editing.';
+  ' Autofix changed the files listed in `fixed` (`fixedCount` of them, ' +
+  'where the list is cut); read them before editing.';
 
 export const createFilesTool: McpTool = {
   scope: 'boxel:write',
@@ -165,7 +166,8 @@ export const createFilesTool: McpTool = {
             extra: {
               fields: { fixed: changed },
               ifTooLarge: {
-                fields: { fixed: changed.map(({ path }) => ({ path })) },
+                list: 'fixed',
+                items: changed.map(({ path }) => ({ path })),
                 next: FIXED_UNSHOWN_NEXT,
               },
             },

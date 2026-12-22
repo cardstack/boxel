@@ -24,7 +24,7 @@ import {
   type Outcome,
   type RealmRefusal,
 } from './realm-access.ts';
-import { boundedResult } from './limits.ts';
+import { boundedResult, longestFitting } from './limits.ts';
 import { refusedResult, toolResult } from './tool-results.ts';
 import {
   anyReading,
@@ -84,12 +84,14 @@ export interface WriteRequest {
 
 // Fields a tool adds to a saved write's answer, placed before the check's
 // findings: `fields`, or, where they and every finding don't fit the size
-// limit together, `ifTooLarge.fields`, with `ifTooLarge.next` added to what
-// the model is told. The findings come first, since the model can read the
-// rest back.
+// limit together, the list `ifTooLarge.list` of `ifTooLarge.items`, with
+// `ifTooLarge.next` added to what the model is told. That list keeps as many
+// of its first items as fit beside every finding, and says how many it has
+// in all, as `<list>Count`, when it is cut, so the saved write always
+// answers. The findings come first, since the model can read the rest back.
 export interface AnswerExtra {
   fields: Record<string, unknown>;
-  ifTooLarge: { fields: Record<string, unknown>; next: string };
+  ifTooLarge: { list: string; items: readonly unknown[]; next: string };
 }
 
 // What the model is told after a refusal that a retried write causes, when
@@ -200,8 +202,24 @@ export async function saveThenCheck<C extends McpCaller>(
     request.extra &&
     jsonBytes({ ...answer, ...(errors ? { errors } : {}) }) > limits.resultBytes
   ) {
-    let { fields, next } = request.extra.ifTooLarge;
-    answer = { ...bounded, ...base, next: base.next + next, ...fields };
+    let { list, items, next } = request.extra.ifTooLarge;
+    let withItems = (count: number) => ({
+      ...bounded,
+      ...base,
+      next: base.next + next,
+      [list]: items.slice(0, count),
+      ...(count < items.length ? { [`${list}Count`]: items.length } : {}),
+    });
+    let count = longestFitting(
+      items.length,
+      (count) =>
+        jsonBytes({ ...withItems(count), ...(errors ? { errors } : {}) }) <=
+        limits.resultBytes,
+    );
+    if (count < items.length) {
+      report.truncated = true;
+    }
+    answer = withItems(count);
   }
   return errors
     ? boundedResult({ ...answer, errors }, 'errors', report, limits)

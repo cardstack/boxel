@@ -107,8 +107,9 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   can't repair refuses the call with nothing sent, a lint past the deadline is
   refused `unavailable`, and each file is written as autofix left it. Files
   autofix changed come back in `fixed`, with their content where it fits the
-  size limit. A path that holds other content is refused `already-exists`,
-  pointing to `boxel_edit_file`, so a retry is safe.
+  size limit, and otherwise as paths, cut to the limit with `fixedCount`
+  where even those don't fit. A path that holds other content is refused
+  `already-exists`, pointing to `boxel_edit_file`, so a retry is safe.
 
 ## Writes
 
