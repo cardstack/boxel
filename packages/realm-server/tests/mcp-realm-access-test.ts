@@ -949,6 +949,34 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  // A binary file too large to read whole has no version from its read, so
+  // `fetch` takes its `etag` from the file's indexed metadata, which has to
+  // be the hash of its bytes, as a whole read's version is.
+  test('fetch gives a binary file too large to read whole the hash of its bytes as its etag', async function (assert) {
+    let bytes = new Uint8Array(readBytesWithin(DEFAULT_LIMITS.resultBytes) * 2);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = (i * 7919) % 256;
+    }
+    await readRealm.write('large.bin', bytes);
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let fetched = await callTool(
+      fetchTool,
+      { id: `${READ_REALM}large.bin` },
+      reader,
+    );
+    assert.notOk(fetched.isError, JSON.stringify(fetched.structuredContent));
+    let metadata = fetched.structuredContent.metadata as {
+      etag?: string;
+      binary?: boolean;
+    };
+    assert.true(metadata.binary, 'answered as a binary file');
+    assert.strictEqual(
+      metadata.etag,
+      computeContentHash(bytes),
+      'the hash of the whole file, though only part of it was read',
+    );
+  });
+
   // A read takes no more of a file than a result can hold
   // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
   test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
