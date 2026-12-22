@@ -1,4 +1,5 @@
 import type { Clearance } from './clearance.ts';
+import type { OperationError } from '../card-operations/types.ts';
 import type {
   FileWriteError,
   Refusal,
@@ -39,6 +40,19 @@ export function fileWriteRefused(
   return workRefusal(
     clearance,
     { code: 'file-write-refused', error },
+    error.detail,
+  );
+}
+
+// An operations batch the realm refused, in the form the envelope answers it
+// in.
+export function operationsRefused(
+  clearance: Clearance,
+  error: OperationError,
+): Refusal {
+  return workRefusal(
+    clearance,
+    { code: 'operations-refused', error },
     error.detail,
   );
 }

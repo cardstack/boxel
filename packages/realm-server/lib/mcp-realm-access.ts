@@ -22,13 +22,13 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
-import { randomUUID } from 'node:crypto';
 import {
   logger,
   param,
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  RESOURCE_ALREADY_EXISTS_TITLE,
   rri,
   isPrefixForm,
   SearchBoundError,
@@ -115,6 +115,12 @@ import {
   type FileWriteInput,
   type FileWritten,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
+import type { WriteCall } from '@cardstack/runtime-common/realm-procedures/procedures/card-write';
+import {
+  runOperationsRead,
+  runOperationsWrite,
+  whereInBatch,
+} from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -403,11 +409,11 @@ export function inProcessRealmAccess(
     // always a signed-in OAuth caller, so the write is held to the
     // policy-change guard (ADR 021 §1.6), and no confirmation or history
     // header goes with it.
-    atomicWrite: ({ realm, operations }, caller) =>
+    atomicWrite: ({ realm, operations, writeId }, caller) =>
       runInRealm(host, realm, atomicWrite, caller, {
         input: ({ url }) => ({
           body: JSON.stringify({ 'atomic:operations': operations }),
-          call: mcpAtomicCall(url),
+          call: mcpAtomicCall(url, writeId),
         }),
         answer: ({ results }) => ({ 'atomic:results': results }),
         failure: {
@@ -468,35 +474,65 @@ export function inProcessRealmAccess(
     // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
     // does. The answer is where the file now is (where the card's type
     // declares its own `create`, where that minted the card), the version
-    // the realm recorded for the bytes it holds, the one `readFile` reports,
-    // and the writeId the write carried as its client request id, the one
-    // `indexingErrors` takes as `touchedBy` to report on this write's
-    // indexing.
-    writeSource: (input, caller) => {
-      let writeId = randomUUID();
-      return runInRealm(host, input.url, writeSource, caller, {
+    // the realm recorded for the bytes it holds, the one `readFile` reports.
+    // The write carries the connector's writeId as its client request id, the
+    // one `indexingErrors` takes as `touchedBy` to report on its indexing.
+    writeSource: (input, caller) =>
+      runInRealm(host, input.url, writeSource, caller, {
         input: ({ url }) =>
           fileWriteOf(url, SupportedMimeType.CardSource, {
             bytes: new TextEncoder().encode(input.content),
             ifMatch: input.ifMatch,
-            writeId,
+            writeId: input.writeId,
           }),
-        answer: (written, url) => writeResultOf(written, url, writeId),
+        answer: writeResultOf,
         failure: FILE_WRITE_FAILURE,
-      });
-    },
-    writeBinary: (input, caller) => {
-      let writeId = randomUUID();
-      return runInRealm(host, input.url, writeBinary, caller, {
+      }),
+    writeBinary: (input, caller) =>
+      runInRealm(host, input.url, writeBinary, caller, {
         input: ({ url }) =>
           fileWriteOf(url, SupportedMimeType.OctetStream, {
             bytes: input.bytes,
             ifMatch: input.ifMatch,
+            writeId: input.writeId,
+          }),
+        answer: writeResultOf,
+        failure: FILE_WRITE_FAILURE,
+      }),
+    // Through the realm's own `execute`, as `/_operations` is served: `mode`
+    // picks the entry mode's procedure, so a read batch is cleared at read
+    // and refuses an entry that writes, and a write batch is cleared at
+    // write, as the route's `QUERY` and `POST` are. The batch waits for its
+    // own indexing within the route's bound, never skipping it, so an entry
+    // answers whether its indexing landed in time (`meta.indexPending`). An
+    // OAuth caller's write that would change what a realm's policy admits is
+    // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
+    // `callApi`. The batch carries the connector's writeId as its client
+    // request id, the one `indexingErrors` takes as `touchedBy`.
+    runOperations: ({ realm, mode, body, writeId }, caller) => {
+      let method = mode === 'read' ? 'QUERY' : 'POST';
+      return runInRealm(
+        host,
+        realm,
+        mode === 'read' ? runOperationsRead : runOperationsWrite,
+        caller,
+        {
+          input: ({ url }) => ({
+            url,
+            body: JSON.stringify(body),
+            sentAsOperations: true,
+            duringPrerender: false,
+            call: mcpWriteCall(method, url, SupportedMimeType.BoxelOperations, {
+              writeId,
+            }),
+          }),
+          answer: (results) => ({
+            'atomic:results': results['atomic:results'],
             writeId,
           }),
-        answer: (written, url) => writeResultOf(written, url, writeId),
-        failure: FILE_WRITE_FAILURE,
-      });
+          failure: OPERATIONS_FAILURE,
+        },
+      );
     },
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
@@ -687,12 +723,51 @@ const FILE_WRITE_FAILURE = {
   log: 'write a file',
 };
 
+// A batch that failed outright: its writes may have committed before it
+// failed, so the model reads the cards it names before sending it again.
+const OPERATIONS_FAILURE = {
+  answer:
+    'The batch could not be run. Read the cards it names before sending it again: its writes may have landed.',
+  log: 'run a batch of operations',
+};
+
+// What a write reads of an `/mcp` call, as a write route's adapter decodes
+// it from the route's request, for the headers an `/mcp` write has an answer
+// for. The write is made through `/mcp`, which the realm's history records,
+// sends the version the caller read as `If-Match` and the write's id as its
+// client request id. It never asks to skip its index wait, so a read
+// after it sees what it wrote.
+function mcpWriteCall(
+  method: string,
+  url: string,
+  accept: SupportedMimeType,
+  { writeId, ifMatch }: { writeId: string; ifMatch?: string },
+): WriteCall {
+  return {
+    method,
+    url,
+    accept,
+    ifMatch: ifMatch ?? null,
+    clientRequestId: writeId,
+    skipsIndexWait: false,
+    writeContext: { channel: 'mcp' },
+    policyAuditConfirmation: null,
+    // An `/mcp` caller always presents a credential, so it is never a
+    // caller the realm admits without one.
+    anonymousSource: {
+      authorization: true,
+      clientIP: null,
+      infra: false,
+      loggedRoute: `MCP ${method} ${url}`,
+      correlationId: null,
+    },
+  };
+}
+
 // A file write's input, as the route's adapter decodes the route's request:
-// the bytes as its body, and as its call the headers an `/mcp` write has an
-// answer for. The write is made through `/mcp`, which the realm's history
-// records, sends the version the caller read as `If-Match` and the write's
-// id as its client request id. It doesn't wait for the index: a verbatim
-// write never does, whatever `skipsIndexWait` says.
+// the bytes as its body, and as its call what `mcpWriteCall` answers. It
+// doesn't wait for the index: a verbatim write never does, whatever
+// `skipsIndexWait` says.
 function fileWriteOf(
   url: string,
   accept: SupportedMimeType,
@@ -713,57 +788,33 @@ function fileWriteOf(
       }),
       declaredLength: String(bytes.byteLength),
     },
-    call: {
-      method: 'POST',
-      url,
-      accept,
-      ifMatch: ifMatch ?? null,
-      clientRequestId: writeId,
-      skipsIndexWait: false,
-      writeContext: { channel: 'mcp' },
-      policyAuditConfirmation: null,
-      // An `/mcp` caller always presents a credential, so it is never a
-      // caller the realm admits without one.
-      anonymousSource: {
-        authorization: true,
-        clientIP: null,
-        infra: false,
-        loggedRoute: `MCP POST ${url}`,
-        correlationId: null,
-      },
-    },
+    call: mcpWriteCall('POST', url, accept, { writeId, ifMatch }),
   };
 }
 
-// The contract's answer for a file write: where the file now is, the
-// version of the bytes it holds where the write committed them, and the
-// write's id.
-function writeResultOf(
-  written: FileWritten,
-  url: string,
-  writeId: string,
-): WriteResult {
+// The contract's answer for a file write: where the file now is, and the
+// version of the bytes it holds where the write committed them.
+function writeResultOf(written: FileWritten, url: string): WriteResult {
   return {
     url: written.minted ?? url,
     ...(written.contentHash ? { version: written.contentHash } : {}),
-    writeId,
   };
 }
 
 // What an atomic batch through `/mcp` reads of its call, where the route
-// reads the request: no conditional, no confirmation and no client request
-// id. The anonymous source is never read, since an `/mcp` caller is always
+// reads the request: no conditional and no confirmation, and the write's id
+// as its client request id. The anonymous source is never read, since an `/mcp` caller is always
 // signed in. It never waits for its index pass (`waitForIndex`;
 // `skipsIndexWait` is the card routes' own switch, which a batch doesn't
 // read), broadcasts its realm events as every write does, and is recorded in
 // the realm's history as the connector's.
-function mcpAtomicCall(url: string): AtomicWriteCall {
+function mcpAtomicCall(url: string, writeId: string): AtomicWriteCall {
   return {
     method: 'POST',
     url,
     accept: null,
     ifMatch: null,
-    clientRequestId: null,
+    clientRequestId: writeId,
     skipsIndexWait: false,
     writeContext: { channel: 'mcp' },
     policyAuditConfirmation: null,
@@ -1413,6 +1464,19 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: waitThenCallAgain(reason.retryAfterSeconds) };
     case 'count-unavailable':
       return { ...answer, next: 'Try again in a few seconds.' };
+    // A batch's refusal names the entry it refused and the card it ran
+    // against, so the model can find it in a long batch, and one turned
+    // away for a limit says when to send it again.
+    case 'operations-refused': {
+      let where = whereInBatch(reason.error);
+      if (where) {
+        answer.message = `${answer.message} (${where})`;
+      }
+      let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
+      return typeof retryAfterSeconds === 'number'
+        ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }
+        : answer;
+    }
     default:
       return answer;
   }
@@ -1482,9 +1546,12 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'empty-lint-source':
       return 'invalid-input';
     case 'operation-refused':
+    case 'operations-refused':
     case 'card-write-refused':
     case 'file-write-refused':
-      return codeOfStatus(reason.error.status);
+      return isAlreadyExists(reason.error)
+        ? 'already-exists'
+        : codeOfStatus(reason.error.status);
     // An atomic batch's refusal: an `add` of a path that already holds a file
     // is named for what the caller should do instead (edit it); the rest by
     // the status the batch answered with. A run whose row stopped it is a
@@ -1506,6 +1573,15 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       }
     }
   }
+}
+
+// The realm's answer to a create through `/_operations`, or a card write, at
+// a path that holds a file: a 409 titled so, told apart from a version
+// conflict only by its title. A retry whose first attempt landed is refused
+// so, and the model is told to read rather than write again, not to
+// reconcile versions.
+function isAlreadyExists(error: { status: number; title?: string }): boolean {
+  return error.status === 409 && error.title === RESOURCE_ALREADY_EXISTS_TITLE;
 }
 
 // A refusal the realm words by its status alone (a named query's own

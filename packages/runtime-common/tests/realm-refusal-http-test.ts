@@ -151,6 +151,15 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       detail: 'the type declares no operation "missing"',
     },
   },
+  'operations-refused': {
+    code: 'operations-refused',
+    error: {
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid operations envelope',
+      detail: 'the request body is not valid JSON',
+    },
+  },
   'invalid-query': { code: 'invalid-query' },
   'invalid-capability-check': {
     code: 'invalid-capability-check',
@@ -207,6 +216,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'index-unavailable',
   'overloaded',
   'operation-refused',
+  'operations-refused',
   'invalid-query',
   'invalid-capability-check',
   'empty-lint-source',
@@ -424,6 +434,7 @@ const tests = Object.freeze({
         | 'count-unavailable'
         | 'overloaded'
         | 'operation-refused'
+        | 'operations-refused'
         | 'invalid-query'
         | 'invalid-capability-check'
         | 'empty-lint-source'
@@ -959,6 +970,43 @@ const tests = Object.freeze({
     };
     assert.strictEqual(uncountedBody.errors[0].code, 'rate-limit-unavailable');
   },
+
+  'an operations batch’s own refusal is the envelope’s errors document, never cached, saying when to come back for a limit':
+    async (assert) => {
+      let refused = httpResponseFor(refusal(SAMPLES['operations-refused']), {
+        requestContext: context(),
+      });
+      assert.strictEqual(refused.status, 400);
+      assert.strictEqual(
+        refused.headers.get('content-type'),
+        SupportedMimeType.BoxelOperations,
+      );
+      assert.strictEqual(refused.headers.get('cache-control'), 'no-store');
+      assert.strictEqual(refused.headers.get('retry-after'), null);
+      assert.deepEqual(
+        await refused.json(),
+        {
+          errors: [(SAMPLES['operations-refused'] as { error: unknown }).error],
+        },
+        'the batch’s error, whole, so a client reads its code and entry',
+      );
+
+      let notReady = httpResponseFor(
+        refusal({
+          code: 'operations-refused',
+          error: {
+            status: 503,
+            code: 'definition-not-ready',
+            title: 'Definition not ready',
+            detail: 'the type is still being built',
+            meta: { retryAfterSeconds: 3 },
+          },
+        }),
+        { requestContext: context() },
+      );
+      assert.strictEqual(notReady.status, 503);
+      assert.strictEqual(notReady.headers.get('retry-after'), '3');
+    },
 
   'a search’s own refusals are its error bodies, at their status': async (
     assert,

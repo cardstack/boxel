@@ -1,5 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 import type { Task, WorkerArgs } from './index.ts';
+import { renewedRenderSessions } from '../render-session.ts';
 import {
   jobIdentity,
   userIdFromUsername,
@@ -472,9 +473,11 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let auth = renewedRenderSessions(() =>
+      createPrerenderAuth(userId, prerenderPermissions, {
+        realmAuthority: true,
+      }),
+    );
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);

@@ -1099,13 +1099,14 @@
     "method": "QUERY",
     "mimeType": "application/json",
     "path": "/_lint",
-    "consumesCoarseOutcome": false,
+    "consumesCoarseOutcome": true,
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
-    "aclOnly": true,
-    "takesRunWrites": false
+    "aclOnly": false,
+    "takesRunWrites": false,
+    "admitsOnlyModuleWriters": true
   },
   {
     "method": "QUERY",
