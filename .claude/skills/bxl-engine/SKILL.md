@@ -468,7 +468,7 @@ It follows no path into another definition: `customer.name` is a path, and
 whether `customer` is a link, a list or a query field is for the caller, which
 has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula returns, tests
-or counts is only in `reads`.
+or counts is only in `reads`, where `''` is the card itself.
 
 The codes are ADR 066 §1.8's. A cycle among the helpers in `with` is
 `recursive-helper`, where `bxl()` throws `derive-def-recursive`, which stays
@@ -478,7 +478,10 @@ violation reported and leaves everything else empty. Recursion leaves the reads
 empty. Beside any other violation the results are filled in.
 
 Past its limits on steps, nesting and paths, the analysis stops and reports the
-whole card as read (`wholeReads: ['']`) beside what it found.
+whole card as read (`wholeReads: ['']`) beside what it found. A path over 32
+fields long is read whole at that point. A loop up one link, as
+`recurse(.parent)` is, stops growing its path at 24 fields, because by then the
+types along it have repeated.
 
 `reads.ts` runs the program over descriptions of values, so a change to the
 evaluator can make it wrong with every existing test green:
@@ -492,9 +495,10 @@ evaluator can make it wrong with every existing test green:
   `CORE_IGNORES_INPUT` lists it.
 - **It must not invent a path.** The resolver marks a path it can't resolve as
   tainted, so a made-up `title.x` stops the field being indexed. Builtins
-  written in jq run through their own definitions; one that indexes a value in
-  ways that name no field, as `index("x")` does, is listed in
-  `TEXT_SEARCHES`.
+  written in jq run through their own definitions. One that indexes a value in
+  ways that name no field needs describing instead: a text search such as
+  `index("x")` goes in `TEXT_SEARCHES`, and others get a case in `#call`, as
+  `from_entries` does.
 - **A value read whole is dropped to `computed`.** Everything inside it is
   already covered, and carrying its paths on lets a loop build paths out of
   its own state.

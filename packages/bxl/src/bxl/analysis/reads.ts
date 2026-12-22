@@ -27,7 +27,8 @@ export interface FormulaReads {
   /**
    * Every field path the formula reads, joined with `.`, through links and
    * list fields alike: `items.price` is each item's price. A path that only
-   * leads to a deeper one isn't listed.
+   * leads to a deeper one isn't listed. `''` is the card itself, for a formula
+   * that returns or tests it.
    */
   reads: string[];
   /**
@@ -50,7 +51,9 @@ export interface FormulaReads {
 const MAX_STEPS = 50_000;
 const MAX_DEPTH = 800;
 const MAX_ROUNDS = 100;
-const MAX_PATH_FIELDS = 24;
+const MAX_PATH_FIELDS = 32;
+const FOLD_PATH_FIELDS = 24;
+const FOLD_WINDOW = 16;
 const MAX_PATHS = 200;
 const MAX_VALUE_DEPTH = 8;
 const MAX_STRINGS = 32;
@@ -166,6 +169,7 @@ const TEXT_SEARCHES = new Set([
   'gsub/2',
   'gsub/3',
   'index/1',
+  'indices/1',
   'rindex/1',
   'sub/2',
   'sub/3',
@@ -201,6 +205,22 @@ function nativeReadsInput(name: string): boolean {
 /** The card itself, or one element of a field: a value with fields. */
 function isCardOrElement(path: string): boolean {
   return path === '' || path.endsWith('[]');
+}
+
+/**
+ * Where a long path that keeps repeating one or two fields goes next, as one
+ * grown by `recurse(.parent)` does: back to the shorter path that ends in the
+ * same field. The types along it have repeated by then too, so the two reach
+ * the same fields.
+ */
+function foldedPath(steps: string[], name: string): string | undefined {
+  const names = [...steps.slice(-FOLD_WINDOW).map(fieldPath), name];
+  const period = [1, 2].find((length) =>
+    names.every((step, i) => i < length || step === names[i - length]),
+  );
+  return period === undefined
+    ? undefined
+    : [...steps.slice(0, -period), name].join('.');
 }
 
 function fieldPath(path: string): string {
@@ -260,7 +280,10 @@ class ReadAnalysis {
         this.#whole.add('');
       }
     }
-    const reached = [...this.#reached].sort();
+    const reached = [
+      ...(this.#used.has('') ? [''] : []),
+      ...[...this.#reached].sort(),
+    ];
     const ledDeeper = new Set<string>();
     for (const path of reached) {
       for (
@@ -497,9 +520,16 @@ class ReadAnalysis {
     const paths: string[] = [];
     let computed = value.computed;
     for (const path of value.paths) {
+      const steps = path.split('.');
+      const folded =
+        steps.length >= FOLD_PATH_FIELDS ? foldedPath(steps, name) : undefined;
+      if (folded !== undefined) {
+        paths.push(folded);
+        continue;
+      }
       if (
         /[.[\]]/.test(name) ||
-        path.split('.').length >= MAX_PATH_FIELDS ||
+        steps.length >= MAX_PATH_FIELDS ||
         name === ''
       ) {
         this.#readWhole(this.#value({ paths: [path] }));
@@ -680,6 +710,7 @@ class ReadAnalysis {
       case 'object': {
         const fields = new Map<string, Value>();
         let unnamed = this.#none;
+        let missing = false;
         for (const { key, value } of node.entries) {
           const held =
             value === undefined
@@ -689,9 +720,8 @@ class ReadAnalysis {
             typeof key === 'string'
               ? this.#value({ strings: [key] })
               : run(key);
-          if (held === this.#none || name === this.#none) {
-            return this.#none;
-          }
+          // The other entries may still run, though they build nothing.
+          missing ||= held === this.#none || name === this.#none;
           this.#readWhole(name);
           for (const string of name.strings) {
             fields.set(string, this.#join(fields.get(string) ?? held, held));
@@ -700,7 +730,9 @@ class ReadAnalysis {
             unnamed = this.#join(unnamed, held);
           }
         }
-        return this.#withAnywhere(this.#value({ fields }), unnamed);
+        return missing
+          ? this.#none
+          : this.#withAnywhere(this.#value({ fields }), unnamed);
       }
       case 'if': {
         const branches = [];
@@ -837,7 +869,10 @@ class ReadAnalysis {
       return this.#eval(node.right, env, left);
     }
     if (node.operator === '|=') {
-      return this.#assign(input, this.#eval(node.right, env, left));
+      // The evaluator copies each value it writes back, and everything in it.
+      const updated = this.#eval(node.right, env, left);
+      this.#readWhole(updated);
+      return this.#assign(input, updated);
     }
     const right = this.#eval(node.right, env, input);
     switch (node.operator) {
@@ -881,9 +916,9 @@ class ReadAnalysis {
         this.#readWhole(right);
         return this.#computed;
       case '=':
-        return this.#assign(input, right);
       case '//=':
         this.#use(left);
+        this.#readWhole(right);
         return this.#assign(input, right);
       default:
         // The arithmetic updates.
@@ -913,6 +948,25 @@ class ReadAnalysis {
     if (TEXT_SEARCHES.has(node.name)) {
       return this.#searchText(node, env, input);
     }
+    switch (node.name) {
+      case 'flatten/0':
+      case 'flatten/1':
+        for (const depth of node.args) {
+          this.#readWhole(this.#eval(depth, env, input));
+        }
+        return this.#value({ items: this.#unnested(this.#entry(input)) });
+      case 'from_entries/0':
+        return this.#fromEntries(this.#entry(input));
+      case 'pick/1': {
+        const picked = this.#eval(node.args[0], env, input);
+        this.#readWhole(picked);
+        // A value that isn't part of the input picks the input itself.
+        if (picked.literal || picked.computed || picked.strings.length > 0) {
+          this.#readWhole(input);
+        }
+        return this.#computed;
+      }
+    }
     if (Object.hasOwn(this.#registry.jq, node.name)) {
       const def = this.#registry.jq[node.name];
       return this.#callDef(def, this.#topLevel, node, env, input);
@@ -929,6 +983,42 @@ class ReadAnalysis {
     return this.#computed;
   }
 
+  /** An entry of a list, or the entries inside it when it is a list too. */
+  #unnested(entry: Value): Value {
+    this.#use(entry);
+    return this.#join(
+      this.#value({
+        ...entry,
+        items: undefined,
+        // A field may be a list, so its elements come out in its place.
+        paths: entry.paths.flatMap((path) =>
+          isCardOrElement(path) ? [path] : [path, `${path}[]`],
+        ),
+      }),
+      entry.items ? this.#unnested(entry.items) : this.#none,
+      this.#deeper(entry),
+    );
+  }
+
+  /**
+   * `from_entries` looks for each key and value under several names. In an
+   * entry the program built, those it has are known. One of the card's is read
+   * whole, since the names it lacks aren't fields.
+   */
+  #fromEntries(entry: Value): Value {
+    this.#readWhole(this.#value({ paths: entry.paths }));
+    const named = (names: string[]) =>
+      this.#join(
+        ...names.map((name) => entry.fields?.get(name) ?? this.#none),
+        this.#deeper(entry),
+      );
+    this.#readWhole(named(['key', 'Key', 'name', 'Name']));
+    return this.#withAnywhere(
+      this.#value({ fields: new Map(), computed: true }),
+      named(['value', 'Value']),
+    );
+  }
+
   #callDef(
     def: DefAst,
     defined: Env,
@@ -937,6 +1027,7 @@ class ReadAnalysis {
     input: Value,
   ): Value {
     let scope = defined;
+    let missing = false;
     for (const [i, param] of def.args.entries()) {
       const arg = call.args[i];
       if (param.type === 'filterArg') {
@@ -944,12 +1035,10 @@ class ReadAnalysis {
         continue;
       }
       const value = this.#eval(arg, env, input);
-      if (value === this.#none) {
-        return value;
-      }
+      missing ||= value === this.#none;
       scope = this.#bind(scope, param.name, { type: 'value', value });
     }
-    return this.#eval(def.body, scope, input);
+    return missing ? this.#none : this.#eval(def.body, scope, input);
   }
 
   #native(node: FilterAst, env: Env, input: Value): Value {

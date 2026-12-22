@@ -125,6 +125,9 @@ export class ReadableSyntaxError extends Error {
   }
 }
 
+/** A `def` that calls can't reach, because a builtin has its name. */
+export class ShadowedHelperError extends ReadableSyntaxError {}
+
 const FORMULA_FUNCTIONS = new Set([
   'ABS',
   'ACCRINT',
@@ -2634,7 +2637,7 @@ class Compiler {
       // Calls to a variadic builtin pack their arguments into one array
       // (`sum(a; b)` becomes `SUM([a, b])`), so they would reach the builtin
       // instead of a helper defined with separate parameters.
-      throw new ReadableSyntaxError(
+      throw new ShadowedHelperError(
         `def ${nameToken.value} with ${params.length} parameters would be shadowed by the builtin ${name}, whose calls pack their arguments into one array. Rename the helper.`,
       );
     }

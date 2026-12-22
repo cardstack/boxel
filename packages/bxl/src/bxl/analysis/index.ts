@@ -1,6 +1,7 @@
-// What a formula reads and calls, and whether it may run, found without
-// running it or anything it names. `bxl()` builds the same joined program, so
-// the two accept and refuse the same formulas.
+// What a formula reads and calls, and whether it may be a computed field,
+// found without running it or anything it names. It reads the program `bxl()`
+// builds and refuses what `bxl()` refuses, and also an unknown name in a
+// formula without `with`, which `bxl()` only meets when the formula runs.
 
 import {
   BXL_DERIVE_ISSUE_CODES,
@@ -118,7 +119,10 @@ export function analyzeBxlFormula(
       // In a cycle, a call to a helper defined later is out of scope too,
       // and the cycle already reports it.
       ...callsOutOfScope(units)
-        .filter(({ name }) => !parsed.helperDefs.includes(name))
+        .filter(
+          ({ name }) =>
+            recursion.length === 0 || !parsed.helperDefs.includes(name),
+        )
         .map(({ helper, message }) => ({
           code: 'unknown-helper' as const,
           message,

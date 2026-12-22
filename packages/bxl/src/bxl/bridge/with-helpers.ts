@@ -11,6 +11,7 @@ import {
 } from '../ast/index.ts';
 import {
   compileReadableSyntax,
+  ShadowedHelperError,
   type ReadableSchema,
   type ReadableSyntaxWarning,
 } from '../compiler/readable-syntax.ts';
@@ -157,12 +158,20 @@ export function parseWithHelpers(
         parseNativeJqForRuntime(`${jq}\n.`, { readableSyntax: false }),
       ).body;
     } catch (error) {
-      throw new BxlHelperError(
-        'bxl-syntax',
-        key,
-        `bxl.with: helper ${key} doesn't parse: ${(error as Error).message}`,
-        { cause: error },
-      );
+      const { message } = error as Error;
+      throw error instanceof ShadowedHelperError
+        ? new BxlHelperError(
+            'helper-shadows-builtin',
+            key,
+            `bxl.with: ${message}`,
+            { cause: error },
+          )
+        : new BxlHelperError(
+            'bxl-syntax',
+            key,
+            `bxl.with: helper ${key} doesn't parse: ${message}`,
+            { cause: error },
+          );
     }
     const next = body?.type === 'def' ? body.next : undefined;
     if (
