@@ -1,0 +1,356 @@
+// `boxel_create_cards`: new cards in one workspace, all or nothing. A thin
+// wrapper over `RealmAccess.runOperations` (ADR 057 §1.1), through the write
+// core (`saveThenCheck`, ADR 070): the cards go as one `/_operations` batch of
+// creates, each at the path the call names (`boxel:creationPath`) and known
+// inside the batch by that path (its `lid`), so the cards of one call link to
+// each other by path. What was saved is read from the realm's answer.
+//
+// A retry is refused `already-exists`, since every card names its path
+// (ADR 070 §1.7). The one exception is a caller the realm ACL won't let read
+// the workspace, whom a realm policy admits: the realm names the cards such a
+// caller creates (`mintIds`), and refuses a batch that names their paths.
+// Such a batch writes nothing, so the tool sends it once more without paths,
+// and answers each card's path with the one it asked for. A retry of that
+// call creates the cards again, which its description says.
+
+import type {
+  JsonApiResource,
+  OperationsResults,
+  Outcome,
+  RealmRefusal,
+} from '../realm-access.ts';
+import { isRealmRefusal } from '../realm-access.ts';
+import type { McpTool } from '../types.ts';
+import { refusedResult } from '../tool-results.ts';
+import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
+
+export const CREATE_CARDS_TOOL_NAME = 'boxel_create_cards';
+
+// The most cards one call creates.
+export const MAX_CREATED_CARDS = 50;
+
+const TITLE = 'Create cards';
+
+interface CardInput {
+  // The card's file in the workspace, ending `.json`.
+  file: string;
+  type: { module: string; name: string };
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, unknown>;
+}
+
+export const createCardsTool: McpTool = {
+  scope: 'boxel:write',
+  definition: {
+    name: CREATE_CARDS_TOOL_NAME,
+    title: TITLE,
+    description: [
+      `Creates new cards in one workspace, up to ${MAX_CREATED_CARDS} in one call, all or nothing: if the workspace refuses one card, none is saved. Send all the cards you mean to create in one call, never one call per card.`,
+      'Each card names its `path` in the workspace (such as `Person/ada.json`), its `type` (`module` and `name`, as `boxel_card_schema` and `boxel_read_card` give them), and its `attributes` and `relationships`.',
+      'Rules:',
+      '- To link to a card created in the same call, set the relationship\'s `data` to `{ "lid": "<its path>" }`. To link to a card that exists, set `links.self` to its URL.',
+      '- The answer lists what was `saved`, each card with its `path` and `contentVersion`, apart from how indexing went (`checks`, `errors`, `next`). Never send a saved card again.',
+      "- A card at a path that holds one already is refused `already-exists`: if you were retrying, your earlier call saved it. Read it; don't create it again.",
+      '- Some workspaces choose the paths of the cards you create. Then each saved card gives the path you asked for as `requested`, and calling again creates the cards again: read them before retrying.',
+      '- Fix `errors` at most three rounds, then show the user.',
+      '- Read `boxel_docs` topic `boxel-mcp` for how writing works.',
+    ].join('\n'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The URL of the workspace, as `boxel_list_workspaces` gives it.',
+        },
+        cards: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_CREATED_CARDS,
+          description: 'The cards to create.',
+          items: {
+            type: 'object',
+            properties: {
+              path: {
+                type: 'string',
+                minLength: 1,
+                description:
+                  "The card's path in the workspace, such as `Person/ada.json`.",
+              },
+              type: {
+                type: 'object',
+                description: 'The card type the card adopts from.',
+                properties: {
+                  module: { type: 'string', minLength: 1 },
+                  name: { type: 'string', minLength: 1 },
+                },
+                required: ['module', 'name'],
+                additionalProperties: false,
+              },
+              attributes: {
+                type: 'object',
+                description: "The card's field values.",
+              },
+              relationships: {
+                type: 'object',
+                description:
+                  'Its links to other cards, by field: `{ "data": { "lid": "<path>" } }` for a card in this call, `{ "links": { "self": "<url>" } }` for one that exists.',
+              },
+            },
+            required: ['path', 'type'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['workspace', 'cards'],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: TITLE,
+      readOnlyHint: false,
+      // It only creates: a card at a path that holds one is refused.
+      destructiveHint: false,
+      // A retry from a caller whose cards the workspace names creates them
+      // again (ADR 070 §1.7).
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  async call(args, caller, report, context) {
+    let input = inputOf(args);
+    if (isRealmRefusal(input)) {
+      return refusedResult(input, report);
+    }
+    let { workspace, cards } = input;
+    let { realmAccess } = context;
+    return await saveThenCheck(context, caller, report, {
+      workspace,
+      kind: 'card',
+      files: cards.map((card) => ({
+        path: card.file,
+        bytes: Buffer.byteLength(
+          JSON.stringify(
+            { data: resourceOf(card, card.relationships) },
+            null,
+            2,
+          ),
+          'utf8',
+        ),
+      })),
+      async save(writeId) {
+        let send = (namesPaths: boolean) =>
+          realmAccess.runOperations(
+            {
+              realm: workspace,
+              mode: 'write',
+              body: batchOf(cards, namesPaths),
+              writeId,
+            },
+            caller,
+          );
+        let named = await send(true);
+        if (!isRealmRefusal(named) || named.refused !== 'forbidden') {
+          return savedOf(named, cards, workspace, true);
+        }
+        // Refused before anything was written, as the realm refuses a batch
+        // that names its cards' paths from a caller whose cards it names
+        // itself. Sent again without them: refused again as `forbidden`, the
+        // caller may not create these cards at all, and the first refusal
+        // says so in the terms of the call they made.
+        let minted = await send(false);
+        if (isRealmRefusal(minted) && minted.refused === 'forbidden') {
+          return named;
+        }
+        return savedOf(minted, cards, workspace, false);
+      },
+    });
+  },
+  timedOut: writeTimedOut,
+};
+
+// Each card as one create in the batch. With `namesPaths`, each is created at
+// its path and known in the batch by it; without, the realm names it, so it
+// is known by its place in the call (`card-0`), the one-segment name a `lid`
+// it mints from must be.
+function batchOf(
+  cards: readonly CardInput[],
+  namesPaths: boolean,
+): Record<string, unknown> {
+  let lids = new Map(
+    cards.map((card, index) => [
+      card.file,
+      namesPaths ? card.file : `card-${index}`,
+    ]),
+  );
+  return {
+    'boxel:operations': cards.map((card) => ({
+      op: 'invoke',
+      'boxel:name': 'create',
+      ...(namesPaths
+        ? { 'boxel:creationPath': card.file.slice(0, -'.json'.length) }
+        : {}),
+      data: {
+        ...resourceOf(card, linkedBy(card.relationships, lids)),
+        lid: lids.get(card.file),
+      },
+    })),
+  };
+}
+
+function resourceOf(
+  { type, attributes }: CardInput,
+  relationships: Record<string, unknown> | undefined,
+): JsonApiResource {
+  return {
+    type: 'card',
+    ...(attributes ? { attributes } : {}),
+    ...(relationships ? { relationships } : {}),
+    meta: { adoptsFrom: type },
+  };
+}
+
+// The relationships with each link to a card of this call (`data.lid`, its
+// path, with or without `.json`) naming that card as the batch knows it. A
+// `lid` naming no card of the call is left as written, for the realm to
+// refuse.
+function linkedBy(
+  relationships: Record<string, unknown> | undefined,
+  lids: ReadonlyMap<string, string>,
+): Record<string, unknown> | undefined {
+  if (!relationships) {
+    return undefined;
+  }
+  let link = (data: unknown): unknown => {
+    if (!isRecord(data) || typeof data.lid !== 'string') {
+      return data;
+    }
+    let lid = lids.get(fileOf(data.lid));
+    return lid === undefined ? data : { type: 'card', ...data, lid };
+  };
+  return Object.fromEntries(
+    Object.entries(relationships).map(([field, relationship]) => [
+      field,
+      isRecord(relationship) && relationship.data !== undefined
+        ? {
+            ...relationship,
+            data: Array.isArray(relationship.data)
+              ? relationship.data.map(link)
+              : link(relationship.data),
+          }
+        : relationship,
+    ]),
+  );
+}
+
+// What the batch saved, card by card in the order the call named them, each
+// at the path the realm answered (its id, in the workspace, with `.json`),
+// with the path the call asked for where the realm named the card itself.
+function savedOf(
+  outcome: Outcome<OperationsResults>,
+  cards: readonly CardInput[],
+  workspace: string,
+  namesPaths: boolean,
+): Outcome<SavedFile[]> {
+  if (isRealmRefusal(outcome)) {
+    return outcome;
+  }
+  let root = new URL(workspace);
+  root.search = '';
+  root.hash = '';
+  if (!root.pathname.endsWith('/')) {
+    root.pathname = `${root.pathname}/`;
+  }
+  return outcome['atomic:results'].map((result, index) => {
+    let { id, meta } = isRecord(result) ? result : {};
+    let path =
+      typeof id === 'string'
+        ? `${id.startsWith(root.href) ? id.slice(root.href.length) : id}.json`
+        : cards[index].file;
+    let version = isRecord(meta) ? meta.version : undefined;
+    return {
+      path,
+      ...(typeof version === 'string' ? { contentVersion: version } : {}),
+      ...(namesPaths ? {} : { requested: cards[index].file }),
+    };
+  });
+}
+
+function fileOf(path: string): string {
+  return path.endsWith('.json') ? path : `${path}.json`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function inputOf(
+  args: Record<string, unknown>,
+): { workspace: string; cards: CardInput[] } | RealmRefusal {
+  let invalid = (message: string): RealmRefusal => ({
+    refused: 'invalid-input',
+    message,
+  });
+  let { workspace, cards, ...rest } = args;
+  if (Object.keys(rest).length > 0) {
+    return invalid(`Unknown arguments: ${Object.keys(rest).join(', ')}.`);
+  }
+  if (typeof workspace !== 'string' || workspace.length === 0) {
+    return invalid('workspace must be the URL of the workspace to write to.');
+  }
+  if (
+    !Array.isArray(cards) ||
+    cards.length === 0 ||
+    cards.length > MAX_CREATED_CARDS
+  ) {
+    return invalid(`cards must hold from 1 to ${MAX_CREATED_CARDS} cards.`);
+  }
+  let parsed: CardInput[] = [];
+  let files = new Set<string>();
+  for (let [index, card] of cards.entries()) {
+    let at = `cards[${index}]`;
+    if (!isRecord(card)) {
+      return invalid(`${at} must be an object.`);
+    }
+    let { path, type, attributes, relationships, ...other } = card;
+    if (Object.keys(other).length > 0) {
+      return invalid(
+        `${at} has unknown members: ${Object.keys(other).join(', ')}.`,
+      );
+    }
+    if (typeof path !== 'string' || path.length === 0) {
+      return invalid(
+        `${at} must name its path in the workspace, such as \`Person/ada.json\`.`,
+      );
+    }
+    if (
+      !isRecord(type) ||
+      typeof type.module !== 'string' ||
+      type.module.length === 0 ||
+      typeof type.name !== 'string' ||
+      type.name.length === 0
+    ) {
+      return invalid(
+        `${at}.type must be the card type's \`module\` and \`name\`.`,
+      );
+    }
+    if (attributes !== undefined && !isRecord(attributes)) {
+      return invalid(`${at}.attributes must be an object.`);
+    }
+    if (relationships !== undefined && !isRecord(relationships)) {
+      return invalid(`${at}.relationships must be an object.`);
+    }
+    let file = fileOf(path);
+    if (files.has(file)) {
+      return invalid(`${at} names ${file}, as another card does.`);
+    }
+    files.add(file);
+    parsed.push({
+      file,
+      type: { module: type.module, name: type.name },
+      ...(attributes ? { attributes } : {}),
+      ...(relationships ? { relationships } : {}),
+    });
+  }
+  return { workspace, cards: parsed };
+}

@@ -1,0 +1,234 @@
+// `boxel_create_cards` with a fake `RealmAccess`: the one batch it sends
+// (each card at its path, linked by path), the paths it answers from the
+// realm's answer, the second send without paths for a caller whose cards the
+// realm names, and what it refuses before sending anything.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
+import {
+  realmAccessWith,
+  type Outcome,
+  type OperationsResults,
+  type RunOperationsInput,
+} from '../src/realm-access.ts';
+import type { McpCallReport, McpCaller, ToolContext } from '../src/types.ts';
+import {
+  MAX_CREATED_CARDS,
+  createCardsTool,
+} from '../src/tools/create-cards.ts';
+import { RETRY_NEXT } from '../src/write-core.ts';
+
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
+const NOTES = 'https://boxel.example/u/notes/';
+const PERSON = { module: `${NOTES}person`, name: 'Person' };
+
+type Answer = (input: RunOperationsInput) => Outcome<OperationsResults>;
+
+// The realm as it answers a batch that names its cards' paths: each card at
+// its creation path.
+const atCreationPaths: Answer = ({ body, writeId }) => ({
+  'atomic:results': (body['boxel:operations'] as any[]).map((entry) => ({
+    id: `${NOTES}${entry['boxel:creationPath']}`,
+    lid: entry.data.lid,
+    meta: { version: 'v1', generation: null },
+  })),
+  writeId,
+});
+
+async function create(
+  args: Record<string, unknown>,
+  answers: Answer[] = [atCreationPaths],
+) {
+  let sent: RunOperationsInput[] = [];
+  let report: McpCallReport = {};
+  let context: ToolContext = {
+    realmAccess: realmAccessWith({
+      async runOperations(input) {
+        sent.push(input);
+        let answer = answers[sent.length - 1];
+        assert.ok(answer, `send ${sent.length} is answered`);
+        return answer(input);
+      },
+      async indexingErrors(input) {
+        return {
+          data: [],
+          meta: { write: { touchedBy: input.touchedBy, outcome: 'clean' } },
+        };
+      },
+    }),
+    limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
+    deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+  };
+  let result = await createCardsTool.call(args, WRITER, report, context);
+  return {
+    result,
+    answer: result.structuredContent as Record<string, any>,
+    sent,
+    report,
+  };
+}
+
+const LINKED = {
+  workspace: NOTES,
+  cards: [
+    {
+      path: 'Person/ada.json',
+      type: PERSON,
+      attributes: { firstName: 'Ada' },
+    },
+    {
+      path: 'Person/bob.json',
+      type: PERSON,
+      attributes: { firstName: 'Bob' },
+      // Named without `.json`, as a model may.
+      relationships: { friend: { data: { lid: 'Person/ada' } } },
+    },
+  ],
+};
+
+test('is a boxel:write tool that is neither read-only nor idempotent', () => {
+  assert.equal(createCardsTool.scope, 'boxel:write');
+  assert.deepEqual(createCardsTool.definition.annotations, {
+    title: 'Create cards',
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  });
+  assert.deepEqual(
+    (createCardsTool.definition.inputSchema as any).properties.cards.items
+      .required,
+    ['path', 'type'],
+  );
+});
+
+test('sends one batch creating each card at its path, linked to the others by path', async () => {
+  let { answer, sent, report } = await create(LINKED);
+  assert.equal(sent.length, 1);
+  let [{ realm, mode, body, writeId }] = sent;
+  assert.equal(realm, NOTES);
+  assert.equal(mode, 'write');
+  assert.equal(writeId, report.writeId);
+  assert.equal(answer.writeId, writeId);
+  assert.deepEqual(body, {
+    'boxel:operations': [
+      {
+        op: 'invoke',
+        'boxel:name': 'create',
+        'boxel:creationPath': 'Person/ada',
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Ada' },
+          meta: { adoptsFrom: PERSON },
+          lid: 'Person/ada.json',
+        },
+      },
+      {
+        op: 'invoke',
+        'boxel:name': 'create',
+        'boxel:creationPath': 'Person/bob',
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Bob' },
+          relationships: {
+            friend: { data: { type: 'card', lid: 'Person/ada.json' } },
+          },
+          meta: { adoptsFrom: PERSON },
+          lid: 'Person/bob.json',
+        },
+      },
+    ],
+  });
+  assert.deepEqual(answer.saved, [
+    { path: 'Person/ada.json', contentVersion: 'v1' },
+    { path: 'Person/bob.json', contentVersion: 'v1' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a caller whose cards the realm names gets them at the paths it chose, each with the path it asked for', async () => {
+  let forbidden: Answer = () => ({
+    refused: 'forbidden',
+    message: 'a caller who may not read the realm names no path',
+  });
+  let minted: Answer = ({ body, writeId }) => ({
+    'atomic:results': (body['boxel:operations'] as any[]).map(
+      (entry, index) => ({
+        id: `${NOTES}Person/minted-${index}`,
+        lid: entry.data.lid,
+        meta: { version: 'v1', generation: null },
+      }),
+    ),
+    writeId,
+  });
+  let { answer, sent } = await create(LINKED, [forbidden, minted]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].writeId, sent[0].writeId, 'one write, sent twice');
+  let entries = sent[1].body['boxel:operations'] as any[];
+  assert.deepEqual(
+    entries.map((entry) => [entry['boxel:creationPath'], entry.data.lid]),
+    [
+      [undefined, 'card-0'],
+      [undefined, 'card-1'],
+    ],
+  );
+  assert.deepEqual(entries[1].data.relationships, {
+    friend: { data: { type: 'card', lid: 'card-0' } },
+  });
+  assert.deepEqual(answer.saved, [
+    {
+      path: 'Person/minted-0.json',
+      contentVersion: 'v1',
+      requested: 'Person/ada.json',
+    },
+    {
+      path: 'Person/minted-1.json',
+      contentVersion: 'v1',
+      requested: 'Person/bob.json',
+    },
+  ]);
+});
+
+test('a caller refused again without paths is answered the first refusal', async () => {
+  let first: Answer = () => ({ refused: 'forbidden', message: 'first' });
+  let second: Answer = () => ({ refused: 'forbidden', message: 'second' });
+  let { result, answer, sent } = await create(LINKED, [first, second]);
+  assert.equal(sent.length, 2);
+  assert.equal(result.isError, true);
+  assert.equal(answer.message, 'first');
+});
+
+test('a card already at its path is refused already-exists, telling a retry to read, and is not sent again', async () => {
+  let { result, answer, sent } = await create(LINKED, [
+    () => ({ refused: 'already-exists', message: 'Resource already exists' }),
+  ]);
+  assert.equal(sent.length, 1);
+  assert.equal(result.isError, true);
+  assert.equal(answer.refused, 'already-exists');
+  assert.equal(answer.next, RETRY_NEXT['already-exists']);
+});
+
+test('refuses before sending anything: a card without a path, too many cards, two cards at one path, a path outside the workspace', async () => {
+  let card = { path: 'Person/ada.json', type: PERSON };
+  for (let [label, cards] of [
+    ['no path', [{ type: PERSON }]],
+    [
+      'too many',
+      Array.from({ length: MAX_CREATED_CARDS + 1 }, (_, i) => ({
+        ...card,
+        path: `Person/p${i}.json`,
+      })),
+    ],
+    ['one path twice', [card, { ...card, path: 'Person/ada' }]],
+    ['outside', [{ ...card, path: '../other/ada.json' }]],
+    ['an endpoint', [{ ...card, path: '_atomic.json' }]],
+  ] as const) {
+    let { answer, sent } = await create({ workspace: NOTES, cards });
+    assert.equal(answer.refused, 'invalid-input', label);
+    assert.equal(sent.length, 0, `${label}: nothing is sent`);
+  }
+});

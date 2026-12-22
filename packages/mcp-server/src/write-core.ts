@@ -66,6 +66,8 @@ export interface SavedFile {
   path: string;
   etag?: string;
   contentVersion?: string;
+  // The path the call asked for, where the realm chose the path itself.
+  requested?: string;
 }
 
 export interface WriteRequest {
