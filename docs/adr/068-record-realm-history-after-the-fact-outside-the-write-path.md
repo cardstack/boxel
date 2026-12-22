@@ -12,6 +12,12 @@ scope:
   - packages/realm-server/handlers/create-realm.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
   - packages/realm-server/scripts/scan-deployed-realms.sh
+  - packages/realm-server/scripts/start-staging.sh
+  - packages/realm-server/scripts/start-production.sh
+  - packages/realm-server/scripts/migrate-index-to-workspace.ts
+  - packages/realm-server/scripts/setup-submission-realm.sh
+  - packages/runtime-common/content-hash.ts
+  - packages/runtime-common/card-operations/read-history.ts
 ---
 
 # 068. Record realm history after the fact, outside the write path
@@ -21,10 +27,11 @@ on disk. It is never committed inside the write. The write path only appends
 a change event to a journal in Postgres, on the transaction that updates
 file meta. realm-historian, a service with no API, turns the journal
 into revisions in one git repo per realm (ADR 034). The realm server reads
-those repos directly. A realm-historian outage delays history and never
-blocks or fails a write. This ADR fixes that split, the rules that keep
-recording exactly-once when it runs after the fact on a shared file system,
-and the capture check's accepted limits.
+those repos directly. A realm-historian outage never blocks or fails a write;
+it delays history, and loses the versions overwritten while it lasts. This
+ADR fixes that split, the rules that keep recording exactly-once when it runs
+after the fact on a shared file system, and what capture accepts it can't
+keep or can't tell apart.
 
 ## 1. Decision
 
@@ -44,20 +51,31 @@ event, and the write and its file meta MUST still commit. A write that fails
 partway MUST still append an event for the paths that landed, marked
 `partial`. Every realm primitive that changes a realm's files MUST append an
 event. A writer that changes a realm's files from outside the realm, such as
-create-realm and the deploy's rsync, MUST append a `scan` event when it
-finishes.
+create-realm, the deploy's rsync and a script that edits realms on disk, MUST
+append a `scan` event when it finishes.
+
+These rules apply to a realm that records history. A realm records only when
+its `realm_history_state.enabled` is true and it isn't published, and the
+journal's insert decides that on the write's own transaction, so a write to
+any other realm appends nothing. A realm server MAY turn its journal off for
+every realm (`REALM_HISTORY_JOURNAL=off`). A realm whose recording is turned
+on when it is created MUST have it turned on in the transaction that
+registers it, so that its creator's `scan` event is appended. Which realms
+record by default is a rollout setting, not part of this ADR.
 
 ### 1.3. realm-historian owns history and has no API
 
 Code outside `@cardstack/realm-historian` MUST NOT write a history repo
 (ADR 034 §1.7), realm-historian's state in Postgres (cursors, path state and
-leases), or delete a change event. realm-historian MUST NOT serve any endpoint
+leases), or delete a change event. realm-historian MUST NOT delete an event
+of a realm that records until that realm's cursor has passed it.
+realm-historian MUST NOT serve any endpoint
 but its health check. The realm server and realm-historian MUST NOT call each
 other: they share only Postgres and the file system. The realm server MUST
 read revisions from the repos through the package's reader, and recording
 status from the journal and realm-historian's state.
 
-### 1.4. An outage delays history and nothing else
+### 1.4. An outage never blocks a write
 
 A realm-historian outage MUST NOT block or fail a write. History operations
 MUST keep answering from what has been recorded, and MUST report the
@@ -73,12 +91,18 @@ For an appended change it MUST read the file only up to the event's `size`.
 It MUST check the captured bytes against the event's `content-hash.ts`
 fingerprint. When they don't match and a newer event for the path exists, it
 MUST record the path as superseded, never under the earlier write's author.
-The check MAY rely on that fingerprint alone (§2.3).
+When they don't match and no newer event exists, it MUST wait up to the
+maximum group age for one, then record the path as superseded and the bytes
+on disk as `Unattributed changes` by `boxel-system`. The check MAY rely on
+that fingerprint alone (§2.3).
 
 ### 1.6. Exactly once across overlapping tasks
 
-Only the holder of a Postgres lease MUST record a realm. A cursor update MUST
-check the lease in its own transaction. Before every commit, the recorder MUST
+A task MUST NOT start recording a realm without holding the Postgres lease of
+the realm's shard. A cursor update MUST check the lease in its own
+transaction. A task that loses its lease can still move HEAD with a
+`git update-ref` it had started. The compare-and-swap (ADR 034 §1.1) and the
+HEAD check below make that safe. Before every commit, the recorder MUST
 compare HEAD with the HEAD it last committed or read. When HEAD has moved, it
 MUST skip the events that the new revisions' `Boxel-Journal-Seq` trailers
 cover. On SIGTERM a task MUST finish its commit in progress, release its lease
@@ -92,6 +116,17 @@ servers (ADR 004 §1.7). realm-historian MUST NOT need more than Postgres, a
 POSIX file system and the `git` executable, and MUST NOT call a cloud
 service's API (ADR 003).
 
+### 1.8. Reconciliation records what no event covers
+
+realm-historian MUST run a reconcile pass, which compares `realm_file_meta`
+with the paths recorded at HEAD, at startup and every few minutes. It MUST
+run a full sweep, which compares the realm directory with HEAD, daily and on
+request. Each MUST record a difference that no unrecorded event covers as a
+revision by `boxel-system`, and MUST leave out a path that has an unrecorded
+event. The reconcile pass catches a lost journal event. Only the
+sweep catches a change that bypassed `realm_file_meta`, such as an edit on
+disk or a write whose process died before its file-meta transaction.
+
 ## 2. Rationale
 
 ### 2.1. A commit inside the write costs too much
@@ -103,10 +138,15 @@ p95 per write. Each commit also took a lock across replicas, which serialized
 writes. Recorded after the fact, history costs a write one insert on the
 file-meta transaction.
 
-With disk as the source of truth, history can only fall behind, never block.
-An outage, a stalled realm or a slow EFS shows up as recording lag, which the
-journal's pending list makes visible to readers. History never leaves a write
-with an unknown outcome. The journal append shares the file-meta transaction
+With disk as the source of truth, history never blocks a write and never
+leaves one with an unknown outcome. An outage, a stalled realm or a slow EFS
+shows up as recording lag, which the journal's pending list makes visible to
+readers. It also costs content: capture reads a path when its event is
+consumed, so a version that a later write replaced in the meantime is lost
+(§4). Its write is still recorded, attributed, as superseded with
+`(content not kept)`, and history then shows who wrote what and when, without
+the overwritten bytes. That loss is accepted in exchange for a write path that
+history can't slow or fail. The journal append shares the file-meta transaction
 so that reconciliation never sees a file-meta change whose event is still on
 its way. It runs under a savepoint so that a journal fault costs only
 attribution: reconciliation records the change unattributed.
@@ -119,16 +159,17 @@ outage. The realm server stays the only authorization point for history.
 ### 2.2. Recording after the fact holds up on EFS
 
 Recording after the fact rests on three properties of a shared NFS file
-system: a file opened after its event shows that write or a later one, a
-reader survives a repack on another host, and a task that has lost its lease
-can't record an event twice. In December 2026 they were tested on staging,
+system: a file opened after its event shows that write or a later one, unless
+the client has cached the path as missing (§4), a reader survives a repack on
+another host, and a task that has lost its lease can't record an event twice. In December 2026 they were tested on staging,
 with realm-historian and the realm server on separate hosts sharing EFS. The
 mounts were NFS 4.1 through the EFS TLS helper with no attribute-cache
 options, so the kernel defaults applied (`acregmin` 3 s, `acdirmin` 30 s,
 `acdirmax` 60 s, `lookupcache=all`), with git 2.56.1.
 
 - **Close-to-open.** Every captured file matched the bytes written, with no
-  torn read and no unattributed revision.
+  torn read and no unattributed revision. No run recreated a path soon after
+  its deletion, the case a cached missing entry affects.
 - **Repacks.** Readers on other hosts saw zero read errors through ordinary
   maintenance passes and three manual `git repack -a -d` runs. One ran while
   two long-lived `git cat-file --batch` readers held the deleted packs open.
@@ -186,9 +227,13 @@ against, and accepted the risk with no code change, in December 2026.
   authorization point. EBS for the repos was rejected for the same reason: a
   volume attached to one Fargate task can't be read by the realm server.
 - **File content in change events.** The journal would carry every write's
-  bytes. Reading from disk at consume time keeps the journal small, and a
-  write overwritten before capture is still recorded as having happened,
-  with `(content not kept)`.
+  bytes, so no version would be lost to an outage, a stalled realm or a long
+  transaction holding back the visibility horizon, however long it lasted.
+  Every write would pay to insert its bytes, up to the 50 MB file limit, on
+  the transaction that §2.1 keeps to one small insert, and the journal would
+  hold every version until it was recorded. Reading from disk at consume time
+  keeps writes and the journal small, at the cost of the versions overwritten
+  while capture is behind, which are still recorded as having happened.
 - **Reading files when a group closes.** The window in which a newer write
   can replace a path before capture would widen from under a second to the
   quiet period or longer.
@@ -199,6 +244,21 @@ against, and accepted the risk with no code change, in December 2026.
   judged too rare (§2.3).
 
 ## 4. Consequences
+
+While realm-historian is down or a realm is stalled, only the last version of
+each path written in that time is kept. A long transaction anywhere on the
+database holds back the visibility horizon and has the same effect for its
+duration. The journal keeps every event of a recording realm until it is
+recorded (§1.3), so it grows without bound until recording resumes.
+
+A path that capture found missing can read as missing again for up to the
+parent directory's attribute-cache lifetime, 30–60 s with the default
+`lookupcache=all`, even after it is recreated. Capturing a deletion opens the
+missing path, so undoing a deletion or reverting to before it within that
+time can be captured as absent. The write is then recorded as superseded
+with `(content not kept)`, and a later reconcile pass records its content as
+`Unattributed changes` by `boxel-system`. This was shown with a simulated
+stale read in a recorder test, not on an NFS mount.
 
 A reader on another host can see a new HEAD before the objects it names. On
 staging this happened twice in 1,324 rounds, 0.3–0.4 s after the commit, and
