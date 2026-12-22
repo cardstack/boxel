@@ -1,41 +1,41 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { basename } from 'path';
 import {
   analyzeBxlFormula,
   BXL_FORMULA_VIOLATION_CODES,
   type BxlFormulaSource,
 } from '@cardstack/bxl';
+import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
+import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
+import {
+  resolverReasons,
+  type ResolverContext,
+} from '@cardstack/runtime-common/definition-resolver/types';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import {
   unreadReasons,
   type FormulaIR,
   type ModuleIR,
-  type Ref,
 } from '@cardstack/runtime-common/module-ir/types';
-import { assertIsSerializerName } from '@cardstack/runtime-common/serializers/index';
 
 // The authoring reference has one entry for each reason code (ADR 066 §1.12).
-// This holds it to the parser and the BXL analysis: every code has an entry,
-// every entry has a code, and every example does what the doc says it does.
+// This holds it to the parser, the resolver and the BXL analysis: every code
+// has an entry, every entry has a code, and every example does what the doc
+// says it does.
 
 const doc = readFileSync(
   new URL('../../../docs/card-definition-syntax.md', import.meta.url),
   'utf8',
 );
 
-// Codes ADR 066 §1.9 gives the resolver that neither list above has.
-const RESOLVER_CODES = [
-  'helper-name-mismatch',
-  'non-realm-definition',
-  'unknown-serializer',
-];
-
 const ALL_CODES: string[] = [
   ...unreadReasons,
+  ...resolverReasons,
   ...BXL_FORMULA_VIOLATION_CODES,
-  ...RESOLVER_CODES,
+  // ADR 066 §1.9 gives the resolver this one, which it doesn't report yet.
+  'helper-name-mismatch',
 ];
 
 interface Example {
@@ -110,16 +110,18 @@ function readDoc(markdown: string) {
 
 const { entries, others } = readDoc(doc);
 
-// The codes an example gives, from the parser, the analysis of its helpers and
-// of each formula with the helpers it names, and what the resolver checks on
-// the parsed form.
+const REALM = 'https://realm.example/';
+const BASE_REALM = '@cardstack/base/';
+
+// The codes an example gives, from the parser, the resolver, and the analysis
+// of its helpers and of each formula with the helpers it names.
 async function codesIn({ line, modules }: Example): Promise<string[]> {
   if (modules.size === 0) {
     throw new Error(`line ${line}: an example with no code block`);
   }
   let irs = new Map<string, ModuleIR>();
   for (let [name, source] of modules) {
-    let ir = await parseModuleIR(`https://realm.example/${name}.gts`, source);
+    let ir = await parseModuleIR(`${REALM}${name}.gts`, source);
     if (ir.parseError) {
       throw new Error(`${name} doesn't parse: ${ir.parseError.message}`);
     }
@@ -128,7 +130,10 @@ async function codesIn({ line, modules }: Example): Promise<string[]> {
   let codes = new Set<string>();
   for (let ir of irs.values()) {
     ir.unread.forEach(({ reason }) => codes.add(reason));
-    resolverCodes(ir).forEach((code) => codes.add(code));
+    if (ir.helpers.some(({ exported, defName }) => exported !== defName)) {
+      codes.add('helper-name-mismatch');
+    }
+    (await resolverCodes(ir, irs)).forEach((code) => codes.add(code));
     // A module's helpers may call each other, so they are checked together.
     analyzeBxlFormula({
       mode: 'jq',
@@ -174,32 +179,70 @@ function formulaSource(
   return { mode: formula.mode, source: formula.source, with: helpers };
 }
 
-function resolverCodes(ir: ModuleIR): string[] {
-  let codes: string[] = [];
-  if (ir.helpers.some(({ exported, defName }) => exported !== defName)) {
-    codes.push('helper-name-mismatch');
-  }
-  for (let { extends: parent, fields, serializerName } of ir.classes) {
-    if ([parent, ...fields.map(({ type }) => type)].some(isOutsideRealms)) {
-      codes.push('non-realm-definition');
-    }
-    if (typeof serializerName === 'string') {
-      try {
-        assertIsSerializerName(serializerName);
-      } catch {
-        codes.push('unknown-serializer');
+async function resolverCodes(
+  ir: ModuleIR,
+  irs: Map<string, ModuleIR>,
+): Promise<string[]> {
+  let resolved = await resolveModuleDefinitions(ir, {
+    async lookupModuleIR(identifier) {
+      if (identifier.startsWith(REALM)) {
+        let name = identifier.slice(REALM.length);
+        return irs.get(name) ?? (await unshownModule(name, irs));
       }
-    }
+      return identifier.startsWith(BASE_REALM)
+        ? await baseModule(identifier.slice(BASE_REALM.length))
+        : 'non-realm';
+    },
+    lowerOperations:
+      lowerOperationDeclarations as ResolverContext['lowerOperations'],
+  });
+  if ('error' in resolved) {
+    throw new Error(resolved.error.message);
   }
-  return codes;
+  return Object.values(resolved.definitions).flatMap((entry) => {
+    if ('error' in entry) {
+      throw new Error(entry.error.message);
+    }
+    let { translation } = entry.definition;
+    return translation.status === 'rejected'
+      ? translation.reasons.map(({ code }) => code)
+      : [];
+  });
 }
 
-function isOutsideRealms(ref: Ref | { kind: 'unread' }): boolean {
-  return (
-    (ref.kind === 'import' || ref.kind === 'namespace') &&
-    !ref.specifier.startsWith('./') &&
-    !ref.specifier.startsWith('@cardstack/base/')
+// A module an example imports but doesn't show. Each name imported from it
+// stands for a field definition.
+async function unshownModule(
+  name: string,
+  irs: Map<string, ModuleIR>,
+): Promise<ModuleIR> {
+  let names = new Set(
+    [...irs.values()].flatMap(({ imports }) =>
+      imports
+        .filter(({ specifier }) => specifier === `./${name}`)
+        .map(({ imported }) => imported),
+    ),
   );
+  return await parseModuleIR(
+    `${REALM}${name}.gts`,
+    [
+      `import { FieldDef } from '${BASE_REALM}card-api';`,
+      ...[...names].map((n) => `export class ${n} extends FieldDef {}`),
+    ].join('\n'),
+  );
+}
+
+async function baseModule(name: string): Promise<ModuleIR | 'missing'> {
+  for (let extension of ['.gts', '.ts']) {
+    let url = new URL(`../../base/${name}${extension}`, import.meta.url);
+    if (existsSync(url)) {
+      return await parseModuleIR(
+        `${BASE_REALM}${name}${extension}`,
+        readFileSync(url, 'utf8'),
+      );
+    }
+  }
+  return 'missing';
 }
 
 module(basename(import.meta.filename), function () {
