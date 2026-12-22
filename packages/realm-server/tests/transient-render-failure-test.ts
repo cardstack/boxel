@@ -10,6 +10,7 @@ import {
   findStalePrerenderedHtmlRows,
   isTransientRenderError,
 } from '@cardstack/runtime-common';
+import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 
 import {
   allIds,
@@ -18,6 +19,7 @@ import {
   idsWithout,
   legacyRenderTimeout,
   legacySessionExpiry,
+  legacySessionRevocation,
   renderTimeout,
   setupTransientRenderFixture,
   type Outcome,
@@ -70,6 +72,10 @@ module(basename(import.meta.filename), function (hooks) {
       isTransientRenderError(legacySessionExpiry),
       'an expired session stored before the marker, by its status and message',
     );
+    assert.true(
+      isTransientRenderError(legacySessionRevocation),
+      'a revoked session stored without the marker, likewise',
+    );
     assert.false(
       isTransientRenderError({ ...legacySessionExpiry, status: 500 }),
       'a card that throws an error with that wording',
@@ -113,30 +119,44 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a fetch refused because its session expired is transient; any other refusal is not', async function (assert) {
+  test('a fetch refused because its session expired or was revoked is transient; any other refusal is not', async function (assert) {
     let refusal = (status: number, body: string) =>
       CardError.fromFetchResponse(
         cardURL('n1'),
         new Response(body, { status }),
       );
-    assert.true(
-      isTransientRenderError(await refusal(401, 'Token expired')),
-      'as a realm words it',
-    );
-    let fromServer = await refusal(401, '{"errors":["Token expired"]}');
-    assert.true(
-      isTransientRenderError(fromServer),
-      'as the realm server words it',
-    );
-    assert.true(
-      fromServer.message.includes('Token expired'),
-      'and the message says why',
-    );
+    for (let wording of [
+      AuthenticationErrorMessages.TokenExpired,
+      AuthenticationErrorMessages.SessionRevoked,
+    ]) {
+      assert.true(
+        isTransientRenderError(await refusal(401, wording)),
+        `"${wording}", as a realm words it`,
+      );
+      let fromServer = await refusal(
+        401,
+        JSON.stringify({ errors: [wording] }),
+      );
+      assert.true(
+        isTransientRenderError(fromServer),
+        `"${wording}", as the realm server words it`,
+      );
+      assert.true(
+        fromServer.message.includes(wording),
+        'and the message says why',
+      );
+    }
     assert.false(
       isTransientRenderError(
         await refusal(401, 'Missing Authorization header'),
       ),
       'a request that carried no session',
+    );
+    assert.false(
+      isTransientRenderError(
+        await refusal(401, AuthenticationErrorMessages.TokenInvalid),
+      ),
+      'a session a new one would be refused like',
     );
     assert.false(
       isTransientRenderError(await refusal(403, 'Token expired')),
@@ -476,6 +496,7 @@ module(basename(import.meta.filename), function (hooks) {
   for (let [failure, error] of [
     ['timeout', legacyRenderTimeout],
     ['expired session', legacySessionExpiry],
+    ['revoked session', legacySessionRevocation],
   ] as const) {
     test(`a legacy row’s stored ${failure} does not gate search, and is re-rendered once`, async function (assert) {
       await fixture.storeRenderError('n1', error);
