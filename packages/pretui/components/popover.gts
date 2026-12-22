@@ -163,6 +163,7 @@ export class Popover extends Component<PopoverSignature> {
             tabindex='-1'
             {{listenDocumentCapture 'keydown' this.onKey}}
             {{this.focusPanel}}
+            data-test-pretui-popover-panel
           >
             {{yield this.close}}
           </div>
@@ -196,17 +197,17 @@ export class Popover extends Component<PopoverSignature> {
           width: var(--pretui-popover-width, auto);
           min-width: var(--pretui-popover-min-width, 200px);
           max-width: var(--pretui-popover-max-width, min(360px, calc(100vw - 16px)));
-          /* The documented exception to "never remove an outline without a
-             :focus-visible replacement": the panel is tabindex='-1' and takes
-             focus only on open, and only when it holds no control. The panel
-             appearing is the cue, so a ring would only be a stray box around
-             a region the user did not tab to. Every focusable thing INSIDE
-             the panel keeps its own ring. */
+          /* The panel takes focus only on open, and only when no control in
+             it takes focus; a mouse open shows no ring, a keyboard open does. */
           outline: none;
           opacity: 1;
           transform: none;
           transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
             transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        .pretui-popover-panel:focus-visible {
+          outline: 2px solid var(--ring);
+          outline-offset: 2px;
         }
         @starting-style {
           .pretui-popover-panel {

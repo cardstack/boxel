@@ -10,6 +10,7 @@ import { on } from '@ember/modifier';
 import { render, click, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
+import { modifier } from 'ember-modifier';
 import { Dialog } from './components/dialog';
 import { Drawer } from './components/drawer';
 import { Popover } from './components/popover';
@@ -159,14 +160,14 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
       </Popover>
     </template>);
     assert.ok(
-      q('[data-test-pretui-popover] .pretui-popover-panel'),
+      q('[data-test-pretui-popover-panel]'),
       '@defaultOpen opened it without a controlled arg',
     );
     await click('[data-test-pop-trigger]');
     assert.strictEqual(sink.calls, 1, '@onOpenChange fired on close');
     assert.strictEqual(sink.last, false, '…with the next open state');
     assert.notOk(
-      q('[data-test-pretui-popover] .pretui-popover-panel'),
+      q('[data-test-pretui-popover-panel]'),
       'uncontrolled state still moves on its own',
     );
   });
@@ -186,7 +187,7 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     await click('[data-test-pop2-trigger]');
     assert.strictEqual(sink.last, false, 'the parent is told');
     assert.ok(
-      q('[data-test-pretui-popover] .pretui-popover-panel'),
+      q('[data-test-pretui-popover-panel]'),
       'but the panel stays open until the parent says otherwise',
     );
   });
@@ -267,6 +268,57 @@ module('Pretui | overlay naming and focus', function (hooks) {
       .isFocused('Escape hands focus back to the trigger');
   });
 
+  test('Popover focus skips a hidden control and leaves one that focused itself', async function (assert) {
+    const focusOnInsert = modifier((el: HTMLElement) => el.focus());
+    const hide = modifier((el: HTMLElement) => {
+      el.style.visibility = 'hidden';
+    });
+    await render(
+      <template>
+        <Popover @label='Hidden first'>
+          <:trigger as |_open toggle|>
+            <button type='button' data-test-pop7-trigger {{on 'click' toggle}}>
+              Open
+            </button>
+          </:trigger>
+          <:default>
+            <button type='button' {{hide}}>Hidden</button>
+            <button type='button' data-test-pop7-visible>Visible</button>
+          </:default>
+        </Popover>
+        <Popover @label='Search'>
+          <:trigger as |_open toggle|>
+            <button type='button' data-test-pop8-trigger {{on 'click' toggle}}>
+              Open
+            </button>
+          </:trigger>
+          <:default>
+            <button type='button'>Filter</button>
+            <input aria-label='Search' data-test-pop8-search {{focusOnInsert}} />
+          </:default>
+        </Popover>
+      </template>,
+    );
+    let frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+    await click('[data-test-pop7-trigger]');
+    await frame();
+    await frame();
+    assert
+      .dom('[data-test-pop7-visible]')
+      .isFocused('a control that ignores focus() is passed over');
+    await triggerKeyEvent('[data-test-pop7-visible]', 'keydown', 'Escape');
+    assert.notOk(q('[data-test-pretui-popover-panel]'), 'Escape closes the first popover');
+    assert.dom('[data-test-pop7-trigger]').isFocused();
+
+    await click('[data-test-pop8-trigger]');
+    await frame();
+    await frame();
+    assert
+      .dom('[data-test-pop8-search]')
+      .isFocused('a control that focused itself on insert keeps focus');
+  });
+
   test('Popover focus: a panel with no control takes it, a declined open does not', async function (assert) {
     class Parent {
       @tracked open = false;
@@ -309,7 +361,7 @@ module('Pretui | overlay naming and focus', function (hooks) {
 
     await click('[data-test-pop5-trigger]');
     let panel = q(
-      '[data-test-pretui-popover] .pretui-popover-panel',
+      '[data-test-pretui-popover-panel]',
     ) as HTMLElement;
     await waitUntil(() => document.activeElement === panel);
     assert.strictEqual(

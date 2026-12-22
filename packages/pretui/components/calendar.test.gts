@@ -69,8 +69,33 @@ module('Pretui | components/calendar', function (hooks) {
     await click('[aria-label="Next month"]');
     assert.notStrictEqual(cal().querySelector('.pretui-cal-month')?.textContent, march);
     assert.deepEqual(selectedDays(), [], 'the 14th of March is not in the April grid');
+    assert.strictEqual(document.activeElement, cal().querySelector('[aria-label="Next month"]'), 'the pressed button keeps focus');
     await click('[aria-label="Previous month"]');
     assert.deepEqual(selectedDays(), ['14'], 'and back');
+    assert.strictEqual(document.activeElement, cal().querySelector('[aria-label="Previous month"]'), 'and so does the previous-month button');
+  });
+
+  test('a month button keeps focus after the arrow keys have moved through days', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-03-14' /></template>);
+    await triggerKeyEvent(day(14), 'keydown', 'ArrowRight');
+    await click('[aria-label="Next month"]');
+    await click('[aria-label="Previous month"]');
+    assert.strictEqual(document.activeElement, cal().querySelector('[aria-label="Previous month"]'), 'the 15th returning to view does not take focus');
+  });
+
+  test('paging a multi-month view keeps focus on the pressed button', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-03-14' @months={{2}} /></template>);
+    let nextButtons = () => cal().querySelectorAll('[aria-label="Next month"]');
+    await click(nextButtons()[1] as HTMLElement);
+    assert.strictEqual(document.activeElement, nextButtons()[1], 'the second panel keeps its button');
+  });
+
+  test('arrowing past the last day moves focus into the next month', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-03-31' /></template>);
+    let month = cal().querySelector('.pretui-cal-month')?.textContent;
+    await triggerKeyEvent(day(31), 'keydown', 'ArrowRight');
+    assert.notStrictEqual(cal().querySelector('.pretui-cal-month')?.textContent, month, 'the view turns the page');
+    assert.strictEqual(document.activeElement, day(1), 'and the 1st takes focus');
   });
 
   test('range mode: first click sets the start, the second completes it, reversed picks are swapped', async function (assert) {
