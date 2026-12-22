@@ -42,6 +42,7 @@ import {
 import {
   isRealmRefusal,
   realmAccessWith,
+  type CardRead,
   type Capabilities,
   type CaptureInput,
   type CaptureResult,
@@ -77,7 +78,7 @@ import {
 } from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
 import {
   readCard,
-  type CardRead,
+  type CardRead as ProcedureCardRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-card';
 import {
   indexingErrors,
@@ -251,7 +252,13 @@ export function inProcessRealmAccess(
                 .slice(AUTOMATION_RUN_CARD_PREFIX.length),
             ),
           }),
-          answer: (document) => document as unknown as JsonApiDocument,
+          // The run card route sends no validator, so the read carries no
+          // `etag`.
+          answer: (document, url, realm) => ({
+            document: document as unknown as JsonApiDocument,
+            url,
+            realm: realm.url,
+          }),
           failure: {
             answer: 'The card could not be read. Try again.',
             log: 'read a card',
@@ -943,15 +950,19 @@ async function runModuleCheck(
 const MODULE_CHECK_UNAVAILABLE =
   'A module check runs the module in a render with all of your Boxel permissions in its workspace, which no credential this connection holds can limit, so the connector does not offer it yet.';
 
-// A card read's answer as the connector's: the card's document, or the
-// refusal the card+json route words as a status. An `/mcp` read is never a
-// run's and offers no validator, so it is never answered from what a run
-// staged or with a 304, and a read the route would redirect elsewhere is a
-// card this URL doesn't name.
+// A card read's answer as the connector's: the card's document with the
+// validator the route sends as its `ETag`, the error a card's own index row
+// records, or the refusal the card+json route words as a status. An `/mcp`
+// read is never a run's and sends no `If-None-Match`, so it is never answered
+// from what a run staged or with a 304, and a read the route would redirect
+// elsewhere is a card this URL doesn't name.
 function cardDocumentOf(
-  read: CardRead,
+  read: ProcedureCardRead,
   url: string,
-): JsonApiDocument | RealmRefusal {
+  realm: Realm,
+): CardRead | RealmRefusal {
+  // The card, as the realm names it: a `.json` spelling names the same card.
+  let where = { url: url.replace(/\.json$/, ''), realm: realm.url };
   let notThere = {
     refused: 'not-found',
     message: `there is no card at ${url}`,
@@ -962,9 +973,18 @@ function cardDocumentOf(
   let { assembly } = read;
   switch (assembly.kind) {
     case 'document':
-      return JSON.parse(read.runBody ?? assembly.body);
+      return {
+        document: JSON.parse(read.runBody ?? assembly.body),
+        ...(assembly.etag !== undefined ? { etag: assembly.etag } : {}),
+        ...(assembly.projected ? { projected: true } : {}),
+        ...where,
+      };
     case 'file-meta':
-      return JSON.parse(assembly.body);
+      return {
+        document: JSON.parse(assembly.body),
+        file: true,
+        realm: realm.url,
+      };
     case 'not-found':
     case 'redirect':
       return notThere;
@@ -979,9 +999,21 @@ function cardDocumentOf(
         message: `${assembly.title}: ${assembly.detail}`,
       };
     case 'error': {
-      // As the route mirrors the error's status, but for a 404, which it
-      // keeps for a card that isn't there.
       let { error } = assembly;
+      // The card's own row records why it failed to index: what is wrong
+      // with the card, which the route answers as the error.
+      if (error.fromIndexRow) {
+        return {
+          cardError: {
+            status: error.status,
+            ...(error.title !== undefined ? { title: error.title } : {}),
+            message: error.message,
+          },
+          ...where,
+        };
+      }
+      // A refusal of the read, as the route mirrors its status, but for a
+      // 404, which it keeps for a card that isn't there.
       return {
         refused:
           error.status >= 400 && error.status <= 599 && error.status !== 404
