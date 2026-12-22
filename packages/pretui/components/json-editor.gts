@@ -169,7 +169,8 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
 
   /** `@json` that doesn't parse counts as blank, so it starts in the paste
    * box with its error, to be repaired rather than overwritten. */
-  private unparsed = this.args.json === undefined ? undefined : parseJson(this.args.json);
+  private unparsed =
+    (this.args.json ?? '').trim() === '' ? undefined : parseJson(this.args.json!);
   /** Raw text held while the document is still empty. */
   @tracked private seedText = this.unparsed?.ok === false ? this.args.json! : '';
   /** Set on blur only — a half-typed `{` is not an error while you type. */
@@ -296,9 +297,19 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * never pulls it back to the roving row. */
   onFocusOut = (event: Event): void => {
     const to = (event as FocusEvent).relatedTarget as Node | null;
-    if (to !== null && this.grid?.contains(to) === false) {
-      this.navigating = false;
+    if (to !== null) {
+      if (this.grid?.contains(to) === false) {
+        this.navigating = false;
+      }
+      return;
     }
+    // No target: a click on empty page, or the focused row re-rendering.
+    // Decide once this task's render has refocused a row, or hasn't.
+    setTimeout(() => {
+      if (!this.isDestroying && this.grid?.contains(document.activeElement) !== true) {
+        this.navigating = false;
+      }
+    });
   };
 
   get cannotUndo(): boolean {

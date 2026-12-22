@@ -783,6 +783,36 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(document.activeElement, document.querySelector('[data-test-search]'), 'the search box keeps focus');
   });
 
+  test('after a paste, a click on empty page still lets the search box keep focus', async function (assert) {
+    const state = new Harness();
+    state.json = '{}';
+    await render(
+      <template>
+        <input data-test-search aria-label='Search' />
+        <JsonEditor @json={{state.json}} @query={{state.query}} @onChange={{state.onChange}} />
+      </template>,
+    );
+    await fillIn('[data-test-pretui-json-seed]', '{"a":1,"b":2}');
+    // What a click on empty page does: focus leaves with no relatedTarget.
+    (document.activeElement as HTMLElement).blur();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await focus('[data-test-search]');
+    state.query = 'a';
+    await settled();
+    assert.strictEqual(document.activeElement, document.querySelector('[data-test-search]'), 'the search box keeps focus');
+  });
+
+  test('blank @json is a blank document, not a parse error', async function (assert) {
+    const state = new Harness();
+    state.json = '';
+    await render(<template><JsonEditor @json={{state.json}} /><JsonEditor @json='  ' /></template>);
+    for (const seed of rows('[data-test-pretui-json-seed]') as HTMLTextAreaElement[]) {
+      assert.strictEqual(seed.getAttribute('aria-invalid'), null, 'no error');
+      assert.strictEqual(seed.value, '', 'and an empty box');
+    }
+    assert.strictEqual(rows('[data-test-pretui-json-seed]').length, 2, 'both editors show the paste box');
+  });
+
   test('emptying a filtered document never moves focus to the paste box later', async function (assert) {
     const state = new Harness();
     state.json = '{"a":1}';
