@@ -912,6 +912,11 @@ export default class ResultSection extends Component<Signature> {
         flex-direction: column;
         align-items: self-end;
       }
+      /* A selected tile's checkmark hangs below the tile's bottom-right corner,
+         so a long caption wraps before reaching it. */
+      .realm-name:not(.realm-name--compact) {
+        padding-inline-end: var(--boxel-sp);
+      }
       .realm-name--compact {
         max-width: 15rem;
       }

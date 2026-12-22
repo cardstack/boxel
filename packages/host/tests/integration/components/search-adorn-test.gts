@@ -1,5 +1,5 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
-import { render } from '@ember/test-helpers';
+import { focus, render } from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
@@ -197,6 +197,16 @@ module('Integration | search/result-tile (adorn)', function (hooks) {
       chipRect.top < tileRect.bottom && chipRect.bottom > tileRect.bottom;
     assert.true(straddlesRight, "the chip straddles the tile's right edge");
     assert.true(straddlesBottom, "the chip straddles the tile's bottom edge");
+
+    await focus(tile);
+    let ringSpread = 2;
+    let outlineOffset = parseFloat(
+      getComputedStyle(tile).getPropertyValue('--host-outline-offset'),
+    );
+    assert.true(
+      outlineOffset > ringSpread,
+      'a focused selected tile draws its focus outline outside the ring',
+    );
   });
 
   test('hover type-label tab reflects the entry display name', async function (assert) {
