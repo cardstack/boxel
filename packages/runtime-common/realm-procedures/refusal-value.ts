@@ -141,6 +141,12 @@ export type RefusalReason =
   // caller. Answered as the JSON:API error it is, at its status, so a client
   // reads its `code`.
   | { code: 'operation-refused'; error: OperationError }
+  // An operations batch's own refusal, as the batch worded it: a malformed
+  // envelope, an entry no grant admits, an entry refused while staging or at
+  // the write lock, a write in a read-only batch. Answered as the errors
+  // document the operations envelope answers with, at its status, never
+  // cached, and saying when to come back for a limit.
+  | { code: 'operations-refused'; error: OperationError }
   // A search whose query or rendering is malformed, answered with the search
   // error body and the refusal's message.
   | { code: 'invalid-query' }
@@ -257,6 +263,7 @@ export const REFUSAL_REASON_CODES = [
   'count-unavailable',
   'overloaded',
   'operation-refused',
+  'operations-refused',
   'invalid-query',
   'invalid-capability-check',
   'empty-lint-source',

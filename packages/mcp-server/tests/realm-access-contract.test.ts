@@ -385,6 +385,75 @@ function memoryRealmAccess(
         })),
       };
     },
+    // A batch of `read` and `create` entries, all or nothing: a read
+    // batch needs the user's read and refuses a create, a write batch needs
+    // the connection's write and then the user's. A read answers the card's
+    // document, and a create stores the card at its path.
+    async runOperations({ realm, mode, body, writeId }, caller) {
+      if (mode === 'write' && !caller.scopes.includes('boxel:write')) {
+        if (!URL.canParse(realm)) {
+          return { refused: 'invalid-input', message: `${realm} is not a URL` };
+        }
+        return {
+          refused: 'ceiling-exceeded',
+          message: 'requires write, scopes allow read',
+        };
+      }
+      let found = workspaceOf(store, files, realm, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      let workspace = realm.slice(0, realm.length - found.path.length);
+      if (mode === 'write') {
+        let mine = (store.get(caller.user) ?? []).find(
+          (stored) => stored.url === workspace,
+        );
+        if (!mine?.actions.has('write')) {
+          return {
+            refused: 'forbidden',
+            message: `you may not write ${workspace}`,
+          };
+        }
+      }
+      let entries = (body['boxel:operations'] ?? []) as Record<
+        string,
+        unknown
+      >[];
+      if (
+        mode === 'read' &&
+        entries.some((entry) => entry['boxel:name'] !== 'read')
+      ) {
+        return {
+          refused: 'invalid-input',
+          message: 'a read batch may only read',
+        };
+      }
+      let results: unknown[] = [];
+      let created = new Map<string, string>();
+      for (let entry of entries) {
+        if (entry['boxel:name'] === 'create') {
+          let path = entry['boxel:creationPath'] as string;
+          let { data } = entry as { data: JsonApiResource };
+          created.set(`${path}.json`, JSON.stringify({ data }));
+          results.push({ data: { type: 'card', id: `${workspace}${path}` } });
+          continue;
+        }
+        let href = entry.href as string;
+        let stored = found.files.get(`${href.slice(workspace.length)}.json`);
+        if (typeof stored !== 'string') {
+          return {
+            refused: 'not-found',
+            message: `there is no card at ${href}`,
+          };
+        }
+        let { data } = JSON.parse(stored) as { data: JsonApiResource };
+        results.push({ data: { ...data, id: href } });
+      }
+      for (let [path, content] of created) {
+        found.files.set(path, content);
+      }
+      return { 'atomic:results': results, writeId };
+    },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
     searchEntries: async (input) =>
@@ -553,6 +622,7 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'prerenderModule',
       'createWorkspace',
       'writeSource',
+      'runOperations',
       'writeBinary',
       'atomicWrite',
     ],

@@ -68,6 +68,7 @@ import {
   resolveRRIReference,
   rri,
   SupportedMimeType,
+  waitForPromise,
   typeLookupKey,
   validateHostRoutes,
   validateRedirectTarget,
@@ -1528,23 +1529,48 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
     return names.length > 0 ? names.join(', ') : undefined;
   }
 
-  // Whether a visitor who is not signed in can read the chosen card. The
-  // server shows a status page's card only to a visitor who may read it. In
-  // a realm with public read, that is every card. In any other realm it is
-  // only a card the realm's policy opens to such a visitor, which the editor
-  // cannot tell: with a policy the answer is `unknown`, with none it is `no`.
-  // The realm's info on the loaded card says whether the realm has public
-  // read. The card gets that info when it loads, so the answer stays as it
-  // is until the card loads again, also after the realm gets public read.
-  private get visitorRead(): 'yes' | 'no' | 'unknown' | undefined {
+  // Whether visitors who aren't signed in can't read the chosen card, which
+  // the server shows only to a visitor who may read it. In a realm with
+  // public read they can, and in one with neither public read nor a policy
+  // they can't. A policy may open the card to them, so there the editor asks
+  // the realm for the card with no session, as the server does: the
+  // network's own fetch sends none, where the loader's would send the
+  // editor's. The realm's info on the loaded card says whether the realm has
+  // public read, as of when the card loaded.
+  private get visitorCannotRead(): boolean {
     let visibility = this.card?.[realmInfo]?.visibility;
-    if (!visibility) {
-      return undefined;
+    let { cardURL } = this;
+    if (!visibility || visibility === 'public' || !cardURL) {
+      return false;
     }
-    if (visibility === 'public') {
-      return 'yes';
+    if (!this.args.hasPolicy) {
+      return true;
     }
-    return this.args.hasPolicy ? 'unknown' : 'no';
+    if (!this.visitorRefused.has(cardURL)) {
+      // After the render, which must not write what it reads.
+      void waitForPromise(Promise.resolve().then(() => this.askRealm(cardURL)));
+    }
+    return this.visitorRefused.get(cardURL) === true;
+  }
+
+  private visitorRefused = new TrackedMap<string, boolean>();
+
+  private async askRealm(cardURL: string) {
+    if (this.visitorRefused.has(cardURL)) {
+      return;
+    }
+    this.visitorRefused.set(cardURL, false);
+    try {
+      let network: VirtualNetwork | undefined =
+        // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+        import.meta.loader.getVirtualNetwork();
+      let response = await network!.fetch(cardURL, {
+        headers: { Accept: SupportedMimeType.CardJson },
+      });
+      this.visitorRefused.set(cardURL, !response.ok);
+    } catch (e) {
+      // The realm couldn't be asked, so there is nothing to warn about.
+    }
   }
 
   @action private choose() {
@@ -1663,26 +1689,15 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 This page has no card, so visitors see the standard page. Choose
                 a card.
               </Alert>
-            {{else if (eq this.visitorRead 'no')}}
+            {{else if this.visitorCannotRead}}
               <Alert
                 @tone='warning'
                 role='status'
-                data-test-status-page-not-public='no'
+                data-test-status-page-not-public
               >
-                Visitors who aren’t signed in can’t see this card, because this
-                workspace isn’t public. They see the standard page. To show this
-                card, make the workspace public, or add a policy that lets them
-                read it.
-              </Alert>
-            {{else if (eq this.visitorRead 'unknown')}}
-              <Alert
-                @tone='warning'
-                role='status'
-                data-test-status-page-not-public='unknown'
-              >
-                This workspace isn’t public. Visitors who aren’t signed in see
-                this card only if the workspace’s policy lets them read it;
-                otherwise they see the standard page.
+                Visitors who aren’t signed in can’t see this card, so they see
+                the standard page. To show it, make the workspace public, or let
+                them read it in the workspace’s policy.
               </Alert>
             {{/if}}
           {{/each}}
