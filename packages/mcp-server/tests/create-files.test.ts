@@ -42,11 +42,13 @@ async function create(
     atomicWrite,
     limits = DEFAULT_LIMITS,
     workspace = NOTES,
+    deadline = Infinity,
   }: {
     lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
     atomicWrite?: RealmAccess['atomicWrite'];
     limits?: Limits;
     workspace?: unknown;
+    deadline?: number;
   } = {},
 ) {
   let linted: LintInput[] = [];
@@ -81,7 +83,7 @@ async function create(
       }),
       limits,
       docs: NO_DOCS,
-      deadline: Infinity,
+      deadline,
     },
   );
   return {
@@ -260,8 +262,33 @@ test('lints that run past the deadline refuse the write as unavailable, with not
   assert.deepEqual(refusal, {
     refused: 'unavailable',
     message: "Linting didn't finish within 0.01 seconds.",
-    next: 'Nothing was saved; call the tool again.',
+    next: 'Nothing was saved. Wait a minute, then call the tool again.',
   });
+});
+
+test("a lint that finishes after the call's deadline sends nothing", async () => {
+  let deadline = Date.now() + 20;
+  let { answer, sent } = await create(
+    [{ path: 'person.gts', content: PERSON_GTS }],
+    {
+      deadline,
+      lint: async (input) => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return clean(input);
+      },
+    },
+  );
+  assert.equal(answer.refused, 'unavailable');
+  assert.equal(sent.length, 0);
+});
+
+test('a blank code file is written without a lint, which would refuse it', async () => {
+  let { answer, linted, sent } = await create([
+    { path: 'empty.ts', content: '  \n' },
+  ]);
+  assert.equal(linted.length, 0);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(answer.saved, [{ path: 'empty.ts' }]);
 });
 
 test('a path that holds a file is refused with what to use instead, and not checked', async () => {

@@ -46,7 +46,8 @@ export async function lintBeforeSave<C extends McpCaller>(
 ): Promise<Linted | RealmRefusal> {
   let lints = Promise.all(
     files.map(async (file) =>
-      isLinted(file.path)
+      // The lint refuses an empty source; such a file has nothing to fix.
+      isLinted(file.path) && file.content.trim() !== ''
         ? {
             file,
             report: await realmAccess.lint(
@@ -68,7 +69,9 @@ export async function lintBeforeSave<C extends McpCaller>(
     return {
       refused: 'unavailable',
       message: `Linting didn't finish within ${deadlineMs / 1000} seconds.`,
-      next: 'Nothing was saved; call the tool again.',
+      // The lints keep running on the realm's queue, so an immediate retry
+      // queues behind them.
+      next: 'Nothing was saved. Wait a minute, then call the tool again.',
     };
   }
   let linted: LintedFile[] = [];
