@@ -34,7 +34,8 @@
       "Integration | policy-scoped search",
       "Integration | a realm that checks permissions",
       "Acceptance | realm config | Automations",
-      "Acceptance | host URL manager | visitor access"
+      "Acceptance | host URL manager | visitor access",
+      "Integration | realm-config | routing rule instance editor"
     ],
     "realmServer": [
       "anonymous-home-page-test",

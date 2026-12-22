@@ -1,4 +1,5 @@
 import QUnit from 'qunit';
+import { randomUUID } from 'crypto';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
 import type { Dirent } from 'fs';
@@ -20,7 +21,12 @@ import {
 import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import { ri, rri } from '@cardstack/runtime-common/realm-identifiers';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { requestDefinitionLookup } from '@cardstack/runtime-common/card-operations';
+import { OperationsFailure } from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
+import {
+  requestDefinitionLookup,
+  WRITE_LOCK_RETRY_AFTER_SECONDS,
+  WriteLockTimeoutError,
+} from '@cardstack/runtime-common/card-operations';
 import { FilterRefersToNonexistentTypeError } from '@cardstack/runtime-common/definition-lookup';
 import {
   REFUSAL_REASON_CODES,
@@ -100,9 +106,9 @@ import {
 import {
   createJWT,
   ensureMatrixAdminUser,
+  realmConfigCardJSON,
   realmSecretSeed,
   setupPermissionedRealmCached,
-  realmConfigCardJSON,
 } from './helpers/index.ts';
 import type { SuperTest, Test } from 'supertest';
 import {
@@ -163,6 +169,26 @@ const READ_REALM_FILES = {
   }),
   [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]:
     READ_WORKSPACE.fileContent,
+  // A card whose type sends a request outside the realm, which no batch
+  // through `/mcp` may run.
+  'calls/status.gts': `
+    import { CardDef } from "@cardstack/base/card-api";
+    import { operation } from "@cardstack/base/operations";
+    export class Status extends CardDef {
+      @operation static status = {
+        base: 'callApi',
+        label: 'Read the service status',
+        url: 'https://vendor.example/graphql',
+        graphql: { document: 'query { status }' },
+      };
+    }
+  `,
+  'calls/today.json': JSON.stringify({
+    data: {
+      type: 'card',
+      meta: { adoptsFrom: { module: './status', name: 'Status' } },
+    },
+  }),
   // A type whose `read` reshapes its cards, leaving out the `id` and the
   // fields a reader isn't shown.
   'projected.gts': `
@@ -366,6 +392,7 @@ module(basename(import.meta.filename), function (hooks) {
       'createWorkspace',
       'writeSource',
       'writeBinary',
+      'runOperations',
       'atomicWrite',
     ],
     async writeWorkspace() {
@@ -486,6 +513,220 @@ module(basename(import.meta.filename), function (hooks) {
     let holdsWrite =
       !isRealmRefusal(read) && read.content.includes('./realm-policy');
     assert.false(holdsWrite, 'realm.json does not hold the write');
+  });
+
+  test("an OAuth caller's batch that would change the realm's policy card is refused, and nothing is written", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let original = await readRealm.operationCore.readFileAsText('realm.json');
+    let policyCard = JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { cardInfo: { name: 'Policy' } },
+        meta: {
+          adoptsFrom: { module: '@cardstack/base/card-api', name: 'CardDef' },
+        },
+      },
+    });
+    await readRealm.write(
+      'realm.json',
+      realmConfigCardJSON({ policy: `${READ_REALM}policy` }),
+    );
+    await readRealm.write('policy.json', policyCard);
+    try {
+      let changed = JSON.parse(policyCard);
+      changed.data.attributes.cardInfo.name = 'Taken';
+      for (let entry of [
+        {
+          op: 'invoke',
+          'boxel:name': 'update',
+          href: `${READ_REALM}policy`,
+          data: changed.data,
+        },
+        { op: 'invoke', 'boxel:name': 'delete', href: `${READ_REALM}policy` },
+      ]) {
+        let refused = refusalIn(
+          await access.runOperations(
+            {
+              realm: READ_REALM,
+              mode: 'write',
+              writeId: randomUUID(),
+              body: { 'boxel:operations': [entry] },
+            },
+            writer,
+          ),
+        );
+        assert.strictEqual(
+          refused.refused,
+          'forbidden',
+          `${entry['boxel:name']}: ${refused.message}`,
+        );
+        assert.strictEqual(
+          await readRealm.operationCore.readFileAsText('policy.json'),
+          policyCard,
+          `${entry['boxel:name']}: the policy card is untouched`,
+        );
+      }
+    } finally {
+      if (original !== undefined) {
+        await readRealm.write('realm.json', original);
+      }
+      await readRealm.delete('policy.json');
+    }
+  });
+
+  test('a batch that sends a request outside the realm is refused, before anything is sent', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let refused = refusalIn(
+      await access.runOperations(
+        {
+          realm: READ_REALM,
+          mode: 'write',
+          writeId: randomUUID(),
+          body: {
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'status',
+                href: `${READ_REALM}calls/today`,
+              },
+            ],
+          },
+        },
+        writer,
+      ),
+    );
+    assert.strictEqual(refused.refused, 'forbidden', refused.message);
+    assert.ok(refused.message.includes('through /mcp'), refused.message);
+  });
+
+  // A batch turned away before it wrote, at a 5xx, is unavailable, says
+  // nothing was written, and says when to call again.
+  test('a batch that could not take its write locks is unavailable, and says when to call again', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    readRealm.__testOnlySetBeforeBatchLock(async () => {
+      throw new WriteLockTimeoutError(readRealm.url, 100);
+    });
+    let outcome;
+    try {
+      outcome = await access.runOperations(
+        {
+          realm: READ_REALM,
+          mode: 'write',
+          writeId: randomUUID(),
+          body: {
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'create',
+                'boxel:creationPath': 'lock-timeout/person',
+                data: {
+                  type: 'card',
+                  attributes: { firstName: 'Van' },
+                  meta: {
+                    adoptsFrom: {
+                      module: `${READ_REALM}${READ_WORKSPACE.typeModule}`,
+                      name: READ_WORKSPACE.typeName,
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+        writer,
+      );
+    } finally {
+      readRealm.__testOnlySetBeforeBatchLock(undefined);
+    }
+    let refused = refusalIn(outcome);
+    assert.strictEqual(refused.refused, 'unavailable', refused.message);
+    assert.true(
+      refused.message.startsWith(
+        'The batch was not run, and nothing was written:',
+      ),
+      refused.message,
+    );
+    assert.false(
+      refused.message.includes('may have landed'),
+      'a batch turned away before it wrote does not say it may have written',
+    );
+    assert.strictEqual(
+      refused.next,
+      `Wait ${WRITE_LOCK_RETRY_AFTER_SECONDS} seconds, then call this tool again.`,
+    );
+  });
+
+  // Any other 5xx may have come after a write committed, so it says the
+  // writes may have landed, and names where in the batch it failed.
+  test('a batch that failed for another reason says its writes may have landed', function (assert) {
+    for (let code of ['internal-error', 'upstream-timeout'] as const) {
+      let { message } = new OperationsFailure({
+        ...operationError(code === 'internal-error' ? 500 : 504, code),
+        meta: { entry: 1 },
+      });
+      assert.true(
+        message.includes('its writes may have landed'),
+        `${code}: ${message}`,
+      );
+      assert.true(
+        message.includes('(entry 1 of the batch, counting from 0)'),
+        `${code}: ${message}`,
+      );
+    }
+  });
+
+  test("a batch's id reaches the realm as its client request id, so its indexing can be asked after", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let written = await access.runOperations(
+      {
+        realm: READ_REALM,
+        mode: 'write',
+        writeId: randomUUID(),
+        body: {
+          'boxel:operations': [
+            {
+              op: 'invoke',
+              'boxel:name': 'create',
+              'boxel:creationPath': 'batch-id/person',
+              data: {
+                type: 'card',
+                attributes: { firstName: 'Van' },
+                meta: {
+                  adoptsFrom: {
+                    module: `${READ_REALM}${READ_WORKSPACE.typeModule}`,
+                    name: READ_WORKSPACE.typeName,
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+      writer,
+    );
+    if (isRealmRefusal(written)) {
+      throw new Error(`the batch was refused: ${written.message}`);
+    }
+    let report = await access.indexingErrors(
+      { realm: READ_REALM, touchedBy: written.writeId, waitMs: 20000 },
+      writer,
+    );
+    if (isRealmRefusal(report)) {
+      throw new Error(`the report was refused: ${report.message}`);
+    }
+    let write = (
+      report.meta as { write?: { touchedBy?: string; outcome?: string } }
+    ).write;
+    assert.strictEqual(write?.touchedBy, written.writeId);
+    assert.strictEqual(
+      write?.outcome,
+      'clean',
+      "the batch's indexing is found",
+    );
   });
 
   test("a write over the realm's size limit for the file is refused as invalid input", async function (assert) {
@@ -1481,6 +1722,7 @@ module(basename(import.meta.filename), function (hooks) {
       'count-unavailable': 'rate-limit-unavailable',
       overloaded: 'unavailable',
       'operation-refused': 'not-found',
+      'operations-refused': 'not-found',
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
       'empty-lint-source': 'invalid-input',
@@ -1494,6 +1736,7 @@ module(basename(import.meta.filename), function (hooks) {
           : code === 'rate-limited' || code === 'overloaded'
             ? { code, retryAfterSeconds: 5 }
             : code === 'operation-refused' ||
+                code === 'operations-refused' ||
                 code === 'invalid-capability-check'
               ? { code, error: operationError(404, 'unknown-operation') }
               : code === 'card-write-refused'
@@ -1565,6 +1808,44 @@ module(basename(import.meta.filename), function (hooks) {
         `operation-refused at ${status}`,
       );
     }
+    // A batch's own refusal too, naming the entry it refused and its card,
+    // and one turned away for a limit says when to send it again.
+    for (let [status, code, refused] of [
+      [400, 'wrong-entry-point', 'invalid-input'],
+      [401, 'actor-required', 'authentication-required'],
+      [409, 'version-conflict', 'version-conflict'],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(
+          refusalWith({
+            code: 'operations-refused',
+            error: operationError(status, code),
+          }),
+        ).refused,
+        refused,
+        `operations-refused at ${status}`,
+      );
+    }
+    let limited = connectorRefusal(
+      refusalWith({
+        code: 'operations-refused',
+        error: {
+          ...operationError(429, 'rate-limited'),
+          id: 'http://realm.test/pets/mango',
+          meta: { retryAfterSeconds: 3, entry: 2 },
+        },
+      }),
+    );
+    assert.deepEqual(
+      [limited.refused, limited.next],
+      ['rate-limited', 'Wait 3 seconds, then call this tool again.'],
+    );
+    assert.true(
+      limited.message.endsWith(
+        '(entry 2 of the batch, counting from 0; card http://realm.test/pets/mango)',
+      ),
+      `the refused entry and its card are named: ${limited.message}`,
+    );
     // A create through `/_operations`, or a card or file write, at a path
     // that holds a file is `already-exists`, as a retry whose first attempt
     // landed is refused; any other 409 stays a version conflict.
