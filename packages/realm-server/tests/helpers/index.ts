@@ -809,6 +809,7 @@ async function cloneTestDBFromTemplate(
     if (e?.message?.includes('does not exist')) {
       throw new Error(
         `template database '${templateDatabaseName}' is missing. Run packages/realm-server/tests/scripts/prepare-test-pg.sh first.`,
+        { cause: e },
       );
     }
     throw e;
@@ -2372,6 +2373,8 @@ export async function runTestRealmServerWithRealms({
     // The change journal and history reader the realm's writes and history
     // operations use; absent, the realm records no history.
     history?: RealmHistory;
+    // The most bytes a file the realm takes may hold; absent, the default.
+    fileSizeLimitBytes?: number;
   }[];
   virtualNetwork: VirtualNetwork;
   publisher: QueuePublisher;
@@ -2466,6 +2469,9 @@ export async function runTestRealmServerWithRealms({
       definitionLookup,
       mediaCacheAdapter,
       ...(realmConfig.history ? { history: realmConfig.history } : {}),
+      ...(realmConfig.fileSizeLimitBytes !== undefined
+        ? { fileSizeLimitBytes: realmConfig.fileSizeLimitBytes }
+        : {}),
       // Each realm is one of the Boxel API's controllers whenever the server
       // runs the OAuth provider, as in production.
       ...(oauthProvider
@@ -3751,7 +3757,7 @@ export async function withIndexProgressHeartbeat<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let beat = async () => {
     let elapsedS = Math.round((Date.now() - startedAt) / 1000);
-    let detail = '';
+    let detail: string;
     try {
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,

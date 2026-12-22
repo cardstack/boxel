@@ -49,7 +49,7 @@ function isChipRow(p: HTMLElement): boolean {
 // the strip's gaps already do, is hidden.
 function markSources(p: HTMLElement) {
   for (let a of p.querySelectorAll<HTMLAnchorElement>('a')) {
-    let host = '';
+    let host: string;
     try {
       host = new URL(a.href).hostname.replace(/^www\./, '');
     } catch {

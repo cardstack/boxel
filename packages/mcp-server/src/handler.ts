@@ -71,8 +71,9 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry, limits } = options;
-  let context: ToolContext<C> = {
+  let context: Omit<ToolContext<C>, 'deadline'> = {
     realmAccess: options.realmAccess,
+    ...(options.downloads ? { downloads: options.downloads } : {}),
     limits,
     docs: options.docs,
   };
@@ -407,7 +408,7 @@ function buildServer<C extends McpCaller>(
   tools: Map<string, McpTool<C>>,
   caller: C,
   observed: Observed,
-  context: ToolContext<C>,
+  context: Omit<ToolContext<C>, 'deadline'>,
   holds: Holds<C>,
   telemetry: Telemetry<C>,
   takeCall: McpHandlerOptions<C>['takeCall'],
@@ -451,15 +452,15 @@ function buildServer<C extends McpCaller>(
       observed.resultBytes = Buffer.byteLength(JSON.stringify(refused), 'utf8');
       return refused;
     }
+    // The time limit starts here, as `withinTimeLimit` starts its timer.
+    let deadline = Date.now() + limits.callTimeoutMs;
     let result = await withinTimeLimit(
       tool,
       async (working) =>
-        await tool.call(
-          request.params.arguments ?? {},
-          caller,
-          working,
-          context,
-        ),
+        await tool.call(request.params.arguments ?? {}, caller, working, {
+          ...context,
+          deadline,
+        }),
       report,
       limits.callTimeoutMs,
       (error) => threw(telemetry, tool.definition.name, error, caller),

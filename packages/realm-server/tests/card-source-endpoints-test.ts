@@ -40,6 +40,7 @@ import stripScopedCSSGlimmerAttributes from '@cardstack/runtime-common/helpers/s
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import type { MatrixEvent } from '@cardstack/base/matrix-event';
 import { isEqual } from 'lodash-es';
+import { uploadStaging } from '../lib/upload-staging.ts';
 
 module(basename(import.meta.filename), function () {
   module('Realm-specific Endpoints | card source requests', function () {
@@ -1712,8 +1713,8 @@ module(basename(import.meta.filename), function () {
           // this test received. Read until every expected event has arrived,
           // or until the wait runs out and the assertions below say which
           // one did not.
-          let messages: MatrixEvent[] = [];
-          let claims: (MatrixEvent | undefined)[] = [];
+          let messages: MatrixEvent[];
+          let claims: (MatrixEvent | undefined)[];
           let messagesReadAt: number;
           let deliveryDeadline = Date.now() + 5000;
           for (;;) {
@@ -1921,6 +1922,33 @@ module(basename(import.meta.filename), function () {
         });
 
         let { getMessagesSince } = setupMatrixRoom(hooks, getRealmSetup);
+
+        test('a binary file POST the staging area has no room for is a 503 the caller may retry in a second', async function (assert) {
+          let staging = uploadStaging as unknown as { limit: number };
+          let limit = staging.limit;
+          staging.limit = 1;
+          let response;
+          try {
+            response = await request
+              .post('/no-room.png')
+              .set('Content-Type', 'application/octet-stream')
+              .send(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+          } finally {
+            staging.limit = limit;
+          }
+          assert.strictEqual(response.status, 503, 'HTTP 503 status');
+          assert.strictEqual(response.headers['retry-after'], '1');
+          assert.true(
+            response.text.includes('Upload staging capacity exhausted'),
+            response.text,
+          );
+          assert.false(
+            fsExtra.existsSync(
+              join(dir.name, 'realm_server_1', 'test', 'no-room.png'),
+            ),
+            'nothing is written',
+          );
+        });
 
         test('serves a binary file POST request', async function (assert) {
           let bytes = new Uint8Array([

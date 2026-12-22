@@ -21,6 +21,12 @@ Boxel's OAuth provider also downloads each client ID metadata document through
 it (`lib/oauth-provider/client-metadata-document.ts`), with no credential:
 `destinationSetBy: 'user'` on the `call-api` path, held to 5 KB, and with
 `noRedirects`, so a redirect is the response rather than followed.
+The MCP connector's `boxel_upload_file` fetches a file the model names by URL
+through it too (`lib/mcp-downloads.ts`), with no credential: `destinationSetBy:
+'user'` on the `mcp-upload` path, held to the smaller of that path's cap and
+the realm's limit for the file's kind. The realm's write opens the download
+only once it has admitted the caller, so a caller who may not write the file
+causes no request.
 A `callApi` carries no `credential`: its credentials are `substitutions`,
 filled into the request after the destination check and never followed across
 a redirect to another origin. A substitution may not change the URL's origin,
@@ -72,7 +78,8 @@ errors, Sentry, Grafana — is the origin and path of the URL the caller sent,
 before the credential was attached (`recordedURL` in `lib/outbound/client.ts`).
 A `url-parameter` system key is never in a recorded URL, and neither is the
 caller's own query string or userinfo, which can carry a token or user
-content. If you ever find a recorded URL with a key or a query string in it,
+content. On the `mcp-upload` path only the origin is recorded, since a file
+link can carry its secret in the path. If you ever find a recorded URL with a key or a query string in it,
 that is a leak to report, not a format to parse.
 
 What enforces it:
@@ -256,11 +263,12 @@ Read once at startup from the environment by `startOutboundGuard` in `main.ts`:
 | `OUTBOUND_TOTAL_TIMEOUT_MS`              | 600000   | whole exchange, body included                                                                                                                                                   |
 | `OUTBOUND_RESPONSE_CAP_SYSTEM_KEY_BYTES` | 67108864 | response size cap for the system-key path (`_request-forward`, passthrough, generation-cost lookup, OAuth token requests); a system key with a cap of its own uses that instead |
 | `OUTBOUND_RESPONSE_CAP_CALL_API_BYTES`   | 10485760 | response size cap for `callApi` and Google service-account token requests                                                                                                       |
+| `OUTBOUND_RESPONSE_CAP_MCP_UPLOAD_BYTES` | 10485760 | response size cap for files the MCP connector's `boxel_upload_file` fetches; each fetch lowers it to the realm's limit for the file's kind                                      |
 
 The boot log carries one line with the effective settings:
 
 ```
-outbound guard: deployed=true devAllowlist=(none) connectTimeoutMs=10000 totalTimeoutMs=600000 maxRedirects=5 responseSizeCap.system-key=67108864 responseSizeCap.call-api=10485760
+outbound guard: deployed=true devAllowlist=(none) connectTimeoutMs=10000 totalTimeoutMs=600000 maxRedirects=5 responseSizeCap.system-key=67108864 responseSizeCap.call-api=10485760 responseSizeCap.mcp-upload=10485760
 ```
 
 ### The development allowlist and the self-check
@@ -362,7 +370,9 @@ query string; on a redirected call it is still the original URL. `cap` is the
 cap the response was held to. `key` comes last on both lines: the name of the
 key the call attached (`system:<proxy_endpoints.url>` for a system key), or
 `(none)` for a call that attaches no named key (`callApi`, a token request). The Keys
-dashboard's "Response size cap" row charts both (see `key-outage-triage`).
+dashboard's "Response size cap" row charts them (see `key-outage-triage`). A
+refusal on the `mcp-upload` path is routine (a model named a file over the
+cap), not a sign the cap is too low.
 
 ### The values, and revisiting them
 
@@ -370,6 +380,7 @@ dashboard's "Response size cap" row charts both (see `key-outage-triage`).
 | ------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `system-key` | 64 MiB (`67108864`) | The largest responses on this path are OpenRouter image generations, which return each image as a base64 data URL inside the JSON body. From 2026-10-20 to 2026-11-03, staging's largest was 26.5 MiB (a run of 21–26 MiB `chat/completions` responses) and production's was 2.6 MiB. 64 MiB is about 2.4 times the largest seen: room for growth in beta (larger images, more per call) while still stopping an unbounded response. The generation-cost lookup, Firecrawl scrapes and token responses are kilobytes. |
 | `call-api`   | 10 MiB (`10485760`) | `callApi` carries vendor JSON (GitHub, Google and similar REST APIs), and the whole body is held in memory and handed to the card. A single page of such an API is well under a megabyte. 10 MiB lets a large page through and refuses an export or file download, which belongs on a file-transfer path rather than an operation result. Neither environment logged any `callApi` traffic from 2026-10-20 to 2026-11-03, so it is the first value to check against measured sizes.                                   |
+| `mcp-upload` | 10 MiB (`10485760`) | A file the model asks the connector to store, opened only once the realm has admitted the write and streamed into it, which stages it to disk (a `.json` file is read whole). At most 8 are open at once per process (`MCP_DOWNLOADS_AT_ONCE`); another is refused `unavailable`. The spec sets 10 MiB for a URL upload; the realm's own limits (5 MB a file, 20 MB audio, 50 MB video) lower it per file, so in practice only audio and video reach it.                                                              |
 
 The measurements, per environment, from 2026-10-20 to 2026-11-03 (all the
 size lines Loki held):

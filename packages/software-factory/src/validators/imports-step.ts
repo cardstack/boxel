@@ -51,7 +51,7 @@ export class ImportsValidationStep implements ValidationStepRunner {
 
   async run(): Promise<ValidationStepResult> {
     let errors: ValidationError[] = [];
-    let files: string[] = [];
+    let files: string[];
     try {
       files = await this.listGtsFiles();
     } catch (error) {

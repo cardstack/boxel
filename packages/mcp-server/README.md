@@ -40,6 +40,13 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   can open through the connection, each with its URL, whether it is archived,
   and the connection's permission there (`read` or `write`). A workspace's
   index card is at its URL followed by `index`.
+- `boxel_list_files` (`boxel:read`): the files and folders in one folder of
+  a workspace (`workspace`, and `folder`, a path inside it; the root when left
+  out), each with its name, its path in the workspace (a folder's ends in `/`)
+  and its kind, 100 entries a page (`page`, from 0) with the folder's `total`.
+  It never lists or enters `.history/`; the realm hides `.git/` itself. A
+  caller the workspace admits only through its policy is refused, as the
+  realm keeps its file tree to its ACL.
 - `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
   `sort`, `page`) finds in the user's workspaces, or in the realms it names,
   a public one such as the catalog included. Each card comes with its URL, its
@@ -53,6 +60,14 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_card_schema` (`boxel:read`): the fields of one card, field or file
+  type (`module`, `name`), from the definition the realm that holds its module
+  records: each field's name, kind (`contains`, `containsMany`, `linksTo`,
+  `linksToMany`), type (`fieldOrCard`), and whether it is primitive or
+  computed. Definitions have no field descriptions, so the model is told to
+  read the module's `.gts`. A definition the realm has to build first takes
+  from the connection's `definition-miss` rate bucket, and one not built in
+  time is refused `unavailable`.
 - `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
   pool and answered as an image, in the `isolated` (default), `embedded` or
   `fitted` format. `viewport` is the window it is drawn in (800x600 by
@@ -64,6 +79,18 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a file it links to, in pages when it is longer than the size limit; with
   `query`, the passages that best match. It makes no realm call: it reads the
   `docs` the handler is built with (`src/docs.ts`).
+- `boxel_read_card` (`boxel:read`): one card, by its URL, with its fields
+  (computed ones included), its `etag` and `contentVersion` (the two versions
+  a later write sends back), and `can`, what the connection may do to it
+  (`update`, `delete`), from a capability check. A card that failed to index
+  is answered with its error. With `afterWrite` (a writeId this connection's
+  write answered), it first waits up to 5 seconds for that write to index, and
+  answers its `check` as `boxel_check` does beside the card.
+- `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
+  search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
+  A card's URL reads its `.json` file. The text is cut to the size limit; a
+  binary file is answered with its metadata alone. It reads as a script's
+  `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
   30 seconds: `ok`, `errors` (listed, the cards that use what was written
@@ -73,6 +100,49 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+- `boxel_upload_file` (`boxel:write`): stores one file at a path, from
+  base64 (up to 2 MiB), a public https URL (up to 10 MiB, or the realm's
+  limit for the file's kind where that is lower) or a file the user attached
+  in ChatGPT (`_meta['openai/fileParams']`), through the write core with
+  `writeBinary`. It replaces a file already at the path, so it is annotated
+  destructive, and the same bytes to the same path leave the same state, so a
+  retry is safe. A URL is downloaded through the `downloads` the handler is
+  built with (`Downloads`, `src/types.ts`), and only by the write itself, when
+  the realm reads the body (`WriteBinaryInput.open`), so a caller who may not
+  write the file causes no fetch; with none, a URL is refused
+  `not-implemented`. A web page is refused for a path that isn't `.html` or
+  `.htm`. The realm server's downloads go through its outbound client, with
+  no credential, on its `mcp-upload` size path, stream into the write, and
+  are held to 8 at once per process.
+- `boxel_edit_file` (`boxel:write`): exact-text edits to one file
+  (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
+  order, all or none, each `oldText` matching exactly once. It reads the file
+  whole (so a file longer than a read takes, `readBytesWithin`, is refused)
+  and refuses it as `version-conflict` when its version isn't `etag`. A module
+  (`.gts`, `.ts`, `.js`, `.gjs`) is linted with autofix first
+  (`src/lint-step.ts`), within 20 seconds: errors autofix can't fix refuse
+  the write as `lint-errors`, a lint that doesn't answer as
+  `lint-unavailable`, and a caller the realm won't lint for (one its policy
+  admits) as `lint-unavailable-for-access`; text autofix changed comes back as
+  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
+  refused `invalid-input`. It saves through the write core with `writeSource`,
+  sending the version as `ifMatch`, which the realm refuses a stale write by.
+
+## Writes
+
+Every tool that writes goes through the write core (`saveThenCheck`,
+`src/write-core.ts`, ADR 070). The tool names the workspace, the files and
+their sizes, and a `save(writeId, urls)` that makes its one `RealmAccess`
+call. The core mints the writeId the call sends as its client request id,
+refuses a path outside the workspace (or starting with `_`, or inside
+`.history/` or `.git/`) and a file over the realm's size limit
+(`Limits.writeBytes`) before anything is sent, then checks the write within
+5 seconds for card data and 20 for source files, and answers
+`{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
+answered as its refusal, with a `next` to read before writing again where a
+retry may have caused it. A write still in flight at the time limit, or whose
+call threw, is answered `saved: 'unknown'`: each write tool sets
+`writeTimedOut` as its `timedOut`.
 
 ## Docs and instructions
 
@@ -80,7 +150,8 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
 what Boxel holds, where to start, and the `boxel_docs` topic to read first,
 within 512 characters, the most OpenAI advises. They name only tools the
 server serves, and speak of writing only when a served tool can write, which
-a test checks: the first write tool adds the write, check and fix loop.
+a test checks; with a write tool served, they carry the write, check and fix
+loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:

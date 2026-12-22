@@ -805,9 +805,6 @@ function logicalRangeValue(valueLike: unknown) {
     if (entry === undefined || entry === null || typeof entry === 'string') {
       continue;
     }
-    if (result === null) {
-      result = false;
-    }
     if (!entry) {
       return false;
     }

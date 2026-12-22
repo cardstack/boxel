@@ -12,8 +12,9 @@ import type {
   CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
-import { param, query, VirtualNetwork } from '@cardstack/runtime-common';
+import { VirtualNetwork } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
+import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
 import { RenderRunner } from '../prerender/render-runner.ts';
@@ -24,12 +25,18 @@ import Router from '@koa/router';
 import supertest from 'supertest';
 import type { Prerenderer as RuntimePrerenderer } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres/pg-adapter';
-import handlePrerenderProxy, {
+import {
   prerenderModuleCodec,
+  prerenderVisitCodec,
 } from '../handlers/handle-prerender-proxy.ts';
 import { serve } from '../realm-procedures/http.ts';
 import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
+import {
+  prerenderCard as prerenderCardProcedure,
+  prerenderFileExtract as prerenderFileExtractProcedure,
+} from '../realm-procedures/procedures/prerender-visit.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 import { createJWT } from '../utils/jwt.ts';
 
 import {
@@ -55,6 +62,7 @@ import {
   installDelayedRuntimeRealmSearchPatch,
   installFlakyRealmFetchPatch,
   installRealmServerAssertOwnRealmServerBypassPatch,
+  installHeldRealmResponsePatch,
   installSearchRequestObserverPatch,
   installThrottledRAFPatch,
 } from './helpers/prerender-page-patches.ts';
@@ -928,11 +936,7 @@ module(basename(import.meta.filename), function () {
       };
       // The test server mounts the realm without the `realm_registry` row a
       // deployment gives it, which the route finds its target realm by.
-      await query(dbAdapter, [
-        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
-        param(realmURL),
-        `, 'source', 'test/prerender', 'test-owner') ON CONFLICT (url) DO NOTHING`,
-      ]);
+      await registerServedRealm(dbAdapter, realmURL);
       let app = new Koa();
       let router = new Router();
       router.post(
@@ -1025,7 +1029,7 @@ module(basename(import.meta.filename), function () {
     // the module it evaluated first unless the proxy sends the realm's loader
     // epoch. Each test renders through its proxy, rewrites the module through
     // the realm, and renders again on the same tab.
-    let visitProxy = (kind: 'card' | 'file-extract') => {
+    let visitProxy = async (kind: 'card' | 'file-extract') => {
       // The proxy takes the runtime-common Prerenderer, which answers with the
       // visit response alone. Record the pool metadata beside it so a test can
       // show both renders ran in the same tab.
@@ -1046,28 +1050,42 @@ module(basename(import.meta.filename), function () {
           throw new Error(`not used by the ${kind} proxy`);
         },
       };
+      // The test server mounts the realm without the `realm_registry` row a
+      // deployment gives it, which the route finds its target realm by.
+      await registerServedRealm(dbAdapter, realmURL);
+      let deps = {
+        dbAdapter,
+        matrixServerName: 'localhost',
+        serverURL: new URL(realmURL).origin + '/',
+        virtualNetwork: new VirtualNetwork(),
+        prerenderer: proxiedPrerenderer,
+        // The same origin-level session `auth()` adds for this realm.
+        createPrerenderAuth: (
+          userId: string,
+          realmPermissions: Parameters<typeof testCreatePrerenderAuth>[1],
+        ) => {
+          let sessions = JSON.parse(
+            testCreatePrerenderAuth(userId, realmPermissions),
+          ) as Record<string, string>;
+          let token = sessions[realmURL];
+          if (token) {
+            sessions[new URL(realmURL).origin + '/'] = token;
+          }
+          return JSON.stringify(sessions);
+        },
+      };
       let app = new Koa();
       let router = new Router();
       router.post(
         `/_prerender-${kind}`,
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handlePrerenderProxy({
-          kind,
-          prerenderer: proxiedPrerenderer,
-          dbAdapter,
-          matrixServerName: 'localhost',
-          // The same origin-level session `auth()` adds for this realm.
-          createPrerenderAuth: (userId, realmPermissions) => {
-            let sessions = JSON.parse(
-              testCreatePrerenderAuth(userId, realmPermissions),
-            ) as Record<string, string>;
-            let token = sessions[realmURL];
-            if (token) {
-              sessions[new URL(realmURL).origin + '/'] = token;
-            }
-            return JSON.stringify(sessions);
-          },
-        }),
+        kind === 'card'
+          ? serve(prerenderCardProcedure, deps, prerenderVisitCodec('card'))
+          : serve(
+              prerenderFileExtractProcedure,
+              deps,
+              prerenderVisitCodec('file-extract'),
+            ),
       );
       app.use(router.routes());
       let token = createJWT(
@@ -1102,7 +1120,7 @@ module(basename(import.meta.filename), function () {
           }
         }
       `;
-      let { pools, render } = visitProxy('card');
+      let { pools, render } = await visitProxy('card');
 
       await realm.write(modulePath, moduleSource('Version one'));
       await realm.write(
@@ -1164,7 +1182,7 @@ module(basename(import.meta.filename), function () {
           name: 'ProxyExtractCheck',
         },
       };
-      let { pools, render } = visitProxy('file-extract');
+      let { pools, render } = await visitProxy('file-extract');
 
       await realm.write(modulePath, moduleSource('First Extract'));
       await realm.write('proxy-extract-check.txt', 'some text');
@@ -5191,6 +5209,41 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a file visit whose session has expired says so on the extract and the rendering', async function (assert) {
+      // The HTML job keeps a file's last good rendering over a failure of the
+      // render's own session, and reads that from the rendering's error.
+      let createExpiredAuth = buildCreatePrerenderAuth(
+        realmSecretSeed,
+        undefined,
+        undefined,
+        { renderSessionLifetimeSeconds: () => -60 },
+      );
+      let { response } = await prerenderer.prerenderVisit({
+        affinityType: 'realm',
+        affinityValue: providerRealmURL,
+        realm: providerRealmURL,
+        url: `${providerRealmURL}secret.txt`,
+        auth: createExpiredAuth(
+          testUserId,
+          { [providerRealmURL]: ['read', 'realm-owner'] },
+          { realmAuthority: true },
+        ),
+        visitType: 'prerender-html',
+        renderOptions: {
+          fileExtract: true,
+          fileRender: true,
+          fileDefCodeRef: FILEDEF_CODE_REF_BY_EXTENSION['.txt'],
+          fileContentHash: 'content-hash',
+          fileContentSize: 15,
+        },
+      });
+
+      assert.strictEqual(response.fileExtract?.status, 'error');
+      assert.true(response.fileExtract?.error?.error.sessionExpired);
+      assert.strictEqual(response.fileRender?.error?.error.status, 401);
+      assert.true(response.fileRender?.error?.error.sessionExpired);
+    });
+
     test('card prerender surfaces auth error without timing out', async function (assert) {
       const cardURL = `${consumerRealmURL}auth-proxy-1`;
 
@@ -5489,13 +5542,26 @@ module(basename(import.meta.filename), function () {
       let testUserId = '@user1:localhost';
       let permissions: RealmPermissions = {};
       let prerenderer: Prerenderer;
+      let realmHttpServer: RealmHttpServer;
       let auth = () => testCreatePrerenderAuth(testUserId, permissions);
 
       hooks.before(async () => {
-        prerenderer = getPrerendererForTesting({
-          maxPages: 2,
-          serverURL: prerenderServerURL,
-        });
+        // A tab that misses its reset budget is retired, and the tests here
+        // that warm a tab need the next visit to get it back.
+        let resetBudget = process.env.PRERENDER_POST_RENDER_RESET_MS;
+        process.env.PRERENDER_POST_RENDER_RESET_MS = '10000';
+        try {
+          prerenderer = getPrerendererForTesting({
+            maxPages: 2,
+            serverURL: prerenderServerURL,
+          });
+        } finally {
+          if (resetBudget === undefined) {
+            delete process.env.PRERENDER_POST_RENDER_RESET_MS;
+          } else {
+            process.env.PRERENDER_POST_RENDER_RESET_MS = resetBudget;
+          }
+        }
       });
 
       hooks.after(async () => {
@@ -5587,6 +5653,33 @@ module(basename(import.meta.filename), function () {
             },
           },
         },
+        'lead.gts': `
+          import { contains, field, CardDef, linksToMany } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import { Person } from "./person";
+
+          export class Lead extends CardDef {
+            @field people = linksToMany(() => Person, {
+              query: { filter: { eq: { name: "Beta" } } },
+            });
+            @field leadName = contains(StringField, {
+              computeVia: function (this: Lead) {
+                return this.people[0].name;
+              },
+            });
+          }
+        `,
+        'lead-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./lead'),
+                name: 'Lead',
+              },
+            },
+          },
+        },
         'query-directory-proxy.gts': `
           import { field, CardDef, Component, linksTo } from "@cardstack/base/card-api";
           import { QueryDirectory } from "./query-directory";
@@ -5634,7 +5727,8 @@ module(basename(import.meta.filename), function () {
             },
           },
         ],
-        onRealmSetup() {
+        onRealmSetup({ realms }) {
+          ({ realmHttpServer } = realms[0]);
           permissions = {
             [privateRealmURL]: ['read', 'write', 'realm-owner'],
           };
@@ -5694,6 +5788,129 @@ module(basename(import.meta.filename), function () {
         } finally {
           delayedSearchPatch.restore();
           searchRequestObserverPatch.restore();
+          await realmServerPatch.restore();
+        }
+      });
+
+      type VisitType = 'index' | 'prerender-html';
+
+      // The visits of a test name one job, so they share a render scope, in
+      // which a tab keeps the cards it has loaded for the visits that follow.
+      let visitInJob = (
+        visitType: VisitType,
+        path: string,
+        lifetimeSeconds: number,
+      ) =>
+        prerenderer.prerenderVisit({
+          affinityType: 'realm',
+          affinityValue: privateRealmURL,
+          realm: privateRealmURL,
+          url: `${privateRealmURL}${path}`,
+          auth: buildCreatePrerenderAuth(
+            realmSecretSeed,
+            undefined,
+            undefined,
+            { renderSessionLifetimeSeconds: () => lifetimeSeconds },
+          )(testUserId, permissions, { realmAuthority: true }),
+          visitType,
+          jobId: `session-expires-before-search-${visitType}.1`,
+          renderOptions: { cardRender: true },
+        });
+
+      // Visit a card whose session expires just before its query field
+      // searches. The realm accepts the session for the card's module, then
+      // holds the module's body until the session has expired, and the search
+      // is what comes next.
+      async function visitAsSessionExpires(
+        assert: Assert,
+        visitType: VisitType,
+        card: { path: string; module: RegExp },
+      ) {
+        // Leaves the tab holding everything the visit reads but the card
+        // itself and its module. That includes the realm's host routes, which
+        // a job reads once for each tab: a visit that read them itself would
+        // fail on that read, whatever became of its search.
+        let warm = await visitInJob(visitType, 'person-1.json', 600);
+        assert.notOk(warm.response.card?.error, 'the tab is warm');
+
+        let lifetimeSeconds = 15;
+        let searchRequestObserverPatch = installSearchRequestObserverPatch();
+        let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
+          matcher: (url) => card.module.test(url),
+          until: Date.now() + (lifetimeSeconds + 1) * 1000,
+        });
+        try {
+          let { response, pool } = await visitInJob(
+            visitType,
+            card.path,
+            lifetimeSeconds,
+          );
+          assert.true(pool.reused, 'the visit got the warm tab');
+          assert.deepEqual(
+            searchRequestObserverPatch
+              .getRequests()
+              .filter((request) => request.method === 'QUERY')
+              .map((request) => request.hasAuthorization),
+            [false],
+            'the search went out without the expired session',
+          );
+          return response;
+        } finally {
+          holdPatch.restore();
+          searchRequestObserverPatch.restore();
+        }
+      }
+
+      test('an HTML visit whose session expires before its query field searches fails as an expired session', async function (assert) {
+        let realmServerPatch =
+          installRealmServerAssertOwnRealmServerBypassPatch();
+        try {
+          let response = await visitAsSessionExpires(assert, 'prerender-html', {
+            path: 'query-directory-1.json',
+            module: /\/query-directory(\.gts)?$/,
+          });
+          assert.strictEqual(response.card?.error?.error.status, 401);
+          assert.true(response.card?.error?.error.sessionExpired);
+
+          let later = await visitInJob(
+            'prerender-html',
+            'query-directory-proxy-1.json',
+            600,
+          );
+          assert.true(later.pool.reused, 'the next visit gets the same tab');
+          assert.notOk(later.response.card?.error, 'the next visit succeeds');
+          let isolatedHTML = cleanWhiteSpace(
+            later.response.card?.isolatedHTML ?? '',
+          );
+          assert.ok(
+            /data-test-directory-person-name[^>]*>\s*Beta\s*</.test(
+              isolatedHTML,
+            ),
+            `a card that links to the failed one renders its rows: ${isolatedHTML}`,
+          );
+        } finally {
+          await realmServerPatch.restore();
+        }
+      });
+
+      test('an index visit of a card that throws without the rows its expired session kept from it fails as an expired session', async function (assert) {
+        let realmServerPatch =
+          installRealmServerAssertOwnRealmServerBypassPatch();
+        try {
+          let response = await visitAsSessionExpires(assert, 'index', {
+            path: 'lead-1.json',
+            module: /\/lead(\.gts)?$/,
+          });
+          assert.strictEqual(response.card?.error?.error.status, 401);
+          assert.true(
+            response.card?.error?.error.sessionExpired,
+            `the error is the expiry: ${response.card?.error?.error.message}`,
+          );
+
+          let later = await visitInJob('index', 'lead-1.json', 600);
+          assert.true(later.pool.reused, 'the retry gets the same tab');
+          assert.notOk(later.response.card?.error, 'the retry succeeds');
+        } finally {
           await realmServerPatch.restore();
         }
       });
