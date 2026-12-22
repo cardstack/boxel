@@ -38,7 +38,11 @@ import {
   readRunLimits,
   readRunDeclaration,
 } from '../automation-run-limits.ts';
-import { getAutomation, pauseAfterRepeatedFailures } from '../automations.ts';
+import {
+  getAutomation,
+  pauseAfterRepeatedFailures,
+  pauseForTooManyFiles,
+} from '../automations.ts';
 import { JOB_LOST_REASON } from '../automation-reconcile.ts';
 import { logRunPlatformLine } from '../automation-run-log.ts';
 import {
@@ -65,6 +69,7 @@ import {
   type AutomationRunScriptCreditCaps,
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
+import type { AutomationFileLimits } from '../automation-files.ts';
 import type { DBAdapter } from '../db.ts';
 import { isSessionRevoked } from '../db-queries/user-queries.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
@@ -172,6 +177,9 @@ export interface AutomationAttemptContext {
   // How many of an automation's own runs fail in a row before it pauses
   // itself; `AUTOMATION_FAILURES_BEFORE_PAUSE` when absent.
   failuresBeforePause?: number;
+  // How many files the automation's runs may have created before it pauses
+  // itself; the limits in `automation-files.ts` when absent.
+  fileLimits?: AutomationFileLimits;
   // Told each time the attempt moves the run: it starts it, admits it, or
   // ends it, and when a pause the admission makes cancels other runs.
   reportRunChange?: ReportRunChange;
@@ -224,25 +232,45 @@ export async function runAutomationAttempt(
         runId: input.runId,
         log: ctx.log,
       });
-      await pauseIfFailingRepeatedly(ctx, input.runId);
+      await pauseIfRunShows(ctx, input.runId);
     }
   }
 }
 
-// Once the run has ended as an error, however it ended (this attempt's
-// finish, a cap or a refused credential that the realm server ended it at,
-// or an earlier attempt), pauses its automation if its own runs have now
-// failed `failuresBeforePause` times in a row. The streak is read from the
-// runs, so an attempt that finds the run already over asks again harmlessly.
-// A failure to pause is logged: the run's outcome is recorded already, and the
-// next failed run asks again.
-async function pauseIfFailingRepeatedly(
+// Once the run has ended, however it ended (this attempt's finish, a cap or a
+// refused credential that the realm server ended it at, or an earlier
+// attempt), pauses its automation when the run shows it should stop: an error
+// when its own runs have now failed `failuresBeforePause` times in a row, and
+// a complete run when the files its runs created have reached a limit. Both
+// are read from what the runs recorded, so an attempt that finds the run
+// already over asks again harmlessly. A failure to pause is logged: the run's
+// outcome is recorded already, and the next run asks again.
+async function pauseIfRunShows(
   ctx: AutomationAttemptContext,
   runId: string,
 ): Promise<void> {
+  let reporters = {
+    reportRunChange: ctx.reportRunChange,
+    reportAutomationChange: ctx.reportAutomationChange,
+  };
   try {
     let run = await getAutomationRun(ctx.dbAdapter, runId);
-    if (!run || run.state !== 'error') {
+    if (run?.state === 'complete') {
+      if (
+        await pauseForTooManyFiles(
+          ctx.dbAdapter,
+          run.automationId,
+          ctx.fileLimits,
+          reporters,
+        )
+      ) {
+        ctx.log.warn(
+          `automation ${run.automationId} paused: its runs created too many files; the last was run ${runId}`,
+        );
+      }
+      return;
+    }
+    if (run?.state !== 'error') {
       return;
     }
     let result = await pauseAfterRepeatedFailures(
@@ -253,10 +281,7 @@ async function pauseIfFailingRepeatedly(
           ? { failuresBeforePause: ctx.failuresBeforePause }
           : {}),
       },
-      {
-        reportRunChange: ctx.reportRunChange,
-        reportAutomationChange: ctx.reportAutomationChange,
-      },
+      reporters,
     );
     if (result?.paused) {
       ctx.log.warn(
@@ -265,7 +290,7 @@ async function pauseIfFailingRepeatedly(
     }
   } catch (e: any) {
     ctx.log.error(
-      `could not check whether automation run ${runId}'s failure pauses its automation: ${e?.message ?? e}`,
+      `could not check whether automation run ${runId} pauses its automation: ${e?.message ?? e}`,
     );
   }
 }

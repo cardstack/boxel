@@ -1,3 +1,13 @@
+import {
+  createReadStream,
+  createWriteStream,
+  limitFileOperation,
+  listDirectory,
+  open as openHandle,
+  stat,
+  touchDirectory,
+  type DirectoryEntry,
+} from './lib/limited-fs.ts';
 import { uploadStaging } from './lib/upload-staging.ts';
 import type { StagedFile } from '@cardstack/runtime-common/staged-file';
 import type {
@@ -31,7 +41,7 @@ import {
 import type { ServerResponse } from 'http';
 import sane, { type Watcher } from 'sane';
 
-import type { Dirent, Stats } from 'fs-extra';
+import type { Stats } from 'fs-extra';
 import fsExtra from 'fs-extra';
 const {
   existsSync,
@@ -40,12 +50,10 @@ const {
   statSync,
   ensureDirSync,
   ensureFileSync,
-  createReadStream,
-  createWriteStream,
   renameSync,
   removeSync,
 } = fsExtra;
-import { open as openHandle, stat, type FileHandle } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'path';
 import { Duplex, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -117,7 +125,10 @@ async function openMeasured(absolutePath: string): Promise<OpenedFile> {
   let handle: FileHandle | undefined;
   try {
     handle = await openHandle(absolutePath, 'r');
-    let { size, mtimeMs: lastModifiedMs } = await handle.stat();
+    let opened = handle;
+    let { size, mtimeMs: lastModifiedMs } = await limitFileOperation(() =>
+      opened.stat(),
+    );
     if (size === 0) {
       await handle.close();
       return { content: Readable.from([]), size, lastModifiedMs };
@@ -125,7 +136,11 @@ async function openMeasured(absolutePath: string): Promise<OpenedFile> {
     // The stream owns the handle from here and closes it when it ends, fails
     // or is destroyed.
     return {
-      content: handle.createReadStream({ start: 0, end: size - 1 }),
+      content: createReadStream(absolutePath, {
+        start: 0,
+        end: size - 1,
+        handle,
+      }),
       size,
       lastModifiedMs,
     };
@@ -212,30 +227,32 @@ export class NodeAdapter implements RealmAdapter {
     }
     let absolutePath = this.pathInRealm(path);
     // Asynchronous on purpose: on a network filesystem a listing is a round
-    // trip, and this generator runs on the request path and in the
-    // cross-instance directory refresh, neither of which may block the event
-    // loop. A missing directory lists as empty.
-    let entries: Dirent[];
+    // trip, and this generator runs on the request path, which must not block
+    // the event loop. A missing directory lists as empty.
+    let entries: DirectoryEntry[];
     try {
-      entries = await fsExtra.readdir(absolutePath, { withFileTypes: true });
+      entries = await listDirectory(absolutePath);
     } catch (err: any) {
       if (err?.code === 'ENOENT') {
         return;
       }
       throw err;
     }
-    for (let entry of entries) {
-      let isDirectory = entry.isDirectory();
-      let isFile = entry.isFile();
-      if (!isDirectory && !isFile) {
-        continue;
+    for (let { name, kind } of entries) {
+      yield { name, path: join(path, name), kind };
+    }
+  }
+
+  // Reading the start of a directory is enough: before the kernel answers it,
+  // it asks the server whether the directory changed, and drops every answer
+  // it cached about the directory's names when it did.
+  async revalidateDirectory(path: LocalPath): Promise<void> {
+    try {
+      await touchDirectory(this.pathInRealm(path));
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT') {
+        throw err;
       }
-      let { name } = entry;
-      yield {
-        name,
-        path: join(path, name),
-        kind: isDirectory ? 'directory' : 'file',
-      };
     }
   }
 

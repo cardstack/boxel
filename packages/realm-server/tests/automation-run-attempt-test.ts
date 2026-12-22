@@ -222,6 +222,7 @@ module(basename(import.meta.filename), function (hooks) {
       commit,
       meteredCharges,
       failuresBeforePause,
+      fileLimits,
       workerLog = log,
       reportRunChange,
     }: {
@@ -238,6 +239,7 @@ module(basename(import.meta.filename), function (hooks) {
       commit?: (send: () => Promise<Response>) => Promise<Response>;
       meteredCharges?: MeteredCharges;
       failuresBeforePause?: number;
+      fileLimits?: { folder: number; total: number };
       reportRunChange?: ReportRunChange;
     } = {},
   ) {
@@ -281,6 +283,7 @@ module(basename(import.meta.filename), function (hooks) {
         admissionChecks: testAutomationAdmissionChecks,
         meteredCharges,
         failuresBeforePause,
+        fileLimits,
         reportRunChange,
         log: workerLog,
       },
@@ -1005,6 +1008,45 @@ module(basename(import.meta.filename), function (hooks) {
       (await getAutomationRun(dbAdapter, second.id))?.state,
       'error',
       'the run that tripped the pause keeps its own error, not a cancel',
+    );
+  });
+
+  test('a run that takes its automation to the file limit completes, and pauses the automation', async function (assert) {
+    let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
+    await query(dbAdapter, [
+      'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
+      param(automationId),
+      ',',
+      param(ri(realm.url)),
+      ',',
+      param(OWNER),
+      ", 'active', '{}'::jsonb, '{}'::jsonb, now())",
+    ]);
+    let states: string[] = [];
+    for (let name of ['first', 'second']) {
+      let run = await newRun({ trigger: 'nightly' });
+      let result = await attempt(
+        run,
+        stubTab([], {
+          writes: { [`out/${name}.txt`]: name },
+          answer: { state: 'complete' },
+        }),
+        {
+          input: { triggerKind: undefined },
+          fileLimits: { folder: 2, total: 100 },
+        },
+      );
+      let [row] = await query(dbAdapter, [
+        'SELECT state, pause_reason FROM automations WHERE automation_id =',
+        param(automationId),
+      ]);
+      states.push(`${result.state}: ${row?.pause_reason ?? row?.state}`);
+    }
+    assert.deepEqual(states, ['complete: active', 'complete: too-many-files']);
+    assert.strictEqual(
+      await readFile('out/second.txt'),
+      'second',
+      'the run that reached the limit keeps what it wrote',
     );
   });
 
