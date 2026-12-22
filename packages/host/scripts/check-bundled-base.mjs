@@ -134,7 +134,7 @@ function main() {
     }
     let code = readFileSync(file, 'utf8');
 
-    for (let specifier of runtimeImports(code)) {
+    for (let specifier of runtimeImports(code, file)) {
       if (PREFIXES.some((prefix) => specifier.startsWith(prefix))) {
         prefixedViolations.push(`${name} imports ${specifier}`);
       }
@@ -144,7 +144,7 @@ function main() {
       }
     }
 
-    for (let { construct, line, source } of loaderOnlyUses(code)) {
+    for (let { construct, line, source } of loaderOnlyUses(code, file)) {
       if (!LOADER_ONLY_ALLOWED[name]?.[construct]) {
         loaderOnlyViolations.push(
           `${name}:${line} uses ${construct}: ${source}`,

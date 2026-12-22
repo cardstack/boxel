@@ -34,6 +34,9 @@ test('ignores imports written in comments and strings', () => {
     "await import('@cardstack/pretui/lazy');",
     '`;',
     "const message = 'fetch() not supported';",
+    'export const EXAMPLE = `',
+    "import StringField from '@cardstack/base/string';",
+    '`;',
   ].join('\n');
   assert.deepEqual(runtimeImports(code), []);
   assert.deepEqual(loaderOnlyUses(code), []);
@@ -80,6 +83,19 @@ test('a regular expression, or a division that looks like one, does not hide wha
       line: 6,
       source: 'let mid = rect.width! / 2; fetch(url); let ok = !/x/.test(s);',
     },
+  ]);
+});
+
+test('a regular expression it cannot tell from division fails loudly', () => {
+  for (let code of [
+    'if (s) /`/.test(s);\nreturn fetch(s);',
+    'function f() {}\n/`/.test(s);\nfetch(s);',
+  ]) {
+    assert.throws(() => loaderOnlyUses(code, 'example.ts'), /example\.ts/);
+    assert.throws(() => runtimeImports(code, 'example.ts'), /example\.ts/);
+  }
+  assert.deepEqual(runtimeImports("export default /`/;\nimport('./y');"), [
+    './y',
   ]);
 });
 

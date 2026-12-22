@@ -242,7 +242,7 @@ function main() {
       continue;
     }
     let code = readFileSync(file, 'utf8');
-    for (let specifier of runtimeImports(code)) {
+    for (let specifier of runtimeImports(code, file)) {
       if (specifier.startsWith(PREFIX)) {
         prefixedViolations.push(`${name} imports ${specifier}`);
       }
@@ -251,7 +251,7 @@ function main() {
         closureViolations.push(`${name} imports ${target}`);
       }
     }
-    for (let { construct, line, source } of loaderOnlyUses(code)) {
+    for (let { construct, line, source } of loaderOnlyUses(code, file)) {
       if (!LOADER_ONLY_ALLOWED[name]?.[construct]) {
         loaderOnlyViolations.push(
           `${name}:${line} uses ${construct}: ${source.slice(0, 120)}`,
@@ -268,7 +268,7 @@ function main() {
   ]) {
     for (let file of sourceFiles(dir, /\.(gts|ts)$/)) {
       let code = readFileSync(file, 'utf8');
-      for (let specifier of runtimeImports(code)) {
+      for (let specifier of runtimeImports(code, file)) {
         let target = pretuiTargetOf(specifier, file);
         if (target && !bundled.has(target)) {
           closureViolations.push(

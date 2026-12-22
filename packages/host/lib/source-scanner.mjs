@@ -30,15 +30,17 @@ const KEYWORDS_BEFORE_EXPRESSION = new Set([
   'throw',
   'yield',
   'await',
+  'default',
 ]);
 
-// `{ text, inCode }`: `text` is the source with its comments blanked to spaces,
+// `{ text, inCode, unclosed }`: `text` is the source with its comments blanked to spaces,
 // keeping newlines, so every offset still lines up with the real source.
 // `inCode[i]` is 1 when character `i` is executable code.
 function scanSource(code) {
   let n = code.length;
   let text = code.split('');
   let inCode = new Uint8Array(n);
+  let unclosed = false;
 
   let blank = (from, to) => {
     for (let k = from; k < to; k++) {
@@ -128,6 +130,7 @@ function scanSource(code) {
         i = codeUntil(i + 2, true) - 1;
       }
     }
+    unclosed = true;
     return n;
   };
 
@@ -176,7 +179,24 @@ function scanSource(code) {
   };
 
   codeUntil(0, false);
-  return { text: text.join(''), inCode };
+  return { text: text.join(''), inCode, unclosed };
+}
+
+// A template literal that runs to the end of the file almost always means a
+// regular expression holding a backtick was read as division: after `)` or
+// `}` the preceding character can't tell them apart. Everything after it would
+// be skipped, so the lints fail loudly instead of passing.
+function scanCode(code, file) {
+  let scanned = scanSource(code);
+  if (scanned.unclosed) {
+    throw new Error(
+      `${file ?? 'source'}: a template literal runs to the end of the file, so ` +
+        `the code after it can't be checked. A regular expression holding a ` +
+        `backtick right after \`)\` or \`}\` reads as one; write the ` +
+        `backtick in it as \\x60.`,
+    );
+  }
+  return scanned;
 }
 
 // The source with its comments blanked and everything else, strings included,
@@ -192,19 +212,21 @@ const RUNTIME_IMPORT =
   /(?:^|\n)\s*(?:import|export)\s+(?!type\s)(?:[^;'"]*?\sfrom\s*)?['"]([^'"]+)['"]/g;
 const DYNAMIC_IMPORT = /(?:^|[^.\w$])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
-export function runtimeImports(code) {
-  let { text, inCode } = scanSource(code);
+export function runtimeImports(code, file) {
+  let { text, inCode } = scanCode(code, file);
   let found = [];
   for (let pattern of [RUNTIME_IMPORT, DYNAMIC_IMPORT]) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(text))) {
       let keyword = match.index + match[0].search(/import|export/);
-      if (inCode[keyword]) {
+      let beforeSpecifier =
+        match.index + match[0].search(/\S\s*['"][^'"]+['"]\s*\)?$/);
+      if (inCode[keyword] && inCode[beforeSpecifier]) {
         found.push(match[1]);
       } else {
-        // A match that starts in a string can run on into a real import, so
-        // look again from just past where it started.
+        // A match that starts or ends in a string can run on into a real
+        // import, so look again from just past where it started.
         pattern.lastIndex = match.index + 1;
       }
     }
@@ -224,8 +246,8 @@ const LOADER_ONLY = {
 
 // Each use of a `LOADER_ONLY` construct in code, as `{ construct, line,
 // source }`, where `source` is the trimmed text of its line.
-export function loaderOnlyUses(code) {
-  let { text, inCode } = scanSource(code);
+export function loaderOnlyUses(code, file) {
+  let { text, inCode } = scanCode(code, file);
   let lines = text.split('\n');
   let uses = [];
   for (let [construct, pattern] of Object.entries(LOADER_ONLY)) {
