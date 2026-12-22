@@ -261,6 +261,8 @@ class ModuleReader {
       refOf: (node) => this.#refOf(node),
       marker: (reason, node) => this.#marker(reason, node),
       consts,
+      inlineDefinition: (node, local) =>
+        this.#readInlineDefinition(node, local),
       inBaseRealm: baseModuleURL !== undefined,
     };
     for (let statement of program.body) {
@@ -559,6 +561,25 @@ class ModuleReader {
     }
   }
 
+  // `contains(enumField(Base, { … }))`, with or without `markDefinition(…)`
+  // around the call: the same class a binding would give, under `local`. A
+  // later field of the same name replaces it, as it replaces the field.
+  #readInlineDefinition(node: t.Node, local: string): Ref | undefined {
+    let marked =
+      node.type === 'CallExpression' &&
+      this.#platform.is(node.callee, 'mark-definition', 'markDefinition');
+    let call =
+      marked && (node as t.CallExpression).arguments[0]
+        ? unwrap((node as t.CallExpression).arguments[0])
+        : node;
+    if (!this.#isEnumField(call)) {
+      return undefined;
+    }
+    this.classes = this.classes.filter((c) => c.local !== local);
+    this.#readEnumField(call as t.CallExpression, local, spanOf(node), marked);
+    return { kind: 'local', name: local };
+  }
+
   // A binding the parser can't read as a class: recorded with a
   // `class-factory` marker in place of `extends`, so a definition that reaches
   // it is rejected.
@@ -659,9 +680,12 @@ class ModuleReader {
         }
       }
     }
+    // Members may record classes of their own, which follow this one in
+    // source order.
+    let at = this.classes.length;
     let { icon, fields, operations, primitive, serializerName, overrides } =
-      readClassMembers(node.body, this.#ctx);
-    this.classes.push({
+      readClassMembers(node.body, local, this.#ctx);
+    this.classes.splice(at, 0, {
       local,
       form: 'class',
       extends: extendsRef,

@@ -50,7 +50,9 @@ export type Ref =
 
 export interface ClassIR {
   // The binding name; 'default' for `export default class {}` and for a
-  // default export built by a call, since no binding can have that name.
+  // default export built by a call, since no binding can have that name; and
+  // `Owner.field` for an `enumField(…)` written as a field's type, which no
+  // binding can have either.
   local: string;
   form: 'class' | 'enumField';
   // For enumField, the Base argument. A class built by any other call
