@@ -186,12 +186,11 @@ export default class BrokenLink extends GlimmerComponent<{
     return `${n} additional error${n === 1 ? '' : 's'}`;
   }
 
-  // The trigger controls the overlay by id; the overlay and tip anchor by
-  // dashed-ident. All must be unique per instance so multiple broken links on a
-  // page don't cross-trigger.
-  private overlayId = `broken-link-reveal-${guidFor(this)}`;
-  private anchorName = `--${this.overlayId}`;
-  private overlayAnchorName = `--${this.overlayId}-ov`;
+  // The guid only names the anchors the overlay and tip position against, so
+  // each instance's overlay anchors to its own trigger.
+  private anchorBase = `broken-link-reveal-${guidFor(this)}`;
+  private anchorName = `--${this.anchorBase}`;
+  private overlayAnchorName = `--${this.anchorBase}-ov`;
   private get triggerStyle() {
     return htmlSafe(`anchor-name: ${this.anchorName}`);
   }
@@ -417,7 +416,6 @@ export default class BrokenLink extends GlimmerComponent<{
           or AI consumer can always recover the failure; it becomes visible only
           when the trigger opens it. }}
       <div
-        id={{this.overlayId}}
         class='overlay'
         style={{this.overlayStyle}}
         data-broken-link-overlay

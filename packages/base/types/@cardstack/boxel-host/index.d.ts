@@ -12,8 +12,9 @@ declare module '@cardstack/boxel-host/commands/*' {
 
 // The card runtime components (CardContainer, RealmIcon, BrokenLink), for
 // programs that compile base without host sources. A wildcard, unlike an
-// exact module name, loses to a `paths` match, so programs that map
-// `@cardstack/boxel-host/components/*` onto host get the real signatures.
+// exact module name, loses to a `paths` match, so programs that map the three
+// `@cardstack/boxel-host/components/<name>` specifiers onto host get the real
+// signatures.
 declare module '@cardstack/boxel-host/components/*' {
   const mod: any;
   export default mod;

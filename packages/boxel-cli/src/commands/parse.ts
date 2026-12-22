@@ -834,10 +834,16 @@ export async function runGlintCheck(
           // `lib/pdfjs-loader`); `lib` is among the bundled host-app
           // subdirs.
           '@cardstack/boxel-host/lib/*': [`${HOST_APP_PATH}/lib/*`],
-          // The card runtime components (CardContainer, RealmIcon,
-          // BrokenLink) card code imports from host.
-          '@cardstack/boxel-host/components/*': [
-            `${HOST_APP_PATH}/components/*`,
+          // The card runtime components card code imports from host. Only
+          // these three, the ones host serves to card code, resolve.
+          '@cardstack/boxel-host/components/card-container': [
+            `${HOST_APP_PATH}/components/card-container`,
+          ],
+          '@cardstack/boxel-host/components/realm-icon': [
+            `${HOST_APP_PATH}/components/realm-icon`,
+          ],
+          '@cardstack/boxel-host/components/broken-link': [
+            `${HOST_APP_PATH}/components/broken-link`,
           ],
           '@cardstack/boxel-ui/*': [`${BOXEL_UI_PATH}/*`],
           ...(BOXEL_ICONS_PATHS

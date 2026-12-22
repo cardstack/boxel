@@ -9,7 +9,7 @@ atoms. If your parent's design language disagrees (an editorial design wants
 
 This file documents EXACTLY what the host injects and EXACTLY how the parent
 overrides it. Source: `packages/base/field-component.gts` +
-`packages/boxel-ui/src/components/card-container/index.gts` in the
+`packages/host/app/components/card-container.gts` in the
 Boxel monorepo.
 
 **Related but distinct concern — Host-mode click-through.** When you render
@@ -62,11 +62,11 @@ When you write `<@fields.featured @format='<F>' />`, the rendered DOM is:
 ## Default CSS the host applies (every parent inherits this)
 
 ```css
-/* From card-container/index.gts — global so it can be styled anywhere */
+/* From host's card-container.gts — global so it can be styled anywhere */
 :global(.boxel-card-container) {
   position: relative;
   background-color: var(--background, var(--boxel-light));
-  border-radius: var(--_boxel-radius);
+  border-radius: var(--boxel-radius);
   color: var(--foreground, var(--boxel-dark));
   height: 100%;
   width: 100%;
@@ -109,7 +109,7 @@ When you write `<@fields.featured @format='<F>' />`, the rendered DOM is:
 **The five most common consequences:**
 
 1. **Rounded corners on every embedded child** — `border-radius:
-var(--_boxel-radius)` is the Boxel default (`0.5rem`-ish). Sharp-corner
+var(--boxel-radius)` is the Boxel default (`0.625rem`). Sharp-corner
    designs need to override this.
 2. **A 1px halo around the chrome** — `box-shadow: 0 0 0 1px var(--border)`
    when `--boundaries` is on (default).
@@ -129,17 +129,17 @@ var(--_boxel-radius)` is the Boxel default (`0.5rem`-ish). Sharp-corner
 If the linked card has `cardInfo.theme` AND the theme sets the variables,
 the cascade carries values into the wrapper without `:deep()`:
 
-| Token the theme sets | Effect on the wrapper                                            |
-| -------------------- | ---------------------------------------------------------------- |
-| `--background`       | wrapper background                                               |
-| `--foreground`       | text color inside                                                |
-| `--border`           | the 1px halo color (only visible if `--boundaries` is on)        |
-| `--radius`           | cascades into `--_boxel-radius` IF the card has `--themed` class |
+| Token the theme sets | Effect on the wrapper                                     |
+| -------------------- | --------------------------------------------------------- |
+| `--background`       | wrapper background                                        |
+| `--foreground`       | text color inside                                         |
+| `--border`           | the 1px halo color (only visible if `--boundaries` is on) |
+| `--radius`           | the wrapper's corner radius (`--boxel-radius`)            |
 
-Caveat: the wrapper's `--themed` class is only added when `hasTheme(card)`
-is true on the _linked_ card. If your performer / venue / listing instances
-DON'T have `cardInfo.theme`, the wrapper won't pick up your `--radius: 0`
-from the parent.
+Caveat: a _linked_ card that has its own `cardInfo.theme` resets these
+tokens at its wrapper, so its own theme's values win over the parent's. A
+linked card without a theme inherits the parent's values, such as
+`--radius: 0`.
 
 ### Layer 1 — `:deep()` from the parent's `<style scoped>` (the workhorse)
 
@@ -775,7 +775,7 @@ distinguish themselves from the surrounding card — `--card` +
 ### When your design genuinely demands a specific outer treatment
 
 Put it on the **Theme card**, not the child's format CSS. The
-CardContainer's `--themed` cascade picks up `--radius`, `--background`,
+CardContainer picks up `--radius`, `--background`,
 `--border`, `--foreground` from the theme and applies them at the wrapper.
 Every card linked to that theme inherits the outer treatment without
 competing with the host.
@@ -784,7 +784,7 @@ An editorial sharp-corner aesthetic, for example:
 
 ```
 Theme/<name>.json cssVariables:
-  --radius: 0;                /* ← wrapper picks up via --_boxel-radius */
+  --radius: 0;                /* ← wrapper picks up via --boxel-radius */
   --background: #f4eee1;      /* ← wrapper background = brand paper */
   --border: #1a1814;          /* ← halo when --boundaries on = brand ink */
 ```
@@ -839,8 +839,8 @@ Design the content; trust the wrapper.
 
 In the Boxel monorepo:
 
-- `packages/boxel-ui/src/components/card-container/index.gts` —
-  CardContainer + the global selector + `--themed` cascade
+- `packages/host/app/components/card-container.gts` —
+  CardContainer + the global selector + the theme token cascade
 - `packages/base/field-component.gts` — per-format classes +
   `displayContainer` arg
 - `packages/catalog-realm/crm-app/contact.gts` — production examples of

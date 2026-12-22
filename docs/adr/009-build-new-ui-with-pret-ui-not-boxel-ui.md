@@ -56,7 +56,7 @@ Each kind of boxel-ui export has a destination:
 - Components go to Pret UI, or to host when only host uses them.
 - The card runtime components, which the card API renders around and in
   place of cards (CardContainer, RealmIcon and BrokenLink), go to host, which
-  serves them to card code as `@cardstack/boxel-host/components/*`. They are
+  serves them to card code as `@cardstack/boxel-host/components/<name>`. They are
   part of the platform runtime rather than a library cards choose from.
 - Helpers and modifiers go to Pret UI when cards can use them, and to host
   otherwise.
@@ -129,8 +129,8 @@ Pret UI must stand alone (§1.6).
 Freezing boxel-ui (§1.2) stops the overlap from growing. Allowing boxel-ui
 imports where Pret UI has no counterpart (§1.3), and letting old imports move
 when their code is touched (§1.4), keeps the migration from blocking
-unrelated work. Some boxel-ui components, such as the card and field
-containers the card API renders, have no Pret UI counterpart yet.
+unrelated work. Some boxel-ui components, such as `FittedCard` and
+`FilterList`, have no Pret UI counterpart yet.
 
 Not everything in boxel-ui belongs in Pret UI. Pret UI is for what cards can
 use. Host chrome such as card headers and pickers serves operator mode only,

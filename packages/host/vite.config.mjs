@@ -457,7 +457,7 @@ export default defineConfig(({ mode }) => ({
       // The card runtime components, which externals.ts shims as
       // `@cardstack/boxel-host/components/<name>`.
       {
-        find: /^@cardstack\/boxel-host\/components\/(.*)$/,
+        find: /^@cardstack\/boxel-host\/components\/(card-container|realm-icon|broken-link)$/,
         replacement: path.join(__dirname, 'app', 'components', '$1'),
       },
       { find: 'path', replacement: require.resolve('path-browserify') },

@@ -100,7 +100,7 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   );
   // Host owns the card runtime components card code renders: CardContainer,
   // RealmIcon and BrokenLink. Card code imports them from
-  // `@cardstack/boxel-host/components/*`, and the deprecated boxel-ui path
+  // `@cardstack/boxel-host/components/<name>`, and the deprecated boxel-ui path
   // serves the same modules, since no user-realm card relies on an argument or
   // knob the host versions dropped.
   virtualNetwork.shimModule(

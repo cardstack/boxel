@@ -2,7 +2,9 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { themeScopedCss } from '@cardstack/pretui/theme-scoped-css';
 
-import { cn, element, sanitizeHtml } from '@cardstack/boxel-ui/helpers';
+import { cn, element } from '@cardstack/boxel-ui/helpers';
+
+import { sanitizeHtml } from '@cardstack/runtime-common';
 
 // The container every card renders in. Card code imports it as
 // `@cardstack/boxel-host/components/card-container`; the deprecated

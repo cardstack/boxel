@@ -32,7 +32,15 @@
       "@cardstack/boxel-host/tools/*": ["app/tools/*"],
       "@cardstack/boxel-host/commands/*": ["app/tools/*"],
       "@cardstack/boxel-host/lib/*": ["app/lib/*"],
-      "@cardstack/boxel-host/components/*": ["app/components/*"],
+      "@cardstack/boxel-host/components/card-container": [
+        "app/components/card-container"
+      ],
+      "@cardstack/boxel-host/components/realm-icon": [
+        "app/components/realm-icon"
+      ],
+      "@cardstack/boxel-host/components/broken-link": [
+        "app/components/broken-link"
+      ],
       "@cardstack/base/*": [
         "../base/*.gts",
         "../base/*.ts",

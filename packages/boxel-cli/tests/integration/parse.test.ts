@@ -47,8 +47,8 @@ async function parseFixture(name: string): Promise<ParseRealmResult> {
 //     (the `realmURL` symbol, the `Query` type).
 //   - boxel-host-tools: the `@cardstack/boxel-host/tools/*` alias + the
 //     bundled `tools/` source.
-//   - boxel-host-components: the `@cardstack/boxel-host/components/*`
-//     alias + the bundled `components/` source (CardContainer,
+//   - boxel-host-components: the `@cardstack/boxel-host/components/<name>`
+//     aliases + the bundled `components/` source (CardContainer,
 //     RealmIcon).
 //   - helpers-and-fields: a `@cardstack/boxel-ui/helpers` call
 //     (`formatDateTime` with its `format` named arg) plus direct
@@ -66,7 +66,7 @@ const CLEAN_FIXTURES: { name: string; covers: string }[] = [
   { name: 'boxel-host-tools', covers: '@cardstack/boxel-host/tools/* import' },
   {
     name: 'boxel-host-components',
-    covers: '@cardstack/boxel-host/components/* import',
+    covers: '@cardstack/boxel-host/components/<name> import',
   },
   {
     name: 'helpers-and-fields',
@@ -149,7 +149,7 @@ describe('boxel parse (against the installed CLI)', () => {
       ]);
 
       // An invalid argument to a host component imported from
-      // `@cardstack/boxel-host/components/*` is caught, so the component's
+      // `@cardstack/boxel-host/components/<name>` is caught, so the component's
       // signature reached the card.
       let badArg = result.errors.find(
         (e) => e.file === 'bad-card-container.gts',
@@ -174,6 +174,23 @@ describe('boxel parse — glimmer-motion and Choreo subpaths', () => {
       expect(messages).toContain("Cannot find module 'glimmer-motion/scroll'");
       expect(messages).toContain(
         "Cannot find module '@cardstack/choreo/easings'",
+      );
+      expect(messages).not.toContain(NOTHING_CHECKED);
+    },
+    { timeout: 180_000 },
+  );
+});
+
+describe('boxel parse — host components', () => {
+  it(
+    'rejects a host component the host does not serve to cards',
+    async () => {
+      let result = await parseFixture('host-component-unshimmed');
+      expect(result.status).toBe('failed');
+
+      let messages = result.errors.map((e) => e.message).join('\n');
+      expect(messages).toContain(
+        "Cannot find module '@cardstack/boxel-host/components/card-pill'",
       );
       expect(messages).not.toContain(NOTHING_CHECKED);
     },
