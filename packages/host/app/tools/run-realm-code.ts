@@ -479,19 +479,19 @@ type WriteFile = (
   options?: { lint?: boolean },
 ) => Promise<string | undefined>;
 
-// The most definition syntax issues a saved file's result names. The rest are
+// The most definition syntax issues named for one saved file. The rest are
 // counted.
 const MAX_SYNTAX_ISSUES = 10;
 
-// What a saved file's result adds when lint found card definitions in it that
-// are outside the supported syntax.
-function syntaxIssuesNote(issues: string[] | undefined): string {
+// What a run's result, or its failure report, adds about a saved file when lint
+// found card definitions in it that are outside the supported syntax.
+function syntaxIssuesNote(url: string, issues: string[] | undefined): string {
   if (!issues?.length) {
     return '';
   }
   let named = issues.slice(0, MAX_SYNTAX_ISSUES).join('; ');
   let rest = issues.length - MAX_SYNTAX_ISSUES;
-  return ` Lint reported on its card definition syntax, which didn't stop the save: ${named}${rest > 0 ? `; and ${rest} more` : ''}`;
+  return ` Lint reported on the card definition syntax of ${url}, which didn't stop the save: ${named}${rest > 0 ? `; and ${rest} more` : ''}`;
 }
 
 // Saves the card instances realm.cards.update changed, all or none, in one
@@ -4505,7 +4505,11 @@ function fileDiff(session: RealmFsSession, url: string): string | undefined {
 
 // What a failed run reports: the error, and everything the run already did,
 // so the model knows what state it left and a retry does not repeat it.
-function failureReport(session: RealmFsSession, error: unknown): string {
+function failureReport(
+  session: RealmFsSession,
+  error: unknown,
+  syntaxIssues: Map<string, string[]>,
+): string {
   // Writes are saved as they happen, so a failed run can have saved some
   // files already. Name them, so the model knows what state it left.
   let message = describeError(error);
@@ -4524,6 +4528,9 @@ function failureReport(session: RealmFsSession, error: unknown): string {
     saved.length > 0
       ? `${sentence} Files already saved by this run: ${saved.join(', ')}`
       : `${sentence} No file was saved.`;
+  for (let url of saved) {
+    report += syntaxIssuesNote(url, syntaxIssues.get(url));
+  }
   if (session.deleted.size > 0) {
     report += ` Files this run created and already deleted: ${[...session.deleted].join(', ')}`;
   }
@@ -5205,7 +5212,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let isGated = (realm: string) =>
       (gateOfRun ??= this.featureGate(roomId))(realm);
     // What lint says about the definition syntax of each module the run
-    // wrote, by file URL, as of the module's last write.
+    // saved, by file URL, as of the module's last save.
     let syntaxIssues = new Map<string, string[]>();
     // A script fixed after a failure runs again in a fresh session: it made
     // no realm call the first time, so there is nothing to carry over.
@@ -5387,9 +5394,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
               : []),
             ...(fixed ? [fixed.rejected] : []),
           ];
-          throw new Error([failureReport(session, error), ...notes].join(' '), {
-            cause: error,
-          });
+          throw new Error(
+            [failureReport(session, error, syntaxIssues), ...notes].join(' '),
+            {
+              cause: error,
+            },
+          );
         }
         code = fixed.code;
         fixActivity.push(fixed.activity);
@@ -5405,7 +5415,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
       await session.saveCardUpdates();
     } catch (error) {
       this.publishEdits(session);
-      throw new Error(failureReport(session, error), { cause: error });
+      throw new Error(failureReport(session, error, syntaxIssues), {
+        cause: error,
+      });
     }
     this.publishEdits(session);
     // what the run read and copied, said once, after its own steps
@@ -5442,7 +5454,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
               detail: withCardChanges(
                 session.binary.has(fileUrl)
                   ? 'Binary file saved.'
-                  : `Source saved; correctness validation will run after this tool result.${syntaxIssuesNote(syntaxIssues.get(fileUrl))}`,
+                  : `Source saved; correctness validation will run after this tool result.${syntaxIssuesNote(fileUrl, syntaxIssues.get(fileUrl))}`,
                 fileCardChanges(session, fileUrl),
               ),
               diff: fileDiff(session, fileUrl),
@@ -5766,6 +5778,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     options?: { lint?: boolean },
     syntaxIssues?: Map<string, string[]>,
   ): Promise<string | undefined> {
+    let issues: string[] = [];
     if (options?.lint !== false && /\.(gts|ts)$/.test(url)) {
       let lint = await new LintAndFixTool(this.toolContext).execute({
         realm: this.realm.realmOf(rri(url))!,
@@ -5778,10 +5791,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       if (errors.length) {
         throw new Error(`Lint errors in ${url}: ${errors.join('; ')}`);
       }
-      syntaxIssues?.set(
-        url,
-        (lint.lintIssues ?? []).filter(isDefinitionSyntaxIssue),
-      );
+      issues = (lint.lintIssues ?? []).filter(isDefinitionSyntaxIssue);
       content = lint.output;
     }
     // what is left to write is what the file holds: nothing to save
@@ -5812,6 +5822,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       resetLoader: /\.(gts|ts)$/.test(url),
       clientRequestId,
     });
+    syntaxIssues?.set(url, issues);
     return content;
   }
 
