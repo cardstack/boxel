@@ -1,0 +1,256 @@
+import type { SerializeOpts } from '@cardstack/base/card-api';
+
+import type { ResolvedDefinition } from '../definition-resolver/types.ts';
+import type { SingleCardDocument } from '../document-types.ts';
+import { internalKeyOf } from '../internal-key.ts';
+import {
+  isPrefixForm,
+  resolveRRIReference,
+  rri,
+} from '../realm-identifiers.ts';
+import type {
+  CardFields,
+  LooseCardResource,
+  Meta,
+  Relationship,
+} from '../resource-types.ts';
+import { getSerializer, type SerializerName } from '../serializers/index.ts';
+import { maybeRelativeReference } from '../url.ts';
+import {
+  mapModule,
+  readStoredFields,
+  type CardContext,
+  type StoredFields,
+  type StoredValue,
+} from './stored-fields.ts';
+
+export interface CardRowInput extends CardContext {
+  realmURL: URL;
+  // The card's own resource, as its file holds it.
+  resource: LooseCardResource;
+}
+
+// The part of a card's index row that comes from its file and the names of
+// its types alone.
+export interface CardRow {
+  // The card's document, without its computed fields.
+  serialized: SingleCardDocument;
+  // The card's own type, then each type it adopts from, through `BaseDef`.
+  types: string[];
+  displayNames: string[];
+}
+
+const baseDefKey = '@cardstack/base/card-api/BaseDef';
+
+// Computes a card's row without loading its code. It writes the document the
+// browser's index visit does (`packages/host/app/routes/render/meta.ts`,
+// through `serializeCard` in `packages/base/card-serialization.ts`), but for
+// the links whose targets the browser loaded (see `relativeTo`). Throws when
+// the file holds a value its field can't, as hydrating the card does.
+export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
+  let stored = await readStoredFields(input.resource, input);
+  let { codeRef, extends: ancestors, displayNames } = stored.definition;
+  let types = [codeRef, ...ancestors].map((ref) => internalKeyOf(ref));
+  if (types[types.length - 1] !== baseDefKey) {
+    types.push(baseDefKey);
+  }
+  let { attributes, relationships, meta } = serializeFields(stored, {
+    id: input.id,
+    relativize: (reference) => relativeTo(input, reference),
+  });
+  return {
+    serialized: {
+      data: {
+        type: 'card',
+        id: input.id,
+        attributes,
+        ...(Object.keys(relationships).length > 0 ? { relationships } : {}),
+        meta: { ...meta, realmURL: input.realmURL.href },
+      },
+    } as SingleCardDocument,
+    types,
+    displayNames,
+  };
+}
+
+// How the document spells a reference: a prefix-form one as it is, and any
+// other relative to the card when both are in its realm. This is
+// `relativeReferenceFor` in `packages/base/card-serialization.ts`.
+//
+// `reference` is a link as the file spells it. The browser does the same for a
+// link it didn't load, but spells a loaded target by the target's own `id`,
+// which has no `.json` and is in prefix form for a realm that has one.
+function relativeTo({ id, realmURL }: CardRowInput, reference: string): string {
+  return isPrefixForm(reference)
+    ? reference
+    : maybeRelativeReference(
+        rri(resolveRRIReference(reference, id)),
+        id,
+        realmURL,
+      );
+}
+
+interface SerializeContext {
+  id: string;
+  relativize(reference: string): string;
+}
+
+interface SerializedFields {
+  attributes: Record<string, unknown>;
+  // Keyed by path: `field`, `field.N`, and `field.nested` or `field.N.nested`
+  // for a link inside a compound value.
+  relationships: Record<string, Relationship>;
+  meta: Meta;
+}
+
+function serializeFields(
+  stored: StoredFields,
+  context: SerializeContext,
+): SerializedFields {
+  let attributes: SerializedFields['attributes'] = {};
+  let relationships: SerializedFields['relationships'] = {};
+  let fields: CardFields = {};
+  let adoptsFrom = ({ codeRef }: ResolvedDefinition) =>
+    mapModule(codeRef, context.relativize);
+
+  for (let [name, id] of Object.entries(stored.definition.fields)) {
+    let field = stored.definition.fieldDefs[id];
+    // `id` is the resource's, not an attribute. A query's results change
+    // without the card changing, so the index leaves them out.
+    if (name === 'id' || field.isComputed || field.query) {
+      continue;
+    }
+    let value: StoredValue | undefined = stored.values.get(name);
+    if (!value) {
+      if (field.type === 'contains') {
+        attributes[name] = null;
+      }
+      continue;
+    }
+    switch (value.kind) {
+      case 'primitive': {
+        // Only a card's own fields take on the subtype the file names.
+        let subtype = stored.isCard ? stored.subtypes.get(name) : undefined;
+        attributes[name] = serialize(
+          subtype ? subtype.serializerName : field.serializerName,
+          value.value,
+          context,
+        );
+        if (subtype) {
+          fields[name] = { adoptsFrom: adoptsFrom(subtype) };
+        }
+        break;
+      }
+      case 'primitives':
+        attributes[name] =
+          value.values?.map(
+            (item) => serialize(field.serializerName, item, context) ?? null,
+          ) ?? null;
+        for (let i of value.values?.keys() ?? []) {
+          let key = `${name}.${i}`;
+          let subtype = stored.subtypes.get(key);
+          if (subtype) {
+            fields[key] = { adoptsFrom: adoptsFrom(subtype) };
+          }
+        }
+        break;
+      case 'compound': {
+        let nested = serializeFields(value.value, context);
+        attributes[name] = nested.attributes;
+        addNested(relationships, name, nested);
+        let meta = nestedMeta(
+          nested,
+          isDeclaredType(value.value, field.fieldOrCard) &&
+            !(stored.isCard && stored.subtypes.has(name)),
+        );
+        if (Object.keys(meta).length > 0) {
+          fields[name] = meta;
+        }
+        break;
+      }
+      case 'compounds': {
+        let items = value.values?.map((item) => serializeFields(item, context));
+        attributes[name] = items?.map((item) => item.attributes) ?? null;
+        let metas = (items ?? []).map((item, i) => {
+          addNested(relationships, `${name}.${i}`, item);
+          return nestedMeta(
+            item,
+            isDeclaredType(value.values![i], field.fieldOrCard),
+          );
+        });
+        if (metas.some((meta) => Object.keys(meta).length > 0)) {
+          fields[name] = metas;
+        }
+        break;
+      }
+      case 'link':
+        relationships[name] = linkTo(value.reference, context);
+        break;
+      case 'links':
+        if (value.references.length === 0) {
+          relationships[name] = linkTo(null, context);
+        }
+        for (let [i, reference] of value.references.entries()) {
+          relationships[`${name}.${i}`] = linkTo(reference, context);
+        }
+        break;
+    }
+  }
+  return {
+    attributes,
+    relationships,
+    meta: {
+      adoptsFrom: adoptsFrom(stored.definition),
+      ...(Object.keys(fields).length > 0 ? { fields } : {}),
+    },
+  };
+}
+
+function serialize(
+  serializerName: SerializerName | undefined,
+  value: unknown,
+  { id, relativize }: SerializeContext,
+): unknown {
+  if (value == null) {
+    return null;
+  }
+  return serializerName
+    ? getSerializer(serializerName).serialize(
+        value,
+        { data: { type: 'card', id, attributes: {} } },
+        undefined,
+        { maybeRelativeReference: relativize } satisfies SerializeOpts,
+      )
+    : value;
+}
+
+function linkTo(
+  reference: string | null,
+  { relativize }: SerializeContext,
+): Relationship {
+  return { links: { self: reference === null ? null : relativize(reference) } };
+}
+
+function addNested(
+  relationships: SerializedFields['relationships'],
+  path: string,
+  nested: SerializedFields,
+) {
+  for (let [key, relationship] of Object.entries(nested.relationships)) {
+    relationships[`${path}.${key}`] = relationship;
+  }
+}
+
+// What the document says of a compound value's type: nothing when it is the
+// one its field declares.
+function nestedMeta({ meta }: SerializedFields, asDeclared: boolean) {
+  let { adoptsFrom, ...rest } = meta;
+  return asDeclared ? rest : { adoptsFrom, ...rest };
+}
+
+function isDeclaredType(
+  { definition }: StoredFields,
+  declared: Parameters<typeof internalKeyOf>[0],
+): boolean {
+  return internalKeyOf(definition.codeRef) === internalKeyOf(declared);
+}

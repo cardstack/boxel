@@ -18,7 +18,7 @@ import {
   DefaultFormatsContextName,
   PermissionsContextName,
   getField,
-  identify,
+  identifyLineage,
   isCardInstance,
   type CodeRef,
   type Permissions,
@@ -205,24 +205,13 @@ export function getBoxComponent(
     CardOrFieldFormatComponent: BaseDefComponent;
     fields: FieldsTypeFor<BaseDef>;
   } {
-    let currentCardOrFieldClass: typeof BaseDef | null = cardOrField;
-    let effectiveCardOrFieldComponent: typeof BaseDef | undefined;
-    while (
-      opts?.componentCodeRef &&
-      !effectiveCardOrFieldComponent &&
-      currentCardOrFieldClass
-    ) {
-      let ref = identify(currentCardOrFieldClass);
-      if (isEqual(ref, opts.componentCodeRef)) {
-        effectiveCardOrFieldComponent = currentCardOrFieldClass;
-        break;
-      }
-      currentCardOrFieldClass = Reflect.getPrototypeOf(
-        currentCardOrFieldClass,
-      ) as typeof BaseDef | null;
-    }
-    if (!effectiveCardOrFieldComponent) {
-      effectiveCardOrFieldComponent = cardOrField;
+    let effectiveCardOrFieldComponent: typeof BaseDef = cardOrField;
+    if (opts?.componentCodeRef) {
+      let { componentCodeRef } = opts;
+      effectiveCardOrFieldComponent =
+        identifyLineage(cardOrField).find(({ ref }) =>
+          isEqual(ref, componentCodeRef),
+        )?.card ?? cardOrField;
     }
 
     let fields: FieldsTypeFor<BaseDef>;

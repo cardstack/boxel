@@ -7,6 +7,7 @@ import { isSerializerName, type SerializerName } from '../serializers/names.ts';
 import {
   assertParsed,
   baseDefRef,
+  canonical,
   cardDefRef,
   ClassGraph,
   exportedRefOf,
@@ -50,7 +51,7 @@ export async function resolveModuleDefinitions(
   ir: ModuleIR,
   context: ResolverContext,
 ): Promise<ResolvedModule> {
-  let graph = new ClassGraph(ir, context);
+  let graph = new ClassGraph(context, ir);
   let builder = new DefinitionResolver(graph, context);
   let names: Set<string>;
   try {
@@ -77,6 +78,25 @@ export async function resolveModuleDefinitions(
     }
   }
   return { definitions };
+}
+
+// Compiles the one definition a code ref names. It serves the refs no module's
+// definitions have an entry for: a class its module doesn't export, which is
+// named by the field that holds it or the class that extends it. Undefined
+// when the ref names something that isn't a card or field definition.
+export async function resolveDefinition(
+  codeRef: CodeRef,
+  context: ResolverContext,
+): Promise<ResolvedModuleDefinitions[string] | undefined> {
+  let graph = new ClassGraph(context);
+  try {
+    let definition = await new DefinitionResolver(graph, context).resolveRef(
+      codeRef,
+    );
+    return definition && { definition };
+  } catch (error) {
+    return { error: resolutionErrorOf(error) };
+  }
 }
 
 function resolutionErrorOf(error: unknown) {
@@ -108,6 +128,26 @@ class DefinitionResolver {
     this.#context = context;
   }
 
+  async resolveRef(codeRef: CodeRef): Promise<ResolvedDefinition | undefined> {
+    let target = await this.#targetOf(codeRef);
+    return (
+      target && (await this.resolve(target, await this.#canonicalRef(codeRef)))
+    );
+  }
+
+  // A code ref as the class it names is identified, whatever module, re-export
+  // or extension its author reached the class by.
+  async #canonicalRef(codeRef: CodeRef): Promise<CodeRef> {
+    let target = await this.#targetOf(codeRef);
+    let exported = target?.kind === 'class' ? exportedRefOf(target) : undefined;
+    if (exported) {
+      return exported;
+    }
+    return 'type' in codeRef
+      ? { ...codeRef, card: await this.#canonicalRef(codeRef.card) }
+      : { ...codeRef, module: canonical(codeRef.module) };
+  }
+
   // `address` is where the export was found, which names a definition that
   // has no identity of its own.
   async resolve(
@@ -118,6 +158,7 @@ class DefinitionResolver {
       return {
         ...baseDefDefinition(),
         extends: [],
+        displayNames: [],
         helpers: {},
         route: 'browser',
         translation: { status: 'authored' },
@@ -135,6 +176,7 @@ class DefinitionResolver {
     await this.#addReasons(shape, reasons);
     let operations = await this.#operationsOf(shape, reasons);
     let { depth } = familyOf(lineage);
+    let serializerName = serializerNameOf(lineage);
     let icon = await this.#iconOf(shape);
     return {
       ...shape.definition,
@@ -146,6 +188,8 @@ class DefinitionResolver {
           ? [baseDefRef]
           : []),
       ],
+      displayNames: displayNamesOf(lineage, depth),
+      ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
       route: 'browser',
       translation: reasons.list.length
@@ -502,6 +546,35 @@ function displayNameOf({ classes }: Lineage): string | null {
     }
   }
   return null;
+}
+
+// The names the base classes declare, which say nothing about a class that
+// inherits one.
+const BASE_DISPLAY_NAMES: Record<string, string> = {
+  Card: 'CardDef',
+  Field: 'FieldDef',
+  Base: 'BaseDef',
+};
+
+// The name JavaScript gives an `export default class {}`: the variable the
+// compiler assigns it to (`amd-transpile`).
+const NAMELESS_DEFAULT = '__default$0';
+
+// `depth` is how many of the classes to name; undefined for all of them.
+function displayNamesOf(
+  { classes, end }: Lineage,
+  depth: number | undefined,
+): string[] {
+  return classes.slice(0, depth).map(({ cls }, i) => {
+    let name = displayNameOf({ classes: classes.slice(i), end });
+    return name === null ||
+      (Object.hasOwn(BASE_DISPLAY_NAMES, name) &&
+        BASE_DISPLAY_NAMES[name] !== cls.local)
+      ? cls.local === 'default'
+        ? NAMELESS_DEFAULT
+        : cls.local
+      : name;
+  });
 }
 
 function serializerNameOf({ classes }: Lineage): SerializerName | undefined {
