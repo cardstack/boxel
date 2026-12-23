@@ -15,6 +15,7 @@ import type RealmServerService from '@cardstack/host/services/realm-server';
 
 import {
   canonicalRealmIdentifier,
+  innermostRealm,
   realmIdentifierSegments,
   realmURLDisplayText,
   resolvedRealmURLHref,
@@ -97,15 +98,14 @@ export default class RealmPicker extends Component<Signature> {
     if (!location) {
       return undefined;
     }
-    const target = canonicalRealmIdentifier(vn, location);
-    let best: string | undefined;
-    for (const identifier of this.realmServer.availableRealmIdentifiers) {
-      const realm = canonicalRealmIdentifier(vn, identifier);
-      if (target.startsWith(realm) && realm.length > (best?.length ?? 0)) {
-        best = realm;
-      }
-    }
-    return best;
+    const canonical = (identifier: string) =>
+      canonicalRealmIdentifier(vn, identifier);
+    const realm = innermostRealm(
+      location,
+      this.realmServer.availableRealmIdentifiers,
+      canonical,
+    );
+    return realm ? canonical(realm) : undefined;
   }
 
   private isCurrent(realm: string): boolean {

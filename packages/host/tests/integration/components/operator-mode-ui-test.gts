@@ -885,7 +885,7 @@ module('Integration | operator-mode | ui', function (hooks) {
   });
 
   test('realm picker lists the base realm first when a base realm card is open', async function (assert) {
-    // The base realm's prefix spelling, while its option carries the served URL.
+    // The card is opened by the base realm's prefix.
     ctx.setCardInOperatorModeState('@cardstack/base/index');
     await renderComponent(
       class TestDriver extends GlimmerComponent {
@@ -951,7 +951,10 @@ module('Integration | operator-mode | ui', function (hooks) {
         offerToCreate: {
           ref: { module: rri('@cardstack/base/spec'), name: 'Spec' },
           relativeTo: undefined,
-          realmURL: new URL(baseRealm.url),
+          // The URL the base realm is served from, a spelling the picker's
+          // options don't use, so only a match across spellings finds it.
+          realmURL:
+            getService('network').virtualNetwork.toURL('@cardstack/base/'),
         },
       },
     );
