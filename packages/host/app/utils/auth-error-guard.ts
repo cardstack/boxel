@@ -8,9 +8,16 @@ import { Deferred } from '@cardstack/runtime-common/deferred';
 
 export const AUTH_ERROR_EVENT_NAME = 'boxel-auth-error';
 const AUTH_STATUSES = new Set([401, 403]);
+// Marks the event for a refused data request (see `authErrorEventMiddleware`).
+const REFUSED_DATA = Symbol('refused-data');
 
 export interface AuthErrorGuard {
   register(): void;
+  // Whether a data request the realm refuses fails what this guard watches.
+  // A render as a visitor who isn't signed in sets it to false: what such a
+  // visitor is refused is something they can't see, as in the app. A refused
+  // module still fails it.
+  failOnRefusedData(fail: boolean): void;
   unregister(): void;
   race<T>(promiseFactory: () => Promise<T>): Promise<T>;
   isAuthError(err: unknown): err is Error & { status?: number };
@@ -29,6 +36,7 @@ export function createAuthErrorGuard(
   let inFlight = new Set<Deferred<never>>();
   let listening = false;
   let latchedAuthError: CardError | undefined;
+  let dataRefusalsFail = true;
   let sessionExpiredError: CardError | undefined;
   let latch = (event: Event): CardError => {
     let detail =
@@ -43,6 +51,9 @@ export function createAuthErrorGuard(
   };
 
   let handler = (event: Event) => {
+    if (!dataRefusalsFail && (event as any)[REFUSED_DATA]) {
+      return;
+    }
     if (inFlight.size === 0) {
       latch(event);
       return;
@@ -121,6 +132,9 @@ export function createAuthErrorGuard(
 
   return {
     register,
+    failOnRefusedData(fail: boolean) {
+      dataRefusalsFail = fail;
+    },
     unregister,
     race,
     isAuthError,
@@ -150,10 +164,20 @@ export function authErrorEventMiddleware(
       dispatchAuthError(
         await CardError.fromFetchResponse(req.url, response.clone()),
         target,
+        { refusedData: isDataRequest(req) },
       );
     }
     return response;
   };
+}
+
+// A request that names what it wants back is one for data: a card, a search,
+// a realm's type summary. The loader imports a module with no `Accept`, so a
+// request that names nothing is taken as code, and one for data that names
+// nothing fails what the guard watches, as every refusal did before.
+function isDataRequest(req: Request): boolean {
+  let accept = req.headers.get('Accept');
+  return Boolean(accept) && accept !== '*/*';
 }
 
 // Reports a request to the render only when the session behind it had expired
@@ -197,11 +221,16 @@ export function dispatchAuthError(
   target: EventTarget | undefined = typeof window !== 'undefined'
     ? window
     : undefined,
+  { refusedData = false }: { refusedData?: boolean } = {},
 ) {
   if (!target?.dispatchEvent) {
     return;
   }
-  target.dispatchEvent(new CustomEvent(AUTH_ERROR_EVENT_NAME, { detail }));
+  let event = new CustomEvent(AUTH_ERROR_EVENT_NAME, { detail });
+  if (refusedData) {
+    (event as any)[REFUSED_DATA] = true;
+  }
+  target.dispatchEvent(event);
 }
 
 function isAuthStatus(status?: number): boolean {

@@ -16,6 +16,7 @@ import {
   closeServer,
   createJWT,
   setupPermissionedRealmCached,
+  storeRealmRenderingAsPubliclyReadable,
   testRealmURLFor,
 } from './helpers/index.ts';
 import {
@@ -552,6 +553,8 @@ module(basename(import.meta.filename), function () {
           `, '@test-owner:localhost')`,
         ]);
       }
+      // A host URL serves only the publicly readable prerender.
+      await storeRealmRenderingAsPubliclyReadable(dbAdapter, realmURL.href);
     });
 
     function get(path: string, accept: string, host = SPACE_HOST) {

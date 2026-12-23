@@ -1344,6 +1344,11 @@ module('Acceptance | automation view', function (hooks) {
         'Boxel paused the automation after several runs in a row failed. Boxel runs nothing until a realm administrator fixes what the runs fail on and resumes the automation.',
       ],
       [
+        { state: 'paused', pauseReason: 'too-many-files' },
+        'Paused',
+        'Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to 10,000 files in one folder, and 25,000 files in all. Boxel runs nothing until a realm administrator deletes files the automation created, changes the automation so that the automation creates fewer files, and resumes the automation.',
+      ],
+      [
         { state: 'waiting-for-credits', pauseReason: null },
         'Waiting for credits',
         'A run didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight and unsettled batched AI hold. Boxel checks them again each minute, and the automation runs again once they cover a run.',

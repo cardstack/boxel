@@ -215,6 +215,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       ),
     );
     writeFileSync(join(realmDir, 'marker.txt'), 'cs-11270-regression-marker');
+    mkdirSync(join(realmDir, 'Card', 'nested'), { recursive: true });
+    writeFileSync(join(realmDir, 'Card', 'nested', 'deep.json'), '{}');
 
     // Anchor the new realm's URL to the test server's origin so the
     // URL is structurally identical to the testRealm's (same host:port,
@@ -269,6 +271,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     assert.ok(
       response.body.includes(Buffer.from('marker.txt')),
       'archive includes the on-disk files',
+    );
+    assert.ok(
+      response.body.includes(Buffer.from('Card/nested/deep.json')),
+      'a file in a directory is named by its path in the realm',
     );
     // Postcondition: the handler did NOT mount the realm — the download
     // is a pure on-disk read, no realm.start() should have been

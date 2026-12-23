@@ -2,6 +2,8 @@ import { getComponent, type CardContext, type CreateCardFn } from './card-api';
 import { isLiveRender } from './render-context';
 import { now } from './helpers/clock';
 import {
+  AUTOMATION_FILE_LIMIT,
+  AUTOMATION_FOLDER_FILE_LIMIT,
   ensureTrailingSlash,
   realmConfigCardURL,
   rri,
@@ -243,6 +245,7 @@ const PAUSED_BECAUSE: Record<string, string> = {
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
     'Boxel paused the automation after the automation’s runs failed several times in a row.',
+  'too-many-files': `Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to ${AUTOMATION_FOLDER_FILE_LIMIT.toLocaleString('en-US')} files in one folder, and ${AUTOMATION_FILE_LIMIT.toLocaleString('en-US')} files in all.`,
   'invalid-declaration':
     'Boxel paused the automation because the automation’s settings have problems.',
 };
@@ -269,6 +272,7 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: someone deleted a workspace the automation reads or writes',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
+  'too-many-files': 'Paused: the runs created too many files',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
@@ -390,6 +394,11 @@ export function automationNoticeText(
         fix: notice.credential
           ? credentialFix(notice)
           : 'The payer should fix what the runs fail on, check the fix with a Preview, and then resume the automation.',
+      };
+    case 'too-many-files':
+      return {
+        happened: paused(notice.reason),
+        fix: 'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
       };
     case 'payer-lost-access':
       return {

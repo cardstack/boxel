@@ -16,7 +16,10 @@ import type {
   LooseSingleCardDocument,
   Realm,
 } from '@cardstack/runtime-common';
-import { setupPermissionedRealmCached } from '../helpers/index.ts';
+import {
+  setupPermissionedRealmCached,
+  storeRealmRenderingAsPubliclyReadable,
+} from '../helpers/index.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   HostRouteLookupError,
@@ -1355,6 +1358,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         param(SPACE_PREFIX),
         `, true, '@test-owner:localhost')`,
       ]);
+      // A host URL serves only the publicly readable prerender.
+      await storeRealmRenderingAsPubliclyReadable(dbAdapter, realmURL.href);
     });
 
     function page(path: string) {
