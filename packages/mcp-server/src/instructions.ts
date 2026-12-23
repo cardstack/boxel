@@ -24,11 +24,10 @@ export const MCP_WRITE_INSTRUCTIONS =
   'Start with boxel_list_workspaces; boxel_create_workspace makes one. ' +
   'Read boxel_docs topic boxel-mcp first; boxel_docs with no input lists ' +
   'other skills, and with query finds passages. ' +
-  'Each write is saved when its call returns; check it, fix what the ' +
-  'check names with exact current text, and check again. The skills show ' +
-  'scripts that loop; here, create many files in one call, put every ' +
-  'change to one file in one call; ' +
-  'never resend a saved write.';
+  'A write is saved when its call returns; check it, fix what the ' +
+  'check names with exact text, and check again. The skills show ' +
+  'scripts that loop; here, create many files, update many cards, or make ' +
+  'every change to one file in one call; never resend a saved write.';
 
 // The instructions for a connection listed `tools`.
 export function mcpInstructions(tools: readonly Tool[]): string {
