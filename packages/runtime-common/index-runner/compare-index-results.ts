@@ -1,4 +1,10 @@
 import type { BrokenLinkSummary } from '../index.ts';
+import {
+  isPrefixForm,
+  resolveRRIReference,
+  rri,
+} from '../realm-identifiers.ts';
+import { maybeRelativeReference } from '../url.ts';
 
 // How one URL's two index results compare. The shadow job and the row-parity
 // test helper share this one comparison: the browser producer's result is the
@@ -52,6 +58,11 @@ export type AllowedDifferenceCode =
   // "null". BXL has no `undefined`, and adding one would change the value
   // model every formula sees.
   | 'undefined-read'
+  // A link in the serialized document that both results point at the same card,
+  // spelled as the card's file has it in the Node result and by the loaded
+  // target's own id in the browser's. The browser rewrites only the links the
+  // tab had loaded, so neither spelling is the one it always gives.
+  | 'loaded-link-spelling'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
   // A difference in a result that read a card in another realm on this
@@ -226,6 +237,10 @@ export interface CompareIndexResultsOptions {
   // can be found among the cards the browser loaded. Defaults to the
   // reference and its `.json` form.
   depFormsForReference?(reference: string): string[];
+  // A URL in the prefix form of the realm it is in, when that realm has one,
+  // which is how the browser spells a loaded target there. Defaults to the URL
+  // as it is.
+  unresolveURL?(url: string): string;
 }
 
 export function compareIndexResults(
@@ -285,6 +300,7 @@ export function compareIndexResults(
     let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
       diffJSON(column, '', '', a, b, allowances, differences);
     diff('pristine_doc', browser.serialized, node.serialized);
+    allowLoadedLinkSpellings(browser, node, options, differences);
     diff('search_doc', browser.searchDoc, node.searchDoc);
     diff('types', browser.types, node.types);
     diff('display_names', browser.displayNames, node.displayNames);
@@ -323,6 +339,55 @@ export function compareIndexResults(
   }
 
   return { verdict: verdictFor(differences), differences };
+}
+
+// Gives `loaded-link-spelling` to each link difference in the serialized
+// documents where the browser's spelling is the id of the card the Node
+// result's link leads to. The Node result's own spelling must be one it can
+// write: a prefix-form reference, or a reference relative to the card when both
+// are in its realm. The card's file can hold a full URL to a card in a realm
+// with a prefix, and the Node result keeps that as it is.
+function allowLoadedLinkSpellings(
+  browser: ComparedCardResult,
+  node: ComparedCardResult,
+  { unresolveURL = (url) => url }: CompareIndexResultsOptions,
+  differences: IndexResultDifference[],
+) {
+  let id = valueAt(node.serialized, ['data', 'id']);
+  let realmURL = valueAt(node.serialized, ['data', 'meta', 'realmURL']);
+  let realm = typeof realmURL === 'string' ? new URL(realmURL) : undefined;
+  let links = ['data', 'relationships'];
+  let relationships = valueAt(node.serialized, links);
+  if (typeof id !== 'string' || !isPlainObject(relationships)) {
+    return;
+  }
+  for (let name of Object.keys(relationships)) {
+    let keys = [...links, name, 'links', 'self'];
+    let loaded = valueAt(browser.serialized, keys);
+    let stored = valueAt(node.serialized, keys);
+    if (typeof loaded !== 'string' || typeof stored !== 'string') {
+      continue;
+    }
+    let resolved = rri(resolveRRIReference(stored, rri(id)));
+    if (
+      !isPrefixForm(stored) &&
+      stored !== maybeRelativeReference(resolved, rri(id), realm)
+    ) {
+      continue;
+    }
+    // Outside a realm with a prefix, only the `.json` tells the two apart.
+    let target = isPrefixForm(loaded) ? unresolveURL(resolved) : stored;
+    if (loaded !== target && `${loaded}.json` !== target) {
+      continue;
+    }
+    let path = keys.reduce(joinKey, '');
+    let difference = differences.find(
+      (d) => d.column === 'pristine_doc' && d.path === path,
+    );
+    if (difference) {
+      difference.code = 'loaded-link-spelling';
+    }
+  }
 }
 
 // Where a field, given by its search-doc path, sits in each compared document.
@@ -460,10 +525,11 @@ function joinSegment(path: string, segment: string | number): string {
 
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
 // compared in order, and strings, `links.self` included, are compared as
-// spelled. A key whose value is `undefined` is absent, as it is once stored.
-// `path` locates a difference; `fieldPath` is the same path without array
-// indices, which is how the Node producer names a field, so a field inside a
-// `containsMany` element is named once for every element.
+// spelled (`allowLoadedLinkSpellings` then allows some). A key whose value is
+// `undefined` is absent, as it is once stored. `path` locates a difference;
+// `fieldPath` is the same path without array indices, which is how the Node
+// producer names a field, so a field inside a `containsMany` element is named
+// once for every element.
 function diffJSON(
   column: IndexResultColumn,
   path: string,

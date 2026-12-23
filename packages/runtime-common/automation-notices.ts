@@ -9,7 +9,7 @@
 // the notice:
 //
 // 1. The row is paused for a reason a person has to act on (`repeated-failures`,
-//    `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
+//    `too-many-files`, `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
 //    `webhook-changed`, `webhook-owner-lost-access`, `realms-changed`,
 //    `realm-access-lost`, `read-realm-archived`, `read-realm-deleted`,
 //    `invalid-declaration`). A
@@ -77,6 +77,7 @@ export const KEY_APPROVAL_NOTICE_REASONS = [
 // The pauses a person has to act on.
 export const NOTICE_PAUSE_REASONS = [
   'repeated-failures',
+  'too-many-files',
   'payer-lost-access',
   'caps-raised',
   'batched-ai-enabled',

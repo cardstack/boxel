@@ -583,9 +583,22 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
     assert.strictEqual(typeof events[0]?.resultBytes, 'number', 'a size');
+    // A tool that may write has its input as a keyed hash; a call refused
+    // for its scopes ran nothing, and has none.
+    assert.ok(
+      /^[0-9a-f]{16}$/.test(String(events[0]?.inputHash)),
+      'an input hash',
+    );
+    assert.strictEqual(events[1]?.inputHash, undefined, 'no input hash');
     assert.deepEqual(
       events.map(
-        ({ latencyMs: _l, resultBytes: _r, message: _m, ...rest }) => rest,
+        ({
+          latencyMs: _l,
+          resultBytes: _r,
+          message: _m,
+          inputHash: _h,
+          ...rest
+        }) => rest,
       ),
       [
         {
