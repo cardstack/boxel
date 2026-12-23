@@ -26,6 +26,7 @@ import {
 import { testRealmURL, visitOperatorMode } from '../helpers';
 
 import { setupInteractSubmodeTests } from '../helpers/interact-submode-setup';
+import { getTestRealmRegistry } from '../helpers/test-realm-registry';
 
 module('Acceptance | file chooser tests', function (hooks) {
   setupInteractSubmodeTests(hooks, {
@@ -118,6 +119,41 @@ module('Acceptance | file chooser tests', function (hooks) {
     assert
       .dom('[data-test-file-link-attachment]')
       .exists('the linked file is rendered in the card');
+  });
+
+  test('a single file that fails to load keeps the chooser open and names it', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    await click(
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    );
+    await click('[data-test-file="README.txt"]');
+    // Deleted after it was chosen, so Add can't load it.
+    await getTestRealmRegistry().get(testRealmURL)!.realm.delete('README.txt');
+    await click('[data-test-choose-file-modal-add-button]');
+
+    assert
+      .dom('[data-test-choose-file-modal]')
+      .exists('the chooser stays open so another file can be chosen');
+    assert
+      .dom('[data-test-choose-file-modal-pick-error]')
+      .hasText(
+        "Couldn't load README.txt, so it was removed from the selection.",
+      );
+
+    await click('[data-test-file="test-image.png"]');
+    assert
+      .dom('[data-test-choose-file-modal-pick-error]')
+      .doesNotExist('choosing another file clears the message');
+    await click('[data-test-choose-file-modal-add-button]');
+
+    assert.dom('[data-test-choose-file-modal]').doesNotExist();
+    assert
+      .dom(
+        `[data-test-links-to-editor="attachment"] [data-test-card="${testRealmURL}test-image.png"]`,
+      )
+      .exists('the file chosen next is linked');
   });
 
   test('file chooser filters by type when field is ImageDef', async function (assert) {

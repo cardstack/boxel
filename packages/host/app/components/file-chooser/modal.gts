@@ -190,11 +190,10 @@ export default class FileChooserModal extends Component<Signature> {
   // already loaded by an upload; they are returned after the picked paths,
   // skipping any the paths already produced.
   //
-  // A path whose file can't be loaded fails a single-select pick. In
-  // multi-select it is dropped from the selection and named in the footer,
-  // and the chooser stays open so the rest can still be added — unless an
-  // upload is confirming the pick, in which case the files that did load are
-  // returned.
+  // A path whose file can't be loaded is dropped from the selection and named
+  // in the footer, and the chooser stays open so another file can be chosen
+  // or, in multi-select, the rest added. The exception is an upload
+  // confirming a multi-select pick: the files that did load are returned.
   private pickTask = task(
     async (
       selectedRealm: FileChooserRealm | undefined,
@@ -221,17 +220,10 @@ export default class FileChooserModal extends Component<Signature> {
           let picked: FileDef[] = [];
           let failedPaths: LocalPath[] = [];
           for (let [index, file] of loaded.entries()) {
-            if (!isCardErrorJSONAPI(file)) {
-              picked.push(file);
-            } else if (this.multiSelect) {
+            if (isCardErrorJSONAPI(file)) {
               failedPaths.push(paths[index]!);
             } else {
-              deferred.reject(
-                new Error(
-                  `file-chooser/modal: failed to load file meta for ${fileIds[index]}`,
-                ),
-              );
-              return;
+              picked.push(file);
             }
           }
           if (failedPaths.length && !uploaded.length) {
