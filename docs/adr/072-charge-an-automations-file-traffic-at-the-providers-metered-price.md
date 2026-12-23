@@ -68,6 +68,11 @@ its own runs' file traffic on the day it happens, and MUST NOT count the
 `file_traffic` charge written for it later. The caps MUST NOT count the
 traffic of a Preview or a Run now, as they count none of its other charges.
 
+The caps and the balance are checked when a run is admitted. A run already
+going isn't stopped for its own file traffic, so one run can pass a cap, or
+the balance, by what it reads and writes within its time limit. The next
+admission counts that traffic.
+
 ### 1.6. Uncharged traffic is held against the balance
 
 Until it is charged, a person's file traffic MUST be held against their

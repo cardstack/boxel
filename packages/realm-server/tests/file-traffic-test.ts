@@ -177,8 +177,8 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.strictEqual(
       (await recorded()).read,
-      4 + 4 + 4 + 32,
-      'and a small file: a stat, an open and one read',
+      4 + 4 + 4 + 4 + 32,
+      'and a small file: a stat, an open, a stat of what it opened and one read',
     );
 
     let before = (await recorded()).read;
@@ -189,7 +189,7 @@ module(basename(import.meta.filename), function (hooks) {
     // Streamed 64 KiB at a time, the last read is 8 KiB and metered as 32.
     assert.strictEqual(
       (await recorded()).read - before,
-      4 + 4 + 3 * 64 + 32,
+      4 + 4 + 4 + 3 * 64 + 32,
       'a large file at the bytes it holds',
     );
     assert.strictEqual((await recorded()).written, 0);
@@ -234,7 +234,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     assert.strictEqual((await recorded(OTHER)).read, 4);
     let counted = await recorded();
-    assert.strictEqual(counted.read, 4 + 4 + 32);
+    assert.strictEqual(counted.read, 4 + 4 + 4 + 32);
     assert.strictEqual(counted.written, 4 + 32);
   });
 

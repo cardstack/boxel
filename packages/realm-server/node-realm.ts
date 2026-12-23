@@ -127,6 +127,7 @@ async function openMeasured(absolutePath: string): Promise<OpenedFile> {
   try {
     handle = await openHandle(absolutePath, 'r');
     let opened = handle;
+    countMetadata('read');
     let { size, mtimeMs: lastModifiedMs } = await limitFileOperation(() =>
       opened.stat(),
     );
