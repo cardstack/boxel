@@ -239,11 +239,10 @@ export default class PlaygroundPanel extends Component<Signature> {
   }
 
   // The playground also shows instances of the open definition's subclasses,
-  // whose own definition is a different one. A field's playground shows a Spec,
-  // whose definition isn't what the user is looking at.
+  // whose own definition is a different one.
   private get canOpenCardDefinition(): boolean {
     let definition = this.card && resolveAdoptsFrom(this.card);
-    if (!definition || this.args.isFieldDef) {
+    if (!definition) {
       return false;
     }
     return (
