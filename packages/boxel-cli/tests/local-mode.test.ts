@@ -93,6 +93,7 @@ describe.skipIf(!dist)('local-mode `boxel test`', () => {
       expect(
         result.failures.map((f) => `${f.module} > ${f.testName}: ${f.message}`),
       ).toEqual([]);
+      expect(result.errorMessage).toBeUndefined();
       expect(result.status).toBe('passed');
       expect(result.passedCount).toBe(1);
       expect(result.testFiles).toEqual(['sample.test.gts']);
