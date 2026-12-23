@@ -580,6 +580,40 @@ module('Integration | realm policy', function (hooks) {
     return `[data-test-contains-many="rules"] [data-test-item="${index}"]`;
   }
 
+  test('a rule a tool wrote says so in its view and its editor, and a rule a person wrote says nothing', async function (assert) {
+    let note =
+      'Written by the Host URLs dialog. Saving the dialog again may replace this rule.';
+    let [toolRule, personRule] = educationPolicy.data.attributes!
+      .rules as Record<string, unknown>[];
+    await setupPolicyRealm({
+      'policies/education.json': policyDocument([
+        { ...toolRule, source: 'host-urls-dialog' },
+        personRule,
+      ]),
+    });
+    let policy = await loadPolicy('policies/education');
+
+    await renderCard(loader, policy, 'isolated');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(1) [data-test-policy-rule-source-note]',
+      )
+      .hasText(note, 'the view says which tool wrote the rule');
+    assert
+      .dom('[data-test-policy-rule-source-note]')
+      .exists({ count: 1 }, 'the rule a person wrote has no note');
+
+    let permissions: Permissions = { canWrite: true, canRead: true };
+    provideConsumeContext(PermissionsContextName, permissions);
+    await renderCard(loader, policy, 'edit');
+    assert
+      .dom('[data-test-policy-rule-edit] [data-test-policy-rule-source-note]')
+      .exists({ count: 1 }, 'only the rule the tool wrote has a note');
+    assert
+      .dom('[data-test-policy-rule-source-note]')
+      .hasText(note, 'the editor says which tool wrote the rule');
+  });
+
   test('editing a policy shows each grant as its view does, and adds, changes and removes grants', async function (assert) {
     await setupPolicyRealm({ 'policies/education.json': educationPolicy });
     let policy = await loadPolicy('policies/education');
