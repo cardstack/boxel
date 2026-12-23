@@ -388,6 +388,19 @@ export const slug = (s) => s.trim();`;
       to: "import * as b from './x';\nimport c from './y';\nimport { bxl, jq } from '@cardstack/bxl';",
       body: 'computeVia() { return this.n as A | D.X; }',
     },
+    'extends an import past a comment after its last name': {
+      from: "import {\n  fx, // readable }\n} from '@cardstack/bxl';",
+      to: "import {\n  fx, // readable }\n  bxl,\n  jq,\n} from '@cardstack/bxl';",
+    },
+    'extends an import past a comment with no comma before it': {
+      from: "import { fx // readable\n} from '@cardstack/bxl';",
+      to: "import { fx, // readable\n  bxl,\n  jq\n} from '@cardstack/bxl';",
+    },
+    'keeps the first and last names with comments beside them': {
+      from: "import {\n  // about A\n  A,\n  b,\n  C, // about C\n} from './x';",
+      to: "import {\n  // about A\n  A,\n  b,\n  C, // about C\n} from './x';\nimport { bxl, jq } from '@cardstack/bxl';",
+      body: 'computeVia() { return this.n as A | C; }',
+    },
     'keeps a name with a comment beside it': {
       from: "import { b, /* about C */ C } from './x';",
       to: "import { b, /* about C */ C } from './x';\nimport { bxl, jq } from '@cardstack/bxl';",
@@ -395,7 +408,7 @@ export const slug = (s) => s.trim();`;
     },
     'keeps an import with a comment in it, and a comment beside one': {
       from: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\n// about d\nimport { D } from './d'; // d",
-      to: "import { bxl, jq } from '@cardstack/bxl';\nimport { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\n// about d\n // d",
+      to: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\nimport { bxl, jq } from '@cardstack/bxl';\n// about d\n // d",
       body: 'computeVia() { return this.n as A | C | D; }',
     },
     'keeps an import that a type or a template still uses, or nothing did': {
@@ -418,6 +431,56 @@ export const slug = (s) => s.trim();`;
       assert.deepEqual(left, []);
     });
   }
+
+  for (let [name, from, to] of [
+    [
+      'block comments',
+      'computeVia(/* no input */) { /* the count */ return this.n; }',
+      'computeVia: /* no input */ /* the count */ bxl(jq`.n`)',
+    ],
+    [
+      "a method's line comments",
+      'computeVia() {\n      // One.\n      return this.n; // Two.\n    }',
+      'computeVia:\n    // One.\n    // Two.\n    bxl(jq`.n`)',
+    ],
+    [
+      "a function's line comment",
+      'computeVia: /* fixed */ function () {\n      // One.\n      return this.n;\n    }',
+      'computeVia: /* fixed */\n    // One.\n    bxl(jq`.n`)',
+    ],
+    [
+      'the comments of a function on a line of its own',
+      'computeVia:\n      function () {\n        // One.\n        return this.n;\n      }',
+      'computeVia:\n      // One.\n      bxl(jq`.n`)',
+    ],
+    [
+      'no directive to a tool',
+      'computeVia() {\n      // @ts-expect-error untyped\n      return this.n; /* eslint-disable-line */\n    }',
+      'computeVia: bxl(jq`.n`)',
+    ],
+  ]) {
+    test(`moves out of a body ${name}`, async function (assert) {
+      let { source, left } = await convert(cardWith("import './x';", from));
+      let imports = "import './x';\nimport { bxl, jq } from '@cardstack/bxl';";
+      assert.strictEqual(source, cardWith(imports, to));
+      assert.deepEqual(left, []);
+    });
+  }
+
+  test("doesn't use a binding that the class's own name hides", async function (assert) {
+    for (let [imports, name] of [
+      ["import { bxl, jq } from '@cardstack/bxl';", 'jq'],
+      ["import * as B from '@cardstack/bxl';", 'B'],
+    ]) {
+      let source = cardWith(imports, JS).replace(
+        'export class Sample',
+        `export const Sample = class ${name}`,
+      );
+      let { source: output, converted } = await convert(source);
+      assert.strictEqual(converted.length, 1);
+      assert.deepEqual(await valuesOf(output, { n: 3 }), { a: 3 });
+    }
+  });
 
   test('keeps CRLF line endings', async function (assert) {
     let crlf = (source: string) => source.replaceAll('\n', '\r\n');

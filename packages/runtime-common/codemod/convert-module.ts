@@ -50,7 +50,8 @@ export interface ModuleConversion {
 // Rewrites each JavaScript `computeVia` in a module that the translator can
 // express as a BXL formula, and changes nothing else but the imports that
 // needs: `bxl` and `jq` are imported, and an import that only converted bodies
-// used is removed. A comment inside a converted body goes with the body.
+// used is removed. A comment inside a converted body moves ahead of the
+// formula, unless it is a directive to a tool about the JavaScript.
 //
 // The result is parsed again, and the module is left as it was unless every
 // converted field reads back as exactly the translator's formula.
@@ -153,15 +154,27 @@ async function rewrite(
 ): Promise<string> {
   let { program, js } = await parseProgram(source);
   let comments = (program.parent as t.File).comments ?? [];
+  let newline = source.includes('\r\n') ? '\r\n' : '\n';
   let names = new NameUses(program, source, js, converted);
   let declarations = program.node.body.filter(
     (statement) => statement.type === 'ImportDeclaration',
   );
-  let unused = new Set(
-    declarations
-      .flatMap(({ specifiers }) => specifiers)
-      .filter(({ local }) => names.onlyInConverted(local.name)),
+  // The source with its comments written over.
+  let code = applyEdits(
+    source,
+    comments.map(({ start, end }) => ({
+      span: { start: start!, end: end! },
+      text: ' '.repeat(end! - start!),
+    })),
   );
+  let unused = new Set(
+    declarations.flatMap((declaration) =>
+      removable(source, code, declaration, ({ local }) =>
+        names.onlyInConverted(local.name),
+      ),
+    ),
+  );
+  let shadowed = classNamesAround(program, converted);
   let taken = new Set(
     declarations.flatMap(({ specifiers }) =>
       specifiers.map(({ local }) => local.name),
@@ -169,7 +182,9 @@ async function rewrite(
   );
   let added: string[] = [];
   let nameFor = (imported: 'bxl' | 'jq'): string => {
-    let bindings = ir.imports.filter((b) => b.specifier === '@cardstack/bxl');
+    let bindings = ir.imports.filter(
+      (b) => b.specifier === '@cardstack/bxl' && !shadowed.has(b.local),
+    );
     let named = bindings.find((b) => b.imported === imported);
     let namespace = bindings.find((b) => b.imported === '*');
     if (named || namespace) {
@@ -186,15 +201,23 @@ async function rewrite(
   let jq = nameFor('jq');
 
   let methods = methodStarts(program);
-  let edits: Edit[] = converted.map(({ span, formula }) => ({
-    span,
-    text: `${methods.has(span.start) ? 'computeVia: ' : ''}${bxl}(${jq}\`${formula}\`)`,
-  }));
+  let edits: Edit[] = converted.map(({ span, formula }) =>
+    replaceBody(
+      source,
+      span,
+      methods.has(span.start),
+      comments,
+      newline,
+      `${bxl}(${jq}\`${formula}\`)`,
+    ),
+  );
   for (let declaration of declarations) {
-    edits.push(...withoutSpecifiers(source, declaration, unused, comments));
+    edits.push(...withoutSpecifiers(source, code, declaration, unused));
   }
   if (added.length > 0) {
-    edits.push(addImports(source, declarations, unused, added));
+    edits.push(
+      ...addImports(source, code, declarations, unused, added, newline),
+    );
   }
   return applyEdits(source, edits);
 }
@@ -208,6 +231,73 @@ function methodStarts(program: NodePath<t.Program>): Set<number> {
     },
   });
   return starts;
+}
+
+// The own names of the class expressions that hold converted fields. Inside
+// `class jq extends CardDef { … }`, `jq` is the class whatever the module
+// imports.
+function classNamesAround(
+  program: NodePath<t.Program>,
+  converted: ComputedFieldAt[],
+): Set<string> {
+  let found = new Set<string>();
+  program.traverse({
+    ClassExpression({ node }) {
+      if (
+        node.id &&
+        converted.some(
+          ({ span }) => node.start! <= span.start && span.end <= node.end!,
+        )
+      ) {
+        found.add(node.id.name);
+      }
+    },
+  });
+  return found;
+}
+
+// A comment that tells a type checker, linter or formatter how to treat the
+// code after it. It is about the JavaScript, and `@ts-expect-error` is an
+// error over code that has none.
+const TOOL_DIRECTIVE = /^[\s*]*(?:@(?:ts|glint)-|eslint-|prettier-ignore)/;
+
+// Puts `call` in place of a body, after the comments the body holds: on the
+// same line when each is a block on one line, and otherwise on lines of their
+// own.
+function replaceBody(
+  source: string,
+  span: Span,
+  isMethod: boolean,
+  comments: t.Comment[],
+  newline: string,
+  call: string,
+): Edit {
+  let key = isMethod ? 'computeVia:' : '';
+  let kept = comments.filter(
+    ({ start, end, value }) =>
+      span.start <= start! && end! <= span.end && !TOOL_DIRECTIVE.test(value),
+  );
+  let parts = [
+    ...kept.map(({ start, end }) => source.slice(start!, end!)),
+    call,
+  ];
+  if (kept.every((c) => c.type === 'CommentBlock' && !c.value.includes('\n'))) {
+    return { span, text: `${key && `${key} `}${parts.join(' ')}` };
+  }
+  let line = source.slice(
+    source.lastIndexOf('\n', span.start - 1) + 1,
+    span.start,
+  );
+  let indent = /^[ \t]*/.exec(line)![0];
+  if (!isMethod && line === indent) {
+    return { span, text: parts.join(newline + indent) };
+  }
+  let deeper = newline + indent + (indent.includes('\t') ? '\t' : '  ');
+  let blanks = isMethod ? 0 : /[ \t]*$/.exec(line)![0].length;
+  return {
+    span: { start: span.start - blanks, end: span.end },
+    text: key + parts.map((part) => deeper + part).join(''),
+  };
 }
 
 // Where a module uses each name, by spelling alone and types included, so a
@@ -265,33 +355,50 @@ class NameUses {
 
 type Specifier = t.ImportDeclaration['specifiers'][number];
 
+// The specifiers of an import that `isUnused` holds for and that can go
+// without taking a comment along or leaving one beside another name.
+function removable(
+  source: string,
+  code: string,
+  { start, end, specifiers, source: from }: t.ImportDeclaration,
+  isUnused: (specifier: Specifier) => boolean,
+): Specifier[] {
+  let hasComment = (start: number, end: number) =>
+    source.slice(start, end) !== code.slice(start, end);
+  if (specifiers.every(isUnused)) {
+    return hasComment(start!, end!) ? [] : specifiers;
+  }
+  return specifiers.filter(
+    (specifier, i) =>
+      isUnused(specifier) &&
+      !hasComment(
+        specifiers[i - 1]?.end ?? start!,
+        specifiers[i + 1]?.start ?? from.start!,
+      ),
+  );
+}
+
 // Removes the unused specifiers of an import, or all of it when none is left.
-// What can't be cut out without a comment in it or beside it stays.
 function withoutSpecifiers(
   source: string,
+  code: string,
   declaration: t.ImportDeclaration,
   unused: Set<Specifier>,
-  comments: t.Comment[],
 ): Edit[] {
-  let hasComment = (span: Span) =>
-    comments.some((c) => span.start <= c.start! && c.end! <= span.end);
   let { specifiers } = declaration;
   let isKept = (specifier: Specifier) => !unused.has(specifier);
   if (specifiers.every(isKept)) {
     return [];
   }
   if (!specifiers.some(isKept)) {
-    let span = spanOf(declaration);
-    return hasComment(span)
-      ? []
-      : [{ span: wholeLines(source, span), text: '' }];
+    return [{ span: wholeLines(source, spanOf(declaration)), text: '' }];
   }
   let spans: Span[] = [];
   let named = specifiers.filter((s) => s.type === 'ImportSpecifier');
   // A default import, a namespace, or one and then the other.
   let leading = specifiers.filter((s) => s.type !== 'ImportSpecifier');
   if (named.length > 0 && !named.some(isKept)) {
-    let close = source.indexOf('}', named.at(-1)!.end!);
+    let close = code.indexOf('}', named.at(-1)!.end!);
     spans.push({ start: leading.at(-1)!.end!, end: close + 1 });
   } else {
     for (let [i, { start, end }] of named.entries()) {
@@ -306,14 +413,12 @@ function withoutSpecifiers(
     }
   }
   if (leading.length > 0 && !isKept(leading[0])) {
-    let end = leading[1]?.start ?? source.indexOf('{', leading[0].end!);
+    let end = leading[1]?.start ?? code.indexOf('{', leading[0].end!);
     spans.push({ start: leading[0].start!, end });
   } else if (leading.length > 1 && !isKept(leading[1])) {
     spans.push({ start: leading[0].end!, end: leading[1].end! });
   }
-  return spans
-    .filter((span) => !hasComment(span))
-    .map((span) => ({ span, text: '' }));
+  return spans.map((span) => ({ span, text: '' }));
 }
 
 // A statement's span, with its line break when nothing else is on its lines.
@@ -328,10 +433,12 @@ function wholeLines(source: string, { start, end }: Span): Span {
 // that one is.
 function addImports(
   source: string,
+  code: string,
   declarations: t.ImportDeclaration[],
   unused: Set<Specifier>,
   added: string[],
-): Edit {
+  newline: string,
+): Edit[] {
   let kept = declarations.filter(
     ({ specifiers }) =>
       specifiers.length === 0 || specifiers.some((s) => !unused.has(s)),
@@ -346,27 +453,45 @@ function addImports(
     .at(-1);
   if (last) {
     // On a line of its own when the specifier before it is.
-    let indent = /\r?\n[ \t]*$/.exec(source.slice(0, last.start!))?.[0] ?? ' ';
-    return {
-      span: { start: last.end!, end: last.end! },
-      text: added.map((specifier) => `,${indent}${specifier}`).join(''),
-    };
+    let indent = /\r?\n[ \t]*$/.exec(source.slice(0, last.start!))?.[0];
+    let end = last.end!;
+    let rest = source.slice(end, code.indexOf('}', end)).trimEnd();
+    let restOfCode = code.slice(end, end + rest.length);
+    if (rest === restOfCode) {
+      return [
+        {
+          span: { start: end, end },
+          text: added.map((name) => `,${indent ?? ' '}${name}`).join(''),
+        },
+      ];
+    }
+    // Past the comments after the last name, which are about it.
+    let at = end + rest.length;
+    let onLastLine = source.slice(at, code.indexOf('}', at)).includes('\n');
+    indent ??= onLastLine ? `${newline}  ` : ' ';
+    let hasComma = restOfCode.includes(',');
+    let text = added.map((name) => indent + name).join(',');
+    return [
+      ...(hasComma ? [] : [{ span: { start: end, end }, text: ',' }]),
+      { span: { start: at, end: at }, text: hasComma ? `${text},` : text },
+    ];
   }
   // A module with a `@field` imports `field`, so there is always one to follow.
   let anchor = kept.at(-1)!;
   let quote = source[anchor.source.start!];
   let semicolon = source[anchor.end! - 1] === ';' ? ';' : '';
-  let newline = source.includes('\r\n') ? '\r\n' : '\n';
   // Past a comment on the anchor's line, which is about the anchor.
   let trailing =
     /^[ \t]*(?:\/\/[^\r\n]*|\/\*[^*\r\n]*\*\/[ \t]*)?(?=\r?\n|$)/.exec(
       source.slice(anchor.end!),
     );
   let at = anchor.end! + (trailing?.[0].length ?? 0);
-  return {
-    span: { start: at, end: at },
-    text: `${newline}import { ${added.join(', ')} } from ${quote}@cardstack/bxl${quote}${semicolon}`,
-  };
+  return [
+    {
+      span: { start: at, end: at },
+      text: `${newline}import { ${added.join(', ')} } from ${quote}@cardstack/bxl${quote}${semicolon}`,
+    },
+  ];
 }
 
 // No two edits overlap. An insertion goes before a removal that starts where
