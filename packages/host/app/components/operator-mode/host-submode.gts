@@ -49,23 +49,19 @@ import type ToolService from '@cardstack/host/services/tool-service';
 import PublishRealmTool from '@cardstack/host/tools/publish-realm';
 import UnpublishRealmTool from '@cardstack/host/tools/unpublish-realm';
 
-import { idFromCardOrURL } from '@cardstack/host/utils/id-from-card-or-url';
 import type { SearchResultKind } from '@cardstack/host/utils/search/types';
-
-import HostModeContent from '../host-mode/content';
 
 import SubmodeLayout from './submode-layout';
 
 import type { PublishError } from './publish-realm-modal';
-import type { ViewCardFn } from '@cardstack/base/card-api';
 
 interface HostSubmodeSignature {
   Element: HTMLElement;
   Args: {};
 }
 
-// Fill draws the page across the whole pane, as before; a device draws it
-// in a frame of that device's size.
+// Fill draws the page across the whole pane; a device draws it in a frame
+// of that device's size.
 type PreviewSize = 'fill' | Device;
 
 const PREVIEW_SIZES = [
@@ -74,10 +70,6 @@ const PREVIEW_SIZES = [
   { value: 'tablet', label: DEVICES.tablet.label, icon: DeviceTablet },
   { value: 'desktop', label: DEVICES.desktop.label, icon: DeviceDesktop },
 ];
-
-function isDevice(size: PreviewSize): size is Device {
-  return size !== 'fill';
-}
 
 export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -94,9 +86,11 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.previewSize = size as PreviewSize;
   };
 
-  private get previewDevice(): Device | undefined {
-    return isDevice(this.previewSize) ? this.previewSize : undefined;
-  }
+  // Cards opened in the preview become the trail, so leaving host submode,
+  // publishing and Open Site all start from the page the person is on.
+  private followPreview = (primaryCardId: string | null, stack: string[]) => {
+    this.operatorModeStateService.setHostModeTrail(primaryCardId, stack);
+  };
 
   @action
   openPublishRealmModal() {
@@ -333,21 +327,6 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.isOpenSitePopoverOpen = false;
   }
 
-  private viewCard: ViewCardFn = (cardOrURL) => {
-    let cardId = idFromCardOrURL(cardOrURL);
-    if (!cardId) {
-      return;
-    }
-
-    this.operatorModeStateService.addToHostModeStack(
-      cardId.replace(/\.json$/, ''),
-    );
-  };
-
-  private removeCardFromStack = (cardId: string) => {
-    this.operatorModeStateService.removeFromHostModeStack(cardId);
-  };
-
   // Host submode has no search of its own; the dashboard opened over it does.
   // A result opens in interact submode, as the dashboard's other cards do.
   private get onCardSelectFromSearch() {
@@ -482,22 +461,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
       </:topBar>
       <:default as |layout|>
-        {{#if this.previewDevice}}
-          <DevicePreview
-            @cardId={{this.operatorModeStateService.hostModePrimaryCard}}
-            @device={{this.previewDevice}}
-            class='host-submode-content'
-          />
-        {{else}}
-          <HostModeContent
-            @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
-            @stackItemCardIds={{this.operatorModeStateService.hostModeStack}}
-            @removeCardFromStack={{this.removeCardFromStack}}
-            @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
-            @viewCard={{this.viewCard}}
-            class='host-submode-content'
-          />
-        {{/if}}
+        <DevicePreview
+          @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
+          @stack={{this.operatorModeStateService.hostModeStack}}
+          @device={{this.previewSize}}
+          @onNavigate={{this.followPreview}}
+          @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
+          class='host-submode-content'
+        />
       </:default>
     </SubmodeLayout>
 

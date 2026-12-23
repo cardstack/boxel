@@ -1,3 +1,4 @@
+import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
@@ -5,6 +6,13 @@ import { tracked } from '@glimmer/tracking';
 
 import { LoadingOverlay } from '@cardstack/pretui/components/loading-overlay';
 import { modifier } from 'ember-modifier';
+
+import { BoxelButton } from '@cardstack/boxel-ui/components';
+
+import {
+  HOST_MODE_TRAIL_MESSAGE,
+  type HostModeTrailMessage,
+} from '@cardstack/host/services/host-mode-state-service';
 
 import type NetworkService from '@cardstack/host/services/network';
 
@@ -20,25 +28,36 @@ export type Device = keyof typeof DEVICES;
 
 // The URL the frame loads: the card's own address on this origin, with
 // `?hostModeOrigin=` naming the origin the card is served from, which makes
-// the app render the page as host mode does rather than operator mode.
+// the app render the page as host mode does rather than operator mode, and
+// `?hostModeStack=` the cards stacked over it.
 export function devicePreviewURL(
   cardURL: URL,
   appOrigin: string,
+  stack: string[] = [],
 ): string | undefined {
   if (!/^https?:$/.test(cardURL.protocol)) {
     return undefined;
   }
   let path = cardURL.pathname.replace(/\.json$/, '');
-  return `${appOrigin}${path}?hostModeOrigin=${encodeURIComponent(
-    cardURL.origin,
-  )}`;
+  let params = new URLSearchParams({ hostModeOrigin: cardURL.origin });
+  if (stack.length > 0) {
+    params.set('hostModeStack', JSON.stringify(stack));
+  }
+  return `${appOrigin}${path}?${params}`;
 }
 
 interface Signature {
   Element: HTMLElement;
   Args: {
-    cardId: string | null;
-    device: Device;
+    primaryCardId: string | null;
+    stack: string[];
+    // `fill` draws the frame across the whole pane.
+    device: Device | 'fill';
+    // Called with the cards the page in the frame has open, when a person
+    // opens or closes one there.
+    onNavigate: (primaryCardId: string | null, stack: string[]) => void;
+    // Offered when there is no card to preview.
+    openInteractSubmode: () => void;
   };
 }
 
@@ -51,42 +70,103 @@ const STAGE_PADDING_REM = 1.5;
 const READY_POLL_MS = 100;
 const READY_TIMEOUT_MS = 30_000;
 
-// Shows the open card's page as a phone, tablet or desktop shows it. The
-// page loads in an iframe at the device's true width, so its media queries
-// and container queries both read that width, and the frame is scaled down
-// to fit the pane, as Chrome's device toolbar does.
+// Shows the open card's page as the site shows it, across the pane or as a
+// phone, tablet or desktop shows it. The page loads in an iframe at the
+// device's true width, so its media queries and container queries both read
+// that width, and the frame is scaled down to fit the pane, as Chrome's
+// device toolbar does. One frame serves every size, so a change of size keeps
+// the page where it was.
 export default class DevicePreview extends Component<Signature> {
   @service declare private network: NetworkService;
 
   @tracked private scale = 1;
-  // The src whose page has drawn its card. While it differs from `src`, the
-  // frame is still booting the app and the overlay covers it.
+  // The frameSrc whose page has drawn its card. While it differs from
+  // `frameSrc`, the frame is still booting the app and the overlay covers it.
   @tracked private readySrc: string | undefined;
+  // The cards the page in the frame last said it has open, as a src, and the
+  // src the frame was given then.
+  @tracked private reported: { src: string; frameSrc: string } | undefined;
 
   private get isLoading() {
-    return this.readySrc !== this.src;
+    return this.readySrc !== this.frameSrc;
   }
 
   private get size() {
-    return DEVICES[this.args.device];
+    let { device } = this.args;
+    return device === 'fill' ? undefined : DEVICES[device];
   }
 
-  private get src(): string | undefined {
-    let { cardId } = this.args;
-    if (!cardId) {
+  private get width() {
+    return this.size?.width ?? 0;
+  }
+
+  private get height() {
+    return this.size?.height ?? 0;
+  }
+
+  private get label() {
+    return this.size?.label ?? 'Full width';
+  }
+
+  private srcFor(primaryCardId: string | null, stack: string[]) {
+    if (!primaryCardId) {
       return undefined;
     }
     try {
       return devicePreviewURL(
-        this.network.virtualNetwork.toURL(cardId),
+        this.network.virtualNetwork.toURL(primaryCardId),
         window.location.origin,
+        stack,
       );
     } catch {
       return undefined;
     }
   }
 
+  private get src(): string | undefined {
+    return this.srcFor(this.args.primaryCardId, this.args.stack);
+  }
+
+  // A card opened in the frame comes back here as `src`. The frame already
+  // shows it, so it keeps the src it has: a new one would load the page again.
+  private get frameSrc(): string | undefined {
+    let { src, reported } = this;
+    return reported && reported.src === src ? reported.frameSrc : src;
+  }
+
+  private followFrame = modifier((frame: HTMLIFrameElement) => {
+    let onMessage = (event: MessageEvent) => {
+      let data = event.data as Partial<HostModeTrailMessage> | undefined;
+      if (
+        event.source !== frame.contentWindow ||
+        event.origin !== window.location.origin ||
+        data?.type !== HOST_MODE_TRAIL_MESSAGE
+      ) {
+        return;
+      }
+      // A page that holds no card, such as a not-found page, has no trail to
+      // follow: the pane keeps the frame and the trail keeps its last card.
+      let primaryCardId = data.primaryCardId;
+      if (!primaryCardId) {
+        return;
+      }
+      let stack = data.stack ?? [];
+      let src = this.srcFor(primaryCardId, stack);
+      let frameSrc = frame.getAttribute('src');
+      if (src && frameSrc) {
+        this.reported = { src, frameSrc };
+      }
+      this.args.onNavigate(primaryCardId, stack);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  });
+
   private fit = modifier((stage: HTMLElement, [width, height]: number[]) => {
+    if (!width || !height) {
+      this.scale = 1;
+      return;
+    }
     let measure = () => {
       let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       let room = 2 * STAGE_PADDING_REM * rem;
@@ -127,6 +207,9 @@ export default class DevicePreview extends Component<Signature> {
       check();
     };
     frame.addEventListener('load', onLoad);
+    // The modifier runs again whenever `frameSrc` is recomputed, which can be
+    // after the frame has loaded, so it starts looking without a load event.
+    onLoad();
     return () => {
       frame.removeEventListener('load', onLoad);
       window.clearTimeout(timer);
@@ -136,6 +219,9 @@ export default class DevicePreview extends Component<Signature> {
   // The box takes the scaled size, so the layout around it sees the frame
   // as it looks; the frame inside keeps the device's size and is scaled.
   private get boxStyle() {
+    if (!this.size) {
+      return undefined;
+    }
     let { width, height } = this.size;
     return htmlSafe(
       `width: ${width * this.scale}px; height: ${height * this.scale}px;`,
@@ -143,22 +229,29 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   private get frameStyle() {
+    if (!this.size) {
+      return undefined;
+    }
     let { width, height } = this.size;
     return htmlSafe(
       `width: ${width}px; height: ${height}px; transform: scale(${this.scale});`,
     );
   }
 
+  // Fill has no caption: the page fills the pane as host mode always has.
   private get caption() {
+    if (!this.size) {
+      return undefined;
+    }
     let { label, width, height } = this.size;
     return `${label} · ${width} × ${height} · ${Math.round(this.scale * 100)}%`;
   }
 
   <template>
     <section
-      class='device-preview'
-      aria-label='{{this.size.label}} preview'
-      {{this.fit this.size.width this.size.height}}
+      class='device-preview {{unless this.size "fill"}}'
+      aria-label='{{this.label}} preview'
+      {{this.fit this.width this.height}}
       data-test-device-preview={{@device}}
       ...attributes
     >
@@ -172,19 +265,28 @@ export default class DevicePreview extends Component<Signature> {
           data-test-device-preview-loading={{this.isLoading}}
         >
           <iframe
-            src={{this.src}}
-            title='The page on a {{this.size.label}}'
+            src={{this.frameSrc}}
+            title='The page at {{this.label}}'
             style={{this.frameStyle}}
-            {{this.watchReady this.src}}
+            {{this.watchReady this.frameSrc}}
+            {{this.followFrame}}
             data-test-device-preview-frame
           />
         </LoadingOverlay>
-        <p class='caption' data-test-device-preview-caption>{{this.caption}}</p>
+        {{#if this.caption}}
+          <p
+            class='caption'
+            data-test-device-preview-caption
+          >{{this.caption}}</p>
+        {{/if}}
       {{else}}
-        <p class='empty' data-test-device-preview-empty>
-          Open a card to preview its page on a
-          {{this.size.label}}.
-        </p>
+        <div class='empty' data-test-device-preview-empty>
+          <p>Open a card to preview its page.</p>
+          <BoxelButton
+            {{on 'click' @openInteractSubmode}}
+            data-test-switch-to-interact
+          >View in Interact mode</BoxelButton>
+        </div>
       {{/if}}
     </section>
     <style scoped>
@@ -219,12 +321,34 @@ export default class DevicePreview extends Component<Signature> {
         transform-origin: top left;
         background-color: var(--boxel-light);
       }
+      .fill {
+        padding: 0;
+      }
+      .fill .device {
+        flex: 1;
+        align-self: stretch;
+        border-radius: 0;
+        box-shadow: none;
+      }
+      .fill iframe {
+        width: 100%;
+        height: 100%;
+      }
       .caption,
       .empty {
         margin: 0;
         color: var(--boxel-300);
         font: var(--boxel-font-sm);
         font-variant-numeric: tabular-nums;
+      }
+      .empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--boxel-sp-sm);
+      }
+      .empty p {
+        margin: 0;
       }
     </style>
   </template>
