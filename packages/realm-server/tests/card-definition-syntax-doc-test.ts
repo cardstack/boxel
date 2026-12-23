@@ -14,6 +14,7 @@ import {
   unreadReasons,
   type ModuleIR,
 } from '@cardstack/runtime-common/module-ir/types';
+import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 
 // The authoring reference has one entry for each reason code (ADR 066 §1.12).
 // This holds it to the parser and the resolver, which runs the BXL analysis:
@@ -146,6 +147,7 @@ async function resolverCodes(
         ? await baseModule(identifier.slice(BASE_REALM.length))
         : 'non-realm';
     },
+    lookupIconModuleIR: lookupPlatformIconModuleIR,
     lowerOperations:
       lowerOperationDeclarations as ResolverContext['lowerOperations'],
   });

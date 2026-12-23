@@ -18,7 +18,11 @@ import {
   baseRealmRRI,
   PREFIX_REALM_PREFIXES,
 } from '../realm-prefixes.ts';
-import type { ResolutionError, ResolverContext } from './types.ts';
+import type {
+  PlatformIconSpecifier,
+  ResolutionError,
+  ResolverContext,
+} from './types.ts';
 
 const CARD_API = `${baseRealmRRI}card-api`;
 
@@ -73,7 +77,7 @@ export interface FieldType {
 
 export class ResolutionFailure extends Error {
   error: ResolutionError;
-  constructor(module: RealmResourceIdentifier, message: string) {
+  constructor(module: ResolutionError['module'], message: string) {
     super(message);
     this.error = { module, message };
   }
@@ -99,10 +103,34 @@ export function inBaseRealm(ir: ModuleIR): boolean {
 }
 
 export const baseDefRef: CodeRef = { module: rri(CARD_API), name: 'BaseDef' };
+export const cardDefRef = { module: rri(CARD_API), name: 'CardDef' };
 
 function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
   return cls.local === name && moduleOf(ir) === CARD_API;
 }
+
+// The platform's icon modules, and the index that re-exports `boxel-ui`'s. No
+// realm serves them, so they hold no definitions, but an icon's markup is read
+// from them (ADR 066 §1.4). A name that isn't a plain one never gets this far,
+// so none leads out of the packages' icon directories.
+const PLATFORM_ICON_MODULE =
+  /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons(\/[\w-]+)?)$/;
+// Those a realm's module can import. The host serves `boxel-ui`'s icons only
+// through their index.
+const IMPORTABLE_ICON_MODULE =
+  /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons)$/;
+
+function isPlatformIcon(module: string): module is PlatformIconSpecifier {
+  return PLATFORM_ICON_MODULE.test(module);
+}
+
+// Where a name is declared: in the module whose IR this is, under `local`,
+// which that module exports as `exported`.
+type Declaration =
+  | { kind: 'declared'; ir: ModuleIR; local: string; exported: string }
+  // A whole module, as `export * as ns` gives.
+  | { kind: 'other' }
+  | { kind: 'non-realm' };
 
 // A module specifier as an absolute identifier, or undefined when it names a
 // package or a host module rather than one a realm serves.
@@ -122,26 +150,42 @@ function realmModule(
   return absolute === undefined ? undefined : canonical(absolute);
 }
 
+type ModuleLookups = Pick<
+  ResolverContext,
+  'lookupModuleIR' | 'lookupIconModuleIR'
+>;
+
 // Follows references between classes across modules, through their IRs. It
 // goes one class at a time, so modules that import each other, as cards that
 // link to each other do, are no trouble: only `extends` has to end.
 export class ClassGraph {
-  #lookup: ResolverContext['lookupModuleIR'];
+  #context: ModuleLookups;
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
   #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
-  constructor(root: ModuleIR, lookup: ResolverContext['lookupModuleIR']) {
-    this.#lookup = lookup;
+  constructor(root: ModuleIR, context: ModuleLookups) {
+    this.#context = context;
     this.#modules.set(moduleOf(root), Promise.resolve(root));
   }
 
-  // The module a specifier names, or undefined when no realm serves it.
+  // The module a specifier names, or undefined when no realm serves it. The
+  // platform's icon modules are found only when following an icon.
   async #import(
     specifier: string,
     from: ModuleIR,
+    forIcon: boolean,
   ): Promise<ModuleIR | undefined> {
-    let identifier = realmModule(specifier, from);
+    let identifier: ResolutionError['module'] | undefined = realmModule(
+      specifier,
+      from,
+    );
+    if (identifier === undefined && forIcon) {
+      let icon = trimExecutableExtension(specifier);
+      if (isPlatformIcon(icon) && IMPORTABLE_ICON_MODULE.test(icon)) {
+        identifier = icon;
+      }
+    }
     if (identifier === undefined) {
       return undefined;
     }
@@ -149,12 +193,14 @@ export class ClassGraph {
   }
 
   async #module(
-    identifier: RealmResourceIdentifier,
+    identifier: ResolutionError['module'],
     why: string,
   ): Promise<ModuleIR | undefined> {
     let pending = this.#modules.get(identifier);
     if (!pending) {
-      pending = this.#lookup(identifier);
+      pending = isPlatformIcon(identifier)
+        ? this.#context.lookupIconModuleIR(identifier)
+        : this.#context.lookupModuleIR(identifier);
       this.#modules.set(identifier, pending);
     }
     let ir = await pending;
@@ -176,14 +222,39 @@ export class ClassGraph {
     if (ref.kind === 'local') {
       return localTarget(ref.name, from);
     }
-    let ir = await this.#import(ref.specifier, from);
+    let ir = await this.#import(ref.specifier, from, false);
     if (!ir) {
       return { kind: 'non-realm' };
     }
-    return await this.resolveExport(
-      ir,
-      ref.kind === 'import' ? ref.imported : ref.member,
-    );
+    return await this.resolveExport(ir, exportNamedBy(ref));
+  }
+
+  // The markup of the icon a class declares itself, or undefined when it
+  // declares none or only a render can tell what it is.
+  async iconMarkup({ ir, cls }: ClassNode): Promise<string | undefined> {
+    let { icon } = cls;
+    if (!icon) {
+      return undefined;
+    }
+    if (!('kind' in icon)) {
+      return ir.icons[icon.local];
+    }
+    if (icon.kind === 'unread' || icon.kind === 'local') {
+      return undefined;
+    }
+    let source = await this.#import(icon.specifier, ir, true);
+    if (!source) {
+      return undefined;
+    }
+    let name = exportNamedBy(icon);
+    let found = await this.#findDeclaration(source, name, true);
+    let module = moduleOf(source);
+    if (!found && isPlatformIcon(module)) {
+      // The host's packages throw for a name they don't export. A realm's
+      // module gives undefined.
+      throw new ResolutionFailure(module, `${module} does not export ${name}`);
+    }
+    return found?.kind === 'declared' ? found.ir.icons[found.local] : undefined;
   }
 
   async resolveCodeRef(ref: {
@@ -210,13 +281,21 @@ export class ClassGraph {
   // As `resolveExport`, but undefined when nothing the export leads to has a
   // value: a re-exported interface, say, which only the module declaring it
   // can tell from a class.
-  async findExport(
+  async findExport(ir: ModuleIR, name: string): Promise<Target | undefined> {
+    let found = await this.#findDeclaration(ir, name, false);
+    return found?.kind === 'declared'
+      ? localTarget(found.local, found.ir, found.exported)
+      : found;
+  }
+
+  async #findDeclaration(
     ir: ModuleIR,
     name: string,
+    forIcon: boolean,
     // `module name` pairs being followed, so re-exports that lead back to
     // themselves stop.
     visited = new Set<string>(),
-  ): Promise<Target | undefined> {
+  ): Promise<Declaration | undefined> {
     let key = `${moduleOf(ir)} ${name}`;
     if (visited.has(key)) {
       return undefined;
@@ -232,15 +311,15 @@ export class ClassGraph {
         let { local } = entry;
         from = ir.imports.find((binding) => binding.local === local);
         if (!from) {
-          return localTarget(local, ir, name);
+          return { kind: 'declared', ir, local, exported: name };
         }
       }
       if (from.imported === '*') {
         return { kind: 'other' };
       }
-      let source = await this.#import(from.specifier, ir);
+      let source = await this.#import(from.specifier, ir, forIcon);
       return source
-        ? await this.findExport(source, from.imported, visited)
+        ? await this.#findDeclaration(source, from.imported, forIcon, visited)
         : { kind: 'non-realm' };
     }
     if (name === 'default') {
@@ -254,14 +333,14 @@ export class ClassGraph {
       if (star.exported !== '*' || !('from' in star)) {
         continue;
       }
-      let source = await this.#import(star.from.specifier, ir);
+      let source = await this.#import(star.from.specifier, ir, forIcon);
       if (!source) {
         throughPackage = true;
         continue;
       }
-      let target = await this.findExport(source, name, visited);
-      if (target) {
-        return target;
+      let found = await this.#findDeclaration(source, name, forIcon, visited);
+      if (found) {
+        return found;
       }
     }
     // A package's names can't be listed, so one re-exported whole may hold it.
@@ -284,7 +363,7 @@ export class ClassGraph {
       if (entry.exported !== '*') {
         names.add(entry.exported);
       } else if ('from' in entry) {
-        let source = await this.#import(entry.from.specifier, ir);
+        let source = await this.#import(entry.from.specifier, ir, false);
         if (source) {
           for (let name of await this.exportedNames(source, visited)) {
             if (name !== 'default') {
@@ -376,6 +455,11 @@ export function assertParsed(ir: ModuleIR) {
       `${moduleOf(ir)} does not parse: ${ir.parseError.message}`,
     );
   }
+}
+
+// The export an imported reference asks of its module.
+function exportNamedBy(ref: Exclude<Ref, { kind: 'local' }>): string {
+  return ref.kind === 'import' ? ref.imported : ref.member;
 }
 
 function localTarget(

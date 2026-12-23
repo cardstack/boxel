@@ -7,6 +7,7 @@ import { isSerializerName, type SerializerName } from '../serializers/names.ts';
 import {
   assertParsed,
   baseDefRef,
+  cardDefRef,
   ClassGraph,
   exportedRefOf,
   familyOf,
@@ -29,6 +30,7 @@ import {
 import type {
   ResolvedDefinition,
   ResolvedFieldDefinition,
+  ResolvedIcon,
   ResolvedModule,
   ResolvedModuleDefinitions,
   ResolverContext,
@@ -48,7 +50,7 @@ export async function resolveModuleDefinitions(
   ir: ModuleIR,
   context: ResolverContext,
 ): Promise<ResolvedModule> {
-  let graph = new ClassGraph(ir, context.lookupModuleIR);
+  let graph = new ClassGraph(ir, context);
   let builder = new DefinitionResolver(graph, context);
   let names: Set<string>;
   try {
@@ -133,6 +135,7 @@ class DefinitionResolver {
     await this.#addReasons(shape, reasons);
     let operations = await this.#operationsOf(shape, reasons);
     let { depth } = familyOf(lineage);
+    let icon = await this.#iconOf(shape);
     return {
       ...shape.definition,
       ...(await this.#computedFieldsOf(shape)),
@@ -143,6 +146,7 @@ class DefinitionResolver {
           ? [baseDefRef]
           : []),
       ],
+      ...(icon ? { icon } : {}),
       route: 'browser',
       translation: reasons.list.length
         ? { status: 'rejected', reasons: reasons.list }
@@ -173,6 +177,38 @@ class DefinitionResolver {
       ]);
     }
     return { ...internFieldDefinitions(entries), helpers: helpers.entries };
+  }
+
+  // The nearest declared icon decides, as it does for a class in a tab. When
+  // its markup can't be read, the nearest one beyond it that can stands in.
+  async #iconOf({ lineage, refs }: Shape): Promise<ResolvedIcon | undefined> {
+    let declared = false;
+    for (let [i, node] of lineage.classes.entries()) {
+      if (node.cls.icon === undefined) {
+        continue;
+      }
+      let svg = await this.#graph.iconMarkup(node);
+      if (svg !== undefined) {
+        let literal = { svg, from: refs[i] };
+        return declared
+          ? { kind: 'pending', fallback: literal }
+          : { kind: 'literal', ...literal };
+      }
+      declared = true;
+    }
+    // A chain that stops short of `BaseDef` may declare one further on.
+    if (!declared && lineage.end === 'base-def') {
+      return undefined;
+    }
+    let cardDef = await this.#graph.resolveCodeRef(cardDefRef);
+    let svg =
+      cardDef.kind === 'class'
+        ? await this.#graph.iconMarkup(cardDef)
+        : undefined;
+    if (svg === undefined) {
+      throw new Error(`the icon of CardDef can't be read from its source`);
+    }
+    return { kind: 'pending', fallback: { svg, from: cardDefRef } };
   }
 
   async #shapeOf(lineage: Lineage, codeRef: CodeRef): Promise<Shape> {
