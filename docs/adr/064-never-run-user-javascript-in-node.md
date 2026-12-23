@@ -10,6 +10,7 @@ scope:
   - packages/runtime-common/transpile.ts
   - packages/runtime-common/amd-transpile/**
   - packages/runtime-common/automation-admission.ts
+  - packages/runtime-common/bxl-evaluator.ts
   - packages/runtime-common/worker.ts
   - packages/runtime-common/tasks/indexer.ts
   - packages/runtime-common/tasks/full-reindex.ts

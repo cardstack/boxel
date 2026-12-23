@@ -12,6 +12,12 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`analyzeBxlFormula`.** Takes a formula's source and mode (`tag`, `fx` or
+  `jq`), its `with` helpers' sources and the labels it compiles with, and returns
+  the dotted field paths it reads, directly or through its helpers'
+  parameters, the helpers it reaches, and its violations with stable codes,
+  without running anything.
+
 - **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
   or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
   `bxl` tag or `bxl(fx/jq, { as })` call with those helpers in scope:
@@ -114,6 +120,11 @@ versions may change syntax behavior until `1.0.0`.
   and `<` orders `null` below every number. Each converts its operands as
   JavaScript does and then applies JavaScript's own operator, so bigints,
   dates and string comparison by UTF-16 code unit follow JavaScript too.
+
+- **`js_join(v, separator)` for translated computed fields.** It gives
+  `v.join(separator)` as JavaScript does: each element converts as
+  `js_string` converts it and a `null` element prints as nothing. A `v` that
+  isn't a list throws, as does a date inside one.
 
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,

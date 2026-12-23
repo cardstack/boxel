@@ -367,6 +367,14 @@ export class PgQueuePublisher implements QueuePublisher {
     }
     if (update.priority !== undefined) {
       setClauses.push(['priority=', param(update.priority)]);
+      // Stamped only when the join raises the priority. The right-hand side
+      // of every SET clause reads the row as it was before the UPDATE, so
+      // `priority` here is the old value.
+      setClauses.push([
+        'priority_raised_at = CASE WHEN',
+        param(update.priority),
+        '> priority THEN NOW() ELSE priority_raised_at END',
+      ]);
     }
     if (update.timeout !== undefined) {
       setClauses.push(['timeout=', param(update.timeout)]);
@@ -725,6 +733,25 @@ function olderPendingExclusive(): string {
              AND (p.created_at, p.id) < (j.created_at, j.id)`;
 }
 
+// How long a job waited before a worker claimed it, for the claim's log line:
+// its wait since it was created and, when a coalesce join raised its priority,
+// its wait since then. Postgres returns the bigint waits as strings on some
+// adapters, and `waitAtPriorityMs` is null for a job never raised, which logs
+// exactly as it did before the raise time was recorded.
+export function describeQueueWait(
+  queueWaitMs: number | string | null,
+  waitAtPriorityMs: number | string | null,
+  priority: number,
+): string {
+  let wait = queueWaitMs == null ? NaN : Number(queueWaitMs);
+  let atPriority = waitAtPriorityMs == null ? NaN : Number(waitAtPriorityMs);
+  return `${Number.isFinite(wait) ? `${wait}ms` : 'an unknown wait'} in queue${
+    Number.isFinite(atPriority)
+      ? ` (${atPriority}ms since its priority was raised to ${priority})`
+      : ''
+  }`;
+}
+
 // Called as a worker starts running a job; the function it returns is called
 // once the job settles or is abandoned at its deadline. Lets the process that
 // hosts the runner record what a job costs it (memory, for one) without the
@@ -1029,8 +1056,10 @@ export class PgQueueRunner implements QueueRunner {
             // queue_wait_ms is computed against the database clock — the same
             // clock that stamped created_at — so it needs no client-side
             // timestamp parsing (created_at arrives as a timezone-less string
-            // on some adapters).
-            `SELECT j.id, (EXTRACT(EPOCH FROM (NOW() - j.created_at)) * 1000)::bigint AS queue_wait_ms
+            // on some adapters). wait_at_priority_ms is null unless a
+            // coalesce join raised the job's priority.
+            `SELECT j.id, (EXTRACT(EPOCH FROM (NOW() - j.created_at)) * 1000)::bigint AS queue_wait_ms,
+                    (EXTRACT(EPOCH FROM (NOW() - j.priority_raised_at)) * 1000)::bigint AS wait_at_priority_ms
              FROM jobs j
              WHERE j.id =`,
             param(jobToRun.id),
@@ -1042,7 +1071,11 @@ export class PgQueueRunner implements QueueRunner {
                  AND r.completed_at IS NULL
              )
              FOR UPDATE`,
-          ])) as { id: number; queue_wait_ms: number | string }[];
+          ])) as {
+            id: number;
+            queue_wait_ms: number | string;
+            wait_at_priority_ms: number | string | null;
+          }[];
           if (jobIsStillEligible.length === 0) {
             await query(['ROLLBACK']);
             continue;
@@ -1151,18 +1184,25 @@ export class PgQueueRunner implements QueueRunner {
           // behind it, and a large wait on a user-initiated job is the direct
           // signal of that — without it a stalled dequeue is indistinguishable
           // from slow job execution.
+          //
+          // A job that a coalesce join raised also reports how long it has
+          // waited at its current priority. Without that, a sweep job that a
+          // user's publish joined reads as a user who waited for the sweep's
+          // whole age.
           let queueWaitMs = Number(jobIsStillEligible[0].queue_wait_ms);
           log.info(
-            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s in queue`,
+            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s`,
             this.#workerId,
             jobToRun.id,
             jobToRun.job_type,
             jobToRun.priority,
             jobToRun.concurrency_group,
             jobToRun.lane_family ?? jobToRun.concurrency_group,
-            Number.isFinite(queueWaitMs)
-              ? `${queueWaitMs}ms`
-              : 'an unknown wait',
+            describeQueueWait(
+              jobIsStillEligible[0].queue_wait_ms,
+              jobIsStillEligible[0].wait_at_priority_ms,
+              jobToRun.priority,
+            ),
           );
           log.debug(
             `%s: claimed job %s, reservation %s`,

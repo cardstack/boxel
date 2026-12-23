@@ -21,11 +21,14 @@ import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
-import { BoxelDropdown, Menu, RealmIcon } from '@cardstack/boxel-ui/components';
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
+
 import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlDisplayText } from '@cardstack/host/lib/realm-utils';

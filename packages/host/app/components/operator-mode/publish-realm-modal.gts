@@ -23,9 +23,9 @@ import {
   BoxelButton,
   BoxelInputGroup,
   ProgressBar,
-  RealmIcon,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
+
 import { IconX, Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 
 import {
@@ -39,6 +39,7 @@ import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/cons
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 import PrivateDependencyViolationComponent from '@cardstack/host/components/operator-mode/private-dependency-violation';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import WithLoadedRealm from '@cardstack/host/components/with-loaded-realm';
 

@@ -80,11 +80,11 @@ procedure works MUST be caught at the procedure's boundary and returned as a
 its own (`RefusalReason`, `realm-procedures/refusal-value.ts`): what the call
 asked conflicts with what is there (`conflict`), would create what is
 already there (`already-exists`), can't be done as asked
-(`unprocessable`), isn't ready yet (`too-early`), or is a card write or a
-file write the write refused at a status of its choosing
-(`card-write-refused`, `file-write-refused`), or is an atomic batch the
-write refused, a malformed one included (`atomic-write-refused`), beside the
-reasons Clear gives. What fails rather than refuses, because the server or an upstream
+(`unprocessable`), isn't ready yet (`too-early`), or is a card write, a
+file write or an operations batch the work refused at a status of its
+choosing (`card-write-refused`, `file-write-refused`,
+`operations-refused`), or is an atomic batch the write refused, a malformed
+one included (`atomic-write-refused`), beside the reasons Clear gives. What fails rather than refuses, because the server or an upstream
 couldn't serve a call Clear admitted, MUST be thrown, never returned as a
 refusal. A failure the work words for its caller is a `ProcedureFailure`
 (`realm-procedures/contract.ts`) with its status, a 5xx, which every

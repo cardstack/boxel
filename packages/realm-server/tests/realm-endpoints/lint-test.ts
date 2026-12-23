@@ -5,6 +5,7 @@ import { basename } from 'path';
 import type { Realm } from '@cardstack/runtime-common';
 import {
   encodeLintFilename,
+  LINT_FAILED_RULE_ID,
   LINT_FILENAME_HEADER,
   LINT_NOT_RUN_RULE_IDS,
   MAX_LINT_SOURCE_BYTES,
@@ -931,6 +932,57 @@ export class MyCard extends CardDef {
       assert.notOk(
         shortWhitespaceMessage,
         'no-whitespace-for-layout is not reported for a short, unwrapped &nbsp; run',
+      );
+    });
+
+    test('of the ESLint 10 recommended rules, only no-unassigned-vars is reported for realm content', async function (assert) {
+      // Host's own source is held to all three. Realm content gets only
+      // no-unassigned-vars: the other two mark no defect in a working card,
+      // and an error fails its submission.
+      let response = await request
+        .post('/_lint')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+        )
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .send(`import { CardDef } from '@cardstack/base/card-api';
+export class MyCard extends CardDef {
+  static overwritten() {
+    let value = 1;
+    value = 2;
+    return value;
+  }
+  static rethrow(source: string) {
+    try {
+      return JSON.parse(source);
+    } catch (e) {
+      throw new Error('could not parse');
+    }
+  }
+  static unassigned() {
+    let neverSet: string | undefined;
+    return neverSet;
+  }
+}
+`);
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      let ruleIds = JSON.parse(response.text).messages.map(
+        (m: any) => m.ruleId,
+      );
+      assert.ok(
+        ruleIds.includes('no-unassigned-vars'),
+        'no-unassigned-vars is reported',
+      );
+      assert.notOk(
+        ruleIds.includes('no-useless-assignment'),
+        'no-useless-assignment is not reported',
+      );
+      assert.notOk(
+        ruleIds.includes('preserve-caught-error'),
+        'preserve-caught-error is not reported',
       );
     });
 
@@ -1897,6 +1949,27 @@ export class MyCard${i} extends CardDef {
       } finally {
         await thread.terminate();
       }
+    });
+
+    test('a lint whose thread failed is an error tagged as the lint failing, not the source', async function (assert) {
+      let source = `export const a = 1;\n`;
+      let failing = {
+        async lint() {
+          throw new Error('the lint thread exited with code 1');
+        },
+      } as unknown as LintThread;
+      let result = await lintArgs({ source, filename: 'a.gts' }, failing);
+      assert.false(result.passed, 'a lint that failed does not pass');
+      assert.strictEqual(
+        result.output,
+        source,
+        'the source comes back as it was',
+      );
+      assert.deepEqual(
+        result.messages.map(({ severity, ruleId }) => ({ severity, ruleId })),
+        [{ severity: 2, ruleId: LINT_FAILED_RULE_ID }],
+        'one error, tagged so a caller can tell it from one in the source',
+      );
     });
 
     test('a lint that runs out of the thread heap limit fails only itself, with a warning', async function (assert) {

@@ -354,16 +354,19 @@ export class Button extends Component<ButtonSignature> {
         @media (hover: hover) {
           .pretui-btn:hover:not(:disabled, [aria-disabled='true']) {
             background: var(
-              --pretui-btn-surface-hover,
-              var(--pretui-btn-surface, transparent)
+              --pretui-button-bg-hover,
+              var(
+                --pretui-btn-surface-hover,
+                var(--pretui-btn-surface, transparent)
+              )
             );
             border-color: var(
-              --pretui-btn-edge-hover,
-              var(--pretui-btn-edge, transparent)
+              --pretui-button-edge-hover,
+              var(--pretui-btn-edge-hover, var(--pretui-btn-edge, transparent))
             );
             color: var(
-              --pretui-btn-text-hover,
-              var(--pretui-btn-text, inherit)
+              --pretui-button-fg-hover,
+              var(--pretui-btn-text-hover, var(--pretui-btn-text, inherit))
             );
           }
         }
