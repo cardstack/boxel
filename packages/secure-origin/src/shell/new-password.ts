@@ -63,16 +63,6 @@ export class NewPassword {
     this.state.confirmError = confirmError(this.password, this.confirm);
   };
 
-  // Both filled in, with no error showing.
-  get complete(): boolean {
-    return Boolean(
-      this.password &&
-      this.confirm &&
-      !this.passwordError &&
-      !this.confirmError,
-    );
-  }
-
   get passwordValid(): boolean {
     return !newPasswordError(this.password);
   }

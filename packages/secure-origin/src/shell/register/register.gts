@@ -13,6 +13,7 @@ import {
   RegisterForm,
 } from '../../screens/register.gts';
 import { navigation } from '../navigation.js';
+import { submittedForm } from '../submitted-form.ts';
 import { isUsernameAvailable } from '../../security/matrix.js';
 import {
   type Account,
@@ -113,19 +114,6 @@ export default class Register extends Component<Signature> {
     this.registration?.stop();
   }
 
-  private get registerDisabled() {
-    return Boolean(
-      this.state.registering ||
-      !this.state.name ||
-      !this.state.email ||
-      !this.state.username ||
-      !this.password.complete ||
-      this.state.nameError ||
-      this.state.emailError ||
-      this.state.usernameError,
-    );
-  }
-
   // The CLI and the session it is handed, once there is one to hand over.
   private get handoff() {
     let { cli } = this.args;
@@ -156,12 +144,21 @@ export default class Register extends Component<Signature> {
     navigation.assign(this.args.signInURL);
   };
 
+  // Setting a field to the value it has keeps its error: a blur sets the field
+  // too, and an error the server gave stands until the value changes.
   private setName = (value: string) => {
+    if (value === this.state.name) {
+      return;
+    }
     this.state.name = value;
     this.state.nameError = undefined;
   };
 
+  // Each check on blur reads the field itself: an autofill or a password
+  // manager can fill it without an input event, which would leave the tracked
+  // value empty.
   private checkName = (event: Event) => {
+    this.setName((event.target as HTMLInputElement).value);
     // The name field has focus as the page loads, so a press on a button
     // below it blurs it too. Its error line would push that button down
     // before the press ends, and the click would be lost: only leaving for
@@ -176,23 +173,35 @@ export default class Register extends Component<Signature> {
   };
 
   private setEmail = (value: string) => {
+    if (value === this.state.email) {
+      return;
+    }
     this.state.email = value;
     this.state.emailError = undefined;
   };
 
-  private checkEmail = () => {
+  private checkEmail = (event: Event) => {
+    this.setEmail((event.target as HTMLInputElement).value);
     if (!this.state.email) {
       this.state.emailError = 'Email address is missing';
     }
   };
 
   private setUsername = (value: string) => {
+    if (value === this.state.username) {
+      return;
+    }
     this.state.username = value;
     this.state.usernameError = undefined;
     this.state.usernameAvailable = false;
     // A check still under way is for a username no longer typed.
     this.availabilityCheck++;
     this.state.checkingUsername = false;
+  };
+
+  private checkUsernameOnBlur = (event: Event) => {
+    this.setUsername((event.target as HTMLInputElement).value);
+    return this.checkUsername();
   };
 
   private checkUsername = async () => {
@@ -224,22 +233,66 @@ export default class Register extends Component<Signature> {
 
   private register = async (event: Event) => {
     event.preventDefault();
-    if (this.registerDisabled || !this.password.validate()) {
+    if (this.state.registering) {
       return;
+    }
+    let form = submittedForm(event);
+    let name = form.value('name');
+    let email = form.value('email');
+    let username = form.value('username');
+    let password = form.value('password');
+    this.setName(name);
+    this.setEmail(email);
+    this.setUsername(username);
+    this.password.setPassword(password);
+    this.password.setConfirm(form.value('confirm-password'));
+    this.state.nameError = name.trim() ? undefined : 'Your name is missing';
+    this.state.emailError = email.trim()
+      ? undefined
+      : 'Email address is missing';
+    this.state.usernameError = usernameError(username);
+    this.password.validate();
+    let [invalid] =
+      [
+        ['name', this.state.nameError],
+        ['email', this.state.emailError],
+        ['username', this.state.usernameError],
+        ['password', this.password.passwordError],
+        ['confirm-password', this.password.confirmError],
+      ].find(([, error]) => error) ?? [];
+    if (invalid) {
+      form.focus(invalid);
+      return;
+    }
+    this.state.formError = undefined;
+    this.state.registering = true;
+    // A username an autofill filled never left its field, so it was never
+    // checked: check it now, before a validation email goes out for it. If the
+    // check itself fails, the server still refuses a taken username.
+    if (!this.state.usernameAvailable) {
+      await this.checkUsername();
+      if (this.state.username !== username) {
+        // Typed over while it was checked.
+        this.state.registering = false;
+        return;
+      }
+      if (this.state.usernameError) {
+        this.state.registering = false;
+        form.focus('username');
+        return;
+      }
     }
     this.registration?.stop();
     this.registration = new Registration(
       {
-        name: this.state.name.trim(),
-        email: this.state.email,
-        username: this.state.username,
-        password: this.password.password,
+        name: name.trim(),
+        email,
+        username,
+        password,
         nextLink: new URL(pageURL('verify-email'), window.location.href).href,
       },
       { onAwaitingEmail: () => (this.state.page = 'awaiting-email') },
     );
-    this.state.formError = undefined;
-    this.state.registering = true;
     this.show(await this.registration.start());
   };
 
@@ -365,7 +418,7 @@ export default class Register extends Component<Signature> {
             @usernameState={{this.usernameState}}
             @usernameAvailable={{this.usernameValidAndAvailable}}
             @formError={{this.state.formError}}
-            @submitDisabled={{this.registerDisabled}}
+            @submitDisabled={{this.state.registering}}
             @submitting={{this.state.registering}}
             @autofocus={{true}}
             @onNameInput={{this.setName}}
@@ -373,7 +426,7 @@ export default class Register extends Component<Signature> {
             @onEmailInput={{this.setEmail}}
             @onEmailBlur={{this.checkEmail}}
             @onUsernameInput={{this.setUsername}}
-            @onUsernameBlur={{this.checkUsername}}
+            @onUsernameBlur={{this.checkUsernameOnBlur}}
             @onSubmit={{this.register}}
             @onSignIn={{this.goToSignIn}}
           >

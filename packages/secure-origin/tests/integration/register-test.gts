@@ -1,6 +1,7 @@
 import {
   click,
   fillIn,
+  find,
   render,
   triggerEvent,
   waitFor,
@@ -122,7 +123,7 @@ module('Integration | register', function (hooks) {
     assert
       .dom(`${field('username')} [data-test-input-group-suffix]`)
       .hasText('localhost');
-    assert.dom('[data-test-register-btn]').isDisabled();
+    assert.dom('[data-test-register-btn]').isEnabled();
     await fillRegistration();
     assert.dom('[data-test-password-valid]').hasText('password is valid');
     assert.dom('[data-test-passwords-match]').hasText('passwords match');
@@ -350,9 +351,109 @@ module('Integration | register', function (hooks) {
       },
       'each field is named by its label alone, with its error showing',
     );
-    assert.dom('[data-test-register-btn]').isDisabled();
+    await click('[data-test-register-btn]');
+    assert
+      .dom('[data-test-name-field]')
+      .isFocused('Create Account moves to the first field that is wrong');
     await fillIn('[data-test-name-field]', 'typing clears the error');
     assert.dom(error('name')).doesNotExist();
+  });
+
+  test('an empty form names each missing field under it and moves to the first', async function (assert) {
+    openServer(servers);
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    await fillIn('[data-test-name-field]', '   ');
+    await click('[data-test-register-btn]');
+    assert.dom(error('name')).hasText('Your name is missing');
+    assert.dom(error('email')).hasText('Email address is missing');
+    assert.dom(error('username')).hasText('Username is missing');
+    assert.dom(error('password')).hasText('Password is missing');
+    assert
+      .dom('[data-test-name-field]')
+      .isFocused()
+      .hasAttribute('aria-invalid', 'true');
+    for (let [name, value] of [
+      ['name', 'New User'],
+      ['email', 'new-user@example.com'],
+    ]) {
+      await fillIn(`[data-test-${name}-field]`, value!);
+    }
+    await click('[data-test-register-btn]');
+    assert.dom('[data-test-username-field] input').isFocused();
+    assert.strictEqual(servers.requests('matrix').length, 0, 'nothing sent');
+  });
+
+  test('registers with fields filled without an input event, as an autofill fills them', async function (assert) {
+    openServer(servers);
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    for (let [selector, value] of [
+      ['[data-test-name-field]', 'New User'],
+      ['[data-test-email-field]', 'new-user@example.com'],
+      ['[data-test-username-field] input', 'new-user'],
+      ['[data-test-password-field]', PASSWORD],
+      ['[data-test-confirm-password-field]', PASSWORD],
+    ] as const) {
+      (find(selector) as HTMLInputElement).value = value;
+    }
+    assert.dom('[data-test-register-btn]').isEnabled();
+    await triggerEvent('[data-test-register-form]', 'submit');
+    await waitFor('[data-test-email-validation]');
+    assert.strictEqual(
+      servers.requests('matrix', 'GET register/available').length,
+      1,
+      'the username that never left its field is checked first',
+    );
+    assert.strictEqual(
+      servers.requests('matrix', 'POST register/email/requestToken')[0]!.body
+        .email,
+      'new-user@example.com',
+    );
+    let [registration] = servers.requests('matrix', 'POST register');
+    assert.strictEqual(registration!.body.username, 'new-user');
+    assert.strictEqual(registration!.body.password, PASSWORD);
+  });
+
+  test('checks fields filled without an input event when they lose focus', async function (assert) {
+    openServer(servers);
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    for (let [selector, value] of [
+      ['[data-test-name-field]', 'New User'],
+      ['[data-test-email-field]', 'new-user@example.com'],
+      ['[data-test-username-field] input', 'new-user'],
+    ] as const) {
+      (find(selector) as HTMLInputElement).value = value;
+      await triggerEvent(selector, 'blur', {
+        relatedTarget: find('[data-test-password-field]'),
+      });
+    }
+    await waitFor('[data-test-username-available]');
+    for (let name of ['name', 'email', 'username']) {
+      assert.dom(error(name)).doesNotExist();
+    }
+  });
+
+  test('an autofilled username that is taken stops the form before any email is sent', async function (assert) {
+    openServer(servers);
+    servers.matrix('GET register/available', () => ({
+      status: 400,
+      body: { errcode: 'M_USER_IN_USE', error: 'User ID already taken.' },
+    }));
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    await fillIn('[data-test-name-field]', 'New User');
+    await fillIn('[data-test-email-field]', 'new-user@example.com');
+    (find('[data-test-username-field] input') as HTMLInputElement).value =
+      'taken';
+    await fillIn('[data-test-password-field]', PASSWORD);
+    await fillIn('[data-test-confirm-password-field]', PASSWORD);
+    await click('[data-test-register-btn]');
+    assert.dom(error('username')).hasText('Username is already taken');
+    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-register-btn]').isEnabled();
+    assert.strictEqual(
+      servers.requests('matrix', 'POST register/email/requestToken').length,
+      0,
+      'no validation email goes out',
+    );
   });
 
   test('a username taken by the time the account is made is shown on its field', async function (assert) {
@@ -382,6 +483,10 @@ module('Integration | register', function (hooks) {
     assert
       .dom(error('email'))
       .hasText('Email address is already attached to a Boxel account');
+    await triggerEvent('[data-test-email-field]', 'blur');
+    assert
+      .dom(error('email'))
+      .exists('leaving the field unchanged keeps the error');
   });
 
   test('an error from the register request is shown on the form', async function (assert) {

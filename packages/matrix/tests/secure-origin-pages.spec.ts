@@ -147,7 +147,9 @@ test.describe('The secure origin’s pages', () => {
     await expect(
       error('[data-test-secure-field="confirm-password"]'),
     ).toHaveText('Passwords do not match');
-    await expect(secure.locator('[data-test-register-btn]')).toBeDisabled();
+    // Create Account moves to the first field that is wrong.
+    await secure.locator('[data-test-register-btn]').click();
+    await expect(secure.getByLabel('Your Name')).toBeFocused();
 
     // An email address another account holds is refused.
     let heldEmail = `${taken.username}@example.com`;
