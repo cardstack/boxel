@@ -5,6 +5,7 @@ import {
   emitSearchShape,
   emitSearchTiming,
   ifNoneMatchMatches,
+  readPubliclyReadablePrerenderEpochs,
   requestedLinkShape,
   sanitizeLoggingCorrelationId,
   SearchBoundError,
@@ -392,10 +393,28 @@ async function respondWithJobScopedSearchCache(
       args.liveSearch.typeAnchors,
       args.liveSearch.virtualNetwork,
     );
+    // A caller who isn't signed in is served each hosted realm's markup from
+    // the copies rendered as one, which stop being served the moment the
+    // realm's epoch moves (ADR 062 §1.3). The generations don't move with it,
+    // so the epochs key the body too, and a body cached before the move isn't
+    // served after it.
+    let opts = args.opts as Record<string, unknown>;
+    let publiclyReadablePrerenderEpochs = opts.publiclyReadablePrerender
+      ? await readPubliclyReadablePrerenderEpochs(
+          args.liveSearch.dbAdapter,
+          realms,
+        )
+      : undefined;
     let { body, outcome } = await args.liveSearch.cache.getOrPopulate({
       realms,
       query,
-      opts: { ...(args.opts as Record<string, unknown>), generations },
+      opts: {
+        ...opts,
+        generations,
+        ...(publiclyReadablePrerenderEpochs
+          ? { publiclyReadablePrerenderEpochs }
+          : {}),
+      },
       populate: runSearch,
       ...(args.liveSearch.reader ? { reader: args.liveSearch.reader } : {}),
       reacquireSlot: async () => {

@@ -441,6 +441,26 @@ import * as tax from './tax';
   The one exception is a name `derive` refuses, such as `now`: a parameter
   spelled like it is refused too, so pick another name.
 
+### Finding what a formula reads
+
+`analyzeBxlFormula` says which fields a formula reads, which helpers it
+reaches and why it couldn't be a computed field, without running it:
+
+```ts
+analyzeBxlFormula({
+  mode: 'tag',
+  source: 'netOf(Subtotal; Customer.Discount)',
+  with: { netOf: { mode: 'fx', source: netOf.source } },
+});
+// => { reads: ['customer.discount', 'subtotal'], calls: ['netOf'], violations: [], … }
+```
+
+Each violation has a stable `code`, such as `unknown-helper`,
+`recursive-helper` or `derive-call-banned`. `wholeReads` and `elementReads`
+name the paths whose contents the formula reads without naming them, as
+`tojson` and `map` do, and `returnedReads` the paths whose value it may return.
+Pass `schema` only for a formula that `bxl()` compiles with one.
+
 ### Reading the card itself
 
 A few inputs a formula needs aren't fields. These builtins read them from

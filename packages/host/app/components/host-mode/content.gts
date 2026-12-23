@@ -197,6 +197,17 @@ export default class HostModeContent extends Component<Signature> {
         background-repeat: no-repeat;
       }
 
+      /* The app draws a page served with its stored HTML here, out of sight
+         and out of the stored page's flow, until it replaces the stored page
+         (replaceStoredPage in the index template). Opacity also hides a
+         descendant that sets visibility. */
+      .host-mode-content[data-boxel-drawing-behind-stored-page] {
+        visibility: hidden;
+        opacity: 0;
+        position: absolute;
+        inset: 0;
+      }
+
       @media screen {
         .host-mode-content {
           height: 100%;

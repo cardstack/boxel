@@ -68,6 +68,7 @@ import {
 } from '@cardstack/runtime-common/matrix-client';
 import { enqueueReindexRealmJob } from '@cardstack/runtime-common/jobs/reindex-realm';
 import { upsertPublishedRealmInRegistry } from '../lib/realm-registry-writes.ts';
+import { removeTranspiledModulesOfMissingFiles } from './realm-destruction-utils.ts';
 
 const log = logger('handle-publish');
 
@@ -878,6 +879,11 @@ export default function handlePublishRealm({
           // would keep their cached rows + generation counters until
           // their own next invalidation arrived.
           await definitionLookup.clearRealmDefinitions(publishedRealmURL);
+          await removeTranspiledModulesOfMissingFiles({
+            dbAdapter,
+            realmURL: publishedRealmURL,
+            realmPath: publishedRealmPath,
+          });
 
           let lastPublishedAt = publishStartedAt.toString();
           try {

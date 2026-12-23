@@ -17,7 +17,10 @@ import {
   enqueuePrerenderHtmlJob,
   skipsPrerenderHtml,
 } from '../jobs/prerender-html.ts';
-import { FROM_SCRATCH_JOB_TIMEOUT_SEC } from './indexer.ts';
+import {
+  FROM_SCRATCH_JOB_TIMEOUT_SEC,
+  notePubliclyReadablePrerenderAccessChanges,
+} from './indexer.ts';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
   indexingConcurrencyGroup,
@@ -29,6 +32,7 @@ import {
   fetchRealmGenerations,
   findActivePrerenderHtmlJobCoverage,
   findPrerenderHtmlRejectionStreaks,
+  findStalePubliclyReadablePrerenderRows,
   findStalePrerenderedHtmlRows,
   findTransientIndexRetryRows,
   findTransientRetryPrerenderedHtmlRows,
@@ -123,6 +127,7 @@ const prerenderHtmlReconcile: Task<
   log,
   skipPrerenderHtmlRealms,
   matrixServerName,
+  virtualNetwork,
 }) =>
   async function (args) {
     let { jobInfo } = args;
@@ -140,13 +145,31 @@ const prerenderHtmlReconcile: Task<
       includeLegacy: !transientOnly,
     });
 
+    // An index pass moves a hosted realm's epoch when its `realm.json` or
+    // policy card changes, after it commits and best-effort, so the sweep
+    // checks them again: a move a pass missed is made here.
+    await notePubliclyReadablePrerenderAccessChanges({
+      dbAdapter,
+      virtualNetwork,
+      log,
+    });
+
     let transientRows = await findTransientRetryPrerenderedHtmlRows(dbAdapter);
-    let staleRows = transientOnly
-      ? transientRows
-      : withoutDuplicateRows([
-          ...(await findStalePrerenderedHtmlRows(dbAdapter)),
-          ...transientRows,
-        ]);
+    // Stale publicly readable prerenders are rendered again on the every-minute
+    // sweep too: a change to what a visitor who isn't signed in may read stops
+    // a hosted realm's copies being served at once, and its pages show no
+    // prerendered markup until they are rendered again.
+    let publiclyReadablePrerenderRows =
+      await findStalePubliclyReadablePrerenderRows(dbAdapter);
+    let staleRows = withoutDuplicateRows(
+      transientOnly
+        ? [...transientRows, ...publiclyReadablePrerenderRows]
+        : [
+            ...(await findStalePrerenderedHtmlRows(dbAdapter)),
+            ...transientRows,
+            ...publiclyReadablePrerenderRows,
+          ],
+    );
     if (staleRows.length === 0) {
       log.debug(
         `${jobIdentity(jobInfo)} prerender-html reconcile: no stale rows`,
@@ -175,13 +198,24 @@ const prerenderHtmlReconcile: Task<
       };
     }
 
-    // A transient retry's repair that dies counts as one of the row's
-    // attempts (`findTransientRetryPrerenderedHtmlRows`), which bounds it per
-    // row; the realm-wide rejection streak, a scan of two days of finished
-    // jobs, is the hourly sweep's.
-    let rejectionStreaks = transientOnly
-      ? new Map<string, PrerenderHtmlRejectionStreak>()
-      : await findPrerenderHtmlRejectionStreaks(dbAdapter, [...plan.keys()]);
+    // A transient retry's repair that dies counts as one of the row's attempts
+    // (`findTransientRetryPrerenderedHtmlRows`), which bounds it per row; the
+    // realm-wide rejection streak, a scan of two days of finished jobs, is the
+    // hourly sweep's. A realm with stale publicly readable prerenders is asked
+    // about on the every-minute sweep as well, since its repair covers whole
+    // realms rather than a row.
+    let publiclyReadablePrerenderRealms = new Set(
+      publiclyReadablePrerenderRows.map((row) => row.realmURL),
+    );
+    let streakRealms = transientOnly
+      ? [...plan.keys()].filter((realmURL) =>
+          publiclyReadablePrerenderRealms.has(realmURL),
+        )
+      : [...plan.keys()];
+    let rejectionStreaks =
+      streakRealms.length === 0
+        ? new Map<string, PrerenderHtmlRejectionStreak>()
+        : await findPrerenderHtmlRejectionStreaks(dbAdapter, streakRealms);
     let generations = await fetchRealmGenerations(dbAdapter);
     let realmOwners = await fetchAllRealmsWithOwners(
       dbAdapter,

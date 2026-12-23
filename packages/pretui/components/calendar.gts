@@ -30,7 +30,6 @@ interface DayCell {
 }
 
 interface CalendarPanel {
-  key: string;
   label: string;
   cells: DayCell[];
 }
@@ -141,7 +140,7 @@ export class Calendar extends Component<CalendarSignature> {
           label: LABEL_FMT.format(d),
         });
       }
-      out.push({ key: `${y}-${m}`, label: MONTH_FMT.format(first), cells });
+      out.push({ label: MONTH_FMT.format(first), cells });
     }
     return out;
   }
@@ -252,14 +251,18 @@ export class Calendar extends Component<CalendarSignature> {
     });
   };
   prevMonth = (e: Event) => {
+    // Leave keyboard navigation, so a day that comes back into view doesn't
+    // take focus from the month button.
+    this.navigating = false;
     this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
     this.keepFocus(e);
   };
   nextMonth = (e: Event) => {
+    this.navigating = false;
     this.setView(new Date(this.viewYear, this.viewMonth + 1, 1));
     this.keepFocus(e);
   };
-  onDayKeydown = (e: Event) => {
+  onDayKeydown = (cell: DayCell, e: Event) => {
     let key = (e as KeyboardEvent).key;
     let delta =
       key === 'ArrowLeft'
@@ -275,7 +278,9 @@ export class Calendar extends Component<CalendarSignature> {
       return;
     }
     e.preventDefault();
-    let d = fromIso(this.focusIso);
+    // From the day that has focus, which after paging or clamping to a bound
+    // may not be focusIso.
+    let d = fromIso(cell.iso);
     if (!d) {
       return;
     }
@@ -330,7 +335,8 @@ export class Calendar extends Component<CalendarSignature> {
       ...attributes
     >
       <div class='pretui-cal-panels' {{on 'pointerleave' this.clearHover}}>
-        {{#each this.panels key='key' as |panel|}}
+        {{! Keyed by position so the nav buttons survive a month change and keep focus }}
+        {{#each this.panels key='@index' as |panel|}}
           <div class='pretui-cal-panel'>
             <div class='pretui-cal-head'>
               <button
@@ -374,7 +380,7 @@ export class Calendar extends Component<CalendarSignature> {
                   {{focusWhen (this.isRovingTarget cell)}}
                   {{on 'click' (fn this.pick cell)}}
                   {{on 'pointerenter' (fn this.hoverDay cell)}}
-                  {{on 'keydown' this.onDayKeydown}}
+                  {{on 'keydown' (fn this.onDayKeydown cell)}}
                 >{{cell.day}}</button>
               {{/each}}
             </div>

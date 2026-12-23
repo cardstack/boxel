@@ -4,12 +4,12 @@ import Component from '@glimmer/component';
 
 import {
   BoxelSelect,
-  CardContainer,
   Menu,
   toAfterOptionsComponent,
   toBeforeOptionsComponent,
   toSelectedItemComponent,
 } from '@cardstack/boxel-ui/components';
+
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -18,6 +18,8 @@ import {
   type Format,
   type RenderableSearchEntryLike,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 

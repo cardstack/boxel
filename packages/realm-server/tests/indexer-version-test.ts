@@ -20,8 +20,11 @@ import { dirSync } from 'tmp';
 import ts from 'typescript';
 import { Preprocessor } from 'content-tag';
 import {
+  INDEXER_VERSION_ICON_MODULES,
   INDEXER_VERSION_INPUTS,
+  INDEXER_VERSION_OPERATION_LOWERING,
   INDEXER_VERSION_PACKAGES,
+  INDEXER_VERSION_UNHASHED_IMPORTS,
 } from '@cardstack/runtime-common/indexer-version';
 import { computeIndexerVersion } from '../lib/indexer-version.ts';
 
@@ -167,12 +170,17 @@ module(basename(import.meta.filename), function () {
     assert.throws(() => versionOf(root), /can't hash the symlink/);
   });
 
-  test('covers the Module IR parser and bxl', function (assert) {
+  test('covers bxl, the Module IR parser, the definition resolver and the icons', function (assert) {
     for (let path of [
       'packages/bxl/src',
       'packages/runtime-common/module-ir',
+      'packages/runtime-common/definition-resolver',
+      'packages/boxel-icons/src/icons',
+      'packages/boxel-ui/src/icons',
+      'packages/boxel-ui/src/icons.gts',
     ]) {
       assert.true(INDEXER_VERSION_INPUTS.includes(path), path);
+      assert.true(existsSync(join(repoRoot, path)), `${path} exists`);
     }
   });
 
@@ -185,11 +193,17 @@ module(basename(import.meta.filename), function () {
         (input) => path === input || path.startsWith(`${input}/`),
       );
     let uncovered: string[] = [];
+    let uncoveredByLowering = new Set<string>();
     for (let input of INDEXER_VERSION_INPUTS) {
       let path = join(repoRoot, input);
-      if (!existsSync(path)) {
+      if (
+        !existsSync(path) ||
+        // Read as source, never run.
+        INDEXER_VERSION_ICON_MODULES.includes(input)
+      ) {
         continue;
       }
+      let isLowering = INDEXER_VERSION_OPERATION_LOWERING.includes(input);
       let files = statSync(path).isFile()
         ? [path]
         : readdirSync(path, { recursive: true, withFileTypes: true })
@@ -200,6 +214,7 @@ module(basename(import.meta.filename), function () {
       for (let file of files) {
         for (let specifier of runtimeSpecifiers(file)) {
           let covered;
+          let imported = specifier;
           if (specifier === undefined) {
             uncovered.push(
               `${relative(repoRoot, file)} has a dynamic import whose specifier isn't a string literal`,
@@ -208,23 +223,29 @@ module(basename(import.meta.filename), function () {
           } else if (specifier.startsWith('node:')) {
             covered = true;
           } else if (specifier.startsWith('.')) {
-            covered = inInputs(
-              relative(repoRoot, resolve(dirname(file), specifier))
-                .split(sep)
-                .join('/'),
-            );
+            imported = relative(repoRoot, resolve(dirname(file), specifier))
+              .split(sep)
+              .join('/');
+            covered = inInputs(imported);
           } else if (packageName(specifier) === '@cardstack/bxl') {
             covered = inInputs('packages/bxl/src');
           } else {
             covered = packages.has(packageName(specifier));
           }
-          if (!covered) {
+          if (!covered && isLowering) {
+            uncoveredByLowering.add(imported!);
+          } else if (!covered) {
             uncovered.push(`${relative(repoRoot, file)} imports ${specifier}`);
           }
         }
       }
     }
     assert.deepEqual(uncovered, []);
+    assert.deepEqual(
+      [...uncoveredByLowering].sort(),
+      [...INDEXER_VERSION_UNHASHED_IMPORTS].sort(),
+      'what lowering imports and the hash leaves out is listed',
+    );
   });
 });
 

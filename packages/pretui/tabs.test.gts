@@ -11,14 +11,23 @@ import {
   triggerKeyEvent,
   waitUntil,
 } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
-import { Tabs } from './components/tabs';
+import { Tabs, tabIdFor } from './components/tabs';
 import type { SegmentOption } from './components/segmented-control';
 
 const OPTIONS: SegmentOption[] = [
   { value: 'overview', label: 'Overview' },
   { value: 'activity', label: 'Activity' },
   { value: 'settings', label: 'Settings' },
+];
+// values that collide under a looser escaping of the space in 'team notes'
+const PANEL_OPTIONS: SegmentOption[] = [
+  ...OPTIONS,
+  { value: 'team-notes', label: 'Team-notes' },
+  { value: 'team_notes', label: 'Team_notes' },
+  { value: 'team%20;notes', label: 'Team %20; notes' },
+  { value: 'team notes', label: 'Team notes' },
 ];
 
 function tab(value: string): HTMLElement {
@@ -189,6 +198,76 @@ module('Pretui | Tabs', function (hooks) {
     }
     assert.dom(panel).hasAttribute('aria-labelledby', tab('settings').id);
     assert.dom(panel).hasAttribute('tabindex', '0');
+  });
+
+  test('with a block, @panelId names the panel Tabs renders', async function (assert) {
+    await render(
+      <template>
+        <Tabs @options={{OPTIONS}} @panelId='own-panel' as |value|>
+          {{value}}
+        </Tabs>
+      </template>,
+    );
+    let panel = document.querySelector('[data-test-pretui-tabpanel]')!;
+    assert.strictEqual(panel.id, 'own-panel');
+    for (let { value } of OPTIONS) {
+      assert.dom(tab(value)).hasAttribute('aria-controls', 'own-panel');
+    }
+    assert.strictEqual(
+      document.getElementById(panel.getAttribute('aria-labelledby')!),
+      tab('overview'),
+    );
+  });
+
+  test('a panel the caller renders is controlled by each tab and labeled by the active one', async function (assert) {
+    class State {
+      @tracked active = 'activity';
+    }
+    let state = new State();
+    let select = (value: string) => (state.active = value);
+    await render(
+      <template>
+        <Tabs
+          @options={{PANEL_OPTIONS}}
+          @value={{state.active}}
+          @onValueChange={{select}}
+          @panelId='caller-panel'
+        />
+        <section
+          role='tabpanel'
+          id='caller-panel'
+          aria-labelledby={{tabIdFor 'caller-panel' state.active}}
+          data-test-caller-panel
+        >{{state.active}}</section>
+      </template>,
+    );
+    assert
+      .dom('[data-test-pretui-tabpanel]')
+      .doesNotExist('Tabs renders no panel of its own');
+    for (let { value } of PANEL_OPTIONS) {
+      assert.dom(tab(value)).hasAttribute('aria-controls', 'caller-panel');
+    }
+    assert.strictEqual(
+      new Set(PANEL_OPTIONS.map(({ value }) => tab(value).id)).size,
+      PANEL_OPTIONS.length,
+      'every tab has its own id',
+    );
+    let panel = document.querySelector('[data-test-caller-panel]')!;
+    let labelledBy = () => panel.getAttribute('aria-labelledby')!;
+    assert.strictEqual(
+      document.getElementById(labelledBy()),
+      tab('activity'),
+      'the panel is labeled by the active tab',
+    );
+
+    tab('team notes').click();
+    await settled();
+    assert.strictEqual(
+      document.getElementById(labelledBy()),
+      tab('team notes'),
+      'the label follows the selection, and a value with a space stays one id',
+    );
+    assert.strictEqual(labelledBy().split(/\s+/).length, 1);
   });
 
   test('with no block there is no panel for a tab to control', async function (assert) {

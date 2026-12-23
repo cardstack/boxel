@@ -986,7 +986,7 @@ export class NodeAdapter implements RealmAdapter {
       return {};
     }
 
-    let dmRooms: Record<string, string> = {};
+    let dmRooms: Record<string, string>;
     try {
       dmRooms = await fetchRealmSessionRooms(dbAdapter, realmUrl);
     } catch (e) {
