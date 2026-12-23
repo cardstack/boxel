@@ -5,9 +5,8 @@ import { FreestyleUsage } from './freestyle-usage';
 import { UrlInput } from './url-input';
 
 // ── UrlInput — typed-input split, fresh page ─────────────────────────────
-// Type-specific behavior: EmailInput-shaped validation (boxel-ui has no
-// URL engine, so the checks are Pretui's own — URL parse + http/https
-// protocol, blur-gated, live revalidation once touched).
+// Type-specific behavior: EmailInput-shaped validation (URL parse +
+// http/https protocol, blur-gated, live revalidation once touched).
 class UrlInputUsage extends Component {
   @tracked value = '';
   @tracked lastError: string | null = null;
@@ -28,7 +27,7 @@ class UrlInputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='UrlInput'
-      @description='URL entry riding boxel-ui BoxelInput (@type=url) with an EmailInput-shaped validation surface: blur-gated first error, live revalidation once touched, valid checkmark on a good committed value. Requires an http:// or https:// URL.'
+      @description='URL entry with an EmailInput-shaped validation surface: blur-gated first error, live revalidation once touched. Requires an http:// or https:// URL.'
       @source={{this.usage}}
     >
       <:example>

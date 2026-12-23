@@ -12,12 +12,14 @@ import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { velcro } from 'ember-velcro';
 import { TrackedArray } from 'tracked-built-ins';
 
-import { ContextButton, Menu } from '@cardstack/boxel-ui/components';
+import { Menu } from '@cardstack/boxel-ui/components';
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { DropdownArrowDown, IconTrash } from '@cardstack/boxel-ui/icons';
 
 import type { LocalPath } from '@cardstack/runtime-common/paths';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import scrollIntoViewModifier from '@cardstack/host/modifiers/scroll-into-view';
 import { directory } from '@cardstack/host/resources/directory';
@@ -133,6 +135,8 @@ export default class Directory extends Component<Args> {
       }
 
       .file-row {
+        /* the teal ring cannot be seen on these light and teal rows */
+        --ring: var(--boxel-dark);
         display: flex;
         align-items: center;
         border-radius: var(--boxel-border-radius-xs);

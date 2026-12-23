@@ -1814,7 +1814,9 @@ export default class RealmServerService
       // server has answered, a later failure is that failure — reporting it as
       // a timeout would discard the status and body that did arrive.
       if (!responded && deadline?.signal.aborted) {
-        throw new Error(`Request forward timed out after ${timeoutMs}ms`);
+        throw new Error(`Request forward timed out after ${timeoutMs}ms`, {
+          cause: e,
+        });
       }
       throw e;
     } finally {

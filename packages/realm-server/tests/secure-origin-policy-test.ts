@@ -1359,7 +1359,9 @@ module(basename(import.meta.filename), function (hooks) {
       'sign-in',
       await textColors(
         '[data-test-secure-page]',
-        /^\.error(-message)?(\[[^\]]+\])?$/,
+        // the shell's own error rules, and the message rows of Pret UI's
+        // text fields
+        /^\.(error(-message)?|pretui-inputmsg-(error|helper))(\[[^\]]+\])?$/,
       ),
     );
   });
