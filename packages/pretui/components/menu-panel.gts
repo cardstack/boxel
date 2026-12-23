@@ -259,11 +259,11 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         }
         .pretui-menufooter {
           display: block;
-          margin-block-start: 5px;
-          padding-block: 6px 3px;
-          padding-inline: 8px;
+          margin-block-start: var(--boxel-sp-3xs);
+          padding-block: var(--boxel-sp-2xs) var(--boxel-sp-4xs);
+          padding-inline: var(--boxel-sp-2xs);
           border-block-start: 1px solid var(--border);
-          font-size: var(--text-ui-xs, 11px);
+          font-size: var(--boxel-font-size-2xs);
           color: var(--popover-foreground);
         }
         .pretui-menufooter[hidden] {

@@ -420,6 +420,7 @@ export default class Workspace extends Component<Signature> {
                 <Chip
                   @tone='attention'
                   @appearance='soft'
+                  class='menu-notice'
                   data-test-workspace-menu-automation-notices={{this.automationNoticeCount}}
                 >
                   {{this.automationNoticeCount}}
@@ -435,16 +436,12 @@ export default class Workspace extends Component<Signature> {
                   data-test-workspace-menu-footer={{@realmIdentifier}}
                 >
                   {{#if this.workspace.updatedAtLabel}}
-                    <span
-                      class='menu-footer-value'
-                    >{{this.workspace.updatedAtLabel}}</span>
+                    <span>{{this.workspace.updatedAtLabel}}</span>
                   {{/if}}
                   {{#if this.workspace.createdAtLabel}}
                     <span class='menu-footer-row'>
                       <span class='menu-footer-label'>Created</span>
-                      <span
-                        class='menu-footer-value'
-                      >{{this.workspace.createdAtLabel}}</span>
+                      <span>{{this.workspace.createdAtLabel}}</span>
                     </span>
                   {{/if}}
                 </span>
@@ -1310,6 +1307,13 @@ export default class Workspace extends Component<Signature> {
         flex-shrink: 0;
       }
 
+      /* A sentence, so it wraps where a chip's one line would run past the
+         menu, such as at a large text size. */
+      .menu-notice {
+        --pretui-chip-height: auto;
+        padding-block: var(--boxel-sp-6xs);
+        white-space: normal;
+      }
       /* Inside the menu's footer, which draws the rule above it; under the
          automation notice count when there is one. */
       .menu-footer {
