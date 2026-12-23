@@ -105,6 +105,7 @@ export class HelperTranslator {
     ): EnclosingModule => ({
       findHelper: (callee) => this.#find(callee, module, missing),
       binds: (name) => module.bindings.has(name),
+      enclosing: (helper) => findIn(this.#modules.get(helper.module)!, missing),
     });
     let translationOf = (helper: HelperFunction): TranslatedFunction => {
       let translated = this.#translated.get(helper);
@@ -415,7 +416,10 @@ function defName(
 // The builtins without the `js_` prefix that a translation calls. A helper of
 // the same name would answer in their place.
 const TRANSLATION_BUILTINS = new Set([
+  'all',
+  'any',
   'empty',
+  'first',
   'infinite',
   'nan',
   'to_entries',
