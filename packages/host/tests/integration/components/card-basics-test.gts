@@ -12,6 +12,8 @@ import {
 
 import { tracked } from '@glimmer/tracking';
 
+import AddressField from '@cardstack/base/address';
+import AmountWithCurrency from '@cardstack/base/amount-with-currency';
 import Base64ImageField from '@cardstack/base/base64-image';
 import BigIntegerField from '@cardstack/base/big-integer';
 import BooleanField from '@cardstack/base/boolean';
@@ -126,6 +128,8 @@ module('Integration | card-basics', function (hooks) {
         @field textArea = contains(TextAreaField);
         @field email = contains(EmailField);
         @field phone = contains(PhoneNumberField);
+        @field address = contains(AddressField);
+        @field price = contains(AmountWithCurrency);
       }
       let person = new Person();
       await renderCard(loader, person, 'edit');
@@ -161,6 +165,18 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom('[data-test-field="textArea"] textarea')
         .hasAttribute('readonly');
+      assert
+        .dom('[data-test-field="address"] [data-test-field="city"] input')
+        .hasAttribute('disabled');
+      assert
+        .dom(
+          '[data-test-field="address"] [data-test-field="country"] [data-test-pretui-select-trigger]',
+        )
+        .hasAttribute('aria-disabled', 'true');
+      assert.dom('[data-test-field="price"] input').hasAttribute('disabled');
+      assert
+        .dom('[data-test-field="price"] [data-test-pretui-select-trigger]')
+        .hasAttribute('aria-disabled', 'true');
     });
 
     test('linksToMany field with computeVia is not editable in edit format', async function (assert) {
@@ -4584,6 +4600,86 @@ module('Integration | card-basics', function (hooks) {
         getComputedStyle(search).fontSize,
         getComputedStyle(option).fontSize,
       );
+    });
+
+    test('the address edit form keeps the editor of a part a subclass redeclares', async function (assert) {
+      class LakesideAddress extends AddressField {
+        @field addressLine2 = contains(TextAreaField);
+        @field city = contains(StringField, {
+          computeVia(this: LakesideAddress) {
+            return 'Lakeside';
+          },
+        });
+      }
+      class Person extends CardDef {
+        @field home = contains(LakesideAddress);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      let mango = new Person({
+        home: new LakesideAddress({ addressLine1: '4 Sample Road' }),
+      });
+
+      await renderCard(loader, mango, 'edit');
+      await fillIn(
+        '[data-test-field="home"] [data-test-field="addressLine1"] input',
+        '5 Sample Road',
+      );
+      assert.strictEqual(
+        mango.home.addressLine1,
+        '5 Sample Road',
+        'a string part edits through its input',
+      );
+
+      let line2 = '[data-test-field="home"] [data-test-field="addressLine2"]';
+      assert.dom(line2).exists({ count: 1 }, 'a redeclared part renders once');
+      assert
+        .dom('[data-test-field="home"] [data-test-field="city"]')
+        .exists({ count: 1 });
+      assert
+        .dom(`${line2} input`)
+        .doesNotExist('a part redeclared as a text area has no text input');
+      await fillIn(`${line2} textarea`, 'Unit 4');
+      assert.strictEqual(
+        mango.home.addressLine2,
+        'Unit 4',
+        'and edits through its own text area',
+      );
+
+      assert
+        .dom('[data-test-field="home"] [data-test-field="city"] input')
+        .doesNotExist('a computed part has no input');
+      assert
+        .dom('[data-test-field="home"] [data-test-field="city"]')
+        .containsText('Lakeside', 'and shows its computed value');
+    });
+
+    test('the amount field reports an amount out of range and keeps its last good value', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product({
+        price: new AmountWithCurrency({ amount: 12 }),
+      });
+
+      await renderCard(loader, product, 'edit');
+      let input = '[data-test-field="price"] input';
+      assert.dom(input).hasValue('12');
+
+      await fillIn(input, '99999999999999999');
+      // the entry isn't reset to the stored 12; the box shows it as the double
+      // it reads (10^17)
+      assert.dom(input).hasValue('100000000000000000');
+      assert
+        .dom('[data-test-field="price"]')
+        .containsText('Enter a number between');
+      assert.strictEqual(product.price.amount, 12, 'the amount is not stored');
+
+      await fillIn(input, '25');
+      assert
+        .dom('[data-test-field="price"]')
+        .doesNotContainText('Enter a number between');
+      assert.strictEqual(product.price.amount, 25);
     });
 
     test('renders boolean edit view', async function (assert) {

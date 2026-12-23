@@ -76,6 +76,7 @@ test('answers the workspaces as structured content and as the same text', async 
     realmAccess: answering(LIST, seen),
     limits: DEFAULT_LIMITS,
     docs: NO_DOCS,
+    deadline: Infinity,
   });
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
   assert.equal(result.isError, undefined);
@@ -96,6 +97,7 @@ test('cuts a list over the size limit short, and marks it truncated', async () =
     realmAccess: answering(LIST),
     limits: { ...DEFAULT_LIMITS, resultBytes },
     docs: NO_DOCS,
+    deadline: Infinity,
   });
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent, first);
@@ -112,6 +114,7 @@ test('passes a refusal on as an error result, and reports its code', async () =>
     realmAccess: answering(refusal),
     limits: DEFAULT_LIMITS,
     docs: NO_DOCS,
+    deadline: Infinity,
   });
   assert.equal(result.isError, true);
   assert.deepEqual(result.structuredContent, refusal);

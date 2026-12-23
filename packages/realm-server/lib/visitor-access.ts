@@ -39,9 +39,9 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // their own, since a search shows whatever it finds and nothing links to
 // them.
 //
-// Nothing narrower is offered. A granted `read` assembles the card's whole
-// link closure, whatever the linked cards' types, so opening only the home
-// card would still show every card it links to.
+// Nothing narrower is offered. A visitor's read leaves out the linked cards
+// they may not read (ADR 062 §1.5), so opening only the home card would show
+// it with every card it links to left out.
 //
 // A card rule names a card type and the folders its reached cards are stored
 // in, so a card of that type added to one of those folders later is opened
@@ -109,16 +109,16 @@ export interface VisitorAccessLink {
 
 export interface VisitorAccessPreview {
   // The cards in this realm a visitor would see: the cards the rules let a
-  // visitor read or find, and every card they link to and every result of
-  // their query-backed fields, which a read carries with it.
+  // visitor read or find, and the cards they link to that the rules let a
+  // visitor read, which a read carries with it.
   opened: VisitorAccessCard[];
   openedCount: number;
   // The cards in this realm a visitor would not see.
   private: VisitorAccessCard[];
   privateCount: number;
   // Links from a card a visitor sees to a card in this realm the rules don't
-  // let them read on its own. The visitor sees the linked card inside the
-  // other, but is refused when they follow the link.
+  // let them read. The card is left out of the one that links to it, so its
+  // field reads as empty.
   refusedLinks: VisitorAccessLink[];
   // The files that aren't modules, such as images, that the rules open
   // because a card a visitor sees shows them, by their path in the realm.
@@ -130,9 +130,8 @@ export interface VisitorAccessPreview {
   // that each of these belongs on it.
   found: VisitorAccessCard[];
   foundCount: number;
-  // Whether the walk from the home card stopped before it reached every
-  // linked card, or the preview stopped before it asked every card a visitor
-  // reads for the results of its query-backed fields.
+  // Whether the walk from the home card stopped before it reached every card
+  // they link to or their query-backed fields name.
   truncated: boolean;
   // How many grants in the policy's other rules may admit a visitor who isn't
   // signed in on a condition the preview can't judge. The cards they open are
@@ -231,7 +230,6 @@ export async function visitorAccess(
           found,
           truncated: linkedReach.truncated,
           policyCard,
-          queryTargets,
         }),
       },
     },
@@ -818,9 +816,10 @@ function sortedPaths(paths: Set<string>): string[] {
 // The cards a visitor would see under the proposed rules and the policy's
 // other rules, judged as the realm judges a read: a card rule covers a card
 // whose adoption chain holds the rule's type and whose stored path the rule's
-// paths cover. A card a visitor can read or find with a search carries its
-// whole link closure and the results of its query-backed fields, so every
-// card those name is seen too.
+// paths cover. A card a visitor can read or find with a search carries the
+// cards it links to that they may read too, and leaves out the rest (ADR 062
+// §1.5). Its query-backed fields answer with what the visitor's own search
+// finds, which are cards the rules already open.
 async function preview(
   realm: Realm,
   rows: Map<string, IndexRow>,
@@ -831,7 +830,6 @@ async function preview(
     found,
     truncated,
     policyCard,
-    queryTargets,
   }: {
     rules: VisitorAccessRule[];
     kept: KeptRules;
@@ -839,7 +837,6 @@ async function preview(
     found: Set<string>;
     truncated: boolean;
     policyCard: string | undefined;
-    queryTargets: (id: string) => Promise<IndexRow[]>;
   },
 ): Promise<VisitorAccessPreview> {
   // The realm's config card and its policy card are never opened by a grant,
@@ -901,27 +898,13 @@ async function preview(
   let seen = new Set([...roots, ...sourceOnly]);
   let queue = [...roots];
   let refusedLinks: VisitorAccessLink[] = [];
-  // Only a read's or a search's own card has its query-backed fields
-  // answered, and the realm assembles each one to answer them, so at most
-  // `MAX_CARDS_WALKED` are asked.
-  let queried = 0;
   while (queue.length > 0) {
     let id = queue.shift()!;
-    let targets = linksFrom(rows.get(id)!);
-    if (roots.has(id)) {
-      if (queried < MAX_CARDS_WALKED) {
-        queried++;
-        targets.push(
-          ...(await queryTargets(id)).filter((row) => !infrastructure(row)),
-        );
-      } else {
-        truncated = true;
-      }
-    }
-    for (let target of targets) {
+    for (let target of linksFrom(rows.get(id)!)) {
       let to = target.url.href;
       if (!readable.has(to)) {
         refusedLinks.push({ from: id, to });
+        continue;
       }
       if (!seen.has(to)) {
         seen.add(to);

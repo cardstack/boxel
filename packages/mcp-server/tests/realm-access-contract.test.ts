@@ -5,15 +5,18 @@
 // server. The realm server runs the same suite against its in-process
 // implementation.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { McpCaller } from '../src/types.ts';
 import {
+  BodyRefused,
+  isRealmRefusal,
   realmAccessWith,
   type JsonApiDocument,
   type JsonApiResource,
+  type Outcome,
   type RealmAccess,
   type RealmRefusal,
   type Workspace,
@@ -148,10 +151,16 @@ function memoryRealmAccess(
       return { ...file, content, version };
     },
     async writeSource({ url, content }, caller) {
-      return memoryWrite(store, files, url, caller, content);
+      return await memoryWrite(store, files, url, caller, content);
     },
-    async writeBinary({ url, bytes }, caller) {
-      return memoryWrite(store, files, url, caller, bytes);
+    async writeBinary(input, caller) {
+      return await memoryWrite(
+        store,
+        files,
+        input.url,
+        caller,
+        'bytes' in input ? input.bytes : input.open,
+      );
     },
     async listDirectory({ url }, caller) {
       let found = workspaceOf(store, files, url, caller);
@@ -385,6 +394,75 @@ function memoryRealmAccess(
         })),
       };
     },
+    // A batch of `read` and `create` entries, all or nothing: a read
+    // batch needs the user's read and refuses a create, a write batch needs
+    // the connection's write and then the user's. A read answers the card's
+    // document, and a create stores the card at its path.
+    async runOperations({ realm, mode, body, writeId }, caller) {
+      if (mode === 'write' && !caller.scopes.includes('boxel:write')) {
+        if (!URL.canParse(realm)) {
+          return { refused: 'invalid-input', message: `${realm} is not a URL` };
+        }
+        return {
+          refused: 'ceiling-exceeded',
+          message: 'requires write, scopes allow read',
+        };
+      }
+      let found = workspaceOf(store, files, realm, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      let workspace = realm.slice(0, realm.length - found.path.length);
+      if (mode === 'write') {
+        let mine = (store.get(caller.user) ?? []).find(
+          (stored) => stored.url === workspace,
+        );
+        if (!mine?.actions.has('write')) {
+          return {
+            refused: 'forbidden',
+            message: `you may not write ${workspace}`,
+          };
+        }
+      }
+      let entries = (body['boxel:operations'] ?? []) as Record<
+        string,
+        unknown
+      >[];
+      if (
+        mode === 'read' &&
+        entries.some((entry) => entry['boxel:name'] !== 'read')
+      ) {
+        return {
+          refused: 'invalid-input',
+          message: 'a read batch may only read',
+        };
+      }
+      let results: unknown[] = [];
+      let created = new Map<string, string>();
+      for (let entry of entries) {
+        if (entry['boxel:name'] === 'create') {
+          let path = entry['boxel:creationPath'] as string;
+          let { data } = entry as { data: JsonApiResource };
+          created.set(`${path}.json`, JSON.stringify({ data }));
+          results.push({ data: { type: 'card', id: `${workspace}${path}` } });
+          continue;
+        }
+        let href = entry.href as string;
+        let stored = found.files.get(`${href.slice(workspace.length)}.json`);
+        if (typeof stored !== 'string') {
+          return {
+            refused: 'not-found',
+            message: `there is no card at ${href}`,
+          };
+        }
+        let { data } = JSON.parse(stored) as { data: JsonApiResource };
+        results.push({ data: { ...data, id: href } });
+      }
+      for (let [path, content] of created) {
+        found.files.set(path, content);
+      }
+      return { 'atomic:results': results, writeId };
+    },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
     searchEntries: async (input) =>
@@ -450,15 +528,19 @@ function memorySearch(
 // one no workspace holds is not found, a connection that may only read is
 // refused at its ceiling before the user's permission is asked, and a user
 // who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, its version is the reference's read version, and
-// each write has an id of its own.
-function memoryWrite(
+// or the file created, and its version is the reference's read version. A
+// body to open is opened only once the write is admitted, and read whole; its
+// refusal, at opening or partway through, is the write's, and stores nothing.
+async function memoryWrite(
   store: Map<string, Stored[]>,
   files: Files,
   url: string,
   caller: MemoryCaller,
-  content: string | Uint8Array,
-): WriteResult | RealmRefusal {
+  body:
+    | string
+    | Uint8Array
+    | (() => Promise<Outcome<ReadableStream<Uint8Array>>>),
+): Promise<WriteResult | RealmRefusal> {
   if (!URL.canParse(url)) {
     return { refused: 'invalid-input', message: `${url} is not a URL` };
   }
@@ -481,11 +563,36 @@ function memoryWrite(
       message: `you may not write ${workspace}`,
     };
   }
+  let content: string | Uint8Array;
+  if (typeof body === 'function') {
+    let opened = await body();
+    if (isRealmRefusal(opened)) {
+      return opened;
+    }
+    try {
+      let chunks: Uint8Array[] = [];
+      let reader = opened.getReader();
+      for (
+        let read = await reader.read();
+        !read.done;
+        read = await reader.read()
+      ) {
+        chunks.push(read.value);
+      }
+      content = new Uint8Array(Buffer.concat(chunks));
+    } catch (error) {
+      if (error instanceof BodyRefused) {
+        return error.refusal;
+      }
+      throw error;
+    }
+  } else {
+    content = body;
+  }
   files.get(workspace)!.set(url.slice(workspace.length), content);
   return {
     url,
     version: createHash('md5').update(Buffer.from(content)).digest('hex'),
-    writeId: randomUUID(),
   };
 }
 
@@ -555,6 +662,7 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'prerenderModule',
       'createWorkspace',
       'writeSource',
+      'runOperations',
       'writeBinary',
       'atomicWrite',
     ],

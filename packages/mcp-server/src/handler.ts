@@ -2,7 +2,7 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, with the server's instructions
+// It answers `initialize`, with the instructions for the caller's tools
 // (`instructions.ts`), `ping`, `tools/list` and `tools/call`, one message per
 // request: a JSON-RPC batch is refused. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
@@ -46,7 +46,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { MCP_INSTRUCTIONS } from './instructions.ts';
+import { mcpInstructions } from './instructions.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { resultImageBytes, resultTextBytes } from './limits.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
@@ -71,8 +71,9 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry, limits } = options;
-  let context: ToolContext<C> = {
+  let context: Omit<ToolContext<C>, 'deadline'> = {
     realmAccess: options.realmAccess,
+    ...(options.downloads ? { downloads: options.downloads } : {}),
     limits,
     docs: options.docs,
   };
@@ -407,19 +408,22 @@ function buildServer<C extends McpCaller>(
   tools: Map<string, McpTool<C>>,
   caller: C,
   observed: Observed,
-  context: ToolContext<C>,
+  context: Omit<ToolContext<C>, 'deadline'>,
   holds: Holds<C>,
   telemetry: Telemetry<C>,
   takeCall: McpHandlerOptions<C>['takeCall'],
 ): Server {
+  // What `tools/list` lists for the caller, and the instructions chosen for
+  // it, so they name only tools it can call.
+  let listed = [...tools.values()]
+    .filter((tool) => holds(caller, tool))
+    .map((tool) => tool.definition);
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-    { capabilities: { tools: {} }, instructions: MCP_INSTRUCTIONS },
+    { capabilities: { tools: {} }, instructions: mcpInstructions(listed) },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...tools.values()]
-      .filter((tool) => holds(caller, tool))
-      .map((tool) => tool.definition),
+    tools: listed,
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     let tool = tools.get(request.params.name);
@@ -451,15 +455,15 @@ function buildServer<C extends McpCaller>(
       observed.resultBytes = Buffer.byteLength(JSON.stringify(refused), 'utf8');
       return refused;
     }
+    // The time limit starts here, as `withinTimeLimit` starts its timer.
+    let deadline = Date.now() + limits.callTimeoutMs;
     let result = await withinTimeLimit(
       tool,
       async (working) =>
-        await tool.call(
-          request.params.arguments ?? {},
-          caller,
-          working,
-          context,
-        ),
+        await tool.call(request.params.arguments ?? {}, caller, working, {
+          ...context,
+          deadline,
+        }),
       report,
       limits.callTimeoutMs,
       (error) => threw(telemetry, tool.definition.name, error, caller),

@@ -53,6 +53,7 @@ async function waitForNewStackItem(
       )}; rendered stack items: ${
         document.querySelectorAll('[data-test-stack-card-index]').length
       }`,
+      { cause: e },
     );
   }
   console.log(

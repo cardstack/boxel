@@ -2092,6 +2092,7 @@ class RealmFsSession {
               maxBytes < MAX_DOWNLOAD_FILE_SIZE
                 ? `realm.fs.download accepts at most ${MAX_DOWNLOAD_BYTES_PER_RUN} bytes per run: ${sourceUrl} is larger than the ${left} bytes left`
                 : `realm.fs.download accepts at most ${MAX_DOWNLOAD_FILE_SIZE} bytes per file: ${sourceUrl} is larger`,
+              { cause: error },
             );
           }
           throw error;
@@ -2529,6 +2530,7 @@ class RealmFsSession {
     } catch (error) {
       throw new Error(
         `Card is too large after this update: ${url}. ${coerceErrorMessage(error, '')}`.trim(),
+        { cause: error },
       );
     }
     this.hold(serialized.length - pending.chars, `updating ${url}`);
@@ -3181,11 +3183,14 @@ class RealmFsSession {
       });
     } catch (error) {
       if (this.inFlight.signal.aborted) {
-        throw new Error('The run has ended; the image request was stopped');
+        throw new Error('The run has ended; the image request was stopped', {
+          cause: error,
+        });
       }
       if (timeout.aborted) {
         throw new Error(
           `realm.images.generate did not finish within ${Math.round(limit / 1000)} s`,
+          { cause: error },
         );
       }
       throw error;
@@ -5363,7 +5368,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
               : []),
             ...(fixed ? [fixed.rejected] : []),
           ];
-          throw new Error([failureReport(session, error), ...notes].join(' '));
+          throw new Error([failureReport(session, error), ...notes].join(' '), {
+            cause: error,
+          });
         }
         code = fixed.code;
         fixActivity.push(fixed.activity);
@@ -5379,7 +5386,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       await session.saveCardUpdates();
     } catch (error) {
       this.publishEdits(session);
-      throw new Error(failureReport(session, error));
+      throw new Error(failureReport(session, error), { cause: error });
     }
     this.publishEdits(session);
     // what the run read and copied, said once, after its own steps
@@ -5553,6 +5560,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     } catch (error) {
       throw new Error(
         `Unable to load skill ${id}: ${coerceErrorMessage(error, 'unknown error')}`,
+        { cause: error },
       );
     }
     if (!source) {

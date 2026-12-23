@@ -59,6 +59,7 @@ import {
 import ENV from '@cardstack/host/config/environment';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
+import { expiredSessionEventMiddleware } from '@cardstack/host/utils/auth-error-guard';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
   areSharedSessionsHeld,
@@ -1582,10 +1583,19 @@ export default class RealmServerService
   // to fail fast; a federated search answers 401 for the whole request when any
   // one of its realms is unreadable, so routing that through the event would
   // abort a whole render over a single query field the card can render without.
+  // `expiredSessionEventMiddleware` reports the one case that is about the
+  // render rather than the realms: its session expired or was revoked, so the
+  // search is refused, or answered with only the rows open to a caller who
+  // isn't signed in, and the card would be stored with rows missing (ADR 051
+  // §1.1).
   private fetcherForRealms(realms: string[]): typeof globalThis.fetch {
     return fetcher(
       this.network.fetch,
       [
+        // Outermost, so it sees the answer left once reauthentication is done.
+        expiredSessionEventMiddleware(() =>
+          this.holdsOnlyExpiredSessions(realms),
+        ),
         realmServerAuthorizationMiddleware(this, realms),
         // Innermost, so it wraps each real network attempt: an auth-retry is
         // recorded as its own retried-flagged attempt rather than folded into
@@ -1634,6 +1644,21 @@ export default class RealmServerService
       return sessionToken;
     }
     return this.getRealmTokenForRealms(realms);
+  }
+
+  // Whether `tokenForRealms` sends nothing because every session it could have
+  // sent has expired, rather than because there is none.
+  private holdsOnlyExpiredSessions(realms: string[]): boolean {
+    if (this.tokenForRealms(realms)) {
+      return false;
+    }
+    let sessionTokens = this.readSessionTokens();
+    return (
+      Boolean(this.token) ||
+      realms.some(
+        (realm) => this.sessionTokensFor(sessionTokens, realm).length > 0,
+      )
+    );
   }
 
   // `RealmServerTokenSource`. A burst of searches failing against the same
@@ -1790,7 +1815,9 @@ export default class RealmServerService
       // server has answered, a later failure is that failure — reporting it as
       // a timeout would discard the status and body that did arrive.
       if (!responded && deadline?.signal.aborted) {
-        throw new Error(`Request forward timed out after ${timeoutMs}ms`);
+        throw new Error(`Request forward timed out after ${timeoutMs}ms`, {
+          cause: e,
+        });
       }
       throw e;
     } finally {

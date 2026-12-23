@@ -31,11 +31,21 @@ export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
   imageBytes: 5_000_000,
   callTimeoutMs: 55_000,
+  // The realm's defaults (`runtime-common/constants.ts`).
+  writeBytes: {
+    card: 512 * 1024,
+    file: 5 * 1024 * 1024,
+    audio: 20 * 1024 * 1024,
+    video: 50 * 1024 * 1024,
+  },
   rate: {
     call: { burst: 60, refillPerMinute: 60 },
     capture: { burst: 5, refillPerMinute: 10 },
     'prerender-module': { burst: 5, refillPerMinute: 10 },
     'definition-miss': { burst: 5, refillPerMinute: 10 },
+    // A model rarely makes more than one or two workspaces, and can't
+    // delete one, so a loop stops after five.
+    'create-workspace': { burst: 5, refillPerMinute: 1 },
   },
 };
 
@@ -151,7 +161,10 @@ export function boundedTextResult<K extends string>(
 // The largest count, up to `total`, that `fits`, found by halving: `fits` holds
 // for every count below one it holds for, as a shorter start of a list or a
 // text takes no more room. 0 when nothing fits.
-function longestFitting(total: number, fits: (count: number) => boolean) {
+export function longestFitting(
+  total: number,
+  fits: (count: number) => boolean,
+) {
   if (fits(total)) {
     return total;
   }

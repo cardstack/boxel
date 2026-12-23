@@ -1,4 +1,5 @@
 import { isStagedFile, type StagedFile } from './staged-file.ts';
+import { PROJECTED_CARD_JSON_CACHE_CONTROL } from './publicly-readable-prerender.ts';
 import { Deferred } from './deferred.ts';
 import {
   DEFAULT_ANONYMOUS_RATE_LIMIT,
@@ -6,9 +7,9 @@ import {
 } from './anonymous-access.ts';
 import {
   ANONYMOUS_AUTOMATION_VIEW,
+  ANONYMOUS_REALM_INFO,
   ANONYMOUS_BYTES_READ,
   ANONYMOUS_CARD_DELETE,
-  ANONYMOUS_OPERATIONS,
   ANONYMOUS_SEARCH,
   ANONYMOUS_WRITE_CHECK,
   AnonymousAdmission,
@@ -91,20 +92,6 @@ const LINK_SHAPE_VARY = [X_BOXEL_LINK_SHAPE_HEADER];
 // routes, or to read a route type again, it may start another one.
 const HOST_ROUTES_INDEX_INTERVAL_MS = 60_000;
 
-// The cache directive a card+json response carries when a declared `output`
-// projected its body.
-//
-// `no-store` rather than the ordinary `max-age=0, must-revalidate`, and for a
-// reason that holds whether or not the projection reads `actor()`: the
-// validator is built from the index row, and a row does not move when a type
-// gains, changes or loses an `output`, so a stored copy of the unprojected
-// body would keep answering as fresh. `private` says the rest — a projection
-// may be per-caller, so no shared cache may hold one either.
-//
-// The `ETag` is still emitted alongside it. It identifies the card's state for
-// a conditional *write*, which is what `If-Match` asks about, and that question
-// is about the card rather than about the representation it was read in.
-const PROJECTED_CARD_JSON_CACHE_CONTROL = 'private, no-store';
 // How a module compiled for a caller the policy gate admitted is cached:
 // by that caller alone, revalidated on every use like a reader's module.
 const GRANTED_MODULE_CACHE_CONTROL = 'private, max-age=0';
@@ -129,6 +116,7 @@ import {
   type CardJsonAssembly,
 } from './card-document-cache.ts';
 import {
+  composePolicyScopedFilter,
   emptySearchEntryDocument,
   fieldsetFromParam,
   htmlQueryFromParams,
@@ -136,6 +124,8 @@ import {
   parseSearchEntryQueryFromPayload,
   policyScopedQuery,
   policyScopedRealms,
+  searchEntryWireQueryFromQuery,
+  wireFilterGrantTypes,
   type SearchEntryQuery,
 } from './search-entry.ts';
 import {
@@ -165,6 +155,7 @@ import {
   readRawHostRoutingRules,
   realmConfigCardURL,
   validateHostRoutes,
+  withHostRouteRedirectStatus,
   HOST_ROUTES_RETRY_AFTER_SECONDS,
   HostRoutesReadError,
   type HostRoutesValidation,
@@ -332,6 +323,7 @@ import {
   DEFAULT_CARD_SIZE_LIMIT_BYTES,
   DEFAULT_FILE_SIZE_LIMIT_BYTES,
   DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
+  RESOURCE_ALREADY_EXISTS_TITLE,
 } from './constants.ts';
 import {
   persistFileMeta,
@@ -490,8 +482,14 @@ import {
   namesForeignRealm,
   type AdmissionSubject,
 } from './card-operations/executors.ts';
-import { checkCapabilities } from './card-operations/capabilities.ts';
-import type { PolicyRoute } from './card-operations/telemetry.ts';
+import {
+  checkCapabilities,
+  type CapabilityCaller,
+} from './card-operations/capabilities.ts';
+import {
+  emitLintAdmission,
+  type PolicyRoute,
+} from './card-operations/telemetry.ts';
 import {
   runOutputTransform,
   type TransformContext,
@@ -519,6 +517,7 @@ import {
   atEntry,
   batchEntryFor,
   carriesOperationsExt,
+  enforcesBaseVersions,
   errorsDocument,
   invocationsIn,
   needsActor,
@@ -668,6 +667,7 @@ import {
 import {
   fileWriteRefused,
   invalidInput,
+  operationsRefused,
   workRefusal,
 } from './realm-procedures/work-refusal.ts';
 import {
@@ -675,6 +675,7 @@ import {
   cardWriteCardError,
   connectSessionDeadResponse,
   httpResponseFor,
+  operationsErrorResponse,
   realmIdentityResponse,
 } from './realm-procedures/http.ts';
 import { settle, type Ending } from './realm-procedures/settle.ts';
@@ -792,6 +793,13 @@ import {
   type WriteBody,
 } from './realm-procedures/procedures/source-write.ts';
 import {
+  OperationsFailure,
+  runOperationsRead,
+  runOperationsWrite,
+  type BatchResults,
+  type RunOperationsInput,
+} from './realm-procedures/procedures/run-operations.ts';
+import {
   atomicCardErrorRefusal,
   atomicRefusal,
   atomicWrite,
@@ -874,7 +882,7 @@ import {
   type DecisionEntry,
   type DecisionError,
 } from './realm-procedures/access-decision.ts';
-import { parseQuery } from './query.ts';
+import { parseQuery, type Query } from './query.ts';
 import type { Readable } from 'stream';
 import {
   createResponse,
@@ -991,7 +999,12 @@ import {
   computeContentHashFromRanges,
   isSampledContentHash,
 } from './content-hash.ts';
-import { resolveFileDefCodeRef, urlNamesFile } from './file-def-code-ref.ts';
+import {
+  FILEDEF_CODE_REF_BY_EXTENSION,
+  resolveFileDefCodeRef,
+  urlNamesFile,
+} from './file-def-code-ref.ts';
+import { grantedPaths } from './card-operations/granted-paths.ts';
 
 import type { Utils } from './matrix-backend-authentication.ts';
 import {
@@ -1664,6 +1677,42 @@ function indexWaitBudgetMs(): number {
     : DEFAULT_INDEX_WAIT_BUDGET_MS;
 }
 
+// The operations envelope's codec (`runOperationsRead`, `runOperationsWrite`):
+// the body unread, whether its media type names the operations extension, and
+// what the batch reads of the request's headers, in; the batch's results, out.
+//
+// A batch's answer is never HTTP-cached. It is not a resource with a
+// validator: the same request run twice writes twice, and a read entry's
+// document is served without the index-time validator the card+json `GET`
+// builds — so there is nothing here a conditional request could be answered
+// against, and no ETag is emitted for one to be compared with. Its refusals
+// are worded the same way (`operations-refused`).
+const operationsCodec: RealmCodec<RunOperationsInput, BatchResults> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({
+    url: request.url,
+    body: await request.text(),
+    sentAsOperations: carriesOperationsExt(request.headers.get('Content-Type')),
+    duringPrerender: isDuringPrerenderRequest(request),
+    call: writeCallOf(request),
+  }),
+  encode: (results, { requestContext }) =>
+    createResponse({
+      body: JSON.stringify(results, null, 2),
+      init: {
+        headers: {
+          'content-type': SupportedMimeType.BoxelOperations,
+          'cache-control': 'no-store',
+        },
+      },
+      requestContext,
+    }),
+  failed: (failure, { requestContext }) =>
+    failure instanceof OperationsFailure
+      ? operationsErrorResponse(failure.error, requestContext)
+      : undefined,
+};
+
 // Whether a write request answers without waiting for its own index pass:
 // one whose caller asked not to wait (`SKIP_INDEX_WAIT_HEADER`), and one made
 // from inside a render, whose pass would need the render slot that caller is
@@ -1751,29 +1800,41 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //
 // The realm's `_info` consumes it too, and resolves no operation: it answers
 // any signed-in caller the realm hands to its policy (see
-// `#admitsDespiteCoarseRefusal`), whether or not a grant reaches them, since
-// it asks the gate nothing. Such a caller is shown only how the realm
-// presents itself, its name, icon and background, which a view of a card a
-// grant admits them to shows (see `realmInfo`). The policy's own pointer is
-// kept out of it. Since it runs nothing a grant admits, an archived realm
-// answers such a caller as it does while active, so the answer does not say
-// the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The host tells that
-// a policy judges such a caller from the `policy` claim on their session (see
-// `TokenClaims`), not from whether `_info` answered them.
+// `#admitsDespiteCoarseRefusal`), whether or not a grant reaches them, since it
+// asks the gate nothing, and a caller who isn't signed in wherever the policy
+// opens `read` or `query` to one (see `ANONYMOUS_REALM_INFO`). Such a caller is
+// shown only how the realm presents itself, its name, icon and background,
+// which a view of a card a grant admits them to shows (see `realmInfo`). The
+// policy's own pointer is kept out of it. Since it runs nothing a grant admits,
+// an archived realm answers such a caller as it does while active, so the
+// answer does not say the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The
+// host tells that a policy judges such a caller from the `policy` claim on
+// their session (see `TokenClaims`), not from whether `_info` answered them.
 //
 // The automation routes a card's view, its editor and the realm config read
-// consume it too, and resolve no operation either:
-// `_automation-status`, `_automation-runs`, `_automations`,
-// `_automations-reading` and `_automation-webhooks`. Each shows what it
-// serves only to a direct writer of the realm whom its ACL admits, and tells
-// anyone else that they aren't one (see `#statusViewer`). So a caller the realm hands to its policy is told
+// consume it too, and resolve no operation either: `_automation-status`,
+// `_automation-runs`, `_automations`, `_automations-reading` and
+// `_automation-webhooks`. Each shows what it serves only to a direct writer of
+// the realm whom its ACL admits, and tells anyone else that they aren't one
+// (see `#statusViewer`). So a caller the realm hands to its policy is told
 // that too, and is shown nothing about the automations, their runs or the
 // realm's webhooks, rather than refused: a 401 or 403 the host reads while it
 // renders a card a grant admits them to fails whatever else it is loading.
-// Unlike `_info`, they also tell a caller who isn't signed in the same, where
-// the policy opens `read` or `query` to such callers (see
-// `ANONYMOUS_AUTOMATION_VIEW`). The answer runs nothing a grant admits, so an
+// They also tell a caller who isn't signed in the same, where the policy
+// opens `read` or `query` to such callers (see `ANONYMOUS_AUTOMATION_VIEW`),
+// as `_info` answers one (see `ANONYMOUS_REALM_INFO`). The answer runs
+// nothing a grant admits, so an
 // archived realm gives it as it does while active, as `_info` does.
+//
+// `_host-routes` consumes it on the same terms as `_info` (see
+// `HOST_ROUTES_READ`), and answers a signed-in caller the ACL declined as a
+// realm with no routes.
+//
+// `_lint` consumes it too, and resolves no operation: it lints only the
+// source it is sent, and admits, of the verified users the ACL refuses, only
+// those the realm's policy lets update a module, who lint a module before
+// they save it (see `RouteOptions.admitsOnlyModuleWriters`). Everyone else
+// is refused as the ACL refuses them.
 //
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
@@ -1794,11 +1855,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   realm.
 // - `_definition` answers what one of the realm's modules declares, which is
 //   code, as `_dependencies` analyzes it, and no grant reaches code.
-// - `_host-routes` answers the realm's whole validated route tree, which is
-//   as visible as the realm and names no one card.
-// - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
-//   modules for code mode, which a caller works in only with the realm's own
-//   read.
+// - `_dependencies` and `_card-dependencies` analyze the realm's modules for
+//   code mode, which a caller works in only with the realm's own read.
 // - `_sign-capture-urls` signs the URLs of the capture serve, which the ACL
 //   alone admits a caller to.
 //
@@ -1863,30 +1921,23 @@ const SEARCH_ROUTE = {
 const INFO_READ: RouteDescriptor = {
   name: 'info.read',
   level: 'read',
-  posture: APPLIES_ARCHIVED_SEAL,
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_REALM_INFO },
+};
+// The realm's validated host routes. A host page carries them for anyone as
+// the site's addresses, so a caller who isn't signed in is answered them
+// where the policy opens `read` or `query` to one, as `_info` answers them:
+// a render made as such a visitor reads them to work out its links'
+// addresses (ADR 062).
+const HOST_ROUTES_READ: RouteDescriptor = {
+  name: 'host-routes.read',
+  level: 'read',
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_REALM_INFO },
 };
 // The search, under `GET` and `QUERY`.
 const SEARCH_READ: RouteDescriptor = {
   name: 'search.read',
   level: 'read',
   posture: SEARCH_ROUTE,
-};
-// The operations envelope, under the media type that carries its extension
-// and the plain JSON:API one it extends: a `POST` may write, and a `QUERY`
-// may only read (see the routes).
-const OPERATIONS_WRITE: RouteDescriptor = {
-  name: 'operations.write',
-  level: 'write',
-  posture: {
-    ...APPLIES_ARCHIVED_SEAL,
-    anonymous: ANONYMOUS_OPERATIONS,
-    takesRunWrites: true,
-  },
-};
-const OPERATIONS_READ: RouteDescriptor = {
-  name: 'operations.read',
-  level: 'read',
-  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_OPERATIONS },
 };
 // Marks the routes that serve the file tree, which no policy grant reaches:
 // the directory listing, and the card+source read and its `HEAD` of the
@@ -4033,6 +4084,10 @@ export interface RouteFacts {
   headAsksRead?: RouteOptions['headAsksRead'];
   // Clear settles the call's write lane (see `RouteOptions.settlesWriteLane`).
   settlesWriteLane?: true;
+  // Clear admits a verified user the ACL refused only where the realm's
+  // policy lets them update a module (see
+  // `RouteOptions.admitsOnlyModuleWriters`).
+  admitsOnlyModuleWriters?: true;
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -4707,6 +4762,7 @@ export type DispatchDescription =
       anonymous?: AnonymousRouteOptions;
       headAsksRead?: RouteOptions['headAsksRead'];
       settlesWriteLane?: true;
+      admitsOnlyModuleWriters?: true;
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -5224,6 +5280,10 @@ export class Realm {
   #virtualNetwork: VirtualNetwork;
   #canonicalPaths: RealmPaths;
   #moduleEtagVariant: string;
+  // Whether `#moduleEtagVariant` names the installed transpiler packages. When
+  // it does, a shared-cache row compiled by other packages can't match a
+  // request, so a bulk clear leaves the shared cache alone.
+  #moduleEtagNamesTranspiler: boolean;
   #realmFor: ((url: URL) => Promise<ServedRealm | undefined>) | undefined;
   #callApi: CallApiSender | undefined;
   #policyWriteAuditor: PolicyWriteAuditor | undefined;
@@ -5560,6 +5620,7 @@ export class Realm {
     this.#moduleEtagVariant = transpilerIdentity
       ? `${MODULE_ETAG_VARIANT}-${transpilerIdentity}-${canonicalName}`
       : `${MODULE_ETAG_VARIANT}-${canonicalName}`;
+    this.#moduleEtagNamesTranspiler = Boolean(transpilerIdentity);
     this.#realmSecretSeed = secretSeed;
     this.#dbAdapter = dbAdapter;
     this.#adapter = adapter;
@@ -5742,7 +5803,7 @@ export class Realm {
         this.searchEntriesResponse.bind(this),
         SEARCH_READ,
       )
-      // Answered on the realm ACL alone, as `_lint` and `_mtimes` are.
+      // Answered on the realm ACL alone, as `_mtimes` is.
       .get(
         '/_types',
         SupportedMimeType.CardTypeSummary,
@@ -5773,12 +5834,12 @@ export class Realm {
         this.serve(readDefinition, definitionCodec),
       )
       // The realm's validated host routes, which answer for the whole realm
-      // at once, so they are answered on the realm ACL alone too.
+      // at once (see `HOST_ROUTES_READ`).
       .get(
         '/_host-routes',
         SupportedMimeType.JSON,
         this.#unlessRunStaged('host routes', this.hostRoutes.bind(this)),
-        { name: 'host-routes.read', level: 'read', posture: ACL_ONLY },
+        HOST_ROUTES_READ,
       )
       .get(
         '/_card-dependencies',
@@ -6024,38 +6085,34 @@ export class Realm {
       // through to a path nothing serves, and answering "no such route" to a
       // request that named this one.
       //
-      // Each verb's descriptor names the level, so the two verbs are what
-      // separates a batch that may write from one that may not: `POST`
-      // needs realm write, `QUERY` needs realm read, and a `QUERY` carrying
-      // a write is refused by the handler.
+      // Each verb is served by its own procedure, whose descriptor names the
+      // level, so the two verbs are what separates a batch that may write
+      // from one that may not: `POST` needs realm write, `QUERY` needs realm
+      // read, and a `QUERY` carrying a write is refused by the batch.
       //
       // An automation run sends its `callApi` entries and its write
       // operations here as a `POST`, so the route takes a run's writes: the
-      // handler stages a run's batch in its overlay, and refuses one that
+      // batch stages a run's writes in its overlay, and refuses one that
       // removes a card, which the overlay can't hold.
       .post(
         '/_operations',
         SupportedMimeType.BoxelOperations,
-        this.handleOperations.bind(this),
-        OPERATIONS_WRITE,
+        this.serve(runOperationsWrite, operationsCodec),
       )
       .query(
         '/_operations',
         SupportedMimeType.BoxelOperations,
-        this.handleOperations.bind(this),
-        OPERATIONS_READ,
+        this.serve(runOperationsRead, operationsCodec),
       )
       .post(
         '/_operations',
         SupportedMimeType.JSONAPI,
-        this.handleOperations.bind(this),
-        OPERATIONS_WRITE,
+        this.serve(runOperationsWrite, operationsCodec),
       )
       .query(
         '/_operations',
         SupportedMimeType.JSONAPI,
-        this.handleOperations.bind(this),
-        OPERATIONS_READ,
+        this.serve(runOperationsRead, operationsCodec),
       )
       // What the policy gate would decide, asked ahead of the call, so a view
       // can hide a control its caller may not use rather than render every
@@ -6635,7 +6692,7 @@ export class Realm {
     // — so a throw or hang in clearRealmDefinitions left the transpile-
     // cache rows live and the broadcasts unsent, and clients kept being
     // served pre-reindex bytes. Reorder so the synchronous, no-upstream-
-    // dependency work (L1 wipe, fire-and-forget L2 tombstone, broadcasts)
+    // dependency work (L1 wipe, any L2 tombstone, broadcasts)
     // happens first, and the awaited clearRealmDefinitions runs last
     // where its rejection or stall can no longer block the rest. The
     // broadcast helpers are fire-and-forget by design (the adapter call
@@ -7334,7 +7391,7 @@ export class Realm {
 
   __testOnlyClearCaches() {
     this.#dropAllSourceCacheEntries();
-    this.#dropAllTranspiledModuleCacheEntries();
+    this.#dropAllTranspiledModuleCacheEntries({ includingSharedCache: true });
     // Reset the transpile counter so each test reasons about its own
     // delta. Production never reads this counter — only the CS-11029
     // dedup tests do (CS-11029).
@@ -7510,15 +7567,30 @@ export class Realm {
   // just-cleared map (CS-11028). The per-path map is cleared because the
   // generations it held are no longer reachable — the global counter is
   // what catches in-flight snapshots after a wipe.
-  #dropAllTranspiledModuleCacheEntries(): void {
+  //
+  // The shared cache (`module_transpile_cache`) is emptied only when this
+  // realm's module validator doesn't name the transpiler packages, or when
+  // the caller asks for it. A shared row is served only when its validator
+  // matches the one built from the file as it now stands, and that validator
+  // names the transpiler packages, so a row compiled from an earlier version
+  // of the file or by other packages is compiled over like a miss. Keeping
+  // the rows spares every replica from compiling each module again after a
+  // from-scratch index or a deploy. Without the packages in the validator, a
+  // row an earlier installation compiled would match after an upgrade, so
+  // the rows go.
+  #dropAllTranspiledModuleCacheEntries(
+    opts: { includingSharedCache?: boolean } = {},
+  ): void {
     this.#transpiledModuleCache.clear();
     this.#transpiledModuleCacheGenerations.clear();
     this.#transpiledModuleCacheGlobalGeneration += 1;
     // CS-11029: same reason as #dropTranspiledModuleEntry — post-wipe
     // callers must not join a stale transpile.
     this.#inFlightTranspiles.clear();
-    // CS-11030: fire-and-forget bulk DELETE for the realm's L2 rows.
-    void this.#deleteAllTranspileCacheRows();
+    if (opts.includingSharedCache || !this.#moduleEtagNamesTranspiler) {
+      // CS-11030: fire-and-forget bulk DELETE for the realm's L2 rows.
+      void this.#deleteAllTranspileCacheRows();
+    }
   }
 
   #bumpTranspiledModuleCacheGeneration(path: LocalPath): void {
@@ -9728,7 +9800,7 @@ export class Realm {
           )
         ) {
           errors.push({
-            title: 'Resource already exists',
+            title: RESOURCE_ALREADY_EXISTS_TITLE,
             detail: `Resource ${operation.href} already exists`,
             status: 409,
           });
@@ -10173,17 +10245,44 @@ export class Realm {
   // operation's program can read `actor()` and an `assert` can refuse on what
   // it finds, but neither decides who may invoke it. Treat every operation's
   // result as reachable by any caller permitted to invoke it.
-  private async handleOperations(
-    request: Request,
+  //
+  // Served by `runOperationsRead` and `runOperationsWrite`, which hand the
+  // batch here (`RealmProcedureHost.runOperations`), under the clearance
+  // Clear granted the call.
+  async #runOperations(
     requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
+    clearance: Clearance,
+    batch: RunOperationsInput,
+  ): Promise<BatchResults | Refusal> {
     try {
-      return await this.#runOperationsBatch(request, requestContext);
+      return await this.#runOperationsBatch(batch, requestContext, clearance);
     } catch (err: unknown) {
       // The archived seal, where no entry's own refusal is the answer
       // instead (see `#disclosableFailure`).
       if (err instanceof ArchivedRealmError) {
         return sealRefusal(requestContext, err);
+      }
+      // The commit's own refusals, such as an OAuth caller's change to what
+      // a policy admits, are thrown as the realm's error, which the router
+      // answers and logs for an HTTP call. A call through `/mcp` has no
+      // router, so it is told the refusal as a value, at its status.
+      if (
+        clearance.transport === 'mcp' &&
+        isCardError(err) &&
+        err.status < 500
+      ) {
+        return workRefusal(
+          clearance,
+          {
+            code: 'card-write-refused',
+            error: {
+              status: err.status,
+              ...(err.title !== undefined ? { title: err.title } : {}),
+              detail: err.message,
+            },
+          },
+          err.message,
+        );
       }
       if (!isOperationFailure(err)) {
         throw err;
@@ -10197,26 +10296,23 @@ export class Realm {
       // a program failing there answers 400 over a batch that landed. The
       // status is the same and what it says about the realm is not.
       let error = this.#refusalSeenBy(err.error, requestContext);
-      let retryAfterSeconds = error.meta?.retryAfterSeconds;
-      return this.#operationsResponse(
-        errorsDocument(error),
-        error.status,
-        requestContext,
-        // A refusal for a limit says when to come back, as the header a
-        // client's backoff reads as well as in `meta`.
-        (error.status === 429 || error.status === 503) &&
-          typeof retryAfterSeconds === 'number'
-          ? { 'Retry-After': String(retryAfterSeconds) }
-          : undefined,
-      );
+      // A 5xx is the server or an upstream failing the batch, not refusing
+      // it, so it is thrown (ADR 055 §1.3), and the route's codec answers it
+      // in the envelope's error document.
+      if (error.status >= 500) {
+        throw new OperationsFailure(error);
+      }
+      return operationsRefused(clearance, error);
     }
   }
 
   async #runOperationsBatch(
-    request: Request,
+    batch: RunOperationsInput,
     requestContext: RequestContext,
-  ): Promise<Response> {
-    if (!carriesOperationsExt(request.headers.get('Content-Type'))) {
+    clearance: Clearance,
+  ): Promise<BatchResults | Refusal> {
+    let { call } = batch;
+    if (!batch.sentAsOperations) {
       throw new OperationFailure({
         status: 400,
         code: 'invalid-params',
@@ -10229,7 +10325,7 @@ export class Realm {
     }
     let body: unknown;
     try {
-      body = JSON.parse(await request.text());
+      body = JSON.parse(batch.body);
     } catch {
       throw new OperationFailure({
         status: 400,
@@ -10246,16 +10342,32 @@ export class Realm {
       resolveIdentifier: (href: string) => this.#resolveAtomicHref(href),
     };
     let parsed = parseOperationsEnvelope(body, this.url, envelopeOptions);
+    let enforceBaseVersions = enforcesBaseVersions(body);
     // One row peek per target for the whole request: entries often name the
     // same card, and which behavior a name resolves to is read off the
     // target's stored type.
-    let caller = this.#callerOf(writeCallOf(request), requestContext);
+    let caller = this.#callerOf(call, requestContext);
     let coarseDeclined = this.#coarseDeclined(requestContext);
     // A run's batch resolves, is gated and reads against the realm as the run
     // sees it, with the cards it staged as it staged them (see
     // `#runOperationCore`), and its writes stage in its overlay (see
     // `#runBatchCore`).
     let run = this.#runOverlay(requestContext);
+    if (run && enforceBaseVersions) {
+      // Refused for the reason a run's `If-Match` is (see
+      // `#runConditionalWrite`): the batch stages into the run's overlay, and
+      // the realm's files can move before the run commits, so a check made
+      // here would promise a lost-update guard the commit doesn't keep.
+      throw new OperationFailure({
+        status: 412,
+        code: 'version-conflict',
+        title: 'Precondition Failed',
+        detail:
+          `the batch asks for its base versions to be enforced, and an ` +
+          `automation run's writes are staged until the run commits, so ` +
+          `they can't be made conditional on a card's version`,
+      });
+    }
     let readKey = this.#runReadKey(requestContext);
     let core = readKey
       ? this.#runOperationCore(readKey, requestContext.automationRun!)
@@ -10327,12 +10439,30 @@ export class Realm {
     let decided = new Map<EntryPosition, unknown>();
     let results = new Map<EntryPosition, EnvelopeResult>();
     try {
-      // `QUERY` is the read-only spelling, and the realm derives the permission
-      // it checks from the method — so a write reaching here arrived on a
-      // request that was only authorized to read. Refused before anything is
-      // staged rather than let through to a permission check that already
-      // passed for the wrong question.
-      if (request.method === 'QUERY') {
+      // A call through `/mcp` sends no request outside the realm: a `callApi`
+      // spends stored credentials, which no OAuth scope covers, so the batch
+      // is refused before anything runs. An OAuth caller's batch over HTTP
+      // sends one as the route always has.
+      if (clearance.transport === 'mcp') {
+        let calls = resolved.find(
+          ({ definition }) => definition.base === 'callApi',
+        );
+        if (calls) {
+          return workRefusal(
+            clearance,
+            { code: 'forbidden' },
+            `operation "${calls.entry.name}" sends a request to an outside ` +
+              `service with stored credentials, which a call through /mcp ` +
+              `may not do`,
+          );
+        }
+      }
+
+      // `QUERY` is the read-only spelling, cleared at read — so a write
+      // reaching here arrived on a call that was only authorized to read.
+      // Refused before anything is staged rather than let through to a
+      // permission check that already passed for the wrong question.
+      if (clearance.level === 'read') {
         let write = resolved.find(({ definition }) => isWrite(definition.base));
         if (write) {
           throw new OperationFailure({
@@ -10535,7 +10665,7 @@ export class Realm {
       // outside the realm is counted before it sends, since a request that
       // has gone cannot be refused afterwards.
       let anonymousCommit = this.#anonymous.commitOptions(
-        anonymousSourceOf(request),
+        call.anonymousSource,
         requestContext,
         scope,
         () => entries.length,
@@ -10575,7 +10705,7 @@ export class Realm {
               crossRealmReader: await this.#crossRealmReaderOf(requestContext),
               ...this.#anonymousReadOptions(requestContext),
               ...(definition.base === 'callApi' &&
-              this.#duringRender(request, requestContext)
+              this.#duringRender(batch.duringPrerender, requestContext)
                 ? { duringPrerender: true }
                 : {}),
               ...(definition.base === 'callApi' && requestContext.automationRun
@@ -10592,7 +10722,7 @@ export class Realm {
                 ? this.#callApiAnonymous(requestContext)
                 : {}),
               ...(definition.base === 'revertHistory'
-                ? { writeContext: writeContextFromHeaders(request.headers) }
+                ? { writeContext: call.writeContext }
                 : {}),
             },
           );
@@ -10641,21 +10771,19 @@ export class Realm {
         let committed = await commitBatch(batchCore, stagedTree(tree, staged), {
           clientRequestId: caller.clientRequestId || null,
           actor: caller.actor || undefined,
-          history: writeContextFromHeaders(request.headers),
+          history: call.writeContext,
           ...(caller.policyAudit ? { policyAudit: caller.policyAudit } : {}),
           // One request, several cards, and not all of them from the same
           // place — which is the case the event's authorship naming exists
           // for, and the only front door that produces it.
           reportAuthorship: true,
+          enforceBaseVersions,
           // The caller is waiting on this request, and the batch's own index
           // pass waits on the prerender pool. The wait is bounded, or skipped
           // when the caller asks, so a stalled pool costs the caller a
           // pending generation rather than an answer to a write that has
           // already landed.
-          ...indexWaitOptions(
-            { skipsIndexWait: skipsIndexWait(request) },
-            { bounded: true },
-          ),
+          ...indexWaitOptions(call, { bounded: true }),
           ...this.#mintPosture(coarseDeclined),
           ...anonymousCommit,
         });
@@ -10708,11 +10836,7 @@ export class Realm {
       );
     }
 
-    return this.#operationsResponse(
-      { 'atomic:results': resultsTree(tree, results) },
-      200,
-      requestContext,
-    );
+    return { 'atomic:results': resultsTree(tree, results) };
   }
 
   // Whether a request is part of a render: one marked as a prerender's own
@@ -10722,11 +10846,11 @@ export class Realm {
   // the wrong entry point, and a render session's `POST` batch as not a read.
   // The session half is kept as a second line of defence, should either of
   // those ever change.
-  #duringRender(request: Request, requestContext: RequestContext): boolean {
-    return (
-      isDuringPrerenderRequest(request) ||
-      requestContext.realmAuthority === true
-    );
+  #duringRender(
+    duringPrerender: boolean,
+    requestContext: RequestContext,
+  ): boolean {
+    return duringPrerender || requestContext.realmAuthority === true;
   }
 
   // What an entry's transform stages read besides the value they are handed:
@@ -11085,31 +11209,6 @@ export class Realm {
     } catch (err: unknown) {
       throw atEntry(err, write.entry.position);
     }
-  }
-
-  // A batch's answer is never HTTP-cached. It is not a resource with a
-  // validator: the same request run twice writes twice, and a read entry's
-  // document is served without the index-time validator the card+json `GET`
-  // builds — so there is nothing here a conditional request could be answered
-  // against, and no ETag is emitted for one to be compared with.
-  #operationsResponse(
-    body: unknown,
-    status: number,
-    requestContext: RequestContext,
-    headers?: Record<string, string>,
-  ): Response {
-    return createResponse({
-      body: JSON.stringify(body, null, 2),
-      init: {
-        status,
-        headers: {
-          'content-type': SupportedMimeType.BoxelOperations,
-          'cache-control': 'no-store',
-          ...headers,
-        },
-      },
-      requestContext,
-    });
   }
 
   // we track our own writes so that we can eliminate echoes in the file watcher
@@ -13304,13 +13403,18 @@ export class Realm {
   //   caller's address (see `#admitsAnonymous`). Any other request that
   //   authenticated nobody is told to authenticate, whatever its path names
   //   and whatever the policy holds.
+  // - On a route that admits only module writers, the policy lets the caller
+  //   update a module (see `RouteOptions.admitsOnlyModuleWriters`).
   //
   // `source` is what anonymous admission reads of an HTTP call's request; an
   // `/mcp` call has none, and is never anonymous.
   async #admitsDespiteCoarseRefusal(
     source: AnonymousSource | undefined,
     requestContext: RequestContext,
-    dispatch: Pick<RouteFacts, 'anonymous' | 'admitsVerifiedNonReaders'>,
+    dispatch: Pick<
+      RouteFacts,
+      'anonymous' | 'admitsVerifiedNonReaders' | 'admitsOnlyModuleWriters'
+    >,
   ): Promise<boolean> {
     if (this.#testOnlyCoarseAdmission && source) {
       return await this.#testOnlyCoarseAdmission(requestContext);
@@ -13324,11 +13428,55 @@ export class Realm {
     if (
       await this.#policyJudges(requestContext.coarseRefusal, requestContext)
     ) {
-      return true;
+      return dispatch.admitsOnlyModuleWriters
+        ? await this.#policyGrantsModuleUpdate(requestContext)
+        : true;
     }
     return dispatch.anonymous && source
       ? await this.#admitsAnonymous(source, requestContext, dispatch.anonymous)
       : false;
+  }
+
+  // Whether the realm's policy lets the call's user update at least one module
+  // somewhere in the realm (see `RouteOptions.admitsOnlyModuleWriters`): a
+  // grant of `update` on the module types admits them under some path. Asking
+  // about `GtsFileDef` asks about `TsFileDef` too, since it descends from it,
+  // so a grant on either counts. A grant limited to paths that hold no module
+  // yet still counts: what it admits is a path, and the route that asks reads
+  // nothing of the realm. A policy that can't be read this far grants nothing,
+  // so the caller is refused as the ACL refuses them.
+  async #policyGrantsModuleUpdate(
+    requestContext: RequestContext,
+  ): Promise<boolean> {
+    let actor = requestContext.authenticatedUser;
+    if (!actor) {
+      return false;
+    }
+    let started = Date.now();
+    let admitted = false;
+    let policyUnreadable = false;
+    try {
+      let granted = await grantedPaths(this.operationCore, {
+        operation: 'update',
+        type: FILEDEF_CODE_REF_BY_EXTENSION['.gts'],
+        actor,
+      });
+      admitted = granted.kind !== 'none';
+    } catch (e: unknown) {
+      policyUnreadable = true;
+      this.#log.warn(
+        `could not read which modules the policy of ${this.url} lets ${actor} update, so it admits them to nothing: ${String(e)}`,
+      );
+    }
+    emitLintAdmission({
+      kind: 'lint-admission',
+      realmURL: this.url,
+      actor,
+      admitted,
+      policyUnreadable,
+      totalMs: Date.now() - started,
+    });
+    return admitted;
   }
 
   // Whether the realm's policy admits a request that authenticated nobody, and
@@ -13486,7 +13634,9 @@ export class Realm {
   // - A request that authenticated nobody, on a route that consumes the ACL's
   //   outcome, is shown as told to authenticate in the form the route's own
   //   refusals take: an `actor-required` error. It gets the same answer for a
-  //   path that names a card and one that names nothing.
+  //   path that names a card and one that names nothing. A route that admits
+  //   only module writers runs no operation, so it has no such form, and
+  //   such a request gets the ACL's own answer there.
   // - A caller the ACL does not let read the realm, on a coarse-read-only
   //   route, is shown as told nothing is there. That is what such a caller is
   //   told of a card no grant admits, and of a card that does not exist, so
@@ -13504,7 +13654,8 @@ export class Realm {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
       refusal?.declined === 'acl-unauthenticated' &&
-      dispatch.consumesCoarseOutcome;
+      dispatch.consumesCoarseOutcome &&
+      !dispatch.admitsOnlyModuleWriters;
     let unreadable =
       refusal?.declined === 'acl-insufficient' &&
       dispatch.coarseReadOnly === true &&
@@ -17299,6 +17450,31 @@ export class Realm {
         detail,
         ...(code ? { code } : {}),
       });
+    // A run's write is staged, so like a run's card write it can't be made
+    // conditional (see `#runConditionalWrite`). `*` still asks that the file
+    // be there, as the files the run sees, since this write would otherwise
+    // create it (see `#sourceConditionalWrite`).
+    try {
+      await this.#runConditionalWrite(call, new URL(url))?.();
+    } catch (err: unknown) {
+      if (!isOperationFailure(err)) {
+        throw err;
+      }
+      return refuse(
+        err.error.status,
+        err.error.title,
+        err.error.detail,
+        err.error.code,
+      );
+    }
+    if (call.ifMatch?.trim() === '*' && !(await this.#runSees(run, path))) {
+      return refuse(
+        412,
+        'Precondition Failed',
+        `${call.method} of ${url} sent If-Match: *, and there is no file there`,
+        'version-conflict',
+      );
+    }
     let fileLimit = fileSizeLimitFor(path, {
       default: this.#fileSizeLimitBytes,
       audio: this.#audioSizeLimitBytes,
@@ -17570,7 +17746,7 @@ export class Realm {
       if (operation.op === 'add' && exists) {
         return refuse(
           409,
-          'Resource already exists',
+          RESOURCE_ALREADY_EXISTS_TITLE,
           `Resource ${operation.href} already exists`,
           { alreadyExists: operation.href },
         );
@@ -20139,6 +20315,10 @@ export class Realm {
   ): Promise<FileWritten> {
     let url = new URL(href);
     let override = admission.overrides.get(this.paths.local(url));
+    let precondition = this.#sourceConditionalWrite(
+      call,
+      this.paths.local(url),
+    );
     let result: Awaited<ReturnType<typeof commitBatch>>[number];
     try {
       if (requestContext.archivedSeal) {
@@ -20168,6 +20348,7 @@ export class Realm {
             { oauthCaller: Boolean(requestContext.oauthCaller) },
           ),
           beforeCommit: () => admission.locked(),
+          ...(precondition ? { precondition } : {}),
         },
       );
     } catch (thrown: unknown) {
@@ -20723,8 +20904,9 @@ export class Realm {
         throw notPermitted({ kind: 'instance', url: request.url }, 'delete');
       }
       let path = handle.path;
+      let call = writeCallOf(request);
       admission = await this.#admitVerbatimWrites(
-        writeCallOf(request),
+        call,
         requestContext,
         () => [{ path, removal: true }],
         byteRoute('source'),
@@ -20732,6 +20914,9 @@ export class Realm {
       if (requestContext.archivedSeal) {
         throw await admission.sealed(requestContext.archivedSeal);
       }
+      // Checked under the removal's own write lock, whichever way it is
+      // carried out, so the file can't move between the check and the removal.
+      let precondition = this.#sourceConditionalWrite(call, path);
       let override = admission.overrides.get(path);
       if (override) {
         await commitBatch(this.batchCore, [override], {
@@ -20741,12 +20926,14 @@ export class Realm {
           waitForIndex: false,
           broadcastRealmEvents: options.broadcastRealmEvents,
           beforeCommit: () => admission.locked(),
+          ...(precondition ? { precondition } : {}),
         });
-      } else if (!declined) {
-        await this.delete(path, options);
       } else {
         await this.#dbAdapter.withFileWriteLocks(this.url, [path], async () => {
-          await admission.locked();
+          if (declined) {
+            await admission.locked();
+          }
+          await precondition?.();
           await this._deleteUnlocked(path, options);
         });
       }
@@ -20784,6 +20971,12 @@ export class Realm {
         () => [{ path, removal: true }],
         byteRoute('source'),
       );
+      // A run's removal is staged, so like a run's card write it can't be
+      // made conditional (see `#runConditionalWrite`).
+      await this.#runConditionalWrite(
+        writeCallOf(request),
+        this.paths.fileURL(path),
+      )?.();
       let override = admission.overrides.get(path);
       if (override && override.op !== 'delete') {
         await commitBatch(this.#runBatchCore(requestContext, run), [override], {
@@ -21106,8 +21299,97 @@ export class Realm {
         detail:
           `${method} of ${url.href} sent If-Match: ${ifMatch}, and ` +
           `an automation run's write is staged until the run commits, so ` +
-          `it can't be made conditional on a card's version`,
+          `it can't be made conditional on a version`,
       });
+    };
+  }
+
+  // A source write's or removal's conditional request: `If-Match` on a
+  // card+source or octet-stream `POST`, or a card+source `DELETE`, of the
+  // stored file at `path`. Run inside the write lock, like `#conditionalWrite`
+  // for a card, so no other writer can move the bytes between the check and
+  // the commit.
+  //
+  // What it compares is the file's bytes, hashed here, rather than the index:
+  // a stored file's validator is a fingerprint of its bytes (see
+  // `totalEtagBase`), so there is no index to wait for and no lag for the
+  // check to be wrong about. A listed value matches when it is either the
+  // file's version (the bare content hash the realm reports for a read or a
+  // write, and the `/mcp` file tools send back) or an `ETag` a read of these
+  // bytes carries: the fingerprint, joined with the modification time where it
+  // is sampled, followed by whichever variant the read named. Quotes and `W/`
+  // are ignored, as for the card's comparison.
+  //
+  // Two edges follow from what each value can say. A bare version of a file
+  // large enough for its fingerprint to be sampled carries no modification
+  // time, so it can't tell a same-length edit confined to the middle — the
+  // same limit a batch's `baseVersion` has. And a read that could not
+  // fingerprint the file validated on its modification time alone; such a
+  // validator is refused rather than trusted, since a time kept to the second
+  // can't say the bytes are the ones the caller saw.
+  //
+  // `*` asks that the file be there. Unlike a card's, that is not something
+  // the route settles itself: a source `POST` creates a file that is missing,
+  // so a caller asking to replace only what exists has to be refused here.
+  // A value that names no validator is refused, as for a card, rather than
+  // read as no `If-Match`.
+  #sourceConditionalWrite(
+    { method, ifMatch }: Pick<WriteCall, 'method' | 'ifMatch'>,
+    path: LocalPath,
+  ): (() => Promise<void>) | undefined {
+    if (ifMatch === null) {
+      return undefined;
+    }
+    let url = this.paths.fileURL(path);
+    let refuse = (detail: string): never => {
+      throw new OperationFailure({
+        id: url.href,
+        status: 412,
+        code: 'version-conflict',
+        title: 'Precondition Failed',
+        detail,
+      });
+    };
+    return async () => {
+      if (!namesAValidator(ifMatch)) {
+        refuse(
+          `${method} of ${url.href} sent an If-Match naming no validator, so ` +
+            `nothing can match it; re-read the file and send the ETag that ` +
+            `read returns`,
+        );
+      }
+      let file = await this.#adapter.openFile(path);
+      if (!file) {
+        return refuse(
+          `${method} of ${url.href} sent If-Match: ${ifMatch}, and there is ` +
+            `no file there`,
+        );
+      }
+      if (ifMatch.trim() === '*') {
+        return;
+      }
+      let version =
+        (await contentHashFromRanges(file)) ??
+        computeContentHash(await fileContentToBytes(file));
+      let base = totalEtagBase(
+        version,
+        file.lastModifiedMs ?? file.lastModified,
+      )!;
+      let matches = ifMatch.split(',').some((token) => {
+        let value = token
+          .trim()
+          .replace(/^W\//, '')
+          .replace(/^"(.*)"$/, '$1');
+        return (
+          value === version || value === base || value.startsWith(`${base}:`)
+        );
+      });
+      if (!matches) {
+        refuse(
+          `${method} of ${url.href} requires the file to match ` +
+            `If-Match: ${ifMatch}, and it does not`,
+        );
+      }
     };
   }
 
@@ -24312,6 +24594,21 @@ export class Realm {
       return response;
     }
     servedAnonymous(requestContext);
+    // A caller who isn't signed in, admitted by the realm's policy, is sent
+    // only the linked cards they may read themselves, and any caller reading
+    // other realms as nobody gets no link to a card another realm withheld
+    // from them (ADR 062 §1.5). The document is theirs alone, as a run's is.
+    let reader = await this.#crossRealmReaderOf(requestContext);
+    let withheldLinks =
+      reader && 'anonymous' in reader ? (assembly.withheldLinks ?? []) : [];
+    if (requestContext.anonymousCaller || withheldLinks.length > 0) {
+      runBody =
+        (await this.#withoutLinksAnonymousCannotRead(
+          assembly.body,
+          requestContext,
+          withheldLinks,
+        )) ?? runBody;
+    }
     // A run that has staged anything is sent its own copy of the document,
     // which carries no validator and isn't kept.
     return createResponse({
@@ -24665,6 +24962,302 @@ export class Realm {
     }
   }
 
+  // A card+json document as a caller who isn't signed in is sent it: each card
+  // in this realm it side-loads that they may not read, or whose code they may
+  // not load, is left out, and so is every relationship naming one, so a field
+  // that links to it reads as empty (ADR 062 §1.5). A linked card in another
+  // realm is read from that realm as the reader, so it is not judged here,
+  // but a relationship naming one that realm withheld from them
+  // (`withheldLinks`) is left out too, so its field reads as empty rather
+  // than as a card they are refused. Undefined where nothing is left out, so
+  // the document is sent as assembled.
+  async #withoutLinksAnonymousCannotRead(
+    body: string,
+    requestContext: RequestContext,
+    withheldLinks: string[],
+  ): Promise<string | undefined> {
+    let doc = JSON.parse(body) as {
+      data?: { id?: unknown; relationships?: Record<string, unknown> };
+      included?: { type?: unknown; id?: unknown; relationships?: unknown }[];
+    };
+    let included = Array.isArray(doc.included) ? doc.included : [];
+    let unreadable = new Set(withheldLinks);
+    let linked = requestContext.anonymousCaller
+      ? [
+          ...new Set(
+            included
+              .filter((resource) => resource?.type === 'card')
+              .map((resource) => this.#servedHref(resource.id))
+              .filter(
+                (href): href is string =>
+                  href !== undefined && this.paths.inRealm(new URL(href)),
+              ),
+          ),
+        ]
+      : [];
+    if (linked.length > 0) {
+      let { admitted } = await checkCapabilities(
+        this.operationCore,
+        linked.map((target) => ({ target, operation: 'read' })),
+        this.#anonymousCapabilityCaller(requestContext),
+      );
+      linked.forEach((href, index) => {
+        if (!admitted[index]) {
+          unreadable.add(href);
+        }
+      });
+      for (let href of await this.#cardsWithCodeAnonymousCannotLoad(
+        linked.filter((href) => !unreadable.has(href)),
+        requestContext,
+      )) {
+        unreadable.add(href);
+      }
+    }
+    if (unreadable.size === 0) {
+      return undefined;
+    }
+    let isUnreadable = (target: unknown) => {
+      let href = this.#servedHref((target as { id?: unknown } | null)?.id);
+      return href !== undefined && unreadable.has(href);
+    };
+    // A withheld link carries no `data`, only its `links.self`, which is
+    // relative to the resource holding it.
+    let isWithheldLink = (relationship: unknown, holderId: unknown) => {
+      let self = (relationship as { links?: { self?: unknown } } | null)?.links
+        ?.self;
+      if (typeof self !== 'string') {
+        return false;
+      }
+      try {
+        let base =
+          typeof holderId === 'string'
+            ? this.#virtualNetwork.toURL(holderId)
+            : new URL(this.url);
+        return unreadable.has(this.#virtualNetwork.resolveURL(self, base).href);
+      } catch {
+        return false;
+      }
+    };
+    let changed = false;
+    // A relationship naming one card goes; one naming several, as a query
+    // field's does, keeps the ones they may read.
+    let withoutUnreadable = (relationships: unknown, holderId: unknown) => {
+      if (!relationships || typeof relationships !== 'object') {
+        return;
+      }
+      let record = relationships as Record<string, { data?: unknown } | null>;
+      for (let [field, relationship] of Object.entries(record)) {
+        let data = relationship?.data;
+        if (Array.isArray(data)) {
+          let kept = data.filter((target) => !isUnreadable(target));
+          changed ||= kept.length !== data.length;
+          relationship!.data = kept;
+        } else if (
+          data == null
+            ? isWithheldLink(relationship, holderId)
+            : isUnreadable(data)
+        ) {
+          delete record[field];
+          changed = true;
+        }
+      }
+    };
+    if (included.length > 0) {
+      doc.included = included.filter((resource) => {
+        let href = this.#servedHref(resource?.id);
+        return !(
+          resource?.type === 'card' &&
+          href !== undefined &&
+          unreadable.has(href)
+        );
+      });
+      changed ||= doc.included.length !== included.length;
+    }
+    withoutUnreadable(doc.data?.relationships, doc.data?.id);
+    for (let resource of doc.included ?? []) {
+      withoutUnreadable(resource?.relationships, resource?.id);
+    }
+    return changed ? JSON.stringify(doc, null, 2) : undefined;
+  }
+
+  // Of `cardHrefs`, cards in this realm, the ones whose code a caller who
+  // isn't signed in, admitted by this request, may not load: the module of the
+  // card's class, or of a class it descends from, is one in this realm whose
+  // stored bytes the realm's policy doesn't open to them (ADR 062 §1.5). Code
+  // in another realm is that realm's to decide.
+  async #cardsWithCodeAnonymousCannotLoad(
+    cardHrefs: string[],
+    requestContext: RequestContext,
+  ): Promise<Set<string>> {
+    let modulesOf = new Map<string, string[]>();
+    let moduleFiles = new Map<string, string | undefined>();
+    let typesOf = await this.#realmIndexQueryEngine.instanceTypes(
+      cardHrefs.map((href) => new URL(href)),
+    );
+    for (let href of cardHrefs) {
+      let files: string[] = [];
+      for (let typeKey of typesOf.get(href) ?? []) {
+        let module = typeKey.slice(0, typeKey.lastIndexOf('/'));
+        if (!moduleFiles.has(module)) {
+          moduleFiles.set(module, await this.#moduleFileOf(module));
+        }
+        let file = moduleFiles.get(module);
+        if (file) {
+          files.push(file);
+        }
+      }
+      modulesOf.set(href, files);
+    }
+    let files = [...new Set([...modulesOf.values()].flat())];
+    if (files.length === 0) {
+      return new Set();
+    }
+    // Asked as the module serve asks it, so a file is refused here exactly
+    // when their browser's request for it would be. That request is admitted
+    // on its own, to a grant that opens `readSource`, where this one was
+    // admitted only to the grants that open the card's read. Nothing is
+    // counted for it here: their browser's request is.
+    let visitor = requestContext.anonymousCaller;
+    let sourceReadCaller = visitor
+      ? await this.#anonymous.callerFor(
+          {
+            authorization: false,
+            clientIP: visitor.clientIP,
+            infra: visitor.infra,
+            loggedRoute: 'GET (code of a linked card)',
+            correlationId: null,
+          },
+          { operations: ['readSource'], counted: 'never' },
+        )
+      : undefined;
+    let refused = new Set<string>();
+    await Promise.all(
+      files.map(async (file) => {
+        let admitted: OperationSourceResult | undefined;
+        if (sourceReadCaller) {
+          try {
+            admitted = await this.#readStoredSource(
+              { actor: '', clientRequestId: '' },
+              this.paths.local(new URL(file)),
+              {
+                coarseDeclined: true,
+                anonymousRequest: sourceReadCaller.request,
+                route: byteRoute('module'),
+                headersOnly: true,
+                skipStoredFileMeta: true,
+              },
+            );
+          } catch (e: unknown) {
+            if (!(e instanceof CardError)) {
+              throw e;
+            }
+          }
+        }
+        if (!admitted) {
+          refused.add(file);
+        }
+      }),
+    );
+    return new Set(
+      cardHrefs.filter((href) =>
+        modulesOf.get(href)?.some((file) => refused.has(file)),
+      ),
+    );
+  }
+
+  // The file in this realm a module identifier names, as a browser importing
+  // it is served: the path itself where it names a module file, or the module
+  // file its extensionless name resolves to. Undefined for a module in
+  // another realm, or one this realm holds no file for.
+  async #moduleFileOf(module: string): Promise<string | undefined> {
+    let url: URL;
+    try {
+      url = this.#virtualNetwork.toURL(module);
+    } catch {
+      return undefined;
+    }
+    if (!this.paths.inRealm(url)) {
+      return undefined;
+    }
+    let local = this.paths.local(url);
+    if (hasExecutableExtension(local)) {
+      return url.href;
+    }
+    for (let extension of executableExtensions) {
+      for (let candidate of [
+        `${local}${extension}`,
+        `${local}/index${extension}`,
+      ]) {
+        if (await this.#adapter.exists(candidate as LocalPath)) {
+          return this.paths.fileURL(candidate).href;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // The query a query field of a card served to a caller who isn't signed in,
+  // admitted by the realm's policy, runs in this realm: the field's query with
+  // the grants that let them search its types composed into its filter, as
+  // their own search of the realm is, or undefined where no grant does.
+  // Answered as the realm's owner instead, its rows and its count would
+  // describe cards the realm doesn't let them read (ADR 062 §1.5).
+  async #visitorQueryFieldScope(
+    query: Query,
+    requestContext: RequestContext,
+  ): Promise<Query | undefined> {
+    let visitor = requestContext.anonymousCaller;
+    if (!visitor) {
+      return undefined;
+    }
+    // Admitted on its own, to the grants that open `query`, where the read was
+    // admitted only to those that open the card's `read`. Nothing is counted
+    // for it: the read is.
+    let searchCaller = await this.#anonymous.callerFor(
+      {
+        authorization: false,
+        clientIP: visitor.clientIP,
+        infra: visitor.infra,
+        loggedRoute: 'GET (query field of a card)',
+        correlationId: null,
+      },
+      { operations: ['query'], counted: 'never' },
+    );
+    if (!searchCaller) {
+      return undefined;
+    }
+    let types = query.filter
+      ? wireFilterGrantTypes(searchEntryWireQueryFromQuery(query).filter)
+      : undefined;
+    let scope = await principalQueryScope(
+      this.operationCore,
+      {
+        operation: 'query',
+        types: types?.every((type) => isCodeRef(type)) ? types : [],
+      },
+      { kind: 'anonymous', request: searchCaller.request },
+    );
+    if (scope.kind === 'denied') {
+      return undefined;
+    }
+    return {
+      ...query,
+      filter: composePolicyScopedFilter(query.filter, scope.filters),
+    };
+  }
+
+  // Who a capability check run for a caller who isn't signed in, admitted by
+  // this request, is asked for.
+  #anonymousCapabilityCaller(requestContext: RequestContext): CapabilityCaller {
+    return {
+      caller: { kind: 'anonymous' },
+      anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
+      searchPrincipal: this.#searchPrincipal(requestContext),
+      coarseDeclined: 'all',
+      writesRefused: 'actor-required',
+    };
+  }
+
   // One assembly of a card+json GET body, and the unit the response cache
   // coalesces on. The servable-body case comes back as the cacheable
   // `document` shape — the serialized bytes plus the header values that are
@@ -24684,7 +25277,10 @@ export class Realm {
       clientRequestId: string;
       coarseDeclined?: true;
       seal?: ArchivedRealmError;
-    } & Pick<RunOperationOptions, 'anonymousRequest' | 'crossRealmReader'>,
+    } & Pick<
+      RunOperationOptions,
+      'anonymousRequest' | 'crossRealmReader' | 'scopeQueryField'
+    >,
   ): Promise<CardJsonAssembly> {
     // The document itself is the `read` operation's — link expansion, the
     // `links.self` and prefix-form ids, the freshly joined `meta.generation`
@@ -24701,6 +25297,7 @@ export class Realm {
     // document for everyone permitted to ask for it.
     let result: OperationResult;
     let readOtherRealm = false;
+    let withheldLinks: string[] = [];
     try {
       // The read runs `attachRealmInfo()`, which (re)populates the realm-info
       // cache, so the hash the ETag below folds in reflects the post-assembly
@@ -24726,8 +25323,14 @@ export class Realm {
           ...(caller.crossRealmReader
             ? { crossRealmReader: caller.crossRealmReader }
             : {}),
+          ...(caller.scopeQueryField
+            ? { scopeQueryField: caller.scopeQueryField }
+            : {}),
           onCrossRealmRead: () => {
             readOtherRealm = true;
+          },
+          onCrossRealmLinkWithheld: (linkURL) => {
+            withheldLinks.push(linkURL);
           },
         },
       );
@@ -24803,6 +25406,7 @@ export class Realm {
       queryBacked,
       projected,
       readOtherRealm,
+      ...(withheldLinks.length > 0 ? { withheldLinks } : {}),
       keyEtag: keyEtag ?? '',
       // Off the row for a projected body: an `output` decides what the
       // document holds, so a projection that drops `meta` would otherwise take
@@ -25672,6 +26276,19 @@ export class Realm {
           ? await this.#crossRealmReaderOf(context)
           : { anonymous: true };
       },
+      // A caller who isn't signed in, admitted by the realm's policy, is
+      // answered a query field with their own search's rows and count. Any
+      // other caller's runs as declared, as the field's rows do for them.
+      queryFieldScope: (clearance) => {
+        let context = this.#clearedContexts.get(clearance);
+        if (
+          !context?.anonymousCaller ||
+          this.#coarseDeclined(context) !== 'all'
+        ) {
+          return undefined;
+        }
+        return (query) => this.#visitorQueryFieldScope(query, context);
+      },
       createCard: async (clearance, write) =>
         await this.#createCard(
           this.#clearedContextOf(clearance),
@@ -25695,6 +26312,12 @@ export class Realm {
           this.#clearedContextOf(clearance),
           clearance,
           write,
+        ),
+      runOperations: async (clearance, batch) =>
+        await this.#runOperations(
+          this.#clearedContextOf(clearance),
+          clearance,
+          batch,
         ),
       atomicWrite: async (clearance, write) =>
         await this.#atomicWrite(
@@ -26002,6 +26625,9 @@ export class Realm {
         : {}),
       ...(opts?.unshareableFormats?.length
         ? { unshareableFormats: opts.unshareableFormats }
+        : {}),
+      ...(opts?.publiclyReadablePrerender
+        ? { publiclyReadablePrerender: true }
         : {}),
       // `!== undefined` so an explicit priority 0 (system-initiated) survives.
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
@@ -26332,6 +26958,12 @@ export class Realm {
           ...(duringPrerender && !requestContext.oauthCaller
             ? {}
             : { unshareableFormats }),
+          // A caller who isn't signed in is served the markup rendered as
+          // one, where this realm has a host URL (see
+          // `publicly-readable-prerender.ts`).
+          ...(requestContext.authenticatedUser
+            ? {}
+            : { publiclyReadablePrerender: true }),
           ...(signal ? { signal } : {}),
           // What a caller in this process asked of the search (see
           // `InProcessRequestOptions`).
@@ -26824,10 +27456,30 @@ export class Realm {
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
   // with no routes.
+  //
+  // A caller who isn't signed in, where the realm's policy opens `read` or
+  // `query` to one, is answered the tree too, without its warnings: a render
+  // made as such a visitor works out the same addresses a host page carries
+  // for anyone (see `HOST_ROUTES_READ`). A signed-in caller the realm ACL
+  // declined is answered as a realm with no routes.
   private async hostRoutes(
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
+    let declined = requestContext.coarseAllowed === false;
+    if (declined && !requestContext.anonymousCaller) {
+      return createResponse({
+        body: 'Not Found',
+        init: {
+          status: 404,
+          headers: {
+            'content-type': 'text/plain',
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      });
+    }
     let routes: HostRoutesValidation['routes'];
     let warnings: HostRoutesValidation['warnings'];
     try {
@@ -26862,7 +27514,7 @@ export class Realm {
       });
     }
     return createResponse({
-      body: JSON.stringify({ routes, warnings }),
+      body: JSON.stringify({ routes, warnings: declined ? [] : warnings }),
       init: {
         headers: {
           'content-type': SupportedMimeType.JSON,
@@ -27745,7 +28397,7 @@ export class Realm {
         this.#indexRealmConfigForHostRoutes();
       }
       return {
-        routes: stored.routes,
+        routes: withHostRouteRedirectStatus(stored.routes),
         warnings: stored.warnings,
         ...(stored.statusCards ? { statusCards: stored.statusCards } : {}),
       };

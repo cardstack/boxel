@@ -3095,6 +3095,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               {
                 realm: target.url,
                 operations: operationsIn(mcpDir) as AtomicWriteOperation[],
+                writeId: 'w-clear-atomic',
               },
               caller,
             );

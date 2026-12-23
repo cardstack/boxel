@@ -69,7 +69,12 @@ import {
   noteFixedHostRoute,
   withHostRouteTelemetry,
 } from '../lib/host-route-telemetry.ts';
-import { hostKey, requestHostURL } from '../lib/realm-host-urls.ts';
+import {
+  canonicalHostAddress,
+  hostKey,
+  requestHostURL,
+} from '../lib/realm-host-urls.ts';
+import { redirectToCanonicalHostURL } from '../lib/realm-host-urls-boundary.ts';
 import type { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
@@ -771,6 +776,23 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
     }
 
+    // A page on a host URL that isn't the realm's canonical host URL answers
+    // a temporary redirect to the same address on the canonical host URL
+    // (ADR 033 §1.4). Stored HTML is rendered against the canonical host URL
+    // (§1.8), and a root-relative link in it names the canonical host URL's
+    // path prefix, which the response translation can't tell from any other
+    // path. Only a page is redirected: a request this handler passes on, for
+    // a card's JSON, its source, a module or a search, is served on every
+    // host URL. The page's own redirects and routes are left to the
+    // canonical host URL, so the visitor is redirected at most once here.
+    if (hostURL && (ctxt.method === 'GET' || ctxt.method === 'HEAD')) {
+      let canonical = canonicalHostAddress(requestURL, hostURL);
+      if (canonical) {
+        redirectToCanonicalHostURL(ctxt, canonical);
+        return;
+      }
+    }
+
     // If this is a /connect iframe request, is the origin a valid published realm?
     let connectMatch = ctxt.request.path.match(/\/connect\/(.+)$/);
 
@@ -991,8 +1013,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       // While a route is dropped because its type couldn't be read, the
       // tree may be missing the card's canonical route, and a later route
-      // would look canonical. A 301 is cached for good, so the alias serves
-      // its card at its own path instead.
+      // would look canonical, so the alias serves its card at its own path
+      // instead of sending the visitor to that route.
       if (
         resolved &&
         resolution?.kind === 'alias' &&
@@ -1154,10 +1176,29 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       headLog.debug(`Fetching head HTML for ${url.href}`);
       isolatedLog.debug(`Fetching isolated HTML for ${url.href}`);
       scopedCSSLog.debug(`Fetching scoped CSS for ${url.href}`);
+      // A page on a host URL is served the set its card was rendered in as a
+      // visitor who isn't signed in, since a page request there carries no
+      // session (see `publicly-readable-prerender.ts`).
+      let usePubliclyReadablePrerender = Boolean(hostURL);
       return Promise.all([
-        retrieveHeadHTML({ cardURL: url, dbAdapter, log: headLog }),
-        retrieveIsolatedHTML({ cardURL: url, dbAdapter, log: isolatedLog }),
-        retrieveScopedCSS({ cardURL: url, dbAdapter, log: scopedCSSLog }),
+        retrieveHeadHTML({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: headLog,
+        }),
+        retrieveIsolatedHTML({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: isolatedLog,
+        }),
+        retrieveScopedCSS({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: scopedCSSLog,
+        }),
       ]);
     };
 
@@ -1192,6 +1233,24 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       failed = true;
       cardURL = new URL(errorCardURL);
       markup = await readMarkup(cardURL);
+    }
+    // A card whose own code a visitor who isn't signed in may not load has no
+    // copy rendered as one, and on a host URL its page answers as not found,
+    // as the card does to such a visitor once the app takes over.
+    if (
+      hostURL &&
+      !notFound &&
+      !failed &&
+      markup[1].publiclyReadablePrerenderStatus === 'unloadable-code'
+    ) {
+      hostRoutesLog.debug(
+        `${requestURL.href} answers 404: a visitor who isn't signed in may not load its card's code`,
+      );
+      notFound = true;
+      if (notFoundCardURL) {
+        cardURL = new URL(notFoundCardURL);
+        markup = await readMarkup(cardURL);
+      }
     }
     // A page that shows a status page's card in place of its own.
     let statusPage = notFound || failed;

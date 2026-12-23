@@ -9,10 +9,13 @@ import { eq } from '@cardstack/pretui/helpers';
 import { Picker, type PickerOption } from '@cardstack/boxel-ui/components';
 
 import type NetworkService from '@cardstack/host/services/network';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 
 import {
+  canonicalRealmIdentifier,
+  innermostRealm,
   realmIdentifierSegments,
   realmURLDisplayText,
   resolvedRealmURLHref,
@@ -27,6 +30,9 @@ export interface RealmFilter {
   selectedURLs: string[];
   /** When true, the realm scope is locked and shows as a fixed label. */
   locked?: boolean;
+  /** A URL in the realm to list first as current. Defaults to the realm
+      operator mode has open. */
+  currentRealm?: string;
 }
 
 interface Signature {
@@ -41,6 +47,7 @@ interface Signature {
 
 export default class RealmPicker extends Component<Signature> {
   @service declare private network: NetworkService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
 
@@ -67,41 +74,88 @@ export default class RealmPicker extends Component<Signature> {
     return selected.map((url) => {
       let realmURL = url.href;
       let info = this.realm.info(realmURL);
-      let label = info?.name ?? this.realmDisplayNameFromURL(realmURL);
+      let name = info?.name ?? this.realmDisplayNameFromURL(realmURL);
       let icon = info?.iconURL ?? undefined;
       return {
         id: realmURL,
         icon,
-        label,
+        ...this.labels(name, this.isCurrent(realmURL)),
         tooltip: realmURLDisplayText(this.network.virtualNetwork, realmURL),
         type: 'option' as const,
       };
     });
   }
 
+  // The available realm that holds the current location, matched across
+  // every spelling of a realm; the longest wins, so a realm nested in another
+  // is still found, as the results' "Current workspace" finds it.
+  @cached
+  private get currentRealm(): string | undefined {
+    const vn = this.network.virtualNetwork;
+    const location =
+      this.args.filter.currentRealm ??
+      this.operatorModeStateService.openRealmURL;
+    if (!location) {
+      return undefined;
+    }
+    const canonical = (identifier: string) =>
+      canonicalRealmIdentifier(vn, identifier);
+    const realm = innermostRealm(
+      location,
+      this.realmServer.availableRealmIdentifiers,
+      canonical,
+    );
+    return realm ? canonical(realm) : undefined;
+  }
+
+  private isCurrent(realm: string): boolean {
+    return (
+      canonicalRealmIdentifier(this.network.virtualNetwork, realm) ===
+      this.currentRealm
+    );
+  }
+
+  // The selected rows and the option list share one label, and the trigger
+  // chip shows the plain name through `shortLabel`.
+  private labels(name: string, isCurrent: boolean) {
+    return {
+      label: isCurrent ? `${name} (current)` : name,
+      shortLabel: name,
+    };
+  }
+
   get realmOptions(): PickerOption[] {
     const identifiers = this.realmServer.availableRealmIdentifiers;
-    const options: PickerOption[] = [this.selectAllOption];
+    const vn = this.network.virtualNetwork;
+    const realmOptions: PickerOption[] = [];
     for (const identifier of identifiers) {
       const info = this.realm.info(identifier);
-      const label = info?.name ?? this.realmDisplayNameFromURL(identifier);
+      const name = info?.name ?? this.realmDisplayNameFromURL(identifier);
       const icon = info?.iconURL ?? undefined;
-      options.push({
-        // Minted resolved, because an option id has to survive two things a
-        // realm identifier does not: `Picker` decides which option is selected
-        // by comparing ids against `pickerSelected`, which mints its own from
-        // `URL.href`, and `onChange` parses the id back into a `URL`. Both need
-        // the two ends to spell a realm the same way, and only one of the two
-        // ends gets to choose. `PickerOption.id` is a plain string, so nothing
-        // downstream can tell that a prefix ever arrived.
-        id: resolvedRealmURLHref(this.network.virtualNetwork, identifier),
+      // Minted resolved, because an option id has to survive two things a
+      // realm identifier does not: `Picker` decides which option is selected
+      // by comparing ids against `pickerSelected`, which mints its own from
+      // `URL.href`, and `onChange` parses the id back into a `URL`. Both need
+      // the two ends to spell a realm the same way, and only one of the two
+      // ends gets to choose. `PickerOption.id` is a plain string, so nothing
+      // downstream can tell that a prefix ever arrived.
+      const id = resolvedRealmURLHref(vn, identifier);
+      const isCurrent = this.isCurrent(identifier);
+      const option: PickerOption = {
+        id,
         icon,
-        label,
-        tooltip: realmURLDisplayText(this.network.virtualNetwork, identifier),
+        ...this.labels(name, isCurrent),
+        tooltip: realmURLDisplayText(vn, identifier),
         type: 'option',
-      });
+      };
+      // The realm being worked in leads the list, so it needn't be hunted for.
+      if (isCurrent) {
+        realmOptions.unshift(option);
+      } else {
+        realmOptions.push(option);
+      }
     }
-    return options;
+    return [this.selectAllOption, ...realmOptions];
   }
 
   private onChange = (selected: PickerOption[]) => {
@@ -138,12 +192,12 @@ export default class RealmPicker extends Component<Signature> {
               class='fixed-realm'
               tabindex='0'
               @realmURL={{realm.id}}
-              @label={{realm.label}}
+              @label={{realm.shortLabel}}
               @announce={{true}}
             >
               {{! The name is visible beside it, so the mark is decoration. }}
               <Avatar
-                @name={{realm.label}}
+                @name={{realm.shortLabel}}
                 @src={{realm.icon}}
                 @size={{16}}
                 @shape='rounded'
@@ -152,7 +206,7 @@ export default class RealmPicker extends Component<Signature> {
               <span
                 class='fixed-name'
                 data-test-realm-picker-fixed-name={{realm.id}}
-              >{{realm.label}}</span>
+              >{{realm.shortLabel}}</span>
             </RealmURLTooltip>
           {{/if}}
         {{/each}}

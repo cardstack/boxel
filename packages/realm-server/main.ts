@@ -29,15 +29,12 @@ import {
   CachingDefinitionLookup,
   claimHostShellGeneration,
   reportableHostShellGeneration,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   parseRateLimitSpec,
   markRealmPublishable,
   ri,
 } from '@cardstack/runtime-common';
 import { NodeAdapter } from './node-realm.ts';
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import yargs from 'yargs';
 import { RealmServer } from './server.ts';
 import * as Sentry from '@sentry/node';
@@ -749,6 +746,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     process.exit(-2);
   }
   let realms: Realm[] = [];
+  let sizeLimits = sizeLimitsFromEnv();
   let dbAdapter = new PgAdapter({ autoMigrate });
   let queue = new PgQueuePublisher(dbAdapter);
   await reportPlaintextCensus(dbAdapter);
@@ -1019,20 +1017,10 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
           transpilerIdentity: transpilerId,
-          cardSizeLimitBytes: Number(
-            process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-          ),
-          fileSizeLimitBytes: Number(
-            process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-          ),
-          audioSizeLimitBytes: Number(
-            process.env.AUDIO_SIZE_LIMIT_BYTES ??
-              DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-          ),
-          videoSizeLimitBytes: Number(
-            process.env.VIDEO_SIZE_LIMIT_BYTES ??
-              DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-          ),
+          cardSizeLimitBytes: sizeLimits.card,
+          fileSizeLimitBytes: sizeLimits.file,
+          audioSizeLimitBytes: sizeLimits.audio,
+          videoSizeLimitBytes: sizeLimits.video,
           mediaCacheAdapter,
           cardDocumentCache,
           realmFor: (url: URL) =>
