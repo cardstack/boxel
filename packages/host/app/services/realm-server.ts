@@ -206,9 +206,9 @@ export default class RealmServerService
   constructor(owner: Owner) {
     super(owner);
     this.session.register(this);
-    // Nothing waits for this request, so its failure is reported here. Left
-    // unhandled, it would fail whichever card a prerender tab is rendering.
-    // `fetchCatalogRealms` asks again on its next call.
+    // Nothing else handles this promise's rejection, and an unhandled one
+    // fails whichever card a prerender tab is rendering. After a failure,
+    // `ready` stays pending until a later `fetchCatalogRealms` succeeds.
     this.fetchCatalogRealms().catch((e) =>
       console.error('Failed to load the catalog realm list', e),
     );
