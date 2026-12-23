@@ -1,9 +1,10 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { readFileSync } from 'fs';
+import { basename, join } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
-import { param, query, type Realm } from '@cardstack/runtime-common';
+import { param, query, rri, type Realm } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import {
@@ -28,8 +29,10 @@ import { resourcePath } from '../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 import {
   ensureMatrixAdminUser,
+  realmConfigCardJSON,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { inProcessHostFor } from './helpers/workspace-list.ts';
 
 // ============================================================================
@@ -45,6 +48,29 @@ import { inProcessHostFor } from './helpers/workspace-list.ts';
 const SERVER = 'http://127.0.0.1:4444/';
 const REALM = `${SERVER}update-cards/`;
 const WRITER = '@mcp-update-cards-writer:localhost';
+// A user with no row on the realm, whom its policy lets update its people and
+// nothing else: not read them, nor read their files.
+const STRANGER = '@mcp-update-cards-stranger:localhost';
+
+const POLICY = JSON.stringify({
+  data: {
+    type: 'card',
+    attributes: {
+      rules: [
+        {
+          targetType: { module: `${REALM}person`, name: 'Person' },
+          grants: [{ operation: 'update', where: `actor() == "${STRANGER}"` }],
+        },
+      ],
+    },
+    meta: {
+      adoptsFrom: {
+        module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+        name: 'RealmPolicy',
+      },
+    },
+  },
+});
 
 const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -115,12 +141,14 @@ const CALLER = callerOf(WRITER, ['boxel:read', 'boxel:write']);
 module(basename(import.meta.filename), function (hooks) {
   let db: PgAdapter;
   let realm: Realm;
+  let realmPath: string;
   let realmAccess: RealmAccess<RealmServerMcpCaller>;
 
   hooks.before(async function () {
     await ensureMatrixAdminUser();
   });
 
+  setupCatalogTestSubset(hooks);
   setupPermissionedRealmCached(hooks, {
     realmURL: new URL(REALM),
     permissions: {
@@ -129,14 +157,22 @@ module(basename(import.meta.filename), function (hooks) {
       [WRITER]: ['read', 'write'],
     },
     fileSystem: {
+      'realm.json': realmConfigCardJSON({
+        name: 'MCP update cards',
+        policy: `${REALM}policies/realm`,
+      }),
+      'policies/realm.json': POLICY,
       'person.gts': PERSON,
       'Person/ada.json': person('Ada', './bo'),
       'Person/bo.json': person('Bo', './ada'),
       'Person/cy.json': person('Cy'),
+      // Larger than a tool's answer may be, though well within a card.
+      'Person/big.json': person('x'.repeat(50_000)),
     },
-    onRealmSetup: ({ dbAdapter, testRealm }) => {
+    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
       db = dbAdapter;
       realm = testRealm;
+      realmPath = testRealmPath;
     },
   });
 
@@ -158,10 +194,10 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // `boxel_update_cards` as `/mcp` runs it.
-  async function update(updates: Record<string, unknown>[]) {
+  async function update(updates: Record<string, unknown>[], caller = CALLER) {
     let result = await updateCardsTool.call(
       { workspace: REALM, updates },
-      CALLER,
+      caller,
       {},
       {
         realmAccess,
@@ -192,7 +228,8 @@ module(basename(import.meta.filename), function (hooks) {
     return result.structuredContent as Record<string, any>;
   }
 
-  // The card's stored file, and its version, as a read reports them.
+  // The card's stored file, read from disk, and its version, as a read
+  // reports it.
   async function stored(
     path: string,
   ): Promise<{ version: string; data: Record<string, any> }> {
@@ -203,8 +240,11 @@ module(basename(import.meta.filename), function (hooks) {
     if (isRealmRefusal(file)) {
       throw new Error(`reading ${path}: ${JSON.stringify(file)}`);
     }
-    let { content, version } = file as SourceFile;
-    return { version: version!, data: JSON.parse(content).data };
+    let content = readFileSync(join(realmPath, `${path}.json`), 'utf8');
+    return {
+      version: (file as SourceFile).version!,
+      data: JSON.parse(content).data,
+    };
   }
 
   test('merges named fields, sets and clears links, and answers each card’s new version', async function (assert) {
@@ -346,6 +386,58 @@ module(basename(import.meta.filename), function (hooks) {
       friendsOf((await stored('Person/cy')).data).filter(Boolean),
       [],
       'null clears the list',
+    );
+  });
+
+  test('a card larger than a tool’s answer may be is updated', async function (assert) {
+    // A read cut to fit an answer reports no version, so the version is the
+    // realm's own read's.
+    let read = await realmAccess.runOperations(
+      {
+        realm: REALM,
+        mode: 'read',
+        body: {
+          'boxel:operations': [
+            { op: 'invoke', 'boxel:name': 'read', href: `${REALM}Person/big` },
+          ],
+        },
+        writeId: uuidv4(),
+      },
+      CALLER,
+    );
+    if (isRealmRefusal(read)) {
+      throw new Error(JSON.stringify(read));
+    }
+    let version = (read['atomic:results'][0] as any).data.meta.version;
+    let { isError, answer } = await update([
+      {
+        path: 'Person/big',
+        attributes: { address: { city: 'Medan' } },
+        contentVersion: version,
+      },
+    ]);
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    let after = await stored('Person/big');
+    assert.strictEqual(after.data.attributes.address.city, 'Medan');
+    assert.strictEqual(after.data.attributes.firstName.length, 50_000);
+  });
+
+  test('a caller the realm admits only through a policy that grants update can update', async function (assert) {
+    let ada = await stored('Person/ada');
+    let { isError, answer } = await update(
+      [
+        {
+          path: 'Person/ada',
+          attributes: { firstName: 'Ada by policy' },
+          contentVersion: ada.version,
+        },
+      ],
+      callerOf(STRANGER, ['boxel:read', 'boxel:write']),
+    );
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    assert.strictEqual(
+      (await stored('Person/ada')).data.attributes.firstName,
+      'Ada by policy',
     );
   });
 

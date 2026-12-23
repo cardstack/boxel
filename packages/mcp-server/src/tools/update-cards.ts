@@ -5,11 +5,9 @@
 // any card has moved, nothing is written and the refusal names every moved
 // card with the version it holds now (ADR 070 §1.8).
 //
-// The realm takes an update only as a patch that names the card's type, which
-// the model doesn't send, so the tool first reads every card's type from its
-// stored file. A card's type never changes, so the read can't go stale before
-// the write. The write is then saved through the write core (`saveThenCheck`,
-// ADR 070 §1.1), which checks its indexing within its budget.
+// The patches name no type: the realm merges each into the card as it is
+// stored, under the card's own type. The batch is saved through the write core
+// (`saveThenCheck`, ADR 070 §1.1), which checks its indexing within its budget.
 //
 // A retry after the first attempt landed names versions the cards have moved
 // from, so the realm refuses it, and the tool needs no request keys (ADR 070
@@ -40,9 +38,6 @@ export const UPDATE_CARDS_TOOL_NAME = 'boxel_update_cards';
 
 // The most cards one call updates.
 export const MAX_UPDATES = 200;
-
-// How many cards' stored files are read at once for their types.
-const READS_AT_ONCE = 20;
 
 // What the model is told when a card has moved since it read it.
 export const STALE_NEXT =
@@ -183,15 +178,11 @@ async function updateCards<C extends McpCaller>(
     seen.set(url, index);
   }
   let cardURLs = targets.urls.map((url) => url.slice(0, -'.json'.length));
-  let types = await typesOf(context, caller, targets.urls, updates);
-  if (isRealmRefusal(types)) {
-    return refusedResult(types, report);
-  }
   let entries = updates.map((update, index) => ({
     op: 'invoke',
     'boxel:name': 'update',
     href: cardURLs[index],
-    data: patchOf(update, types[index]),
+    data: patchOf(update),
   }));
   let pathOf = new Map(
     cardURLs.map((url, index) => [url, updates[index].path]),
@@ -233,67 +224,10 @@ async function updateCards<C extends McpCaller>(
   });
 }
 
-// Each card's type, from its stored `.json` file, in the order the updates
-// name them, or the first refusal of a read. The stored file is read rather
-// than the card as indexed, so a card that failed to index can still be
-// updated, which is often how it is fixed. Nothing is written either way.
-async function typesOf<C extends McpCaller>(
-  { realmAccess, limits }: ToolContext<C>,
-  caller: C,
-  fileURLs: readonly string[],
-  updates: readonly CardUpdate[],
-): Promise<unknown[] | RealmRefusal> {
-  let types: unknown[] = [];
-  for (let start = 0; start < fileURLs.length; start += READS_AT_ONCE) {
-    let reads = await Promise.all(
-      fileURLs
-        .slice(start, start + READS_AT_ONCE)
-        .map((url) =>
-          realmAccess.readFile(
-            { url, maxBytes: limits.writeBytes.card },
-            caller,
-          ),
-        ),
-    );
-    for (let [offset, read] of reads.entries()) {
-      let { path } = updates[start + offset];
-      if (isRealmRefusal(read)) {
-        return {
-          ...read,
-          message: `${path}: ${read.message}`,
-          next: read.next ?? 'Nothing was written.',
-        };
-      }
-      let type = read.truncated ? undefined : storedTypeOf(read.content);
-      if (type === undefined) {
-        return {
-          refused: 'invalid-input',
-          message: read.truncated
-            ? `${path} is larger than a card may be.`
-            : `${path} is not a card.`,
-          next: 'Nothing was written. Update only cards; edit other files with another tool.',
-        };
-      }
-      types.push(type);
-    }
-  }
-  return types;
-}
-
-// The type a card's stored document names, or undefined for a file that is
-// not a card document.
-function storedTypeOf(content: string): unknown {
-  try {
-    let { data } = JSON.parse(content) as { data?: JsonApiResource };
-    return data?.meta?.adoptsFrom ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// The patch the realm applies: the fields and links the update names, the
-// card's own type, and the version it was computed from.
-function patchOf(update: CardUpdate, type: unknown): JsonApiResource {
+// The patch the realm applies: the fields and links the update names, and the
+// version it was computed from. It names no type, so the realm merges it into
+// the card as it is stored.
+function patchOf(update: CardUpdate): JsonApiResource {
   let relationships = update.relationships
     ? Object.fromEntries(
         Object.entries(update.relationships).map(([field, link]) => [
@@ -306,7 +240,7 @@ function patchOf(update: CardUpdate, type: unknown): JsonApiResource {
     type: 'card',
     ...(update.attributes ? { attributes: update.attributes } : {}),
     ...(relationships ? { relationships } : {}),
-    meta: { adoptsFrom: type, baseVersion: update.contentVersion },
+    meta: { baseVersion: update.contentVersion },
   } as JsonApiResource;
 }
 

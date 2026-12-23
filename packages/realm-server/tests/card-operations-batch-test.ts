@@ -9,6 +9,7 @@ import {
   isOperationFailure,
   OperationFailure,
   type BatchCore,
+  type BatchDocument,
   type BatchEntry,
   type EnvelopeEntry,
   type OperationDefinition,
@@ -1062,6 +1063,43 @@ module(basename(import.meta.filename), function () {
         PERSON,
         'the card is still a Person',
       );
+    });
+    test("an operation's patch may name no type, and merges into the card as it is, with no definition to look up", async function (assert) {
+      // No chains: the realm has no definition of Person, as for a card whose
+      // module is broken.
+      let { core, commits } = stub({
+        stored: {
+          'person-1.json': cardFile({ firstName: 'Original' }, PERSON),
+        },
+      });
+      let patch = {
+        data: { attributes: { firstName: 'Patched' }, meta: {} },
+      } as unknown as BatchDocument;
+      let failed = await refusal(core, [
+        { op: 'update', href: `${REALM}person-1`, document: patch },
+      ]);
+      assert.strictEqual(
+        failed?.status,
+        400,
+        'a plain patch naming no type is still not a card document',
+      );
+
+      await commitBatch(
+        core,
+        [
+          {
+            op: 'update',
+            href: `${REALM}person-1`,
+            acceptsExtendedType: true,
+            document: patch,
+          },
+        ],
+        {},
+      );
+      assert.strictEqual(commits.length, 1, 'the patch is committed');
+      let { data } = JSON.parse(commits[0].writes['person-1.json']);
+      assert.strictEqual(data.attributes.firstName, 'Patched');
+      assert.deepEqual(data.meta.adoptsFrom, PERSON, 'the card keeps its type');
     });
     test('a plain patch naming a type the card extends is still refused as a type change', async function (assert) {
       let { core, commits } = stub({
