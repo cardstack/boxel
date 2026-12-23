@@ -279,7 +279,8 @@ export interface RunOperationsInput {
 // The route's answer: one result per entry, in the shape the batch was sent
 // in (`atomic:results`), and the batch's id, the one `indexingErrors` takes
 // as `touchedBy` to report on what its writes' indexing found. A read
-// batch has an id too, which touched nothing.
+// batch has an id too, which touched nothing. A write entry's `data.id` is a
+// URL, even from a realm that names its cards in prefix form.
 export interface OperationsResults {
   'atomic:results': unknown[];
   writeId: string;

@@ -595,7 +595,10 @@ export function inProcessRealmAccess(
     // OAuth caller's write that would change what a realm's policy admits is
     // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
     // `callApi`. The batch carries the connector's writeId as its client
-    // request id, the one `indexingErrors` takes as `touchedBy`.
+    // request id, the one `indexingErrors` takes as `touchedBy`. A write
+    // entry's `data.id` is answered as a URL: a realm registered under a
+    // prefix answers its ids in prefix form (`@cardstack/catalog/…`), which
+    // the connector can't place in the workspace it named by URL.
     runOperations: ({ realm, mode, body, writeId }, caller) => {
       let method = mode === 'read' ? 'QUERY' : 'POST';
       return runInRealm(
@@ -614,7 +617,12 @@ export function inProcessRealmAccess(
             }),
           }),
           answer: (results) => ({
-            'atomic:results': results['atomic:results'],
+            'atomic:results':
+              mode === 'write'
+                ? results['atomic:results'].map((result) =>
+                    withURLId(host, result),
+                  )
+                : results['atomic:results'],
             writeId,
           }),
           failure: OPERATIONS_FAILURE,
@@ -926,6 +934,30 @@ function mcpAtomicCall(url: string, writeId: string): AtomicWriteCall {
     waitForIndex: false,
     broadcastRealmEvents: true,
   };
+}
+
+// A write entry's result with its `data.id` as a URL, where the realm
+// answered it in prefix form and a prefix here resolves it.
+function withURLId(host: InProcessRealmAccessHost, result: unknown): unknown {
+  if (typeof result !== 'object' || result === null) {
+    return result;
+  }
+  let { data } = result as { data?: unknown };
+  if (typeof data !== 'object' || data === null) {
+    return result;
+  }
+  let { id } = data as { id?: unknown };
+  if (typeof id !== 'string' || !isPrefixForm(id)) {
+    return result;
+  }
+  try {
+    return {
+      ...result,
+      data: { ...data, id: host.virtualNetwork.toURL(id).href },
+    };
+  } catch {
+    return result;
+  }
 }
 
 // The realm this server serves that holds the URL `named`, with the URL as
