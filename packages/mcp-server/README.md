@@ -100,6 +100,12 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+- `boxel_create_workspace` (`boxel:write`): a new workspace owned by the
+  signed-in user, on their workspace list. Its endpoint is made from the given
+  `endpoint`, or from `name`, as the host app's New Workspace makes it, the
+  same way every time and never suffixed, so a retry whose first attempt
+  landed is refused `already-exists`. It answers `{ saved, workspace, name,
+next }`, or `saved: 'unknown'` when the call threw or ran out of time.
 - `boxel_create_files` (`boxel:write`): up to 20 new files in one workspace,
   sent as one `atomicWrite` batch of `add`s through the write core. `.gts`,
   `.ts`, `.js` and `.gjs` files go through `boxel_edit_file`'s lint step
@@ -139,6 +145,17 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
   refused `invalid-input`. It saves through the write core with `writeSource`,
   sending the version as `ifMatch`, which the realm refuses a stale write by.
+- `boxel_update_cards` (`boxel:write`): named fields and links on up to 200
+  cards of one workspace (`updates: [{ path, attributes?, relationships?,
+contentVersion }]`), in one `/_operations` batch made through
+  `runOperations`, all or none. Each patch names no type, and the realm merges
+  it into the card as stored, under the card's own type, so the tool reads
+  nothing first. The batch sets `boxel:enforceBaseVersions`: if any card has
+  moved from its entry's `contentVersion`, nothing is written, and the call is
+  refused `version-conflict` with every moved card and its current version in
+  `stale`. A link is set with `{ links: { self } }` and cleared with `null`.
+  A call that names one card twice is refused. It saves through the write core
+  and answers each card's new `contentVersion` in `saved`.
 
 ## Writes
 
@@ -156,14 +173,19 @@ retry may have caused it. A write still in flight at the time limit, or whose
 call threw, is answered `saved: 'unknown'`: each write tool sets
 `writeTimedOut` as its `timedOut`.
 
+`boxel_create_workspace` is the exception: making a workspace writes nothing
+in one that a writeId could name, so it mints none and checks nothing. It
+words its refusals through the core's `refusalWithNext`.
+
 ## Docs and instructions
 
 `initialize` answers with the server's instructions (`src/instructions.ts`):
 what Boxel holds, where to start, and the `boxel_docs` topic to read first,
-within 512 characters, the most OpenAI advises. They name only tools the
-server serves, and speak of writing only when a served tool can write, which
-a test checks; with a write tool served, they carry the write, check and fix
-loop.
+within 512 characters, the most OpenAI advises. They are chosen for each
+connection from the tools it is listed: they name only tools it can call, and
+speak of writing only when one of them writes, so a `boxel:read` connection is
+never told of a write tool, which a test checks. A connection that may write
+is also told the write, check and fix loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:
@@ -274,7 +296,10 @@ and the realm server takes them in each procedure's Limits step, besides the
 call's token (ADR 057 §1.5). A tool that renders or loads a definition names
 its bucket on its procedure's descriptor (`limits.bucket`), as the capture
 `boxel_view` runs names `capture`, or takes it from its work
-(`WorkLimits.take`).
+(`WorkLimits.take`). `create-workspace` holds the workspaces a connection
+makes to 5 at once, then 1 a minute, since each one mounts a realm and
+indexes it, and the connection can't delete it; the realm server's
+`createWorkspace` procedure names it.
 
 A `readFile` through the realm server takes at most
 `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default

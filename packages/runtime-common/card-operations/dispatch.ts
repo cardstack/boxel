@@ -107,6 +107,7 @@ import type {
   SearchResult,
 } from '../realm-index-query-engine.ts';
 import type { SearchEntryQuery } from '../search-entry.ts';
+import type { Query } from '../query.ts';
 
 // ============================================================================
 // Running an operation.
@@ -318,6 +319,8 @@ export interface OperationIndexQueryEngine {
       skipLinkAssemblyBudget?: boolean;
       crossRealmReader?: CrossRealmReader;
       onCrossRealmRead?: () => void;
+      onCrossRealmLinkWithheld?: (url: string) => void;
+      scopeQueryField?: (query: Query) => Promise<Query | undefined>;
     },
   ): Promise<SearchResult | undefined>;
   instance(
@@ -382,6 +385,13 @@ export interface RunOperationOptions {
   // `CrossRealmReader`). Absent, another realm is read as this realm's owner.
   crossRealmReader?: CrossRealmReader;
   onCrossRealmRead?: () => void;
+  // Fires for each linked card in another realm that realm would not give the
+  // reader, which the document then names without carrying.
+  onCrossRealmLinkWithheld?: (url: string) => void;
+  // The query a query field of the document runs in this realm for its
+  // reader, or undefined where it admits none of their rows. Absent, it runs
+  // as declared (see `RealmIndexQueryEngine`'s option of the same name).
+  scopeQueryField?: (query: Query) => Promise<Query | undefined>;
   // The request this invocation arrived in is part of a render, which a
   // `callApi` refuses: a render is replayed and its output shared, so it may
   // not send requests on anyone's behalf. The realm sets it for a request

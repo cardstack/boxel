@@ -196,9 +196,10 @@ of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
   `helper-shadows-builtin`.
 - A formula or helper that isn't valid BXL is rejecting with `bxl-syntax`.
 - The `bxl.with` argument MUST be an object literal with no spread whose
-  values are named-import bindings or `ns.name` on a namespace import, or it
-  is rejecting with `with-not-literal`. Each key MUST equal its helper's
-  `def` name, or it is rejecting with `with-key-mismatch`.
+  values are named-import bindings, `ns.name` on a namespace import, or
+  exported helpers of the same module declared above the formula, or it is
+  rejecting with `with-not-literal`. Each key MUST equal its helper's `def`
+  name, or it is rejecting with `with-key-mismatch`.
 - A helper call resolves only to a key of the `with` object or a BXL builtin.
   Any other name is rejecting with `unknown-helper`. Inside a formula,
   `ns.name` is a field path, never a helper.

@@ -1594,6 +1594,60 @@ export class Order extends CardDef {
     ]);
   },
 
+  "reads the module's own exported helpers declared above a formula": async (
+    assert,
+  ) => {
+    let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import { bxl, fx, jq } from '@cardstack/bxl';
+import NumberField from '@cardstack/base/number';
+
+export const twice = fx\`def twice(x): x * 2;\`;
+const half = jq\`def half($x): $x / 2;\`;
+const hidden = fx\`def hidden(x): x;\`;
+export const notHelper = fx\`1 + 1\`;
+export const plain = (x) => x;
+export class Shape extends CardDef {}
+
+export class Order extends CardDef {
+  @field a = contains(NumberField, { computeVia: bxl.with({ twice, half })\`twice(half(Total))\` });
+  @field b = contains(NumberField, { computeVia: bxl.with({ hidden })\`hidden(1)\` });
+  @field c = contains(NumberField, { computeVia: bxl.with({ below })\`below(1)\` });
+  @field d = contains(NumberField, { computeVia: bxl.with({ notHelper })\`notHelper\` });
+  @field e = contains(NumberField, { computeVia: bxl.with({ plain })\`plain(1)\` });
+  @field f = contains(NumberField, { computeVia: bxl.with({ Shape })\`Shape(1)\` });
+}
+export const below = fx\`def below(x): x;\`;
+export { half };
+`;
+    let ir = await parseModuleIR('https://realm/order.gts', source);
+    let order = ir.classes.find(({ local }) => local === 'Order')!;
+    assert.deepEqual(
+      order.fields.map((f) => f.options.computeVia),
+      [
+        {
+          mode: 'tag',
+          source: 'twice(half(Total))',
+          with: {
+            twice: { kind: 'local', name: 'twice' },
+            half: { kind: 'local', name: 'half' },
+          },
+          span: at(source, 'bxl.with({ twice, half })`twice(half(Total))`'),
+        },
+        // Not exported, so the IR doesn't record it.
+        unread('with-not-literal', at(source, '{ hidden }')),
+        // Not initialized yet when the browser runs the class.
+        unread('with-not-literal', at(source, '{ below }')),
+        unread('with-not-literal', at(source, '{ notHelper }')),
+        unread('with-not-literal', at(source, '{ plain }')),
+        unread('with-not-literal', at(source, '{ Shape }')),
+      ],
+    );
+    assert.deepEqual(
+      ir.helpers.map(({ exported }) => exported),
+      ['twice', 'half', 'below'],
+    );
+  },
+
   'reads exported fx and jq literals holding a def as helpers': async (
     assert,
   ) => {

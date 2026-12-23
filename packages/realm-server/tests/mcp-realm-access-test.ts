@@ -394,6 +394,8 @@ module(basename(import.meta.filename), function (hooks) {
       'writeBinary',
       'runOperations',
       'atomicWrite',
+      'deleteCard',
+      'deleteFile',
     ],
     async writeWorkspace() {
       await registerReadRealm(db);
@@ -565,6 +567,74 @@ module(basename(import.meta.filename), function (hooks) {
           await readRealm.operationCore.readFileAsText('policy.json'),
           policyCard,
           `${entry['boxel:name']}: the policy card is untouched`,
+        );
+      }
+    } finally {
+      if (original !== undefined) {
+        await readRealm.write('realm.json', original);
+      }
+      await readRealm.delete('policy.json');
+    }
+  });
+
+  test("an OAuth caller's removal of the realm's policy card or config is refused, and nothing is removed", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let original = await readRealm.operationCore.readFileAsText('realm.json');
+    let policyCard = JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { cardInfo: { name: 'Policy' } },
+        meta: {
+          adoptsFrom: { module: '@cardstack/base/card-api', name: 'CardDef' },
+        },
+      },
+    });
+    let config = realmConfigCardJSON({ policy: `${READ_REALM}policy` });
+    await readRealm.write('realm.json', config);
+    await readRealm.write('policy.json', policyCard);
+    try {
+      for (let [label, remove] of [
+        [
+          'deleteCard of the policy card',
+          () =>
+            access.deleteCard(
+              { url: `${READ_REALM}policy`, writeId: randomUUID() },
+              writer,
+            ),
+        ],
+        [
+          'deleteFile of the policy card',
+          () =>
+            access.deleteFile(
+              { url: `${READ_REALM}policy.json`, writeId: randomUUID() },
+              writer,
+            ),
+        ],
+        [
+          'deleteFile of realm.json',
+          () =>
+            access.deleteFile(
+              { url: `${READ_REALM}realm.json`, writeId: randomUUID() },
+              writer,
+            ),
+        ],
+      ] as const) {
+        let refused = refusalIn(await remove());
+        assert.strictEqual(
+          refused.refused,
+          'forbidden',
+          `${label}: ${refused.message}`,
+        );
+        assert.strictEqual(
+          await readRealm.operationCore.readFileAsText('policy.json'),
+          policyCard,
+          `${label}: the policy card is untouched`,
+        );
+        assert.strictEqual(
+          await readRealm.operationCore.readFileAsText('realm.json'),
+          config,
+          `${label}: realm.json is untouched`,
         );
       }
     } finally {

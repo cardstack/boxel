@@ -166,7 +166,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.24';
+export const VERSION = '0.7.0-unstable.25';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
@@ -291,9 +291,11 @@ export { loadAllFormulaExtensions } from './bxl/bridge/lazy-formulas.ts';
 
 export {
   analyzeBxlFormula,
+  BXL_FORMULA_VIOLATION_CODES,
   type BxlFormulaAnalysis,
   type BxlFormulaSource,
   type BxlFormulaViolation,
+  type BxlFormulaViolationCode,
 } from './bxl/analysis/index.ts';
 
 export { createLinkedEvaluationPass } from './bxl/bridge/linked-cards.ts';

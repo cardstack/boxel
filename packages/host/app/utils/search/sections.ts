@@ -3,6 +3,7 @@ import type {
   RenderableSearchEntryLike,
 } from '@cardstack/runtime-common';
 
+import { innermostRealm } from '@cardstack/host/lib/realm-utils';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
 
 import type { CardDef } from '@cardstack/base/card-api';
@@ -245,16 +246,16 @@ export function buildQuerySections(
   let canonical = opts.canonical ?? ((identifier: string) => identifier);
   let inCurrent =
     opts.offerToCreate?.realmURL?.href ?? opts.offerToCreate?.relativeTo?.href;
-  let current: RealmSection | undefined;
-  if (inCurrent) {
-    let location = canonical(inCurrent);
-    // The longest match, so a workspace nested under another is still found.
-    current = sections
-      .filter((section) => location.startsWith(canonical(section.realmUrl)))
-      .sort(
-        (a, b) => canonical(b.realmUrl).length - canonical(a.realmUrl).length,
-      )[0];
-  }
+  let currentRealmUrl = inCurrent
+    ? innermostRealm(
+        inCurrent,
+        sections.map((section) => section.realmUrl),
+        canonical,
+      )
+    : undefined;
+  let current = sections.find(
+    (section) => section.realmUrl === currentRealmUrl,
+  );
   if (current) {
     current.isCurrent = true;
     sections.splice(sections.indexOf(current), 1);

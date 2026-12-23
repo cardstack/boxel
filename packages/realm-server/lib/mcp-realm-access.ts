@@ -9,9 +9,9 @@
 // to `/mcp`'s Limits step (`mcp-limits.ts`): the prerender pool's rate
 // bucket its descriptor names, and, for a search, the search admission gate.
 // The tool call's own token, from the connection's `call` bucket, was taken
-// before the tool ran (`mcpCallTaker`). The calls served are the ones named
-// below; every other call is refused `not-implemented` as a value
-// (`realmAccessWith`).
+// before the tool ran (`mcpCallTaker`). Every call of the contract is served
+// below; `realmAccessWith` refuses one this file doesn't name
+// `not-implemented` as a value.
 //
 // Nothing here decides a permission: Clear refuses what the credential can't
 // do, and the procedure holds each workspace's actions to the caller's
@@ -52,6 +52,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type RealmRefusalCode,
+  type StaleCard,
   type SourceFile,
   type Workspace,
   type WriteResult,
@@ -117,6 +118,10 @@ import {
   type FileWriteInput,
   type FileWritten,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
+import {
+  deleteCard,
+  deleteFile,
+} from '@cardstack/runtime-common/realm-procedures/procedures/delete';
 import type { WriteCall } from '@cardstack/runtime-common/realm-procedures/procedures/card-write';
 import {
   runOperationsRead,
@@ -147,6 +152,10 @@ import {
   createWorkspace,
 } from '../realm-procedures/procedures/create-workspace.ts';
 import { realmCreationAttributesProblem } from '../handlers/create-realm.ts';
+import {
+  getRandomBackgroundURL,
+  iconURLFor,
+} from '@cardstack/runtime-common/realm-display-defaults';
 import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
@@ -315,7 +324,24 @@ export function inProcessRealmAccess(
               typeof input === 'object' && input !== null
                 ? realmCreationAttributesProblem(input)
                 : 'the workspace is named by an object';
-            return problem ? invalidInput(caller, problem) : input;
+            if (problem) {
+              return invalidInput(caller, problem);
+            }
+            // A workspace the connector makes looks like one the app makes:
+            // an icon from its name and a random wallpaper, unless the call
+            // names either. A retry is still refused by its endpoint.
+            if (
+              input.iconURL === undefined &&
+              input.backgroundURL === undefined
+            ) {
+              let iconURL = iconURLFor(input.name);
+              return {
+                ...input,
+                ...(iconURL ? { iconURL } : {}),
+                backgroundURL: getRandomBackgroundURL(),
+              };
+            }
+            return input;
           },
         },
         {
@@ -564,6 +590,41 @@ export function inProcessRealmAccess(
         await reader?.cancel().catch(() => undefined);
       }
     },
+    // Through the realm's own `execute`, as the card+json and card+source
+    // `DELETE`s are served, so the tool and the route remove alike and refuse
+    // alike for one user (ADR 057 §1.1). `ifMatch` reaches the removal as the
+    // route's `If-Match` does: a card's validator (`readCard`'s `etag`) for a
+    // card, a file's version (`readFile`'s `version`) for a file. An OAuth
+    // caller's removal of what decides a realm's policy is refused
+    // `forbidden` (ADR 021 §1.6). A card's removal waits for its own index
+    // pass within the route's bound; a file's doesn't wait, and answers the
+    // URL of the file it removed. Each carries the
+    // connector's writeId as its client request id, the one `indexingErrors`
+    // takes as `touchedBy`.
+    deleteCard: ({ url, ifMatch, writeId }, caller) =>
+      runInRealm(host, url, deleteCard, caller, {
+        input: ({ url }) => ({
+          url,
+          call: mcpWriteCall('DELETE', url, SupportedMimeType.CardJson, {
+            writeId,
+            ifMatch,
+          }),
+        }),
+        answer: () => ({}),
+        failure: DELETE_FAILURE,
+      }),
+    deleteFile: ({ url, ifMatch, writeId }, caller) =>
+      runInRealm(host, url, deleteFile, caller, {
+        input: ({ url }) => ({
+          url,
+          call: mcpWriteCall('DELETE', url, SupportedMimeType.CardSource, {
+            writeId,
+            ifMatch,
+          }),
+        }),
+        answer: ({ url }) => ({ url }),
+        failure: DELETE_FAILURE,
+      }),
     // Through the realm's own `execute`, as `/_operations` is served: `mode`
     // picks the entry mode's procedure, so a read batch is cleared at read
     // and refuses an entry that writes, and a write batch is cleared at
@@ -573,7 +634,10 @@ export function inProcessRealmAccess(
     // OAuth caller's write that would change what a realm's policy admits is
     // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
     // `callApi`. The batch carries the connector's writeId as its client
-    // request id, the one `indexingErrors` takes as `touchedBy`.
+    // request id, the one `indexingErrors` takes as `touchedBy`. A write
+    // entry's `data.id` is answered as a URL: a realm registered under a
+    // prefix answers its ids in prefix form (`@cardstack/catalog/…`), which
+    // the connector can't place in the workspace it named by URL.
     runOperations: ({ realm, mode, body, writeId }, caller) => {
       let method = mode === 'read' ? 'QUERY' : 'POST';
       return runInRealm(
@@ -594,7 +658,12 @@ export function inProcessRealmAccess(
           // `realm` may name a card rather than its workspace, so the answer
           // says which workspace ran the batch.
           answer: (results, _url, ran) => ({
-            'atomic:results': results['atomic:results'],
+            'atomic:results':
+              mode === 'write'
+                ? results['atomic:results'].map((result) =>
+                    withURLId(host, result),
+                  )
+                : results['atomic:results'],
             writeId,
             realm: ran.url,
           }),
@@ -796,6 +865,14 @@ const FILE_WRITE_FAILURE = {
   log: 'write a file',
 };
 
+// A removal that failed outright: it may have committed before it failed,
+// so the model reads what it named before removing it again.
+const DELETE_FAILURE = {
+  answer:
+    'It could not be deleted. Read it before deleting it again: the deletion may have landed.',
+  log: 'delete a card or file',
+};
+
 // A batch that failed outright: its writes may have committed before it
 // failed, so the model reads the cards it names before sending it again.
 const OPERATIONS_FAILURE = {
@@ -907,6 +984,30 @@ function mcpAtomicCall(url: string, writeId: string): AtomicWriteCall {
     waitForIndex: false,
     broadcastRealmEvents: true,
   };
+}
+
+// A write entry's result with its `data.id` as a URL, where the realm
+// answered it in prefix form and a prefix here resolves it.
+function withURLId(host: InProcessRealmAccessHost, result: unknown): unknown {
+  if (typeof result !== 'object' || result === null) {
+    return result;
+  }
+  let { data } = result as { data?: unknown };
+  if (typeof data !== 'object' || data === null) {
+    return result;
+  }
+  let { id } = data as { id?: unknown };
+  if (typeof id !== 'string' || !isPrefixForm(id)) {
+    return result;
+  }
+  try {
+    return {
+      ...result,
+      data: { ...data, id: host.virtualNetwork.toURL(id).href },
+    };
+  } catch {
+    return result;
+  }
 }
 
 // The realm this server serves that holds the URL `named`, with the URL as
@@ -1545,7 +1646,8 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: 'Try again in a few seconds.' };
     // A batch's refusal names the entry it refused and the card it ran
     // against, so the model can find it in a long batch, and one turned
-    // away for a limit says when to send it again.
+    // away for a limit says when to send it again. A batch that enforced its
+    // base versions names every card that moved, and the version it holds.
     case 'operations-refused': {
       let where = whereInBatch(reason.error);
       if (where) {
@@ -1564,6 +1666,10 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       if (reason.error.meta?.stage === 'output') {
         answer.landed = true;
       }
+      let stale = staleCardsOf(reason.error.meta?.stale);
+      if (answer.refused === 'version-conflict' && stale) {
+        answer.stale = stale;
+      }
       let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
         ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }
@@ -1572,6 +1678,25 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
     default:
       return answer;
   }
+}
+
+// The cards a batch that enforced its base versions found moved, from its
+// refusal's `meta.stale` (`{ entry, id, baseVersion, version }` each).
+function staleCardsOf(stale: unknown): StaleCard[] | undefined {
+  if (!Array.isArray(stale)) {
+    return undefined;
+  }
+  return stale.flatMap((each) => {
+    let { id, version } = (each ?? {}) as { id?: unknown; version?: unknown };
+    return typeof id === 'string'
+      ? [
+          {
+            url: id,
+            ...(typeof version === 'string' ? { contentVersion: version } : {}),
+          },
+        ]
+      : [];
+  });
 }
 
 function waitThenCallAgain(count: number): string {
@@ -1683,7 +1808,11 @@ function isAlreadyExists(error: { status: number; title?: string }): boolean {
 // for the caller.
 function codeOfStatus(status: number): RealmRefusalCode {
   switch (status) {
+    // A 405 is a method the route doesn't serve at that URL, such as a
+    // card+json removal of a URL that names a file by its extension: the
+    // caller's request is wrong, not the realm unavailable.
     case 400:
+    case 405:
     case 413:
     case 415:
     case 422:

@@ -67,9 +67,12 @@ import { DOCS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/docs';
 import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
 import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_TOOL_NAME } from '@cardstack/mcp-server/src/tools/check';
+import { CREATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-cards';
+import { CREATE_WORKSPACE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-workspace';
 import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-file';
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import { INVOKE_OPERATION_TOOL_NAME } from '@cardstack/mcp-server/src/tools/invoke-operation';
+import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   MCP_RESOURCE_PATH,
@@ -182,7 +185,7 @@ const SERVER_READ_TOOLS = [
 
 // The server's own write tools, which only a `boxel:write` token is listed,
 // after the read tools.
-const SERVER_WRITE_TOOLS = [CREATE_FILES_TOOL_NAME];
+const SERVER_WRITE_TOOLS = [CREATE_FILES_TOOL_NAME, CREATE_CARDS_TOOL_NAME];
 
 module(basename(import.meta.filename), function (hooks) {
   let server: Server | undefined;
@@ -405,10 +408,12 @@ module(basename(import.meta.filename), function (hooks) {
         'boxel:write',
         [
           ...SERVER_READ_TOOLS,
+          CREATE_WORKSPACE_TOOL_NAME,
           ...SERVER_WRITE_TOOLS,
           UPLOAD_FILE_TOOL_NAME,
           EDIT_FILE_TOOL_NAME,
           INVOKE_OPERATION_TOOL_NAME,
+          UPDATE_CARDS_TOOL_NAME,
           'test_write',
           'test_echo',
           'test_requester',

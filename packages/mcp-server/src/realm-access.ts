@@ -73,6 +73,19 @@ export interface RealmRefusal {
   // and what was refused is the answer an operation's `output` projects
   // from it.
   landed?: true;
+  // For `version-conflict` from a batch that enforces its base versions
+  // (`boxel:enforceBaseVersions`): every card whose entry named a version the
+  // card has moved from. The batch wrote nothing.
+  stale?: StaleCard[];
+}
+
+// A card a batch found moved: its URL, and the version it holds now, which
+// is absent where the card no longer exists. A tool that named the card by
+// its path in the workspace adds the path it was sent.
+export interface StaleCard {
+  path?: string;
+  url: string;
+  contentVersion?: string;
 }
 
 export type Outcome<T> = T | RealmRefusal;
@@ -268,7 +281,10 @@ export interface ReadDefinitionInput {
 // seconds; an entry whose indexing hadn't finished by then says so
 // (`meta.indexPending`). An entry that sends a request outside the realm
 // (`callApi`) is refused `forbidden`: it spends stored credentials, which
-// no OAuth scope covers.
+// no OAuth scope covers. A batch whose body sets
+// `boxel:enforceBaseVersions` and has an `update` entry whose
+// `data.meta.baseVersion` its card has moved from writes nothing, and is
+// refused `version-conflict` with every such card in `stale`.
 export interface RunOperationsInput {
   realm: string;
   mode: 'read' | 'write';
@@ -279,8 +295,9 @@ export interface RunOperationsInput {
 // The route's answer: one result per entry, in the shape the batch was sent
 // in (`atomic:results`), and the batch's id, the one `indexingErrors` takes
 // as `touchedBy` to report on what its writes' indexing found. A read
-// batch has an id too, which touched nothing. `realm` is the URL of the
-// workspace that ran it.
+// batch has an id too, which touched nothing. A write entry's `data.id` is a
+// URL, even from a realm that names its cards in prefix form. `realm` is the
+// URL of the workspace that ran it.
 export interface OperationsResults {
   'atomic:results': unknown[];
   writeId: string;
@@ -365,7 +382,12 @@ export interface WriteResult {
   version?: string;
 }
 
-// Card `DELETE` and source `DELETE`, by URL.
+// Card `DELETE` and source `DELETE`, by URL. `ifMatch` is sent as the route's
+// `If-Match`: for a card, the validator `readCard` answered (`etag`); for a
+// file, the version `readFile` answered. The realm refuses the removal
+// `version-conflict` when what it names is no longer at that version, and
+// removes nothing. A URL that ends in `/` names a folder, which neither
+// removes: it is refused `invalid-input`.
 export interface DeleteInput {
   url: string;
   ifMatch?: string;
@@ -374,6 +396,12 @@ export interface DeleteInput {
 
 // A call that answers nothing beyond having been done.
 export type Done = Record<string, never>;
+
+// What a file removal answers: the URL of the file it removed, which the
+// realm's fallbacks may have resolved an extensionless URL to.
+export interface DeleteFileResult {
+  url: string;
+}
 
 // `QUERY _lint`: the file's text under its name, which picks the parser and
 // the rules. A source that is empty, or only whitespace, is refused
@@ -586,7 +614,7 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
     caller: C,
   ): Promise<Outcome<WriteResult>>;
   deleteCard(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
-  deleteFile(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
+  deleteFile(input: DeleteInput, caller: C): Promise<Outcome<DeleteFileResult>>;
   lint(input: LintInput, caller: C): Promise<Outcome<LintReport>>;
   checkCapabilities(
     input: CheckCapabilitiesInput,
