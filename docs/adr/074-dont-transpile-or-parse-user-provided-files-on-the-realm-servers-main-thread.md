@@ -10,7 +10,7 @@ scope:
   - packages/runtime-common/automation-admission.ts
 ---
 
-# 071. Don't transpile or parse user-provided files on the realm server's main thread
+# 074. Don't transpile or parse user-provided files on the realm server's main thread
 
 The realm server answers every request for every realm it serves on one
 JavaScript thread. A compiler or parser runs synchronously, so work on a large
@@ -124,4 +124,4 @@ saves.
 
 ## 5. Remediation
 
-Known gaps are listed in [remediation/071.md](remediation/071.md).
+Known gaps are listed in [remediation/074.md](remediation/074.md).

@@ -1,6 +1,7 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import { executableExtensions } from '../index.ts';
-import { isUrlLike, type VirtualNetwork } from '../virtual-network.ts';
+import { isUrlLike } from '../realm-identifiers.ts';
+import type { VirtualNetwork } from '../virtual-network.ts';
 
 export interface CachedModuleDependencyEntry {
   canonicalPath: LocalPath;

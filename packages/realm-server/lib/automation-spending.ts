@@ -21,6 +21,7 @@ import {
   creditsHeldByRunsInFlight,
   runAICreditsCommitted,
   creditsHeldByUnsettledAIBatches,
+  creditsHeldByUnchargedFileTraffic,
   holdAutomationRunCredits,
   type CreditHold,
   dbAdapterQuerier,
@@ -55,10 +56,11 @@ const log = logger('automation-spending');
 // §1.5). Under the cost lock of the person the run acts as, in order:
 //
 // 1. The run's identity's balance. Their balance, less what their other runs
-//    in flight and their unsettled batches hold, must be at least the run's
-//    minimum balance: the most its compute and network can cost under its
-//    caps, plus a pessimistic estimate of its AI from the automation's past
-//    runs (`aiHoldEstimate`), never below the configured floor. The AI
+//    in flight, their unsettled batches and their uncharged file traffic
+//    hold, must be at least the run's minimum balance: the most its compute
+//    and network can cost under its caps, plus a pessimistic estimate of its
+//    AI from the automation's past runs (`aiHoldEstimate`), never below the
+//    configured floor. The AI
 //    spending cap is a limit, not what runs spend, so it isn't held
 //    (ADR 067 §1.2). An AI request or batch that takes what the run has
 //    spent and reserved past its estimate, 0 with no history, checks the
@@ -79,9 +81,9 @@ const log = logger('automation-spending');
 //    lower of the card's and the ones its payer agreed to (the caps
 //    snapshot), where a cap left null is no limit. Each cap covers every charge kind
 //    that names the automation:
-//    its runs' compute, network, indexing and AI, its batches and its
-//    storage. A run admitted under a cap can take the automation past it by
-//    at most what that run costs.
+//    its runs' compute, network, indexing and AI, its batches, its storage
+//    and its own runs' file traffic. A run admitted under a cap can take the
+//    automation past it by at most what that run costs.
 // 3. The hold. The run's ceiling, its AI estimate included, is recorded on
 //    its row (`holdAutomationRunCredits`), so the next run's check, under the
 //    same lock, counts it. Two runs can't both pass on one run's worth of
@@ -201,10 +203,10 @@ export function buildAdmitPayerSpending({
 // Ends the waits for credits of one payer's automations that the payer's
 // available credits now cover (see `AutomationAdmissionChecks.endCreditWaits`).
 // It is the balance step of `buildAdmitSpending`, made once for the payer
-// under their cost lock: their balance, less what their runs in flight and
-// unsettled batches hold, is spent down by each automation's minimum balance,
-// priced from its caps snapshot, in the order given, and `end` is called for
-// each that fits. It stops at the first that doesn't, so a later wait never
+// under their cost lock: their balance, less what their runs in flight,
+// unsettled batches and uncharged file traffic hold, is spent down by each
+// automation's minimum balance, priced from its caps snapshot, in the order
+// given, and `end` is called for each that fits. It stops at the first that doesn't, so a later wait never
 // ends ahead of an earlier one. An automation whose snapshot predates a cap
 // the minimum is priced from is skipped and left to its next run's admission.
 // Credit caps aren't checked: admission ends a wait on a cap's refusal too,
@@ -226,7 +228,8 @@ export function buildEndCreditWaits({
       let available =
         (await sumUpAvailableCredits(dbAdapter, user.id)) -
         (await creditsHeldByRunsInFlight(querier, { actsAs: payer })) -
-        (await creditsHeldByUnsettledAIBatches(querier, { actsAs: payer }));
+        (await creditsHeldByUnsettledAIBatches(querier, { actsAs: payer })) -
+        (await creditsHeldByUnchargedFileTraffic(querier, payer));
       for (let automation of automations) {
         let { seconds, responseBytes, aiCredits } = automation.capsSnapshot;
         if (
@@ -349,13 +352,14 @@ async function spendingRefusal(
       (await creditsHeldByUnsettledAIBatches(querier, {
         actsAs,
         excludeRunId: run?.id,
-      }));
+      })) +
+      (await creditsHeldByUnchargedFileTraffic(querier, actsAs));
     if (balance - held < minimum) {
       // A run's message reaches the run's row and log, which every direct
       // writer of the realm reads, so it never says what the person holds.
       return refuse(
         'insufficient-credits',
-        `The credits available to ${who.name}, after ${who.possessive} other automation runs in flight and unsettled AI batches, are below ${run ? "this run's" : "one run's"} minimum balance of ${creditsText(minimum)}`,
+        `The credits available to ${who.name}, after ${who.possessive} other automation runs in flight, unsettled AI batches and uncharged file traffic, are below ${run ? "this run's" : "one run's"} minimum balance of ${creditsText(minimum)}`,
       );
     }
     if (creditCaps) {
@@ -606,9 +610,10 @@ function refuse(
 // run has spent and reserved past that estimate first checks, under the cost
 // lock of the person it acts as, that their balance covers the part past it:
 // their balance, less what their runs in flight (this run's spending and
-// reservations past its estimate included) and their unsettled batches hold,
-// must be at least that part. The reservation then adds to the run's hold, so
-// two can't both pass on one request's worth of balance, and a run that
+// reservations past its estimate included), their unsettled batches and their
+// uncharged file traffic hold, must be at least that part. The reservation
+// then adds to the run's hold, so two can't both pass on one request's worth
+// of balance, and a run that
 // spends far past its estimate, such as a script stuck in a loop or a batch
 // far larger than its history, stops at the balance rather than at its cap.
 // The run is read under the lock, so requests reserved together can't each
@@ -664,7 +669,8 @@ export async function reserveRunAICreditsWithinBalance(
     let available =
       (user ? await sumUpAvailableCredits(dbAdapter, user.id) : 0) -
       (await creditsHeldByRunsInFlight(querier, { actsAs })) -
-      (await creditsHeldByUnsettledAIBatches(querier, { actsAs }));
+      (await creditsHeldByUnsettledAIBatches(querier, { actsAs })) -
+      (await creditsHeldByUnchargedFileTraffic(querier, actsAs));
     if (available < pastEstimate) {
       // What the run needed, which later runs' estimate never drops below
       // (`aiHoldEstimate`), so a wait for credits lasts until the balance
@@ -751,7 +757,7 @@ export function insufficientCreditsForAIMessage(
   let cost = estimated
     ? `which its automation’s recent batches put at about ${creditsText(credits, { roundUp: true })}`
     : `which could cost up to ${creditsText(credits, { roundUp: true })}`;
-  return `The credits available to the person the run acts as, after their automation runs in flight and unsettled AI batches, don’t cover ${what}, ${cost}.`;
+  return `The credits available to the person the run acts as, after their automation runs in flight, unsettled AI batches and uncharged file traffic, don’t cover ${what}, ${cost}.`;
 }
 
 // How many of an automation's latest finished runs its AI estimate is taken

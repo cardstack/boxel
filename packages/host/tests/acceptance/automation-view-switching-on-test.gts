@@ -56,7 +56,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
               onceRuns: 1,
               webhookTriggers: ['push'],
               triggers: [],
-              uncountedChargeKinds: ['run_indexing', 'storage'],
+              uncountedChargeKinds: ['run_indexing', 'storage', 'file_traffic'],
             },
             ...attributes,
           },

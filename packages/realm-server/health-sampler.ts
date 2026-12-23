@@ -108,7 +108,7 @@ export function startHealthSampler(
     let sessions = opts.sessionStats?.();
     // Module compiles finished in this window, with their wall times from
     // the moment each got a compile thread, so time spent waiting for one is
-    // left out. Compiles run on the compile threads (ADR 071), so
+    // left out. Compiles run on the compile threads (ADR 074), so
     // `transpileMs` says how busy they were, not how long this thread was
     // held: lag that rises with it points at the work around a compile, such
     // as reading the source or writing the cache, not at the transform.

@@ -84,6 +84,66 @@ export async function forgetAutomationFiles(
   ] as Expression);
 }
 
+// How many files that exist an automation's runs may have created: in one
+// folder, and in all. A run after which the automation is past either pauses it
+// (see `pauseForTooManyFiles`).
+//
+// Credits don't bound this. Small files cost almost nothing to store, while
+// every listing, index pass and copy of their realm grows with their number.
+export const AUTOMATION_FOLDER_FILE_LIMIT = 10_000;
+export const AUTOMATION_FILE_LIMIT = 25_000;
+
+export interface AutomationFileLimits {
+  folder: number;
+  total: number;
+}
+
+// Whether the files the automation's runs created that still exist number more
+// than one of `limits` allows.
+export async function hasTooManyAutomationFiles(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  { folder, total }: AutomationFileLimits,
+): Promise<boolean> {
+  let [row] = await querier([
+    `SELECT COALESCE(SUM(files), 0) AS total, COALESCE(MAX(files), 0) AS folder
+     FROM (SELECT COUNT(*) AS files FROM automation_files WHERE automation_id =`,
+    param(automationId),
+    `GROUP BY realm_url, regexp_replace(file_path, '[^/]*$', '')) folders`,
+  ]);
+  return Number(row!.total) > total || Number(row!.folder) > folder;
+}
+
+// A folder holding files an automation's runs created, and how many of those
+// files still exist. `path` is the folder's path in the realm, ending in `/`,
+// or empty for the realm's top folder.
+export interface AutomationFolder {
+  realmURL: string;
+  path: string;
+  files: number;
+}
+
+// The folder holding the most files the automation's runs created, or
+// undefined when none of those files exist.
+export async function fullestAutomationFolder(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+): Promise<AutomationFolder | undefined> {
+  let [row] = await querier([
+    `SELECT realm_url, regexp_replace(file_path, '[^/]*$', '') AS path, COUNT(*) AS files
+     FROM automation_files WHERE automation_id =`,
+    param(automationId),
+    'GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT 1',
+  ]);
+  return row
+    ? {
+        realmURL: String(row.realm_url),
+        path: String(row.path),
+        files: Number(row.files),
+      }
+    : undefined;
+}
+
 // One file an automation's runs created, and the bytes it takes:
 //
 // - `fileBytes`: its size on disk, as its write recorded it.

@@ -1,18 +1,18 @@
 // Compiles the realm server's modules on worker threads. Babel's transform
 // runs synchronously, so compiling a large module on the main thread (a
 // bundled `.js` of a few megabytes takes about ten seconds) holds up every
-// other request the process is serving (ADR 071 §1.2). Here the compile
+// other request the process is serving (ADR 074 §1.2). Here the compile
 // holds up only its own request.
 //
 // Each thread loads its own copy of Babel and the template compiler, so the
-// pool is small (ADR 071 §1.3). A thread starts on the first compile that
+// pool is small (ADR 074 §1.3). A thread starts on the first compile that
 // finds no thread free, up to `threads`. A compile that arrives while every
 // thread is busy waits its turn. A thread that has been idle for `idleMs`
 // exits: its heap keeps the memory of the largest module it compiled, about
 // 290 bytes per source character, and a new thread takes about a second to
 // load Babel again.
 //
-// A thread fails only the compile it was running (ADR 071 §1.4), and the next
+// A thread fails only the compile it was running (ADR 074 §1.4), and the next
 // compile that needs a thread starts a replacement. That covers a thread that
 // dies, one that runs out of its `heapLimitMb`, and one whose compile runs
 // past `timeLimitMs`, which the pool terminates: a compile that never ends

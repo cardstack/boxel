@@ -273,6 +273,32 @@ export { testRealmHref, testRealmURL };
 
 const REALM_EVENT_TS_SKEW_BUFFER_MS = 2000;
 
+// Stores each card's own rendering of a realm everyone may read as its
+// publicly readable prerender too, current under the realm's epoch, which
+// is what that render stores for such a realm. For a module that adds a host
+// URL to an indexed realm and reads what the host URL serves, without making
+// each test render every card again.
+export async function storeRealmRenderingAsPubliclyReadable(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    `UPDATE prerendered_html AS ph SET
+       publicly_readable_prerender_isolated_html = ph.isolated_html,
+       publicly_readable_prerender_head_html = ph.head_html,
+       publicly_readable_prerender_atom_html = ph.atom_html,
+       publicly_readable_prerender_embedded_html = ph.embedded_html,
+       publicly_readable_prerender_fitted_html = ph.fitted_html,
+       publicly_readable_prerender_deps = ph.deps,
+       publicly_readable_prerender_status = 'rendered',
+       publicly_readable_prerender_epoch = COALESCE(
+         (SELECT epoch FROM realm_publicly_readable_prerender_epoch AS e
+           WHERE e.realm_url = ph.realm_url), 0)
+     WHERE ph.type = 'instance' AND ph.realm_url =`,
+    param(realmURL),
+  ]);
+}
+
 export async function waitUntil<T>(
   condition: () => Promise<T>,
   options: {
@@ -2772,6 +2798,8 @@ export function testPricingEnv(): Record<string, string> {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: '2',
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   };
