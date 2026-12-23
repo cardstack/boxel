@@ -70,6 +70,7 @@ import { CHECK_TOOL_NAME } from '@cardstack/mcp-server/src/tools/check';
 import { CREATE_WORKSPACE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-workspace';
 import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-file';
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
+import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   MCP_RESOURCE_PATH,
@@ -409,6 +410,7 @@ module(basename(import.meta.filename), function (hooks) {
           ...SERVER_WRITE_TOOLS,
           UPLOAD_FILE_TOOL_NAME,
           EDIT_FILE_TOOL_NAME,
+          UPDATE_CARDS_TOOL_NAME,
           'test_write',
           'test_echo',
           'test_requester',

@@ -15583,6 +15583,18 @@
       ],
       "telemetry": []
     },
+    "96661f0498": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), for user @matrix-stranger:localhost permissions insufficient. requires read, but user permissions: []",
+        "info boxel:operations: {\"channel\":\"boxel:operations\",\"kind\":\"lint-admission\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"admitted\":false,\"policyUnreadable\":false,\"totalMs\":0}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "967d201148": {
       "status": 403,
       "headers": "c814fa5239",
@@ -32064,7 +32076,7 @@
         "realm session: reader": "9f21284f98",
         "realm session: revoked": "3b51043e36",
         "realm session: stale permissions": "c9f94e550e",
-        "realm session: stranger": "9210881d7c",
+        "realm session: stranger": "96661f0498",
         "realm session: writer": "9f21284f98",
         "realm-internal": "605aae2fa5",
         "realm-server session: expired": "967df75818",
