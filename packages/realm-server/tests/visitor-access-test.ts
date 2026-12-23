@@ -573,7 +573,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a card a visitor may read carries the cards it links to, which the preview counts as seen', async function (assert) {
+  test('a card a visitor may read leaves out the cards it links to that they may not read, which the preview counts as private', async function (assert) {
     let opened = realm(OPENED);
 
     let response = await opened.handle(
@@ -585,9 +585,9 @@ module(basename(import.meta.filename), function (hooks) {
     let doc = JSON.parse(await response!.text()) as {
       included?: { id: string }[];
     };
-    assert.true(
+    assert.false(
       (doc.included ?? []).some(({ id }) => id === `${OPENED}secret/bob`),
-      'its author comes with it',
+      'its author, whom a visitor may not read, is left out',
     );
     assert.notStrictEqual(
       await anonymousStatus(
@@ -605,11 +605,14 @@ module(basename(import.meta.filename), function (hooks) {
       openedIds.includes(`${OPENED}drafts/wip`),
       'the hand-written rule is judged with the proposed ones',
     );
-    assert.true(
+    assert.false(
       openedIds.includes(`${OPENED}secret/bob`),
-      'a card linked from a card a visitor reads is seen',
+      'a linked card a visitor may not read is not seen',
     );
-    assert.strictEqual(preview.privateCount, 0);
+    assert.true(
+      preview.private.some(({ id }) => id === `${OPENED}secret/bob`),
+      'it is counted as private',
+    );
     assert.deepEqual(preview.refusedLinks, [
       { from: `${OPENED}drafts/wip`, to: `${OPENED}secret/bob` },
     ]);
@@ -620,7 +623,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a card a visitor may read carries the results of its query-backed fields, which the preview counts as seen', async function (assert) {
+  test("a card a visitor may read answers its query-backed fields with what the visitor's own search finds, and the proposed rules open what they name", async function (assert) {
     let querying = realm(QUERYING);
 
     let response = await querying.handle(
@@ -633,9 +636,9 @@ module(basename(import.meta.filename), function (hooks) {
       included?: { id: string }[];
     };
     let sent = (doc.included ?? []).map(({ id }) => id);
-    assert.true(
+    assert.false(
       sent.includes(`${QUERYING}secret/bob`),
-      'the author its query-backed field names comes with it',
+      "the author its query-backed field names isn't sent, since a visitor's search doesn't find it",
     );
 
     let linked = (await visitorAccess(querying, db)).options.linked!;

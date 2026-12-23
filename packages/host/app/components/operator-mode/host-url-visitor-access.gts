@@ -465,12 +465,11 @@ export default class HostURLVisitorAccess extends Component<Signature> {
             {{#if this.preview.refusedLinks.length}}
               <Alert
                 @tone='warning'
-                @title='Some links will be refused'
+                @title='Some linked cards will be left out'
                 data-test-visitor-access-refused-links
               >
-                Visitors see these linked cards inside the card that links to
-                them, but a visitor who follows the link to open one on its own
-                is refused:
+                Visitors may not read these linked cards, so they’re left out of
+                the card that links to them:
                 <ul class='cards'>
                   {{#each (this.refusedLinksListed this.preview) as |link|}}
                     <li data-test-visitor-access-refused-link={{link.to}}>

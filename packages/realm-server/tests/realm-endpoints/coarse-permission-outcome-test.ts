@@ -1158,6 +1158,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
@@ -1171,7 +1172,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the lint, the automation routes and the hashed stylesheet serve",
+        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes, the lint, the automation routes and the hashed stylesheet serve",
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -1214,7 +1215,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSONAPI} /_definition`,
-          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit-check`,
@@ -1284,6 +1284,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
@@ -1296,7 +1297,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
+        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
       );
       assert.deepEqual(
         testRealm
@@ -1840,14 +1841,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // policy's query lane, which answers with rows (below). The capability
       // check answers a decision per pair, a 200 with denials in it (its own
       // module). The realm info resolves no operation, and answers them with
-      // the info (below). The automation routes resolve none either, and tell
-      // them they aren't a direct writer (below). The lint runs no operation
-      // and admits only a caller the policy lets update a module (the
-      // verbatim-write policy module). The hashed stylesheet serve
-      // hands them nothing to judge and serves the stylesheet (the
-      // capture-authority module). The byte reads, the card+source read and
-      // the fallback file serve, hand them to the gate for a file only, which
-      // is pinned on its own (below).
+      // the info (below). The host routes resolve none either, and answer them
+      // as a realm with no routes (the host routes module). The automation
+      // routes resolve none either, and tell them they aren't a direct writer
+      // (below). The lint runs no operation and admits only a caller the
+      // policy lets update a module (the verbatim-write policy module). The
+      // hashed stylesheet serve hands them nothing to judge and serves the
+      // stylesheet (the capture-authority module). The byte reads, the
+      // card+source read and the fallback file serve, hand them to the gate
+      // for a file only, which is pinned on its own (below).
       let byteReads = [
         `GET ${SupportedMimeType.CardSource}`,
         `HEAD ${SupportedMimeType.CardSource}`,
@@ -1862,6 +1864,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_search' &&
             route.path !== '/_capabilities' &&
             route.path !== '/_info' &&
+            route.path !== '/_host-routes' &&
             route.path !== '/_lint' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
             route.path !== AUTOMATION_RUN_CARD_ROUTE &&

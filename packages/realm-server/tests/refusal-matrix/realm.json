@@ -1284,17 +1284,6 @@
       ],
       "telemetry": []
     },
-    "037c7122cc": {
-      "status": 401,
-      "headers": "07d75f3e30",
-      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
-        "warn realm: auth failed for GET <realm>/_info (accept: application/vnd.api+json) missing auth header",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "037ea42bc7": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -7118,17 +7107,6 @@
       ],
       "telemetry": []
     },
-    "3f40a36f90": {
-      "status": 401,
-      "headers": "07d75f3e30",
-      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info?token=REDACTED",
-        "warn realm: auth failed for GET <realm>/_info?token=REDACTED (accept: application/vnd.api+json) missing auth header",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_info?token=REDACTED: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "3f54fc404f": {
       "status": 401,
       "headers": "05883076dd",
@@ -11830,6 +11808,17 @@
         "info realm:requests: <-- POST text/plain <realm>/sample.md",
         "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "6d2e5ef4e4": {
+      "status": 200,
+      "headers": "07d75f3e30",
+      "body": "<served application/vnd.api+json>",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info?token=REDACTED",
+        "warn realm: auth failed for GET <realm>/_info?token=REDACTED (accept: application/vnd.api+json) missing auth header",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info?token=REDACTED: 200 dur=<n>"
       ],
       "telemetry": []
     },
@@ -17086,6 +17075,17 @@
         "info realm:requests: <-- HEAD application/vnd.card+source <realm>/",
         "warn realm: run-token call HEAD <realm>/ refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> HEAD application/vnd.card+source <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a10b6684e7": {
+      "status": 200,
+      "headers": "07d75f3e30",
+      "body": "<served application/vnd.api+json>",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
+        "warn realm: auth failed for GET <realm>/_info (accept: application/vnd.api+json) missing auth header",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 200 dur=<n>"
       ],
       "telemetry": []
     },
@@ -30899,16 +30899,16 @@
         "automation run token: finished run": "158f3ae2f7",
         "automation run token: may only read this realm": "63ba5eb9bf",
         "automation run token: this realm": "63ba5eb9bf",
-        "capture-URL token: reader": "3f40a36f90",
+        "capture-URL token: reader": "6d2e5ef4e4",
         "delegated session: reader, another realm": "377984f764",
         "delegated session: reader, this realm": "63ba5eb9bf",
-        "delegation signature": "037c7122cc",
+        "delegation signature": "a10b6684e7",
         "diagnostic session: reader": "99206cd281",
         "failed token: JWT-shaped": "c357df14b7",
         "failed token: not a JWT": "de3e710cda",
         "Grafana secret": "37fb27a4a4",
         "monitoring token": "de3e710cda",
-        "none": "037c7122cc",
+        "none": "a10b6684e7",
         "OAuth tab token: capture": "63ba5eb9bf",
         "OAuth tab token: run-command": "63ba5eb9bf",
         "OAuth tab token: run-command, boxel:spend-credit": "63ba5eb9bf",
@@ -30932,7 +30932,7 @@
         "realm-server session: revoked": "2cd6014190",
         "realm's own Matrix user": "63ba5eb9bf",
         "render session: owner": "63ba5eb9bf",
-        "webhook signature": "037c7122cc"
+        "webhook signature": "a10b6684e7"
       },
       "GET /_mtimes": {
         "assume-user: realm's own user as reader": "6d039d2e44",

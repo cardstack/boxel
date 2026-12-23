@@ -34,6 +34,14 @@ send it as the route's client request id. An implementation MUST NOT mint a
 writeId of its own. Creating a workspace indexes nothing the check could find
 by a writeId, so it takes none.
 
+This covers the tools that write into a workspace. A tool that makes a
+workspace (`boxel_create_workspace`) writes nothing that a writeId could name,
+since the realm server takes no client request id for it and no index pass
+carries one, so it mints no writeId and checks nothing. It MUST still word
+its refusals through the core (`refusalWithNext`), and MUST answer an
+outcome it doesn't know as `{ saved: 'unknown', next }`, as §1.5 requires
+without the writeId.
+
 ### 1.2. Save without waiting
 
 No realm call a write makes MAY wait for indexing without a limit. The core
