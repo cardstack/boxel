@@ -10,6 +10,7 @@ import {
   add,
   and,
   bool,
+  cn,
   coalesce,
   divide,
   element,
@@ -91,7 +92,10 @@ module('Pretui | helpers', function (hooks) {
     await render(
       <template>
         {{#let (element (if state.flag 'section' 'section')) as |Tag|}}
-          <Tag data-test='kept'><input aria-label='Field' data-test='field' /></Tag>
+          <Tag data-test='kept'><input
+              aria-label='Field'
+              data-test='field'
+            /></Tag>
         {{/let}}
       </template>,
     );
@@ -101,5 +105,37 @@ module('Pretui | helpers', function (hooks) {
     await settled();
     assert.strictEqual(find('[data-test="kept"]'), before);
     assert.dom('[data-test="field"]').isFocused();
+  });
+
+  test('cn keeps truthy class names and the names of truthy named arguments', async function (assert) {
+    let missing: string | undefined = undefined;
+    let framed = true;
+    let compact = false;
+    await render(
+      <template>
+        <div
+          data-test='mixed'
+          class={{cn
+            'card'
+            missing
+            ''
+            'wide'
+            framed-card=framed
+            compact=compact
+            no-menu=missing
+            tone='quiet'
+          }}
+        ></div>
+        <div data-test='positional' class={{cn 'a' missing 'b'}}></div>
+        <div data-test='named-only' class={{cn on=framed off=compact}}></div>
+      </template>,
+    );
+    assert
+      .dom('[data-test="mixed"]')
+      .hasAttribute('class', 'card wide framed-card tone');
+    assert.dom('[data-test="positional"]').hasAttribute('class', 'a b');
+    assert.dom('[data-test="named-only"]').hasAttribute('class', 'on');
+    assert.strictEqual(cn('x', 0, 7, { y: 1, z: 0 }), 'x 7 y');
+    assert.strictEqual(cn('a', ['b'] as never), 'a');
   });
 });
