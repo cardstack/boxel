@@ -1543,6 +1543,8 @@ WHERE realm_url = 'https://localhost:4201/user/your-realm/'
 
 **The failure model (the broken-links model).** A declared-capture failure never errors its row: the `prerendered_html` instance row publishes normally (no `error_doc`), the manifest (`prerendered_html.captures`) simply omits the failed name, and `diagnostics.captureErrors` records why — the only indexed signal that a declared capture is missing. The card stays fully served and searchable throughout; thumbnail consumers fall through their chain.
 
+One failure is the visit's instead of the slot's: the render's own session expired or was revoked while a capture rendered, including when the only thing refused was an image the card shows. The visit then fails with a `sessionExpired` error, which is transient, so the row keeps its last good content and captures and the reconcile sweep retries it. Nothing about it lands in `captureErrors`.
+
 ```jsonc
 "captureErrors": [
   { "name": "hero",                       // slot name; '*' = the whole capture step failed (roster read error or step timeout)

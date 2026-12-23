@@ -5,6 +5,7 @@ import {
   shouldCarryForwardDeclaredEntry,
   delay,
   logger,
+  CardError,
   CAPTURE_DEFAULT_BACKGROUND,
   DECLARED_CAPTURE_DEFAULT_DEVICE_SCALE_FACTOR,
   DEFAULT_RASTER_OUTPUT_TYPE,
@@ -34,6 +35,7 @@ import {
   type RenderSettleReport,
   type CaptureRequestSpec,
 } from '@cardstack/runtime-common';
+import { serializableError } from '@cardstack/runtime-common/error';
 import {
   BROWSER_PROTOCOL_TIMEOUT_MS,
   prerenderRenderTimeoutMs,
@@ -1447,9 +1449,10 @@ export interface CaptureStepTimings {
 // Block in the browser context until images, CSS background-image URLs, and
 // fonts have finished loading, then yield one animation frame so the browser
 // actually paints the result. Resolves on `error` events too — we'd rather
-// capture a broken-image placeholder than hang the capture. Internal
-// timeout (10s) guards against a slow or auth-failing image stalling the
-// whole flow indefinitely.
+// capture a broken-image placeholder than hang the capture, unless the image
+// is missing because the render's session is over (`sessionOverForImages`).
+// Internal timeout (10s) guards against a slow or auth-failing image stalling
+// the whole flow indefinitely.
 // The full budget for the pre-loop wait that covers the initial resource load.
 const IMAGE_PAINT_WAIT_MS = 10_000;
 // A far tighter budget for the per-viewport-switch re-wait inside a batch. This
@@ -1458,6 +1461,10 @@ const IMAGE_PAINT_WAIT_MS = 10_000;
 // multiply across entries — that would blow past the render timeout and fail
 // the whole batch instead of returning one stale capture among good ones.
 const VIEWPORT_SWITCH_PAINT_WAIT_MS = 2_000;
+// How long the requests that ask why images failed may take together. An
+// image whose answer doesn't arrive in time counts as broken for its own
+// reasons.
+const FAILED_IMAGE_CHECK_MS = 2_000;
 
 // Wait for `<img>` element loads, CSS background-image fetches, and fonts that
 // the settle hook does not track, so the capture doesn't race them. The
@@ -1467,10 +1474,14 @@ const VIEWPORT_SWITCH_PAINT_WAIT_MS = 2_000;
 // `timeoutMs`; the timeout bounds the combined wait, so one slow/hanging
 // resource costs the whole budget. Callers pass a small budget where this runs
 // repeatedly (see `VIEWPORT_SWITCH_PAINT_WAIT_MS`).
+//
+// Returns the render's error when an image is missing because the render's
+// session is over, and undefined when the capture can go ahead.
 async function waitForImagePaint(
   page: Page,
+  renderId: string,
   timeoutMs = IMAGE_PAINT_WAIT_MS,
-): Promise<void> {
+): Promise<RenderError | undefined> {
   let log = logger('prerenderer');
   let summary = await page.evaluate(async (TIMEOUT_MS) => {
     let race = <T>(p: Promise<T>): Promise<T | 'timeout'> =>
@@ -1501,13 +1512,21 @@ async function waitForImagePaint(
         if (url && !url.startsWith('data:')) bgUrls.add(url);
       }
     }
+    let failedUrls = new Set<string>();
     let bgWait = Promise.all(
       Array.from(bgUrls).map(
         (u) =>
           new Promise<void>((res) => {
             let probe = new Image();
             probe.addEventListener('load', () => res(), { once: true });
-            probe.addEventListener('error', () => res(), { once: true });
+            probe.addEventListener(
+              'error',
+              () => {
+                failedUrls.add(probe.src);
+                res();
+              },
+              { once: true },
+            );
             probe.src = u;
           }),
       ),
@@ -1519,15 +1538,85 @@ async function waitForImagePaint(
 
     let outcome = await race(Promise.all([imgWait, bgWait, fontWait]));
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    // Read from the elements rather than from the events above, since an image
+    // can fail before this wait starts.
+    for (let img of Array.from(document.images)) {
+      if (img.complete && img.naturalWidth === 0 && img.currentSrc) {
+        failedUrls.add(img.currentSrc);
+      }
+    }
     return {
       pendingImgs: pendingImgs.length,
       bgUrls: bgUrls.size,
       timedOut: outcome === 'timeout',
+      failedUrls: Array.from(failedUrls).filter((u) => /^https?:/.test(u)),
     };
   }, timeoutMs);
   log.debug(
-    `waitForImagePaint done url=${page.url()} pendingImgs=${summary.pendingImgs} bgUrls=${summary.bgUrls} timedOut=${summary.timedOut}`,
+    `waitForImagePaint done url=${page.url()} pendingImgs=${summary.pendingImgs} bgUrls=${summary.bgUrls} failedUrls=${summary.failedUrls.length} timedOut=${summary.timedOut}`,
   );
+  return summary.failedUrls.length > 0
+    ? await sessionOverForImages(page, renderId, summary.failedUrls)
+    : undefined;
+}
+
+// The error of a render whose images failed because its session had expired or
+// been revoked, or undefined when they are broken for their own reasons (a
+// deleted file, an undecodable one), which are the card's to show.
+//
+// An image element doesn't say why it failed, and its request never passes
+// through the host's fetch, where the render's auth guard hears of a refusal.
+// So each failed image is requested again from the page, through the auth
+// service worker that puts the tab's session on image requests. A session that
+// is over stays over, so the realm refuses the second request as it did the
+// first.
+async function sessionOverForImages(
+  page: Page,
+  renderId: string,
+  urls: string[],
+): Promise<RenderError | undefined> {
+  let refusals = await page.evaluate(
+    async (failedUrls, timeoutMs) => {
+      // The render route holds back the page's own timers, so the limit is
+      // the signal's.
+      let signal = AbortSignal.timeout(timeoutMs);
+      let answers = await Promise.all(
+        failedUrls.map(async (url) => {
+          try {
+            let response = await fetch(url, { signal });
+            if (response.status !== 401) {
+              await response.body?.cancel();
+              return undefined;
+            }
+            return { url, body: await response.text() };
+          } catch {
+            // Another origin that doesn't allow the read, a network failure,
+            // or no answer in time.
+            return undefined;
+          }
+        }),
+      );
+      return answers.filter((answer) => answer !== undefined);
+    },
+    urls,
+    FAILED_IMAGE_CHECK_MS,
+  );
+  for (let { url, body } of refusals) {
+    let error = await CardError.fromFetchResponse(
+      url,
+      new Response(body, { status: 401, statusText: 'Unauthorized' }),
+    );
+    if (error.sessionExpired) {
+      return {
+        type: 'instance-error',
+        error: {
+          ...serializableError(error),
+          deps: fallbackRenderDeps(renderId),
+        },
+      };
+    }
+  }
+  return undefined;
 }
 
 // Puppeteer's default launch viewport (no `defaultViewport` override). Used to
@@ -2231,9 +2320,9 @@ export async function runCapture(
     // the capture; an image-free render pays only the fast
     // no-pending-resources path.
     stepStart = Date.now();
-    await waitForImagePaint(page);
+    let imageError = await waitForImagePaint(page, opts.expectedId);
     imagePaintMs += Date.now() - stepStart;
-    return undefined;
+    return imageError;
   };
 
   try {
@@ -2291,9 +2380,16 @@ export async function runCapture(
         let switchStart = Date.now();
         await page.setViewport(entryViewport);
         await waitForReflow(page);
-        await waitForImagePaint(page, VIEWPORT_SWITCH_PAINT_WAIT_MS);
+        let imageError = await waitForImagePaint(
+          page,
+          opts.expectedId,
+          VIEWPORT_SWITCH_PAINT_WAIT_MS,
+        );
         currentViewport = entryViewport;
         cdpCaptureMs += Date.now() - switchStart;
+        if (imageError) {
+          return imageError;
+        }
       }
       let captureStart = Date.now();
       let item = await captureOneEntry(
@@ -2501,7 +2597,10 @@ async function captureRenderBasedEntry(
         'render.capture',
       );
     }
-    await waitForImagePaint(page);
+    let imageError = await waitForImagePaint(page, opts.expectedId);
+    if (imageError) {
+      return imageError;
+    }
     let pendingError = await waitForCapturePendingClear(
       page,
       opts.expectedId,
@@ -2547,8 +2646,10 @@ async function captureRenderBasedEntry(
 // source bytes are unchanged, batches format-based entries per format
 // through runCapture, and renders capture-only components through
 // render.capture. Per-slot failures land in `errors` (the broken-links
-// model: the visit publishes normally, the manifest omits the name); only a
-// roster-level failure returns a RenderError.
+// model: the visit publishes normally, the manifest omits the name). Only a
+// roster-level failure, or a slot whose render lost its session, returns a
+// RenderError: every later slot would meet the same refusal, and the visit
+// that fails for it keeps the row's last good captures and is retried.
 export async function captureDeclared(
   page: Page,
   args: DeclaredCaptureVisitArgs,
@@ -2754,6 +2855,9 @@ export async function captureDeclared(
     });
     let groupMs = Date.now() - groupStart;
     if ('type' in shot) {
+      if (shot.error.sessionExpired) {
+        return shot;
+      }
       // A format group shares one render, so its failure fails every slot in
       // the group — but never the other groups or the visit.
       for (let resolved of group) {
@@ -2810,6 +2914,9 @@ export async function captureDeclared(
                   ));
           }
           if ('type' in outcome) {
+            if (outcome.error.sessionExpired) {
+              return outcome;
+            }
             errors.push({
               name: resolved.name,
               message: renderErrorMessage(outcome),
@@ -2846,6 +2953,9 @@ export async function captureDeclared(
         try {
           let outcome = await captureRenderBasedEntry(page, resolved, opts);
           if ('type' in outcome) {
+            if (outcome.error.sessionExpired) {
+              return outcome;
+            }
             errors.push({
               name: resolved.name,
               message: renderErrorMessage(outcome),
