@@ -39,7 +39,7 @@ const REASONS = {
     "Only the base realm may define `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]`. Name one of the platform's serializers with `[fieldSerializer]` instead.",
   'non-literal-serializer': '`[fieldSerializer]` must be a string literal.',
   'operation-form':
-    'An `@operation` must be a static property set to an object literal of plain values and the references `@cardstack/base/operations` exports.',
+    'An `@operation` must be a static property set to an object literal of plain values, class names (or `() => Name`) and the references `@cardstack/base/operations` exports.',
   'platform-name-not-static':
     "Use this platform function directly where it does its work. Don't assign it to another name, pass it to a function, wrap it or reach it with a computed key.",
   'bxl-options':

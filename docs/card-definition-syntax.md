@@ -269,7 +269,7 @@ export class Invoice extends CardDef {
 }
 ```
 
-**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable.
+**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable. If the code comes from a parent class, fix the parent's name.
 
 ### `non-literal-icon`
 
@@ -837,7 +837,7 @@ import { discount } from './money';
 export class Order extends CardDef {
   @field price = contains(NumberField);
   @field net = contains(NumberField, {
-    computeVia: bxl.with({ discount })`discount(Price; 10)`,
+    computeVia: bxl.with({ netOf: discount })`netOf(Price; 10)`,
   });
 }
 ```
@@ -846,7 +846,7 @@ export class Order extends CardDef {
 
 ### `helper-not-one-def`
 
-A helper literal holds one `def` and nothing after it. Anything else passed as a helper, such as a function or a value from an npm package, gets this code too.
+A helper literal holds one `def` and nothing after it. Anything else imported by name and passed as a helper, such as a function or a value from an npm package, gets this code too. A function written in the card's own module gets `with-not-literal`.
 
 **Allowed**
 
@@ -1337,7 +1337,7 @@ export class WorkEmailField extends FieldDef {
 
 ### `operation-form`
 
-A declaration is an object literal on a static property. Its values are literals, class names, `params(…)`, `actor()`, `instance(…)`, `realmConfig(…)`, `card(…)`, `linkTo(…)` and the `bxl` tag, all imported from `@cardstack/base/operations`. It may use a constant that the module declares above it, if that constant's value follows the same rules. Any other call or expression is rejected.
+A declaration is an object literal on a static property. Its values are literals, class names, `params(…)`, `actor()`, `instance(…)`, `realmConfig(…)`, `card(…)`, `linkTo(…)` and the `bxl` tag, all imported from `@cardstack/base/operations`. Where a class name goes, `() => Name` works too, and an operation needs it to name its own class or one declared later in the module. It may use a constant that the module declares above it, if that constant's value follows the same rules. Any other call or expression is rejected.
 
 **Allowed**
 
@@ -1355,6 +1355,12 @@ export class Ticket extends CardDef {
     base: 'transform',
     params: { status: StringField },
     set: { status: params('status') },
+  } satisfies OperationDeclaration;
+
+  @operation static withStatus = {
+    base: 'query',
+    params: { status: StringField },
+    query: { filter: { on: () => Ticket, eq: { status: params('status') } } },
   } satisfies OperationDeclaration;
 }
 ```
