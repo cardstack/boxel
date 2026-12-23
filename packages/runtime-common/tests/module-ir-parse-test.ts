@@ -401,6 +401,23 @@ const tests = Object.freeze({
     );
   },
 
+  'reads the def of a literal after blank and comment lines, and a long run of them without one':
+    async (assert) => {
+      let blank = '\n'.repeat(10_000);
+      let source = `import { jq } from '@cardstack/bxl';
+export const doubled = jq\`
+  # Twice the number.
+
+  # Used by def total.
+  def doubled(n): n * 2;\`;
+export const total = jq\`${blank}.price\`;`;
+      let { helpers } = await parseModuleIR('https://realm/money.gts', source);
+      assert.deepEqual(
+        helpers.map(({ exported, defName }) => [exported, defName]),
+        [['doubled', 'doubled']],
+      );
+    },
+
   'reads the format document’s factory and namespace example': async (
     assert,
   ) => {

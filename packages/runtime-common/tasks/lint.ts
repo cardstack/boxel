@@ -434,6 +434,7 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
       return undefined;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timeout = new AbortController();
     try {
       // Loaded here because it reaches all of runtime-common, which imports
       // this module.
@@ -441,12 +442,13 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
         (module) => new module.HelperNameLookup(taskArgs),
       );
       return await Promise.race([
-        lookup.then((names) => names.of(args)),
+        lookup.then((names) => names.of(args, timeout.signal)),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('it took too long')),
-            HELPER_LOOKUP_TIMEOUT_MS,
-          );
+          timer = setTimeout(() => {
+            let error = new Error('it took too long');
+            timeout.abort(error);
+            reject(error);
+          }, HELPER_LOOKUP_TIMEOUT_MS);
         }),
       ]);
     } catch (error) {

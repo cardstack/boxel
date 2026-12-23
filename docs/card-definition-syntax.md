@@ -29,8 +29,8 @@ Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It read
 
 Two codes depend on where lint runs or on what it can fix:
 
-- `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it. An editor checks only helpers written in the same module.
-- `bxl-string-form` is fixed automatically when the text can move into a template literal unchanged. Otherwise the message stays, for you to rewrite the formula.
+- `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
+- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. Code mode and an assistant's `run-realm-code` script save that source. The Boxel CLI saves it only with `boxel file lint --fix`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
 
 ## How to read an entry
 
@@ -550,7 +550,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** from stage 2 on, lint fixes most of these. By hand, change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
+**Fix:** from stage 2 on, lint fixes most of these in the source it returns, which code mode, `run-realm-code` and `boxel file lint --fix` save. By hand, change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
 
 ### `bxl-interpolation`
 

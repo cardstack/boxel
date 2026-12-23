@@ -181,6 +181,15 @@ const FIXED = [
     to: 'bxl(fx`Price * 3`, { memoize: false })',
     imports: ['{ expr }', '{ expr, bxl, fx }'],
   },
+  // An import with no names is replaced to add some.
+  {
+    from: `expr('Price * 3', { memoize: false })`,
+    to: 'bxl(fx`Price * 3`, { memoize: false })',
+    imports: [
+      `{} from '@cardstack/bxl';\nimport { expr }`,
+      `{ bxl, fx } from '@cardstack/bxl';\nimport { expr }`,
+    ],
+  },
   {
     from: `ns.expr('Price * 3', { as: undefined })`,
     to: 'ns.bxl(ns.fx`Price * 3`, { as: undefined })',
@@ -386,7 +395,7 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
       errors: [{ messageId: 'with-key-mismatch' }],
     },
     ...FIXED.map(({ from, to, imports = [] }) => ({
-      name: `fixes ${from}`,
+      name: `fixes ${from}${imports[0] ? ` with import ${imports[0]}` : ''}`,
       filename: 'card.gts',
       code: computed(from, { bxlImport: imports[0], before: HELPER }),
       output: computed(to, { bxlImport: imports[1], before: HELPER }),

@@ -16,7 +16,8 @@ export function importedHelperKey(ref: ImportedRef): string {
 // Follows each helper a module's formulas import to the literal that declares
 // it, as the resolver does, through any re-exports. One that can't be followed
 // is left out: the module that declares it is missing, doesn't parse or
-// exports no such helper.
+// exports no such helper. So is one exported under another name than its `def`,
+// whose `helper-name-mismatch` belongs to the module that declares it.
 export async function importedHelperNames(
   ir: ModuleIR,
   lookupModuleIR: ResolverContext['lookupModuleIR'],
@@ -29,8 +30,9 @@ export async function importedHelperNames(
   for (let ref of importedHelpers(ir)) {
     try {
       let target = await graph.resolve(ref, ir);
-      if (target.kind === 'other' && target.helper) {
-        names[importedHelperKey(ref)] = target.helper.defName;
+      let helper = target.kind === 'other' ? target.helper : undefined;
+      if (helper && helper.exported === helper.defName) {
+        names[importedHelperKey(ref)] = helper.defName;
       }
     } catch (error) {
       if (!(error instanceof ResolutionFailure)) {

@@ -106,9 +106,10 @@ function localDefName(local: string, ir: ModuleIR): string | undefined {
   )?.defName;
 }
 
-// An exported literal can also be a whole formula that starts with a `def` of
-// its own. That is no helper, so its export may have any name.
-function holdsOneDef({ defName, mode, source }: HelperIR): boolean {
+// Whether an exported literal can be a helper. It can also be a whole formula
+// that starts with a `def` of its own, whose export may have any name. Passing
+// one to `bxl.with` is a `helper-not-one-def`, whatever its name.
+export function holdsOneDef({ defName, mode, source }: HelperIR): boolean {
   let { violations } = analyzeBxlFormula({
     mode: 'jq',
     source: '.',

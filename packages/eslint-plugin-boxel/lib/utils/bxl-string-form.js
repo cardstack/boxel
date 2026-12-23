@@ -78,9 +78,18 @@ function fixBxlStringForm(fixer, sourceCode, node, imports) {
     );
   }
   return [
-    ...added.map((name) =>
-      fixMissingImport(fixer, sourceCode, name, name, BXL_MODULE),
-    ),
+    // One fix for every name, since two could replace the same import.
+    ...(added.length > 0
+      ? [
+          fixMissingImport(
+            fixer,
+            sourceCode,
+            added.join(', '),
+            added.join(', '),
+            BXL_MODULE,
+          ),
+        ]
+      : []),
     ...fixes,
   ];
 }
@@ -141,7 +150,7 @@ function isTagged(node, exportOf) {
 // escape would stay in the formula, a carriage return would become a line
 // feed, and a backslash at the end would escape the closing backtick.
 function fitsTemplate(text) {
-  return !/[`\r]|\$\{/.test(text) && /\\*$/.exec(text)[0].length % 2 === 0;
+  return !/[`\r]|\$\{/.test(text) && /(?<!\\)\\*$/.exec(text)[0].length % 2 === 0;
 }
 
 // How `node` can refer to an export of `@cardstack/bxl`: by the import the

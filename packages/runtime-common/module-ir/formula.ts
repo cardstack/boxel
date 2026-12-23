@@ -240,5 +240,7 @@ export type HelperLiteral =
       defName: string;
     };
 
-// The literal's first `def`, after any blank or `#` comment lines.
-const DEF_NAME = /^(?:\s*(?:#[^\n]*)?\n)*\s*def\s+([A-Za-z_][A-Za-z0-9_]*)/;
+// The literal's first `def`, after any whitespace and `#` comments. The two
+// alternatives can't match the same text, so a literal with no `def` fails in
+// linear time.
+const DEF_NAME = /^(?:\s|#[^\n]*(?:\n|$))*def\s+([A-Za-z_][A-Za-z0-9_]*)/;
