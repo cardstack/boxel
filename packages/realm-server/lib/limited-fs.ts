@@ -14,11 +14,20 @@
 // stand in for `readdir` with `withFileTypes` and fs-extra's `copy` and
 // `remove`, each of which starts an operation for every file in a directory at
 // the same moment.
+//
+// Each operation is also counted for the automation run it is part of, if it
+// is part of one (see `file-traffic.ts`).
 
 import fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { AsyncSemaphore } from '../prerender/async-semaphore.ts';
+import {
+  countData,
+  countMetadata,
+  runCounted,
+  type TrafficDirection,
+} from './file-traffic.ts';
 
 // Node's own default when `UV_THREADPOOL_SIZE` is unset.
 const DEFAULT_THREAD_POOL_SIZE = 4;
@@ -55,24 +64,36 @@ export async function limitFileOperation<T>(
 }
 
 function limited<Args extends unknown[], Result>(
+  direction: TrafficDirection,
   operation: (...args: Args) => Promise<Result>,
 ): (...args: Args) => Promise<Result> {
-  return (...args) => limitFileOperation(() => operation(...args));
+  return (...args) => {
+    countMetadata(direction);
+    return limitFileOperation(() => operation(...args));
+  };
 }
 
 export const mkdir = limited(
+  'written',
   (path: string, options?: fs.MakeDirectoryOptions) =>
     fsPromises.mkdir(path, options),
 );
-export const open = limited((path: string, flags: string) =>
+export const open = limited('read', (path: string, flags: string) =>
   fsPromises.open(path, flags),
 );
-// The names in a directory. Listing them costs no operation per file.
-export const readdir = limited((path: string) => fsPromises.readdir(path));
+// The names in a directory. Listing them costs no operation per file, only
+// the names' own bytes.
+export async function readdir(path: string): Promise<string[]> {
+  let names = await limitFileOperation(() => fsPromises.readdir(path));
+  countMetadata('read', {
+    bytes: names.reduce((sum, name) => sum + Buffer.byteLength(name), 0),
+  });
+  return names;
+}
 // Reads the start of a directory. The kernel may read ahead (Linux 6.1 fetches
 // about 2 MB of a directory of 55,000 files over NFS), but it starts no
 // operation per file.
-export const touchDirectory = limited(async (path: string) => {
+export const touchDirectory = limited('read', async (path: string) => {
   let directory = await fsPromises.opendir(path, { bufferSize: 1 });
   try {
     await directory.read();
@@ -80,26 +101,37 @@ export const touchDirectory = limited(async (path: string) => {
     await directory.close();
   }
 });
-export const readFile = limited((path: string) =>
-  fsPromises.readFile(path, 'utf8'),
-);
-export const rename = limited(fsPromises.rename);
-export const stat = limited((path: string) => fsPromises.stat(path));
-export const utimes = limited(fsPromises.utimes);
+export async function readFile(path: string): Promise<string> {
+  countMetadata('read');
+  let content = await limitFileOperation(() => fsPromises.readFile(path));
+  countData('read', content.byteLength);
+  return content.toString('utf8');
+}
+export const rename = limited('written', fsPromises.rename);
+export const stat = limited('read', (path: string) => fsPromises.stat(path));
+export const utimes = limited('written', fsPromises.utimes);
 
-const lstat = limited((path: string) => fsPromises.lstat(path));
-const copyFile = limited(fsPromises.copyFile);
-const chmod = limited(fsPromises.chmod);
-const unlink = limited(fsPromises.unlink);
-const rmdir = limited(fsPromises.rmdir);
+const lstat = limited('read', (path: string) => fsPromises.lstat(path));
+const copyFile = limited('written', fsPromises.copyFile);
+const chmod = limited('written', fsPromises.chmod);
+const unlink = limited('written', fsPromises.unlink);
+const rmdir = limited('written', fsPromises.rmdir);
 
-// One of `node:fs`'s callback functions, taking a turn for each call.
-function limitedCall(call: (...args: any[]) => void) {
+// One of `node:fs`'s callback functions, taking a turn for each call. `count`
+// is given what a call that succeeded answered: the bytes it moved, for a read
+// or a write.
+function limitedCall(
+  call: (...args: any[]) => void,
+  count?: (result: number) => void,
+) {
   return (...args: any[]) => {
     let callback = args.pop();
     void turns.acquire().then((release) =>
       call(...args, (...results: unknown[]) => {
         release();
+        if (count && !results[0]) {
+          count(results[1] as number);
+        }
         callback(...results);
       }),
     );
@@ -107,15 +139,25 @@ function limitedCall(call: (...args: any[]) => void) {
 }
 
 // What a stream does its work through. Each read or write takes its own turn,
-// so a stream whose other end is slow holds none while it waits.
-const streamOperations = {
-  open: limitedCall(fs.open),
-  read: limitedCall(fs.read),
-  write: limitedCall(fs.write),
-  writev: limitedCall(fs.writev),
-  // Closing a file written over NFS sends what the kernel still holds of it.
-  close: limitedCall(fs.close),
-};
+// so a stream whose other end is slow holds none while it waits. They are
+// counted for the run the stream was created in, whoever drives it.
+function streamOperations(direction: TrafficDirection) {
+  let run = runCounted();
+  let moved = (bytes: number) => {
+    // A read at the end of a file moves nothing.
+    if (bytes > 0) {
+      countData(direction, bytes, run);
+    }
+  };
+  return {
+    open: limitedCall(fs.open, () => countMetadata(direction, { run })),
+    read: limitedCall(fs.read, moved),
+    write: limitedCall(fs.write, moved),
+    writev: limitedCall(fs.writev, moved),
+    // Closing a file written over NFS sends what the kernel still holds of it.
+    close: limitedCall(fs.close),
+  };
+}
 
 // With a `handle`, the stream reads the open file and owns the handle: it
 // closes it when it ends, fails or is destroyed.
@@ -128,11 +170,11 @@ export function createReadStream(
 ): fs.ReadStream {
   let operations = handle
     ? {
-        ...streamOperations,
+        ...streamOperations('read'),
         close: (_fd: number, callback: (err?: Error | null) => void) =>
           void handle.close().then(() => callback(null), callback),
       }
-    : streamOperations;
+    : streamOperations('read');
   return fs.createReadStream(path, {
     ...range,
     ...(handle ? { fd: handle.fd } : {}),
@@ -144,7 +186,10 @@ export function createWriteStream(
   path: string,
   options: { flags?: string; mode?: number } = {},
 ): fs.WriteStream {
-  return fs.createWriteStream(path, { ...options, fs: streamOperations });
+  return fs.createWriteStream(path, {
+    ...options,
+    fs: streamOperations('written'),
+  });
 }
 
 export interface DirectoryEntry {
