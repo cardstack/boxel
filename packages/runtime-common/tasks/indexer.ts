@@ -945,8 +945,8 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     );
     // CS-11182: emit the cross-replica `<realmURL>:*` wildcard so every
     // mounted Realm drops its in-memory `#sourceCache` / `#transpiledModuleCache`
-    // and fires the L2 `module_transpile_cache` bulk tombstone for this
-    // realm. This is the single chokepoint that every from-scratch
+    // (and the L2 `module_transpile_cache` rows for this realm, when its
+    // module validator doesn't name the transpiler packages). This is the single chokepoint that every from-scratch
     // reindex flows through — startReindex's post-completion `.then`
     // (the original fix) only covered POST /_full-reindex and
     // POST /_reindex; the Grafana `/_grafana-reindex`,

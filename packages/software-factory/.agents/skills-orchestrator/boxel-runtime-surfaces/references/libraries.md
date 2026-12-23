@@ -145,7 +145,6 @@ import {
   type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
 import {
-  CardContainer,
   FittedCard,
   FilterList,
   autoPlaceKanban,
@@ -179,6 +178,17 @@ lane-based drag/drop board; use it instead of hand-rolled DOM drag code. The
 placement types and helpers it takes (`KanbanColumnConfig`,
 `KanbanPlacement`, `autoPlaceKanban`, `cardsInColumn`, `kanbanColumnCount`,
 `resolveInsertion`) still come from `@cardstack/boxel-ui/components`.
+
+### `@cardstack/boxel-host/components` — the card runtime components
+
+The containers and placeholders the card API renders around and in place of
+cards. Host owns them, and they don't move to Pret UI.
+
+```ts
+import CardContainer from '@cardstack/boxel-host/components/card-container';
+import RealmIcon from '@cardstack/boxel-host/components/realm-icon';
+import BrokenLink from '@cardstack/boxel-host/components/broken-link';
+```
 
 ### `@cardstack/boxel-host` — host-side tools (only available inside the running app)
 
@@ -275,23 +285,24 @@ directly — no library load required (drums, tones, UI sound feedback via
 
 ## Lookup index
 
-| I want to use…                                                                                                 | Tier | Import                                      |
-| -------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------- |
-| `CardDef`, `FieldDef`, `Component`                                                                             | 1    | `@cardstack/base/card-api`                  |
-| `StringField`, `NumberField`, etc.                                                                             | 1    | `@cardstack/base/<type>`                    |
-| `getCards`, `Command`                                                                                          | 2    | `@cardstack/runtime-common`                 |
-| `Button`, `Chip`, `Input`, `Select` and the other components                                                   | 2    | `@cardstack/pretui/components/<name>`       |
-| `Board` (drag/drop kanban), `Grid`                                                                             | 2    | `@cardstack/pretui/components/{board,grid}` |
-| Formatting in templates: `FormatDate`, `FormatNumber`, `RelativeTime`, `FormatBytes`                           | 2    | `@cardstack/pretui/components/<name>`       |
-| `eq`, `and`, `add` and the other logic helpers, `element`                                                      | 2    | `@cardstack/pretui/helpers`                 |
-| Icons                                                                                                          | 2    | `@cardstack/boxel-icons/<name>`             |
-| `cn`, `markdownEscape`, `MenuItemOptions`, formatters for strings built in JS (no Pret UI counterpart yet)     | 2    | `@cardstack/boxel-ui/helpers`               |
-| `CardContainer`, `FittedCard`, `FilterList`, `KanbanPlacement`, `autoPlaceKanban` (no Pret UI counterpart yet) | 2    | `@cardstack/boxel-ui/components`            |
-| Any host tool (`ai-assistant`, `switch-submode`, etc.)                                                         | 2    | `@cardstack/boxel-host/tools/<name>`        |
-| `restartableTask`                                                                                              | 2    | `ember-concurrency`                         |
-| `Resource`, `resource()`                                                                                       | 2    | `ember-resources`                           |
-| `modifier()`                                                                                                   | 2    | `ember-modifier`                            |
-| `tracked`, `GlimmerComponent`                                                                                  | 2    | `@glimmer/*`                                |
-| Three.js, chess.js, etc.                                                                                       | 3    | `https://esm.run/<pkg>`                     |
-| Tone.js (music toolkit)                                                                                        | 3    | `https://esm.run/tone@14` (pin major)       |
-| Raw `AudioContext` (no library)                                                                                | n/a  | Built-in browser API                        |
+| I want to use…                                                                                             | Tier | Import                                      |
+| ---------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------- |
+| `CardDef`, `FieldDef`, `Component`                                                                         | 1    | `@cardstack/base/card-api`                  |
+| `StringField`, `NumberField`, etc.                                                                         | 1    | `@cardstack/base/<type>`                    |
+| `getCards`, `Command`                                                                                      | 2    | `@cardstack/runtime-common`                 |
+| `Button`, `Chip`, `Input`, `Select` and the other components                                               | 2    | `@cardstack/pretui/components/<name>`       |
+| `Board` (drag/drop kanban), `Grid`                                                                         | 2    | `@cardstack/pretui/components/{board,grid}` |
+| Formatting in templates: `FormatDate`, `FormatNumber`, `RelativeTime`, `FormatBytes`                       | 2    | `@cardstack/pretui/components/<name>`       |
+| `eq`, `and`, `add` and the other logic helpers, `element`                                                  | 2    | `@cardstack/pretui/helpers`                 |
+| Icons                                                                                                      | 2    | `@cardstack/boxel-icons/<name>`             |
+| `cn`, `markdownEscape`, `MenuItemOptions`, formatters for strings built in JS (no Pret UI counterpart yet) | 2    | `@cardstack/boxel-ui/helpers`               |
+| `FittedCard`, `FilterList`, `KanbanPlacement`, `autoPlaceKanban` (no Pret UI counterpart yet)              | 2    | `@cardstack/boxel-ui/components`            |
+| `CardContainer`, `RealmIcon`, `BrokenLink` (the card runtime components)                                   | 2    | `@cardstack/boxel-host/components/<name>`   |
+| Any host tool (`ai-assistant`, `switch-submode`, etc.)                                                     | 2    | `@cardstack/boxel-host/tools/<name>`        |
+| `restartableTask`                                                                                          | 2    | `ember-concurrency`                         |
+| `Resource`, `resource()`                                                                                   | 2    | `ember-resources`                           |
+| `modifier()`                                                                                               | 2    | `ember-modifier`                            |
+| `tracked`, `GlimmerComponent`                                                                              | 2    | `@glimmer/*`                                |
+| Three.js, chess.js, etc.                                                                                   | 3    | `https://esm.run/<pkg>`                     |
+| Tone.js (music toolkit)                                                                                    | 3    | `https://esm.run/tone@14` (pin major)       |
+| Raw `AudioContext` (no library)                                                                            | n/a  | Built-in browser API                        |

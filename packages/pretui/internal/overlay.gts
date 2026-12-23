@@ -13,7 +13,7 @@
 // placement aliases, the measuring anchor modifier, the open-arg aliases and
 // the native <dialog> modal behaviour. Not a component.
 import { modifier } from 'ember-modifier';
-import { firstDefined } from '../pretui-primitives';
+import { emit, firstDefined } from '../pretui-primitives';
 
 export type PopupPlacement =
   | 'top'
@@ -398,3 +398,46 @@ export const modalBehavior = modifier(
     };
   },
 );
+
+/** The args every modal layer (Dialog, Drawer) takes for opening and closing. */
+export type ModalArgs = OpenArgs & {
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  dismissible?: boolean;
+};
+
+/**
+ * The open state and dismissal Dialog and Drawer share, handed to
+ * `modalBehavior` as its listeners. Escape and a backdrop click both ask the
+ * caller to close through `@onClose` and `@onOpenChange(false)`, or do nothing
+ * when `@dismissible` is false; the platform never closes the element itself.
+ */
+export class ModalDismiss {
+  constructor(private args: () => ModalArgs) {}
+  get open() {
+    return resolveOpen(this.args());
+  }
+  get dismissible() {
+    return this.args().dismissible ?? true;
+  }
+  private requestClose() {
+    let args = this.args();
+    emit([args.onClose]);
+    emit([args.onOpenChange], false);
+  }
+  onCancel = (e: Event) => {
+    // Escape. Keep the element controlled: never let the platform close it
+    // out from under the @open arg.
+    e.preventDefault();
+    if (this.dismissible) {
+      this.requestClose();
+    }
+  };
+  onClick = (e: Event) => {
+    // The inner wrapper covers the whole dialog, so a click that targets the
+    // <dialog> itself landed on the ::backdrop.
+    if (this.dismissible && e.target === e.currentTarget) {
+      this.requestClose();
+    }
+  };
+}

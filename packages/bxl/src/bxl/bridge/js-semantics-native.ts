@@ -1,8 +1,8 @@
 /**
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
- * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`, and
- * `js_index` for a numeric index.
+ * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`,
+ * `js_index` for a numeric index, and `js_join` for `Array.prototype.join`.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
@@ -49,6 +49,10 @@
  * - `js_index(v; n)`: `v[n]` for a non-negative integer `n`. A string gives
  *   its `n`th UTF-16 code unit, an array its `n`th element and an object its
  *   `"n"` key, and anything missing is `null`; jq refuses a string index.
+ * - `js_join(v; separator)`: `v.join(separator)` on an array, with each
+ *   element and the separator converted as `js_string` does and `null`
+ *   elements as empty strings. A `v` that isn't an array has no `join` in
+ *   JavaScript, so it throws.
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
  *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
  *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
@@ -68,8 +72,8 @@
  *   a string, adds to another `bigint`, and throws where JavaScript throws a
  *   `TypeError`: added to a number and passed to `Math.round`.
  *
- * `js_string` walks arrays element by element rather than calling
- * `String()` on them, so the Date refusal reaches a Date nested inside an
+ * `js_string` and `js_join` walk arrays element by element rather than calling
+ * `String()` or `join` on them, so the Date refusal reaches a Date nested inside an
  * array: `String([date])` would quietly give the host-zone string.
  */
 import {
@@ -83,6 +87,21 @@ function isDate(value: unknown): value is Date {
   return Object.prototype.toString.call(value) === '[object Date]';
 }
 
+/** Array.prototype.join: null and undefined elements print as "". */
+function jsJoin(values: unknown[], separator: string): string {
+  let out = '';
+  for (let index = 0; index < values.length; index++) {
+    if (index > 0) {
+      out += separator;
+    }
+    const element = values[index];
+    if (element !== null && element !== undefined) {
+      out += jsString(element);
+    }
+  }
+  return out;
+}
+
 /** ECMAScript ToString over BXL values. */
 function jsString(value: unknown): string {
   if (isDate(value)) {
@@ -92,18 +111,7 @@ function jsString(value: unknown): string {
     );
   }
   if (Array.isArray(value)) {
-    // Array.prototype.join: null and undefined elements print as "".
-    let out = '';
-    for (let index = 0; index < value.length; index++) {
-      if (index > 0) {
-        out += ',';
-      }
-      const element = value[index];
-      if (element !== null && element !== undefined) {
-        out += jsString(element);
-      }
-    }
-    return out;
+    return jsJoin(value, ',');
   }
   if (value !== null && typeof value === 'object') {
     return '[object Object]';
@@ -228,6 +236,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield Object.hasOwn(target, index as number)
       ? (target[index as number] ?? null)
       : null;
+  },
+  *'js_join/2'(_input, value, separator) {
+    if (!Array.isArray(value)) {
+      throw new JqEvaluateError('js_join takes an array');
+    }
+    yield jsJoin(value, jsString(separator));
   },
   *'js_lt/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a < b);
