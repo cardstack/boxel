@@ -117,6 +117,7 @@ module(basename(import.meta.filename), function (hooks) {
       realmURL: string;
       realmUsername: string;
       clearLastModified: boolean;
+      fullReindexSweepId: number;
     };
     type JobRow = {
       job_type: string;
