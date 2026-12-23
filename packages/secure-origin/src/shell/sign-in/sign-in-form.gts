@@ -88,6 +88,7 @@ const Fields: TemplateOnlyComponent<{
       @value={{@username}}
       @invalid={{if @usernameError true false}}
       @errorMessage={{@usernameError}}
+      @announceErrors={{true}}
       @onInput={{@onUsername}}
       name='username'
       data-test-secure-username
@@ -107,6 +108,7 @@ const Fields: TemplateOnlyComponent<{
       @value={{@password}}
       @invalid={{if @passwordError true false}}
       @errorMessage={{@passwordError}}
+      @announceErrors={{true}}
       @onInput={{@onPassword}}
       name='password'
       data-test-secure-password

@@ -188,6 +188,7 @@ export async function loadOperationType(
       `cannot run "${name}": ${humanReadable(type)} did not load: ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 }

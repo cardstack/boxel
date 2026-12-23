@@ -272,6 +272,32 @@ export { testRealmHref, testRealmURL };
 
 const REALM_EVENT_TS_SKEW_BUFFER_MS = 2000;
 
+// Stores each card's own rendering of a realm everyone may read as its
+// publicly readable prerender too, current under the realm's epoch, which
+// is what that render stores for such a realm. For a module that adds a host
+// URL to an indexed realm and reads what the host URL serves, without making
+// each test render every card again.
+export async function storeRealmRenderingAsPubliclyReadable(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    `UPDATE prerendered_html AS ph SET
+       publicly_readable_prerender_isolated_html = ph.isolated_html,
+       publicly_readable_prerender_head_html = ph.head_html,
+       publicly_readable_prerender_atom_html = ph.atom_html,
+       publicly_readable_prerender_embedded_html = ph.embedded_html,
+       publicly_readable_prerender_fitted_html = ph.fitted_html,
+       publicly_readable_prerender_deps = ph.deps,
+       publicly_readable_prerender_status = 'rendered',
+       publicly_readable_prerender_epoch = COALESCE(
+         (SELECT epoch FROM realm_publicly_readable_prerender_epoch AS e
+           WHERE e.realm_url = ph.realm_url), 0)
+     WHERE ph.type = 'instance' AND ph.realm_url =`,
+    param(realmURL),
+  ]);
+}
+
 export async function waitUntil<T>(
   condition: () => Promise<T>,
   options: {
@@ -809,6 +835,7 @@ async function cloneTestDBFromTemplate(
     if (e?.message?.includes('does not exist')) {
       throw new Error(
         `template database '${templateDatabaseName}' is missing. Run packages/realm-server/tests/scripts/prepare-test-pg.sh first.`,
+        { cause: e },
       );
     }
     throw e;
@@ -3758,7 +3785,7 @@ export async function withIndexProgressHeartbeat<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let beat = async () => {
     let elapsedS = Math.round((Date.now() - startedAt) / 1000);
-    let detail = '';
+    let detail: string;
     try {
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,
