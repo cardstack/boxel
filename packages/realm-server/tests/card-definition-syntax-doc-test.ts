@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { existsSync, readFileSync } from 'fs';
+import { createRequire } from 'module';
 import { basename } from 'path';
 import {
   analyzeBxlFormula,
@@ -265,6 +266,34 @@ module(basename(import.meta.filename), function () {
         (await codesIn(example)).codes,
         [],
         `line ${example.line}`,
+      );
+    }
+  });
+
+  // Lint reports the parser's codes. An entry for any other code belongs to a
+  // code only the resolver or the BXL analysis gives.
+  test('lint has a message for each parser code, which links to its entry', function (assert) {
+    let { rules } = createRequire(import.meta.url)(
+      '@cardstack/eslint-plugin-boxel',
+    );
+    let messages: Record<string, string> =
+      rules['definition-syntax'].meta.messages;
+    let notLinted = ALL_CODES.filter(
+      (code) => !(unreadReasons as readonly string[]).includes(code),
+    );
+    assert.deepEqual(
+      Object.keys(messages).sort(),
+      entries
+        .map(({ code }) => code)
+        .filter((code) => !notLinted.includes(code))
+        .sort(),
+    );
+    for (let [code, message] of Object.entries(messages)) {
+      assert.true(
+        message.includes(
+          `(${code}: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#${code})`,
+        ),
+        message,
       );
     }
   });

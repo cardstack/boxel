@@ -6,6 +6,7 @@ scope:
   - packages/runtime-common/definition-resolver/**
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/runtime-common/tasks/lint*.ts
+  - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
   - packages/bxl/src/index.ts
   - packages/bxl/src/bxl/analysis/**
@@ -242,7 +243,8 @@ One lint engine MUST check the subset wherever authors write code: the realm's
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
 and source span. Its severity MUST come from the same rollout-stage setting
 that routes definitions between the Node indexer and the browser, never from a
-severity written into the rule:
+severity written into the rule. That setting is `INDEXING_STAGE`, read through
+`packages/runtime-common/etc/indexing-stage.cjs`:
 
 | Stage                      | Lint                                                          |
 | -------------------------- | ------------------------------------------------------------- |

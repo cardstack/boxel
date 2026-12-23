@@ -1,0 +1,109 @@
+'use strict';
+
+const { createRequire } = require('node:module');
+
+const REFERENCE_URL =
+  'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
+
+// What to say about each reason code the module IR parser gives
+// (`unreadReasons` in `packages/runtime-common/module-ir/types.ts`). The
+// tests fail when a code is missing here or has no entry in the reference.
+const REASONS = {
+  'non-literal-extends':
+    '`extends` must name a class: one you import, one in this module, or a member of a namespace import.',
+  'class-factory':
+    'A definition must be a class declaration or a direct `enumField(…)` call, not a class expression or a class another function returns.',
+  'field-initializer':
+    'A `@field` must be set to a direct call to `contains`, `containsMany`, `linksTo` or `linksToMany`.',
+  'non-reference-type':
+    "A field's type must be the name of a class, a member of a namespace import or an `enumField(…)` call. A link also takes `() => Name`.",
+  'js-compute': '`computeVia` must be a BXL formula, not JavaScript.',
+  'bxl-interpolation':
+    "A BXL formula must be fixed text, with no JavaScript `${…}` or `+`. BXL's own `\\(…)` is fine.",
+  'bxl-string-form':
+    'A BXL formula must be a tagged literal: bxl`…`, bxl(fx`…`) or bxl(jq`…`).',
+  'with-not-literal':
+    '`bxl.with` takes an object literal with no spread, whose values are helpers imported by name or exported above this class.',
+  'options-not-literal':
+    "A field's options must be an object literal with no spread, written in the field call.",
+  'unknown-option':
+    'A field takes only the options `computeVia`, `searchable`, `query`, `description`, `eager` and `configuration`.',
+  'non-literal-option':
+    '`searchable`, `query`, `description` and `eager` must be literal values. `searchable` is never `false`.',
+  'non-literal-display-name': '`displayName` must be a string literal.',
+  'non-literal-icon':
+    '`icon` must be the name of a component. Assign a template to a constant and name that.',
+  'serializer-override':
+    "Only the base realm may define `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]`. Name one of the platform's serializers with `[fieldSerializer]` instead.",
+  'non-literal-serializer': '`[fieldSerializer]` must be a string literal.',
+  'operation-form':
+    'An `@operation` must be a static property set to an object literal of plain values and the references `@cardstack/base/operations` exports.',
+  'platform-name-not-static':
+    "Use this platform function directly where it does its work. Don't assign it to another name, pass it to a function, wrap it or reach it with a computed key.",
+  'bxl-options':
+    'The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is the name of a class.',
+};
+
+// The parser is TypeScript, so it is loaded when the rule first runs rather
+// than with the plugin: an editor whose Node can't run TypeScript can still
+// load every other rule, and a stage that turns this rule off pays nothing.
+let parseModule;
+function moduleParser() {
+  if (!parseModule) {
+    const parserPath = '../../../runtime-common/module-ir/parse.ts';
+    const {
+      provideContentTag,
+    } = require('../../../runtime-common/content-tag-loader.ts');
+    // A rule can't wait for the parser's own asynchronous load.
+    provideContentTag(
+      createRequire(require.resolve(parserPath))('content-tag'),
+    );
+    parseModule = require(parserPath).parseModuleIRSync;
+  }
+  return parseModule;
+}
+
+/** @type {import('eslint').Rule.RuleModule} */
+module.exports = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'disallow forms in card and field definitions that the realm server cannot read without running them',
+      category: 'Ember Octane',
+      url: 'https://github.com/cardstack/boxel/blob/main/packages/eslint-plugin-boxel/docs/rules/definition-syntax.md',
+      // Its severity follows the indexing rollout stage: use the plugin's
+      // `definitions` config.
+      recommended: false,
+    },
+    schema: [],
+    // Keyed by reason code. The text carries the code and the link too,
+    // because `_lint` passes on only a message's text.
+    messages: Object.fromEntries(
+      Object.entries(REASONS).map(([code, text]) => [
+        code,
+        `${text} (${code}: ${REFERENCE_URL}#${code})`,
+      ]),
+    ),
+  },
+
+  create(context) {
+    return {
+      Program() {
+        let { sourceCode } = context;
+        // A module this parser can't parse has no markers. ESLint's parser
+        // or the compiler says what is wrong with it.
+        let { unread } = moduleParser()(context.filename, sourceCode.text);
+        for (let { reason, span } of unread) {
+          context.report({
+            loc: {
+              start: sourceCode.getLocFromIndex(span.start),
+              end: sourceCode.getLocFromIndex(span.end),
+            },
+            messageId: reason,
+          });
+        }
+      },
+    };
+  },
+};
