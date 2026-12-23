@@ -39,6 +39,7 @@ import {
   writeTimedOut,
   type SaveAnswer,
   type SavedFile,
+  writeURLRefusal,
 } from '../write-core.ts';
 
 export const INVOKE_OPERATION_TOOL_NAME = 'boxel_invoke_operation';
@@ -57,6 +58,10 @@ type Kind = { access: 'read' | 'write'; writes: boolean };
 
 const READ: Kind = { access: 'read', writes: false };
 const WRITE: Kind = { access: 'write', writes: true };
+// The kind of an operation whose base isn't known: sent as a write, so the
+// realm judges it at write, and counted as saving only what the realm says
+// it saved.
+const UNKNOWN: Kind = { access: 'write', writes: true };
 const WRITE_ACCESS_ONLY: Kind = { access: 'write', writes: false };
 
 export const BASE_KINDS: Readonly<Record<string, Kind>> = {
@@ -184,7 +189,7 @@ export const invokeOperationTool: McpTool = {
         { realm: target.workspace, mode, body, writeId },
         caller,
       );
-      return isRealmRefusal(outcome) ? withAvailable(outcome) : outcome;
+      return isRealmRefusal(outcome) ? withAvailable(outcome, target) : outcome;
     };
     if (!kind.writes) {
       // A batch that writes nothing still carries an id, which the route
@@ -195,7 +200,16 @@ export const invokeOperationTool: McpTool = {
       }
       return readResult(answered['atomic:results'][0] ?? null, report, context);
     }
-    return writeThrough(context, caller, report, target, (writeId) =>
+    let refused = target.href
+      ? writeURLRefusal(
+          target.href,
+          target.unread ? undefined : target.workspace,
+        )
+      : undefined;
+    if (refused) {
+      return refusedResult(refused, report);
+    }
+    return writeThrough(context, caller, report, target, kind, (writeId) =>
       send('write', writeId),
     );
   },
@@ -283,11 +297,11 @@ async function targetOf<C extends McpCaller>(
   input: Input,
 ): Promise<Target | RealmRefusal> {
   if (input.type) {
-    return {
-      workspace: input.workspace!,
-      type: input.type,
-      definition: await definitionOf(realmAccess, caller, input.type),
-    };
+    let definition = await definitionOf(realmAccess, caller, input.type);
+    if (isRealmRefusal(definition)) {
+      return definition;
+    }
+    return { workspace: input.workspace!, type: input.type, definition };
   }
   let read = await realmAccess.readCard({ url: input.card! }, caller);
   if (isRealmRefusal(read)) {
@@ -316,15 +330,16 @@ async function targetOf<C extends McpCaller>(
     data && !Array.isArray(data)
       ? cardOf({ ...data, id: href })?.type
       : undefined;
+  let definition = type
+    ? await definitionOf(realmAccess, caller, type)
+    : undefined;
+  if (isRealmRefusal(definition)) {
+    return definition;
+  }
   return {
     workspace: read.realm,
     href,
-    ...(type
-      ? {
-          cardType: type,
-          definition: await definitionOf(realmAccess, caller, type),
-        }
-      : {}),
+    ...(type ? { cardType: type, definition } : {}),
   };
 }
 
@@ -332,8 +347,13 @@ async function definitionOf<C extends McpCaller>(
   realmAccess: RealmAccess<C>,
   caller: C,
   type: TypeRef,
-): Promise<Target['definition']> {
+): Promise<Target['definition'] | RealmRefusal> {
   let read = await realmAccess.readDefinition(type, caller);
+  // A definition the realm can't produce just now is told as it is, so the
+  // model calls again rather than having the operation sent as a write.
+  if (isRealmRefusal(read) && read.refused === 'unavailable') {
+    return read;
+  }
   if (isRealmRefusal(read) || !read.data || Array.isArray(read.data)) {
     return undefined;
   }
@@ -358,7 +378,7 @@ function kindOf(target: Target, name: string): Kind {
   let base = target.definition
     ? (target.definition.declared[name] ?? name)
     : name;
-  return BASE_KINDS[base] ?? WRITE;
+  return BASE_KINDS[base] ?? UNKNOWN;
 }
 
 function entryOf(
@@ -438,6 +458,7 @@ function writeThrough<C extends McpCaller>(
   caller: C,
   report: Parameters<McpTool['call']>[2],
   target: Target,
+  kind: Kind,
   send: (writeId: string) => Promise<OperationsResults | RealmRefusal>,
 ): Promise<CallToolResult> {
   return saveThenCheck(context, caller, report, {
@@ -449,7 +470,7 @@ function writeThrough<C extends McpCaller>(
       if (isRealmRefusal(answered)) {
         return answered;
       }
-      return writeAnswerOf(answered, target);
+      return writeAnswerOf(answered, target, kind !== UNKNOWN);
     },
   });
 }
@@ -457,6 +478,10 @@ function writeThrough<C extends McpCaller>(
 function writeAnswerOf(
   { 'atomic:results': results, realm: workspace }: OperationsResults,
   target: Target,
+  // Whether the operation's base is known to write. One that isn't was sent
+  // as a write only to be safe, so a card it answers with is counted as
+  // saved only where the answer is the realm's receipt of a save.
+  writes: boolean,
 ): SaveAnswer {
   let pathOf = (url: string) =>
     url.startsWith(workspace) ? url.slice(workspace.length) : url;
@@ -482,7 +507,7 @@ function writeAnswerOf(
       deleted.push(fileOf(target.href));
       return;
     }
-    if (typeof data?.id !== 'string') {
+    if (typeof data?.id !== 'string' || (!writes && !isReceipt(result))) {
       others.push(result);
       return;
     }
@@ -542,8 +567,13 @@ function isFile(target: Target, id: string): boolean {
 // A refusal for a name the target doesn't have says which names it does,
 // among those the caller may run, where the realm listed them: the HTTP
 // route's caller is told the same list, in the refusal's `meta.available`.
-function withAvailable(refusal: RealmRefusal): RealmRefusal {
-  let { available, ...rest } = refusal;
+// An operation declared on `callApi` is left out, since every call through
+// `/mcp` that runs one is refused.
+function withAvailable(refusal: RealmRefusal, target: Target): RealmRefusal {
+  let { available: listed, ...rest } = refusal;
+  let available = listed?.filter(
+    (name) => target.definition?.declared[name] !== 'callApi',
+  );
   if (rest.reason !== 'unknown-operation' || !available?.length) {
     return rest;
   }

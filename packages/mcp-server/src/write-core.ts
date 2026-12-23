@@ -129,6 +129,9 @@ export const UNKNOWN_NEXT =
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
 
+// What the model is told after a write that the realm says saved nothing.
+export const NOTHING_SAVED = 'Nothing was saved.';
+
 // What the model is told when a saved write's `result` was too large to
 // answer with.
 export const RESULT_LEFT_OUT =
@@ -169,6 +172,11 @@ export async function saveThenCheck<C extends McpCaller>(
   }
   if ('nothingWritten' in answered) {
     return refusedResult(answered.nothingWritten, report);
+  }
+  if (isRealmRefusal(answered) && answered.landed) {
+    // The write landed and only its answer failed, so the model reads the
+    // target before running it again, rather than correcting its input.
+    return toolResult({ ...unknownSave(writeId), error: answered.message });
   }
   if (isRealmRefusal(answered)) {
     // A save the access could not complete (`unavailable`) may have committed
@@ -222,6 +230,17 @@ export async function saveThenCheck<C extends McpCaller>(
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
+  // A save that reports what it wrote and wrote nothing, such as an
+  // operation whose base wasn't known that answered only a result, says so
+  // rather than that something was saved.
+  if (
+    !Array.isArray(answered) &&
+    saved.length === 0 &&
+    more?.deleted === undefined &&
+    rest.checks === 'ok'
+  ) {
+    rest.next = NOTHING_SAVED;
+  }
   let base: Record<string, unknown> & { next: string } = {
     ...more,
     ...rest,
@@ -388,6 +407,43 @@ export function writeTargets(
     urls.push(url.href);
   }
   return { workspace: root.href, urls };
+}
+
+// The refusal of a write to a card or file named by its URL, such as an
+// operation's target, at a path no write names, as `writeTargets` refuses a
+// path: one inside `.history/` or `.git/`, however the realm would read it,
+// and, where the workspace holding it is known, one outside it or whose first
+// segment there starts with `_`. A folder may be named, since an operation on
+// a realm's history may run on one.
+export function writeURLRefusal(
+  url: string,
+  workspace: string | undefined,
+): RealmRefusal | undefined {
+  let root = workspace ? new URL(workspace) : undefined;
+  let refused = anyReading(new URL(url), (reading) => {
+    if (
+      root &&
+      (reading.origin !== root.origin ||
+        !reading.pathname.startsWith(root.pathname))
+    ) {
+      return true;
+    }
+    let segments = decodedSegments(
+      reading.pathname.slice(root ? root.pathname.length : 0),
+    );
+    return (
+      (root !== undefined && (segments[0] ?? '').startsWith('_')) ||
+      segments.some(
+        (segment) =>
+          segment === '.' ||
+          segment === '..' ||
+          REFUSED_FOLDERS.includes(segment),
+      )
+    );
+  });
+  return refused
+    ? pathRefusal(`${url} is not a file the connector writes`)
+    : undefined;
 }
 
 function pathProblem(path: string): string | undefined {

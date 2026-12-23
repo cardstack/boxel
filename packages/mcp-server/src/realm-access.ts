@@ -69,6 +69,10 @@ export interface RealmRefusal {
   // the caller may run on that target, as the realm's capability check
   // allows them. Absent where the realm listed none.
   available?: string[];
+  // For a batch the realm refused after it had committed: the write landed,
+  // and what was refused is the answer an operation's `output` projects
+  // from it.
+  landed?: true;
 }
 
 export type Outcome<T> = T | RealmRefusal;

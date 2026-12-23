@@ -41,13 +41,26 @@ const MCP_URL = `${SERVER.slice(0, -1)}${MCP_RESOURCE_PATH}`;
 const PET_MODULE = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
-  import { operation, params } from "@cardstack/base/operations";
+  import { operation, params, bxl } from "@cardstack/base/operations";
   export class Pet extends CardDef {
     @field nickname = contains(StringField);
     @operation static rename = {
       base: 'transform',
       params: { nickname: StringField },
       set: { nickname: params('nickname') },
+    };
+    // A create that reads the card it runs on for context.
+    @operation static addSibling = {
+      base: 'create',
+      of: () => Pet,
+      params: { nickname: StringField },
+      fill: { nickname: params('nickname') },
+    };
+    // A write whose output fails once the write has landed.
+    @operation static tag = {
+      base: 'transform',
+      set: { nickname: 'Tagged' },
+      output: bxl\`{data: {nickname: instance("nickname")}}\`,
     };
   }
 `;
@@ -99,6 +112,13 @@ const FILES = {
     data: {
       type: 'card',
       attributes: { nickname: 'Mango' },
+      meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+    },
+  }),
+  'Pet/basil.json': JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { nickname: 'Basil' },
       meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
     },
   }),
@@ -233,8 +253,15 @@ module(basename(import.meta.filename), function (hooks) {
       next?: string;
     };
     assert.strictEqual(refused, 'not-found');
-    assert.ok(next?.includes('rename'), next);
-    assert.ok(next?.includes('update'), next);
+    let names = next?.replace(/^.*: /, '').replace(/\.$/, '').split(', ');
+    for (let name of ['rename', 'update', 'addSibling']) {
+      assert.true(names?.includes(name), `lists ${name}: ${next}`);
+    }
+    // Neither the built-in create nor a read of stored bytes runs on a card
+    // in a batch.
+    for (let name of ['create', 'readSource']) {
+      assert.false(names?.includes(name), `leaves out ${name}: ${next}`);
+    }
 
     // A user who may only read is told only what they may run.
     let reader = await invoke(
@@ -272,7 +299,9 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(onType.isError);
     let typeNext = onType.structuredContent?.next as string | undefined;
     assert.ok(typeNext?.includes('create'), typeNext);
+    assert.ok(typeNext?.includes('addSibling'), typeNext);
     assert.notOk(typeNext?.includes('update'), typeNext);
+    assert.notOk(typeNext?.includes('query'), typeNext);
   });
 
   test("the built-in update takes the card's attributes, as the tool describes it", async function (assert) {
@@ -286,6 +315,26 @@ module(basename(import.meta.filename), function (hooks) {
       (await realm.operationCore.readFileAsText('Pet/mango.json')) ?? '{}',
     );
     assert.strictEqual(stored.data.attributes.nickname, 'Plum');
+  });
+
+  test("a write whose output fails after it landed is answered as possibly saved, so it isn't sent again", async function (assert) {
+    let answer = await invoke(assert, {
+      card: `${REALM}Pet/basil`,
+      name: 'tag',
+    });
+    assert.notOk(answer.isError, JSON.stringify(answer.structuredContent));
+    let { saved, writeId, next } = answer.structuredContent as {
+      saved: unknown;
+      writeId?: string;
+      next: string;
+    };
+    assert.strictEqual(saved, 'unknown');
+    assert.strictEqual(typeof writeId, 'string');
+    assert.ok(next.startsWith('Read the target before retrying'), next);
+    let stored = JSON.parse(
+      (await realm.operationCore.readFileAsText('Pet/basil.json')) ?? '{}',
+    );
+    assert.strictEqual(stored.data.attributes.nickname, 'Tagged', 'it landed');
   });
 
   test('an operation that sends a request outside the realm is refused', async function (assert) {

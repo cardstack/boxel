@@ -1559,6 +1559,11 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       ) {
         answer.available = available;
       }
+      // An `output` runs on what the batch committed, so a refusal there
+      // comes after the write landed.
+      if (reason.error.meta?.stage === 'output') {
+        answer.landed = true;
+      }
       let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
         ? { ...answer, next: waitThenCallAgain(retryAfterSeconds) }

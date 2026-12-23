@@ -490,3 +490,80 @@ test("a read's rows are cut to the size limit, and the rows cut are named", asyn
   );
   assert.ok(JSON.stringify(answer).length <= 3000);
 });
+
+test("a write whose output failed after it landed says it may have saved, so it isn't sent again", async () => {
+  let { realmAccess } = access({
+    operations: [{ name: 'addNote', base: 'appendContainsMany' }],
+    batch: () => ({
+      refused: 'invalid-input',
+      message: 'the output could not be computed',
+      reason: 'invalid-params',
+      landed: true,
+    }),
+  });
+  let report: McpCallReport = {};
+  let result = await call({ card: CARD, name: 'addNote' }, realmAccess, report);
+  assert.equal(result.isError, undefined);
+  let answer = result.structuredContent as Record<string, unknown>;
+  assert.equal(answer.saved, 'unknown');
+  assert.equal(answer.writeId, report.writeId);
+  assert.equal(answer.error, 'the output could not be computed');
+  assert.match(answer.next as string, /Read the target before retrying/);
+});
+
+test('a write to a card inside .git or .history is refused, and nothing is sent', async () => {
+  for (let card of [`${REALM}.git/config`, `${REALM}.his%74ory/x`]) {
+    let { realmAccess, seen } = access();
+    let result = await call(
+      { card, name: 'update', payload: { content: 'x' } },
+      realmAccess,
+    );
+    assert.equal(
+      (result.structuredContent as { refused?: string }).refused,
+      'invalid-input',
+      card,
+    );
+    assert.equal(seen.batches.length, 0, card);
+  }
+});
+
+test('an operation whose base is unknown is not answered as saving a card it only names', async () => {
+  let { realmAccess } = access({
+    definitionRefused: true,
+    batch: (input) => ({
+      'atomic:results': [
+        { data: { type: 'card', id: CARD, attributes: { nickname: 'Mango' } } },
+      ],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let answer = (await call({ card: CARD, name: 'peek' }, realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, []);
+  assert.deepEqual(answer.result, {
+    data: { type: 'card', id: CARD, attributes: { nickname: 'Mango' } },
+  });
+  assert.equal(answer.next, 'Nothing was saved.');
+});
+
+test("an unknown name's list leaves out operations that call an outside service", async () => {
+  let { realmAccess } = access({
+    operations: [
+      { name: 'status', base: 'callApi' },
+      { name: 'rename', base: 'transform' },
+    ],
+    batch: () => ({
+      refused: 'not-found',
+      message: 'there is no operation named "fly"',
+      reason: 'unknown-operation',
+      available: ['status', 'rename', 'read'],
+    }),
+  });
+  let answer = (await call({ card: CARD, name: 'fly' }, realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.equal(
+    answer.next,
+    'Run one of the operations you may run on it: rename, read.',
+  );
+});

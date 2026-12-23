@@ -1512,13 +1512,15 @@ async function resolveUngated(
           ...Object.entries(definition?.operations ?? {})
             .filter(
               ([, declaredOne]) =>
-                !declaredOne.invalid && runsOn(target, declaredOne.base),
+                !declaredOne.invalid &&
+                runsInBatchOn(target, declaredOne.base, declaredOne.of),
             )
             .map(([declaredName]) => declaredName),
           ...(Object.keys(ALLOWED_BASE_OPERATIONS[kind]) as BaseOperation[])
             .filter(
               (builtIn) =>
-                !own(DECLARATION_ONLY, builtIn) && runsOn(target, builtIn),
+                !own(DECLARATION_ONLY, builtIn) &&
+                runsInBatchOn(target, builtIn, undefined),
             )
             .map(String),
         ]),
@@ -2651,12 +2653,25 @@ export class UnknownOperationFailure extends OperationFailure {
   }
 }
 
-// Whether an operation on `base` runs on this kind of target: a create and a
-// saved search run on a type, which is only what a create mints from and a
-// search runs over, and every other behavior runs against a stored card or
-// file.
-function runsOn(target: OperationTarget, base: BaseOperation): boolean {
-  return (target.kind === 'type') === (base === 'create' || base === 'query');
+// Whether an operation on `base` runs in an operations batch on this kind of
+// target, which is what a refusal of an unknown name in a batch offers in its
+// place. A saved search and a read of stored bytes never run in a batch
+// (`assertTravelsInEnvelope`). A type is only what a create mints from, and
+// every other behavior runs against a stored card or file, where a create
+// runs too when it names the type it mints (`of`): it reads the card for
+// context.
+function runsInBatchOn(
+  target: OperationTarget,
+  base: BaseOperation,
+  of: CodeRef | undefined,
+): boolean {
+  if (base === 'query' || base === 'readSource') {
+    return false;
+  }
+  if (target.kind === 'type') {
+    return base === 'create';
+  }
+  return base !== 'create' || of !== undefined;
 }
 
 function targetId(target: OperationTarget): string | undefined {
