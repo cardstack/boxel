@@ -1531,16 +1531,13 @@ export function handleAutomationPreviewFile(args: CreateRoutesArgs): Handler {
 // and `days` how many days it billed, which can be fewer than the days from
 // `firstDay` to `day` when the daily job missed a day. `fileBytes` and `indexBytes` are the bytes measured on each billed
 // day, averaged over those days. A charge whose measured days are gone lists
-// its own day as `firstDay`, with no days and no bytes. `readBytes` and
-// `writtenBytes` are the file traffic the charge billed, over all its days.
+// its own day as `firstDay`, with no days and no bytes.
 export interface StorageChargeListed {
   day: string;
   firstDay: string;
   days: number;
   fileBytes: number;
   indexBytes: number;
-  readBytes: number;
-  writtenBytes: number;
   credits: number;
 }
 
@@ -1596,23 +1593,9 @@ async function storageCharges(
        to_char(COALESCE(MIN(d.day), s.charge_day), 'YYYY-MM-DD') AS first_day,
        COUNT(d.day) AS days,
        COALESCE(SUM(d.file_bytes), 0) AS file_byte_days,
-       COALESCE(SUM(d.index_bytes), 0) AS index_byte_days,
-       MAX(t.read_bytes) AS read_bytes,
-       MAX(t.written_bytes) AS written_bytes
+       COALESCE(SUM(d.index_bytes), 0) AS index_byte_days
      FROM spans s
      LEFT JOIN switched_on o ON true
-     LEFT JOIN LATERAL (
-       SELECT COALESCE(SUM(t.read_bytes), 0) AS read_bytes,
-         COALESCE(SUM(t.written_bytes), 0) AS written_bytes
-       FROM automation_file_traffic_days t
-       WHERE t.automation_id =`,
-    param(automationId),
-    'AND t.realm =',
-    param(realm),
-    `AND t.day <= s.charge_day
-         AND (s.previous_day IS NULL OR t.day > s.previous_day)
-         AND (o.day IS NULL OR s.charge_day < o.day OR t.day >= o.day)
-     ) t ON true
      LEFT JOIN automation_storage_days d
        ON d.automation_id =`,
     param(automationId),
@@ -1644,16 +1627,14 @@ async function storageCharges(
       days,
       fileBytes: days ? Math.round(Number(row.file_byte_days) / days) : 0,
       indexBytes: days ? Math.round(Number(row.index_byte_days) / days) : 0,
-      readBytes: Number(row.read_bytes),
-      writtenBytes: Number(row.written_bytes),
       credits: Number(row.credits),
     };
   });
   return { charges, more: Boolean(older) };
 }
 
-// The file traffic the automation's runs have caused this UTC month, and what
-// it costs, charged so far or not.
+// The file traffic the automation's own runs (not Previews or Run nows) have
+// caused this UTC month, and what it costs, charged so far or not.
 async function fileTrafficThisMonth(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
@@ -1663,7 +1644,7 @@ async function fileTrafficThisMonth(
     `SELECT COALESCE(SUM(read_bytes), 0) AS read_bytes,
        COALESCE(SUM(written_bytes), 0) AS written_bytes,
        COALESCE(SUM(credits), 0) AS credits
-     FROM automation_file_traffic_days WHERE automation_id =`,
+     FROM automation_file_traffic_days WHERE NOT by_hand AND automation_id =`,
     param(automationId),
     'AND realm =',
     param(realm),

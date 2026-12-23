@@ -22,11 +22,10 @@ import {
   waitForKeyApproval,
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
-import { automationCreditsSince } from '@cardstack/runtime-common/automation-spend';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import { addToCreditsLedger } from '@cardstack/billing/billing-queries';
 import { insertUser, setupDB } from './helpers/index.ts';
-import { meteredChargesFor, recordPricing } from '../lib/metered-charge.ts';
+import { meteredChargesFor } from '../lib/metered-charge.ts';
 import { BYTES_PER_GB, readPricing, type Pricing } from '../lib/pricing.ts';
 
 const REALM_URL = 'http://127.0.0.1:4444/payroll/';
@@ -157,10 +156,10 @@ module(basename(import.meta.filename), function (hooks) {
     }
   }
 
-  async function measuredDays(table = 'automation_storage_days') {
+  async function measuredDays() {
     return (
       (await dbAdapter.execute(
-        `SELECT to_char(day, 'YYYY-MM-DD') AS day FROM ${table}
+        `SELECT to_char(day, 'YYYY-MM-DD') AS day FROM automation_storage_days
          WHERE automation_id = $1 ORDER BY day`,
         { bind: [AUTOMATION] },
       )) as { day: string }[]
@@ -178,24 +177,6 @@ module(basename(import.meta.filename), function (hooks) {
       REALM_URL,
       { runId: RUN_ID, automationId: AUTOMATION },
       [path],
-    );
-  }
-
-  // What the realm servers counted on `day`, in GB.
-  async function countedTraffic(day: string, read: number, written: number) {
-    await dbAdapter.execute(
-      `INSERT INTO automation_file_traffic_days
-         (automation_id, day, realm, read_bytes, written_bytes, credits)
-       VALUES ($1, $2::date, $3, $4, $5, 0)`,
-      {
-        bind: [
-          AUTOMATION,
-          day,
-          REALM,
-          read * BYTES_PER_GB,
-          written * BYTES_PER_GB,
-        ],
-      },
     );
   }
 
@@ -265,43 +246,8 @@ module(basename(import.meta.filename), function (hooks) {
       usage.map((row) => [row.unit, Number(row.quantity).toFixed(9)]),
       [
         ['database_storage_gb_months', (0).toFixed(9)],
-        ['file_read_gb', (0).toFixed(9)],
         ['file_storage_gb_months', gbMonths.toFixed(9)],
-        ['file_written_gb', (0).toFixed(9)],
       ],
-    );
-  });
-
-  test("a charge prices the file traffic of the days it covers, which a credit cap doesn't count again", async function (assert) {
-    await recordPricing(dbAdapter, pricing);
-    await switchOn('2026-11-10');
-    await createdFile('logs/sync.jsonl', BYTES_PER_GB);
-    await countedTraffic('2026-11-09', 7, 7);
-    await countedTraffic('2026-11-10', 3, 1);
-    await countedTraffic('2026-11-11', 5, 5);
-
-    let [result] = await charge('2026-11-10');
-
-    assert.strictEqual(result.outcome, 'charged');
-    assert.strictEqual(result.fileReadGb, 3);
-    assert.strictEqual(result.fileWrittenGb, 1);
-    // 3 GB read at $0.03 and 1 GB written at $0.06, × 2, × 1,000 credits per
-    // dollar, is 300 credits, beside 19.71 for the file.
-    let [{ credits }] = await storageCharges();
-    assert.strictEqual(credits, 320);
-
-    // What the next day's cap counts of the charge, which is written that day:
-    // all but the share that paid for traffic.
-    let counted = await automationCreditsSince(
-      dbAdapterQuerier(dbAdapter),
-      AUTOMATION,
-      Date.UTC(2026, 10, 11) / 1000,
-    );
-    let storage = (0.3 * 2 * 1000) / DAYS_PER_AVERAGE_MONTH;
-    let expected = (320 * storage) / (storage + 300);
-    assert.true(
-      Math.abs(counted - expected) < 1e-6,
-      `${counted} is ${expected}`,
     );
   });
 
@@ -458,15 +404,9 @@ module(basename(import.meta.filename), function (hooks) {
           { bind: [AUTOMATION, day, REALM] },
         );
       }
-      for (let day of ['2026-11-10', '2026-11-11', '2026-11-12']) {
-        await countedTraffic(day, 1, 1);
-      }
 
       assert.true(await remove(), 'the automation is removed');
       assert.deepEqual(await measuredDays(), ['2026-11-10']);
-      assert.deepEqual(await measuredDays('automation_file_traffic_days'), [
-        '2026-11-10',
-      ]);
     });
   }
 

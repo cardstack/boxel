@@ -964,14 +964,19 @@ module(basename(import.meta.filename), function (hooks) {
     read: number,
     written: number,
     credits: number,
+    { payer = OWNER, byHand = false, realmURL = realm.url } = {},
   ) {
     await query(dbAdapter, [
-      'INSERT INTO automation_file_traffic_days (automation_id, day, realm, read_bytes, written_bytes, credits) VALUES (',
+      'INSERT INTO automation_file_traffic_days (automation_id, day, payer, by_hand, realm, read_bytes, written_bytes, credits) VALUES (',
       param(rri(automationURL())),
       ',',
       param(day),
       '::date,',
-      param(ri(realm.url)),
+      param(payer),
+      ',',
+      param(byHand),
+      ',',
+      param(ri(realmURL)),
       ',',
       param(read),
       ',',
@@ -1104,8 +1109,6 @@ module(basename(import.meta.filename), function (hooks) {
             days: 0,
             fileBytes: 0,
             indexBytes: 0,
-            readBytes: 0,
-            writtenBytes: 0,
             credits: 2,
           },
           {
@@ -1114,8 +1117,6 @@ module(basename(import.meta.filename), function (hooks) {
             days: 0,
             fileBytes: 0,
             indexBytes: 0,
-            readBytes: 0,
-            writtenBytes: 0,
             credits: 2,
           },
         ],
@@ -1129,13 +1130,14 @@ module(basename(import.meta.filename), function (hooks) {
       });
       await countedTraffic(daysAgo(0), 5000, 600, 1.5);
       await countedTraffic(daysAgo(40), 9000, 900, 9);
+      await countedTraffic(daysAgo(0), 7000, 700, 7, { byHand: true });
       response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
         automation: automationURL(),
       });
       assert.deepEqual(
         response.body.data.attributes.trafficThisMonth,
         { readBytes: 5000, writtenBytes: 600, credits: 1.5 },
-        "this month's traffic, before any charge for it",
+        "this month's traffic of the automation's own runs, before any charge for it",
       );
     });
 
@@ -1179,17 +1181,6 @@ module(basename(import.meta.filename), function (hooks) {
           ')',
         ]);
       }
-      // Traffic isn't measured by the daily job, so a day it missed has some.
-      for (let [day, read, written] of [
-        [d(-2), 1, 1],
-        [d(0), 10, 1],
-        [d(2), 20, 2],
-        [d(3), 40, 4],
-        [d(5), 80, 8],
-        [d(6), 160, 16],
-      ] as const) {
-        await countedTraffic(day, read, written, 0.25);
-      }
       let owner = await ownerUser();
       for (let day of [d(2), d(5)]) {
         let spent = await spendCredits(dbAdapter, owner.id, 1, {
@@ -1218,8 +1209,6 @@ module(basename(import.meta.filename), function (hooks) {
           days: 2,
           fileBytes: 5000,
           indexBytes: 50,
-          readBytes: 120,
-          writtenBytes: 12,
           credits: 1,
         },
         {
@@ -1228,8 +1217,6 @@ module(basename(import.meta.filename), function (hooks) {
           days: 3,
           fileBytes: 2000,
           indexBytes: 200,
-          readBytes: 30,
-          writtenBytes: 3,
           credits: 1,
         },
       ]);
@@ -1526,9 +1513,17 @@ module(basename(import.meta.filename), function (hooks) {
         day: daysAgo(1),
         pricingVersion: 'test',
       });
-      // Traffic counts on the day it happened, charged or not.
+      // Traffic counts on the day it happened, charged or not, and the charge
+      // for it doesn't count again on the day after.
       await countedTraffic(daysAgo(0), 5000, 600, 1.5);
       await countedTraffic(daysAgo(2), 5000, 600, 2.5);
+      await spendCredits(dbAdapter, owner.id, 3, {
+        kind: 'file_traffic',
+        realm: ri(realm.url),
+        automationId: rri(automationURL()),
+        day: daysAgo(2),
+        pricingVersion: 'test',
+      });
       // A Run now is charged to whoever clicked, so it isn't counted.
       let runNow = await newRun(OWNER);
       await spendCredits(dbAdapter, owner.id, 40, {
@@ -1783,6 +1778,13 @@ module(basename(import.meta.filename), function (hooks) {
         usd: 0.009,
         estimated: false,
       });
+      // The file traffic of the Run nows and the Preview, each on its
+      // clicker's account.
+      await countedTraffic(daysAgo(0), 5000, 600, 0.5, { byHand: true });
+      await countedTraffic(daysAgo(0), 5000, 600, 1.5, {
+        payer: WRITER,
+        byHand: true,
+      });
       // A Run now recorded in another realm, whose clicker writes that
       // realm, isn't this realm's.
       let elsewhere = await createAutomationRun(dbAdapter, {
@@ -1799,6 +1801,10 @@ module(basename(import.meta.filename), function (hooks) {
         runId: elsewhere.id,
         realm: ri(OTHER_REALM),
       });
+      await countedTraffic(daysAgo(1), 5000, 600, 8, {
+        byHand: true,
+        realmURL: OTHER_REALM,
+      });
 
       let response = await costGet(WRITER);
       assert.strictEqual(response.status, 200, response.text);
@@ -1814,8 +1820,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         todays.byHand,
         {
-          credits: { ai: 17, runTime: 3, indexing: 1 },
-          total: 21,
+          credits: { ai: 17, runTime: 3, indexing: 1, fileTraffic: 2 },
+          total: 23,
           runs: 2,
         },
         'today’s Run now and Preview, with the earlier Run now’s batch',

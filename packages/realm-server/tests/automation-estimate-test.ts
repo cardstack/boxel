@@ -212,6 +212,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(estimate([]).uncountedChargeKinds, [
         'run_indexing',
         'storage',
+        'file_traffic',
       ]);
     });
 

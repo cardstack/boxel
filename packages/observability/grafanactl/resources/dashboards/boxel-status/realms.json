@@ -774,7 +774,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Each automation in the realm: the automation's payer and state now, and the runs the automation started and the credits the automation's charges drew in the time range. State reads \"switched off\" when an automation charged in the time range and someone has since switched the automation off. Credits charged adds up the run, run indexing, storage, AI and batched AI charges that name the automation or one of the automation's runs, whoever paid. File traffic is the data the automation's runs read from and wrote to the realm servers' shared filesystem, counted by UTC day, charged so far or not; its credits come with the storage charge.",
+        "description": "Each automation in the realm: the automation's payer and state now, and the runs the automation started and the credits the automation's charges drew in the time range. State reads \"switched off\" when an automation charged in the time range and someone has since switched the automation off. Credits charged adds up the run, run indexing, storage, file traffic, AI and batched AI charges that name the automation or one of the automation's runs, whoever paid. File traffic is the data the automation's runs read from and wrote to the realm servers' shared filesystem, counted by UTC day, charged so far or not; Boxel charges for it the day after.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1057,7 +1057,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The credit ledger entries that name the realm in the time range, by charge kind and payer. Charges counts each charge once, however many credit buckets the charge drew on. Only consumption entries name a realm: run, run indexing, storage and batched AI entries always name the realm, and an AI entry names the realm when the AI request's caller named the realm. Of which file traffic shows how much of the storage charges paid for the data the automations' runs read and wrote, rather than for the files stored.",
+        "description": "The credit ledger entries that name the realm in the time range, by charge kind and payer. Charges counts each charge once, however many credit buckets the charge drew on. Only consumption entries name a realm: run, run indexing, storage, file traffic and batched AI entries always name the realm, and an AI entry names the realm when the AI request's caller named the realm.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1155,18 +1155,6 @@
                   "value": "Last entry"
                 }
               ]
-            },
-            {
-              "matcher": {
-                "id": "byName",
-                "options": "file_traffic"
-              },
-              "properties": [
-                {
-                  "id": "displayName",
-                  "value": "Of which file traffic"
-                }
-              ]
             }
           ]
         },
@@ -1200,7 +1188,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT l.charge_kind AS kind,\n       u.matrix_user_id AS payer,\n       COUNT(DISTINCT COALESCE(l.charge_id, l.id)) AS charges,\n       COALESCE(-SUM(l.credit_amount) FILTER (WHERE l.credit_amount < 0), 0) AS charged,\n       ROUND(-SUM(l.credit_amount * traffic.share), 1) AS file_traffic,\n       to_timestamp(MAX(l.created_at)) AS last_charged\n  FROM credits_ledger l\n  LEFT JOIN LATERAL (\n    SELECT SUM(g.quantity * p.usd_per_unit) FILTER (WHERE g.unit IN ('file_read_gb', 'file_written_gb'))\n             / NULLIF(SUM(g.quantity * p.usd_per_unit), 0) AS share\n      FROM credit_charge_usage g\n      JOIN pricing_version_rates p ON p.pricing_version = l.pricing_version AND p.unit = g.unit\n     WHERE g.charge_id = l.charge_id\n  ) traffic ON l.charge_kind = 'storage'\n  LEFT JOIN users u ON u.id = l.user_id\n WHERE l.realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n   AND $__unixEpochFilter(l.created_at)\n GROUP BY 1, 2\n ORDER BY charged DESC, kind, payer;",
+            "rawSql": "SELECT l.charge_kind AS kind,\n       u.matrix_user_id AS payer,\n       COUNT(DISTINCT COALESCE(l.charge_id, l.id)) AS charges,\n       COALESCE(-SUM(l.credit_amount) FILTER (WHERE l.credit_amount < 0), 0) AS charged,\n       to_timestamp(MAX(l.created_at)) AS last_charged\n  FROM credits_ledger l\n  LEFT JOIN users u ON u.id = l.user_id\n WHERE l.realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n   AND $__unixEpochFilter(l.created_at)\n GROUP BY 1, 2\n ORDER BY charged DESC, kind, payer;",
             "refId": "A"
           }
         ],
@@ -1212,7 +1200,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Every charge that names the realm in the time range, newest first, with the payer. Credits charged shows the credits the charge drew from the payer's balance. Credit buckets shows how the charge split across the payer's plan allowance, daily credit and extra credit. The reference columns show what the charge paid for: the run's automation and trigger, the run, the AI batch, or the storage day. Usage priced lists the usage that the charge's pricing version priced: tab-seconds, worker-seconds, GB downloaded, GB-months stored, GB of file traffic read and written, and the AI provider's cost and tokens.",
+        "description": "Every charge that names the realm in the time range, newest first, with the payer. Credits charged shows the credits the charge drew from the payer's balance. Credit buckets shows how the charge split across the payer's plan allowance, daily credit and extra credit. The reference columns show what the charge paid for: the run's automation and trigger, the run, the AI batch, or the day of a storage or file traffic charge. Usage priced lists the usage that the charge's pricing version priced: tab-seconds, worker-seconds, GB downloaded, GB-months stored, GB of file traffic read and written, and the AI provider's cost and tokens.",
         "fieldConfig": {
           "defaults": {
             "color": {

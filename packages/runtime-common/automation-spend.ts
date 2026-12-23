@@ -25,27 +25,6 @@ import {
 // when the batch was billed, not by when its run was created.
 const CHARGE_LAG_SECONDS = 2 * 24 * 60 * 60;
 
-// The part of a storage charge `l` that paid for file traffic: the traffic's
-// share of what the charge's usage costs at the charge's pricing version, or
-// none when either wasn't recorded.
-//
-// Traffic can cost most of an automation's day, and its charge is written the
-// day after, so it counts on the day it happened, from what the realm servers
-// counted (`automation_file_traffic_days`). The storage charge that later pays
-// for it counts without it, or a day of heavy traffic would use up the next
-// day's cap as well.
-const STORAGE_TRAFFIC_SHARE = `LEFT JOIN LATERAL (
-  SELECT COALESCE(
-    SUM(u.quantity * p.usd_per_unit)
-      FILTER (WHERE u.unit IN ('file_read_gb', 'file_written_gb'))
-    / NULLIF(SUM(u.quantity * p.usd_per_unit), 0), 0) AS share
-  FROM credit_charge_usage u JOIN pricing_version_rates p
-    ON p.pricing_version = l.pricing_version AND p.unit = u.unit
-  WHERE u.charge_id = l.charge_id
-) traffic ON true`;
-const STORAGE_WITHOUT_TRAFFIC =
-  'COALESCE(-SUM(l.credit_amount * (1 - traffic.share)), 0)';
-
 // The UTC day `since` (unix seconds) falls in.
 function utcDate(since: number): Expression {
   return ['(to_timestamp(', param(since), ") AT TIME ZONE 'UTC')::date"];
@@ -53,9 +32,10 @@ function utcDate(since: number): Expression {
 
 // What the automation was charged since `since` (unix seconds), across every
 // charge kind that names it: everything its runs were charged, leaving out
-// Previews and Run nows, plus its batches, its storage, and what the file
-// traffic of every run, charged so far or not, costs from the UTC day `since`
-// falls in.
+// Previews and Run nows, plus its batches, its storage, and what its runs'
+// file traffic costs from the UTC day `since` falls in. Traffic can cost most of an
+// automation's day and is charged the day after, so it counts on the day it
+// happened, charged so far or not, and its charge isn't counted.
 export async function automationCreditsSince(
   querier: Querier,
   automationId: string,
@@ -128,8 +108,7 @@ export async function automationCreditsSinceFor(
   // The literal kind and the null references match the charge-once index's
   // partial predicate and leading columns, so the planner can use it.
   let storage = (await querier([
-    `SELECT l.automation_id, ${STORAGE_WITHOUT_TRAFFIC} AS spent FROM credits_ledger l`,
-    STORAGE_TRAFFIC_SHARE,
+    'SELECT l.automation_id, COALESCE(-SUM(l.credit_amount), 0) AS spent FROM credits_ledger l',
     "WHERE l.charge_kind = 'storage' AND l.run_id IS NULL AND l.batch_id IS NULL",
     'AND l.automation_id IN',
     ...ids,
@@ -141,7 +120,7 @@ export async function automationCreditsSinceFor(
   ] as Expression)) as { automation_id: string; spent: unknown }[];
   let traffic = (await querier([
     'SELECT automation_id, SUM(credits) AS spent FROM automation_file_traffic_days',
-    'WHERE automation_id IN',
+    'WHERE NOT by_hand AND automation_id IN',
     ...ids,
     'AND day >=',
     ...utcDate(since),
@@ -197,8 +176,8 @@ export function utcMonthStart(now: number): number {
 // The kinds an automation's cost is split into for a reader: its AI requests
 // (batched or not), its runs' prerender-tab time, the data its runs' outside
 // calls downloaded, the indexing its runs' saved files caused, its storage,
-// and the file system traffic its runs caused, which the ledger charges with
-// its storage. A charge of a kind the ledger gains later reads as `other`.
+// and the file system traffic its runs caused. A charge of a kind the ledger
+// gains later reads as `other`.
 export const AUTOMATION_COST_KINDS = [
   'ai',
   'runTime',
@@ -339,14 +318,13 @@ async function creditsByDay(
     ...runsInScope(),
     'GROUP BY 1',
   ] as Expression)) as { day: string; credits: unknown }[];
-  // Storage and file traffic are the automation's own, charged to its payer,
-  // so only the counted scope has any.
+  // Storage is the automation's own, charged to its payer, so only the
+  // counted scope has any.
   let storage = !scope.counted
     ? []
     : ((await querier([
         `SELECT ${day('l.created_at')} AS day,`,
-        `${STORAGE_WITHOUT_TRAFFIC} AS credits FROM credits_ledger l`,
-        STORAGE_TRAFFIC_SHARE,
+        'COALESCE(-SUM(l.credit_amount), 0) AS credits FROM credits_ledger l',
         "WHERE l.charge_kind = 'storage' AND l.run_id IS NULL AND l.batch_id IS NULL",
         'AND l.automation_id =',
         param(automationId),
@@ -356,15 +334,18 @@ async function creditsByDay(
         param(since),
         'GROUP BY 1',
       ] as Expression)) as { day: string; credits: unknown }[]);
-  let traffic = !scope.counted
-    ? []
-    : ((await querier([
-        "SELECT to_char(day, 'YYYY-MM-DD') AS day, credits",
-        'FROM automation_file_traffic_days WHERE automation_id =',
-        param(automationId),
-        'AND day >=',
-        ...utcDate(since),
-      ] as Expression)) as { day: string; credits: unknown }[]);
+  let traffic = (await querier([
+    "SELECT to_char(day, 'YYYY-MM-DD') AS day, SUM(credits) AS credits",
+    'FROM automation_file_traffic_days WHERE automation_id =',
+    param(automationId),
+    'AND day >=',
+    ...utcDate(since),
+    'AND',
+    ...(scope.counted
+      ? ['NOT by_hand']
+      : ['by_hand AND realm =', param(scope.realm)]),
+    'GROUP BY 1',
+  ] as Expression)) as { day: string; credits: unknown }[];
   let started = (await querier([
     "SELECT to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,",
     'COUNT(*) AS runs FROM automation_runs r',

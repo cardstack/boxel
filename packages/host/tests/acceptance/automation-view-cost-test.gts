@@ -584,12 +584,12 @@ module('Acceptance | automation view | cost', function (hooks) {
       .dom(day)
       .hasAttribute(
         'aria-label',
-        'Monday, January 14: 6 credits the limits count, AI 6, 1 run, Run now and Preview 30 credits, AI 30, 3 Run nows and Previews, which Boxel charges to the person who clicks',
+        'Monday, January 14: 6 credits the limits count, AI 6, 1 run, Run now and Preview 30 credits, AI 30, 3 Run nows and Previews, which Boxel charges to the person who starts the run',
       );
     assert
       .dom(`${DAYS} [data-test-automation-cost-by-hand-legend]`)
       .hasText(
-        'Faded and hatched: Run now and Preview, which Boxel charges to the person who clicks',
+        'Faded and hatched: Run now and Preview, which Boxel charges to the person who starts the run',
       );
     assert
       .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
@@ -607,7 +607,7 @@ module('Acceptance | automation view | cost', function (hooks) {
     assert
       .dom(`${tip} [data-test-automation-cost-tip-by-hand]`)
       .hasText(
-        '30 credits Run now and Preview AI 30 3 Run nows and Previews, which Boxel charges to the person who clicks',
+        '30 credits Run now and Preview AI 30 3 Run nows and Previews, which Boxel charges to the person who starts the run',
       );
 
     let byHandCells = Array.from(
@@ -644,7 +644,7 @@ module('Acceptance | automation view | cost', function (hooks) {
       .dom('[data-test-automation-cost-bar="2030-01-15"]')
       .hasAttribute(
         'aria-label',
-        'Today, Tuesday, January 15: 0 credits the limits count, 0 runs, Run now and Preview 12 credits, AI 12, 1 Run now or Preview, which Boxel charges to the person who clicks',
+        'Today, Tuesday, January 15: 0 credits the limits count, 0 runs, Run now and Preview 12 credits, AI 12, 1 Run now or Preview, which Boxel charges to the person who starts the run',
       );
     assert
       .dom(

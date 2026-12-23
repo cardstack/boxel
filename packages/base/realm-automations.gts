@@ -500,7 +500,7 @@ export function automationNoticeText(
       };
     case 'waiting-for-credits':
       return {
-        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight and unsettled batched AI hold.`,
+        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight, unsettled batched AI and uncharged file traffic hold.`,
         fix: 'Boxel checks the payer’s available credits again each minute, and the automation runs again once they cover a run. The payer can add credits.',
       };
     case 'credential-rejected':

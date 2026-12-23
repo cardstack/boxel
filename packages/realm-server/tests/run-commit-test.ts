@@ -196,11 +196,6 @@ module(basename(import.meta.filename), function (hooks) {
       realm,
       OWNER,
     );
-    await dbAdapter.execute(
-      `INSERT INTO automations (automation_id, realm, payer, caps_snapshot, scheduled_since)
-       VALUES ($1, $2, $3, '{}'::jsonb, now())`,
-      { bind: [run.automationId, run.realm, OWNER] },
-    );
     let traffic = async () => {
       await recordFileTraffic(dbAdapter);
       let [row] = (await dbAdapter.execute(

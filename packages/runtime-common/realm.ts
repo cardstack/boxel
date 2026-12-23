@@ -3573,8 +3573,8 @@ export interface RealmAdapter {
   revalidateDirectory(path: LocalPath): Promise<void>;
 
   // Runs `work` with every file operation it starts counted for an automation
-  // run, whose automation's payer is charged for the traffic (ADR 072), or
-  // for none when `runId` is undefined. Absent where files cost nothing to
+  // run, or for none when `runId` is undefined. The person the run acts as is
+  // charged for the traffic (ADR 072). Absent where files cost nothing to
   // reach.
   countFilesFor?<T>(runId: string | undefined, work: () => T): T;
 

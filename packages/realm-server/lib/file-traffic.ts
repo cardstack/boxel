@@ -1,5 +1,5 @@
-// Counts the file system traffic each automation run causes, which its
-// automation's payer is charged for with the daily storage charge (ADR 072).
+// Counts the file system traffic each automation run causes, which the person
+// the run acts as is charged for once a day (ADR 072).
 //
 // Files sit on a network file system that meters every operation, and one that
 // moves few bytes is metered at a minimum: a lookup, a listing or a rename as
@@ -23,6 +23,7 @@ import {
   query,
   type DBAdapter,
 } from '@cardstack/runtime-common';
+import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
 import { BYTES_PER_GB } from '@cardstack/runtime-common/metered-charges';
 import { exactMeteredCredits } from './metered-charge.ts';
 import { currentPricing, type Pricing } from './pricing.ts';
@@ -98,10 +99,11 @@ function add(key: string, { read, written }: Traffic) {
   }
 }
 
-// Adds what was counted since the last call to each run's automation's row for
-// the day, with what the traffic costs at `pricing`, which is what a credit
-// cap counts until the day is charged. Traffic of a run whose automation is
-// switched off has no payer, and is dropped.
+// Adds what was counted since the last call to the day's row for each run's
+// automation and the person the run acts as, who is charged for the run: the
+// automation's payer for its own runs, and whoever clicked for a Preview or a
+// Run now (`by_hand`). `credits` is what the traffic costs at `pricing`, which
+// the credit caps and the person's balance count until it is charged.
 export async function recordFileTraffic(
   dbAdapter: DBAdapter,
   pricing: Pricing | undefined = currentPricing(),
@@ -122,21 +124,21 @@ export async function recordFileTraffic(
     try {
       await query(dbAdapter, [
         `INSERT INTO automation_file_traffic_days AS t
-           (automation_id, day, realm, read_bytes, written_bytes, credits)
-         SELECT a.automation_id,`,
+           (automation_id, day, payer, by_hand, realm, read_bytes,
+            written_bytes, credits)
+         SELECT r.automation_id,`,
         param(day),
-        '::date, a.realm,',
+        '::date, r.acts_as, r.trigger =',
+        param(MANUAL_RUN_TRIGGER),
+        ', r.realm,',
         param(traffic.read),
         '::bigint,',
         param(traffic.written),
         '::bigint,',
         param(credits),
-        `::numeric
-         FROM automation_runs r
-         JOIN automations a ON a.automation_id = r.automation_id
-         WHERE r.id =`,
+        '::numeric FROM automation_runs r WHERE r.id =',
         param(runId),
-        `ON CONFLICT (automation_id, day) DO UPDATE SET
+        `ON CONFLICT (automation_id, day, payer, by_hand) DO UPDATE SET
            read_bytes = t.read_bytes + EXCLUDED.read_bytes,
            written_bytes = t.written_bytes + EXCLUDED.written_bytes,
            credits = t.credits + EXCLUDED.credits`,

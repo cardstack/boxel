@@ -484,7 +484,7 @@ SELECT state, pause_reason, paused_by, payer, next_run, scheduled_since,
 - `paused` with `too-many-files`: the automation's runs keep creating files nobody deletes. The query under _Pausing for too many files_ counts them by folder. Delete files it no longer needs, change the script to update files or write to fewer of them, then resume.
 - `active` with a null `next_run`: only webhook triggers, or none left that the schedule can place.
 - `waiting-for-key-approval`: a key approval one of its operations needs is missing or no longer matches. `GET /_automation-switch-on` answers `keyApprovals` (each operation's state and who can approve what is missing); `SELECT binding_id, approved_by, scope_key, caps, version FROM automation_key_approvals WHERE automation_id = '<id>'` shows what was approved, to compare with the card now; a null `scope_key` matches nothing, so its key's owner approves again. `SELECT recipient, operations, read_at FROM automation_key_approval_notices WHERE automation_id = '<id>'` shows who was asked, and about what.
-- `waiting-for-credits`: the payer's last run was refused with `insufficient-credits`. Its due runs still start and are refused until the payer's balance, less what their runs in flight and unsettled batches hold, reaches the run's minimum balance (the `pricing` skill, _The minimum balance and the credit caps_). The first run admitted makes it `active`.
+- `waiting-for-credits`: the payer's last run was refused with `insufficient-credits`. Its due runs still start and are refused until the payer's balance, less what their runs in flight, unsettled batches and uncharged file traffic hold, reaches the run's minimum balance (the `pricing` skill, _The minimum balance and the credit caps_). The first run admitted makes it `active`.
 - A run canceled with no `canceled_by`: an automatic pause, or the index hook's remove, canceled it; its `error_reason` names which.
 
 ### Pausing after repeated failures
@@ -2506,7 +2506,7 @@ spending hook. A worker without them refuses every run as
 | `credential-rejected`                                                             | The vendor refused the key or connection the operation uses, or its OAuth client is broken (see the `oauth-connections` skill). The realm records the credential on the run (`credential_*`) before answering                                                                                                                                                                                                   | Reconnect or replace the key                                                                                           |
 | any other `automationAdmission` code (`target-not-found`, `invalid-operation`, …) | The declared operation can't be found or lowered for the run's identity                                                                                                                                                                                                                                                                                                                                         | Fix the card's declaration or the operation's module                                                                   |
 | `run-admission-failed`, `run-admission-unavailable`                               | The worker couldn't ask the realm (the realm's answer is in `error_message`), or the realm has no `admitAutomation` (a published realm)                                                                                                                                                                                                                                                                         | Look at the realm server's log for the `_run-admission` request                                                        |
-| `insufficient-credits`                                                            | The spending check (`AutomationAdmissionChecks.admitSpending`, last): the run's identity's balance, less what their other runs in flight and unsettled batches hold, is below the run's minimum balance. A payer's run also moves the automation to `waiting-for-credits`                                                                                                                                       | The person adds credits; the next due run is admitted (the `pricing` skill)                                            |
+| `insufficient-credits`                                                            | The spending check (`AutomationAdmissionChecks.admitSpending`, last): the run's identity's balance, less what their other runs in flight, unsettled batches and uncharged file traffic hold, is below the run's minimum balance. A payer's run also moves the automation to `waiting-for-credits`                                                                                                               | The person adds credits; the next due run is admitted (the `pricing` skill)                                            |
 | `daily-credit-cap-reached`, `monthly-credit-cap-reached`                          | The spending check: what the automation was charged this UTC day or month, plus what its other runs in flight and its unsettled batches hold, reached the caps snapshot's `dailyCredits` or `monthlyCredits`. Only a trigger's or batch's run is held to them                                                                                                                                                   | The day or month turns; or a direct writer raises the cap on the card and resumes the automation                       |
 | `pricing-unavailable`                                                             | The spending check: the worker's pricing check failed, so it admits no run (ADR 029 §1.3)                                                                                                                                                                                                                                                                                                                       | Fix the `PRICING_*` values and restart the worker (the `pricing` skill)                                                |
 
@@ -2989,16 +2989,14 @@ prices) with `pricingVersion`; and `charges`, the storage charges in
 most once a day, and every month listed is whole). A charge covers the days since the
 previous one and is written once those days cost a whole credit (_The daily
 storage charge_ in the `pricing` skill), so each one lists its span:
-`{ day, firstDay, days, fileBytes, indexBytes, readBytes, writtenBytes,
-credits }`, where `day` is the
+`{ day, firstDay, days, fileBytes, indexBytes, credits }`, where `day` is the
 charge's last day (the day the ledger names it by), `firstDay` the first day
 it billed, `days` how many days it billed (fewer than the span when the
 daily job missed a day), and `fileBytes` and
-`indexBytes` the bytes measured on those days, averaged. `readBytes` and
-`writtenBytes` are the file traffic the charge billed, summed over the span
-(_The daily storage charge_ in the `pricing` skill). `trafficThisMonth`
-(`readBytes`, `writtenBytes`, `credits`) is the traffic of the current UTC
-month, charged so far or not. The days are the
+`indexBytes` the bytes measured on those days, averaged. `trafficThisMonth`
+(`readBytes`, `writtenBytes`, `credits`) is the file traffic of the
+automation's own runs in the current UTC month, charged so far or not (_The
+file traffic charge_ in the `pricing` skill). The days are the
 `automation_storage_days` rows after the previous charge's day, starting no
 earlier than the switch-on day, the same rows `chargeAutomationStorage`
 summed (`storageCharges` in `handle-automations.ts`). Removing an automation

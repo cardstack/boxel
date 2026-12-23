@@ -45,12 +45,13 @@ export type CreditType =
   | 'plan_allowance_expired';
 
 // What a ledger entry paid for, or where its credits came from. The
-// consumption kinds (`run`, `run_indexing`, `storage`, `ai`, `batched_ai`) are
-// spends; `grant`, `purchase` and `expiry` add or take back credits.
+// consumption kinds (`run`, `run_indexing`, `storage`, `file_traffic`, `ai`,
+// `batched_ai`) are spends; `grant`, `purchase` and `expiry` add or take back credits.
 export type LedgerChargeKind =
   | 'run'
   | 'run_indexing'
   | 'storage'
+  | 'file_traffic'
   | 'ai'
   | 'batched_ai'
   | 'grant'
@@ -61,7 +62,7 @@ export type LedgerChargeKind =
 // realm's canonical identifier, `runId` an `automation_runs` id,
 // `automationId` the automation card's identifier, `batchId` the AI
 // provider's batch id, and `day` a `YYYY-MM-DD` UTC date. The metered kinds
-// (`run`, `run_indexing`, `storage`) carry the pricing version that priced
+// (`run`, `run_indexing`, `storage`, `file_traffic`) carry the pricing version that priced
 // them. An AI kind (`ai`, `batched_ai`) is the provider's cost with no margin,
 // and carries the pricing version of the process that wrote it when that
 // process has prices. An AI entry without a version reads back with a null
@@ -70,7 +71,9 @@ export type LedgerChargeKind =
 // A charge whose reference names exactly one charge (every consumption kind
 // but `ai`) is written at most once: its kind and reference are its identity,
 // shared by every ledger row it writes. An `ai` charge is one per call, and a
-// run makes many, so it has no identity of its own.
+// run makes many, so it has no identity of its own. A `file_traffic` charge's
+// payer is part of its identity too: an automation's traffic for one day can be
+// owed by several people.
 export type LedgerCharge =
   | {
       kind: 'ai';
@@ -92,7 +95,7 @@ export type LedgerCharge =
       pricingVersion: string;
     }
   | {
-      kind: 'storage';
+      kind: 'storage' | 'file_traffic';
       realm: RealmIdentifier;
       automationId: string;
       day: string;
@@ -102,7 +105,15 @@ export type LedgerCharge =
 
 export type SpendCharge = Extract<
   LedgerCharge,
-  { kind: 'ai' | 'batched_ai' | 'run' | 'run_indexing' | 'storage' }
+  {
+    kind:
+      | 'ai'
+      | 'batched_ai'
+      | 'run'
+      | 'run_indexing'
+      | 'storage'
+      | 'file_traffic';
+  }
 >;
 
 // A unit of usage a charge priced. The metered units match the units the

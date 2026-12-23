@@ -7,7 +7,8 @@ scope:
   - packages/realm-server/node-realm.ts
   - packages/realm-server/lib/realm-file-changes-listener.ts
   - packages/runtime-common/automation-spend.ts
-  - packages/runtime-common/**/automation-storage-charge.ts
+  - packages/runtime-common/file-traffic-charge.ts
+  - packages/runtime-common/tasks/automation-storage-charge.ts
   - packages/postgres/migrations/*file-traffic*
 supersedes:
   - 029
@@ -18,20 +19,24 @@ supersedes:
 An automation that works through a large directory can move hundreds of times
 the bytes it stores. Storing its files costs almost nothing, so a charge for
 storage alone neither recovers what the automation costs nor stops it. The
-automation's payer also pays for the traffic between the realm servers and
-the network filesystem that its runs cause, by the GB read and written. This
+person a run acts as also pays for the traffic between the realm servers and
+the network filesystem that the run causes, by the GB read and written. This
 ADR adds file traffic to the metered charges of ADR 029 §1.1, and prices it
 at what the provider would charge even where the deployment's filesystem isn't
 billed by traffic. The rest of ADR 029 stands.
 
 ## 1. Decision
 
-### 1.1. File traffic is charged with storage
+### 1.1. The person a run acts as pays for its file traffic
 
-The file traffic an automation's runs cause MUST be charged to the
-automation's payer as part of its daily storage charge, whoever started the
-run. Its usage MUST be recorded as GB read and GB written, apart from the
-GB-months stored.
+A run's file traffic MUST be charged to the person the run acts as: the
+automation's payer for its own runs, and whoever clicked for a Preview or a
+Run now. What someone owes MUST NOT change when the automation is switched
+off or deleted, or when someone else becomes its payer.
+
+The charge MUST be a ledger kind of its own, `file_traffic`, written daily,
+one per automation, person and last day it covers, with its usage recorded as
+GB read and GB written.
 
 ### 1.2. The price is the metered one, whatever the filesystem's billing
 
@@ -59,8 +64,14 @@ A new operation on a realm's files MUST be counted where it is made, in
 ### 1.5. A cap counts traffic on the day it happens, once
 
 An automation's daily and monthly credit caps, and its cost by day, MUST count
-file traffic on the day it happens. They MUST NOT count it again when the
-storage charge for that day is written.
+its own runs' file traffic on the day it happens, and MUST NOT count the
+`file_traffic` charge written for it later. The caps MUST NOT count the
+traffic of a Preview or a Run now, as they count none of its other charges.
+
+### 1.6. Uncharged traffic is held against the balance
+
+Until it is charged, a person's file traffic MUST be held against their
+balance wherever a run's admission or AI spending checks that balance.
 
 ## 2. Rationale
 
@@ -83,15 +94,24 @@ change how its filesystem is billed without changing what authors pay.
 The filesystem meters a stat of an empty file as 4 KiB. A walk over small
 files is almost all minimums, so counting file sizes would miss most of it.
 
-The storage charge is written the day after, once its days cost a whole
-credit. A cap that waited for it would let a runaway spend a day unbounded,
-and then block the next day for what the last one did.
+The charge is written the day after, once its days cost a whole credit. A cap
+that waited for it would let a runaway spend a day unbounded, and then block
+the next day for what the last one did. A balance that ignored it would let
+someone spend the credits it is about to draw.
+
+Every other charge for a Preview or a Run now goes to whoever clicked. If the
+payer paid for the traffic, anyone who can click Run now could spend the
+payer's credits, and the payer's caps wouldn't stop it.
 
 ## 3. Considered options
 
-- **Count operations by run, and charge them with storage (chosen).**
-- **A charge kind of its own.** It would need its own daily job, spans and
-  rounding, and a day's fraction of a credit would round up twice.
+- **Count operations by run, and charge them daily as a kind of their own
+  (chosen).**
+- **Add them to the daily storage charge.** That charge has one payer, whoever
+  pays for the automation when it is written, and ends when the automation is
+  switched off. It couldn't charge a clicker, or a payer who has since
+  changed, for their own traffic.
+- **Charge the payer for every run's traffic.** See the rationale.
 - **Charge for traffic on the run, with its compute.** The refreshes a commit
   causes on other instances land after the run is charged.
 - **Charge nothing where the filesystem isn't billed by traffic.** The

@@ -209,9 +209,8 @@ module(basename(import.meta.filename), function (hooks) {
     let storageUsage = {
       file_storage_gb_months: 3,
       database_storage_gb_months: 1.5,
-      file_read_gb: 20,
-      file_written_gb: 10,
     };
+    let trafficUsage = { file_read_gb: 20, file_written_gb: 10 };
     for (let [charge, usage] of [
       [{ kind: 'run', realm: REALM, runId: RUN_A }, runUsage],
       [{ kind: 'run', realm: REALM, runId: RUN_B }, runUsage],
@@ -224,6 +223,15 @@ module(basename(import.meta.filename), function (hooks) {
           day: '2026-11-15',
         },
         storageUsage,
+      ],
+      [
+        {
+          kind: 'file_traffic',
+          realm: REALM,
+          automationId: AUTOMATION,
+          day: '2026-11-15',
+        },
+        trafficUsage,
       ],
     ] as const) {
       assert.strictEqual(
@@ -260,6 +268,7 @@ module(basename(import.meta.filename), function (hooks) {
       [
         ['ai', null],
         ['batched_ai', null],
+        ['file_traffic', pricing.version],
         ['run', pricing.version],
         ['run_indexing', pricing.version],
         ['storage', pricing.version],
@@ -333,10 +342,19 @@ module(basename(import.meta.filename), function (hooks) {
     closeTo(
       assert,
       storage.costUsd,
-      3 * 0.3 + 1.5 * 0.115 + 20 * 0.03 + 10 * 0.06,
-      'storage cost prices files, index rows and file traffic',
+      3 * 0.3 + 1.5 * 0.115,
+      'storage cost prices files and index rows',
     );
     assert.strictEqual(storage.credits, meteredCredits(storageUsage, pricing));
+
+    let traffic = lineFor(report, 'file_traffic', pricing.version);
+    closeTo(
+      assert,
+      traffic.costUsd,
+      20 * 0.03 + 10 * 0.06,
+      'file traffic cost prices data read and written',
+    );
+    assert.strictEqual(traffic.credits, meteredCredits(trafficUsage, pricing));
 
     let ai = lineFor(report, 'ai', null);
     assert.strictEqual(ai.credits, 12);
