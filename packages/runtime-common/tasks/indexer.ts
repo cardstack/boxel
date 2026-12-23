@@ -51,6 +51,10 @@ import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
 import {
+  advancesFullReindexSweep,
+  fullReindexSweepIdOf,
+} from '../jobs/full-reindex-advance.ts';
+import {
   addRunIndexingUsage,
   chargeRunIndexing,
   meteredPrerenderer,
@@ -820,7 +824,7 @@ registerQueueJobDefinition({
   coalesce: chooseFromScratchCoalesceDecision,
 });
 
-const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
+const runFromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   log,
   reportStatus,
   reportProgress,
@@ -917,6 +921,9 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
           announce: fromScratchAnnounces(args),
           // The pass is its family's exclusive work, so the render is too.
           lane: prerenderHtmlLaneFollowing(realmURL, jobInfo),
+          // The render job counts toward the sweep's work in flight through
+          // `spawningIndexPasses`; the id lets it advance the sweep as it ends.
+          fullReindexSweepId: fullReindexSweepIdOf(args),
         }).catch((e) => {
           log.warn(
             `${jobIdentity(jobInfo)} failed to enqueue prerender_html job for ${realmURL}: ${(e as Error)?.message}`,
@@ -1029,6 +1036,9 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       ...(queueClaim ? { queueClaim } : {}),
     };
   };
+
+// A sweep's pass enqueues the sweep's next step as it ends.
+const fromScratchIndex = advancesFullReindexSweep(runFromScratchIndex);
 
 const incrementalIndex: Task<
   IncrementalArgs,
