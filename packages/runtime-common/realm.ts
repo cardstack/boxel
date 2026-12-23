@@ -20433,6 +20433,7 @@ export class Realm {
       ...(created ? { created } : {}),
       contentHash: result.meta.version,
       ...(minted ? { minted } : {}),
+      ...(override ? { overridden: true } : {}),
     };
   }
 
@@ -24686,9 +24687,16 @@ export class Realm {
 
   // The verbatim file writes' codec (`writeSource`, `writeBinary`): the
   // file's URL, its bytes unread and the headers the write reads in; a 204
-  // carrying the file's modification and creation times, and where a type's
-  // own `create` minted the card, out. A refusal of the realm's own error is
-  // logged as the router logs a handler's thrown `CardError`.
+  // carrying the file's modification and creation times, its new validator,
+  // and where a type's own `create` minted the card, out. A refusal of the
+  // realm's own error is logged as the router logs a handler's thrown
+  // `CardError`.
+  //
+  // The validator lets a client send its next write with `If-Match` without
+  // reading the file again, so it is sent only where it says the file holds
+  // the bytes the client sent (RFC 9110 §9.3.4). A write a type's own
+  // operation carried out may have stored others, and a sampled fingerprint
+  // can't tell every edit apart; a client answered without one re-reads.
   #fileWriteCodec(): RealmCodec<FileWriteInput, FileWritten> {
     return {
       target: (request) => ({ url: request.url }),
@@ -24713,6 +24721,11 @@ export class Realm {
                 : {}),
               ...(written.created
                 ? { 'x-created': formatRFC7231(written.created * 1000) }
+                : {}),
+              ...(written.contentHash &&
+              !written.overridden &&
+              !isSampledContentHash(written.contentHash)
+                ? { etag: quotedEtag(written.contentHash)! }
                 : {}),
               ...(written.minted ? { location: written.minted } : {}),
             },
