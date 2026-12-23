@@ -10,10 +10,10 @@ import Settings from '@cardstack/boxel-icons/settings';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Avatar } from '@cardstack/pretui/components/avatar';
 import { Button } from '@cardstack/pretui/components/button';
+import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { Dialog } from '@cardstack/pretui/components/dialog';
+import { EmptyState } from '@cardstack/pretui/components/empty-state';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
-import { Item } from '@cardstack/pretui/components/item';
-import { List } from '@cardstack/pretui/components/list';
 import { LoadingState } from '@cardstack/pretui/components/loading-state';
 import { Scroller } from '@cardstack/pretui/components/scroller';
 import { restartableTask, task } from 'ember-concurrency';
@@ -54,9 +54,6 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
     this.loadChoices.perform();
   }
 
-  // Loaded here and handed to List as plain rows rather than through List's
-  // `@load`: List's loader re-runs whenever any of its args change, so each
-  // toggle of `@selected` would reload the rows and flash the skeleton.
   // Realms the dashboard already shows some other way, which the picker
   // doesn't offer.
   private get listedElsewhere() {
@@ -104,22 +101,14 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
     }
   });
 
-  private rowKey = (realm: PublicRealmSummary) => realm.url;
-
-  private rowLabel = (realm: PublicRealmSummary) => displayName(realm);
-
   private iconSrc = (realm: PublicRealmSummary) => realm.iconURL ?? undefined;
 
-  private setSelected = (keys: (string | number)[]) => {
-    this.selected = keys.map(String);
-  };
+  private isPicked = (realm: PublicRealmSummary) =>
+    this.selected.includes(realm.url);
 
-  // A click anywhere on a row, or Enter on it, toggles the row like its
-  // checkbox does.
-  private toggle = (realm: PublicRealmSummary) => {
-    this.selected = this.selected.includes(realm.url)
-      ? this.selected.filter((url) => url !== realm.url)
-      : [...this.selected, realm.url];
+  private setPicked = (realm: PublicRealmSummary, picked: boolean) => {
+    let others = this.selected.filter((url) => url !== realm.url);
+    this.selected = picked ? [...others, realm.url] : others;
   };
 
   private get rows(): PublicRealmSummary[] {
@@ -159,32 +148,21 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
             {{this.loadError}}
           </Alert>
         {{else}}
-          <div class='realm-list-frame'>
-            <Scroller @orientation='vertical'>
-              <List
-                @items={{this.rows}}
-                @key={{this.rowKey}}
-                @rowLabel={{this.rowLabel}}
-                @label='Public realms'
-                @selectionMode='multi'
-                @selected={{this.selected}}
-                @onSelectionChange={{this.setSelected}}
-                @onActivate={{this.toggle}}
-                @itemNoun='realm'
-                @divided={{false}}
-                @emptyTitle='Nothing more to add'
-                @emptyMessage='Every public realm is already in your Catalogs or Your Workspaces.'
-                data-test-public-realm-list
-              >
-                <:item as |realm|>
-                  <Item
-                    @title={{displayName realm}}
-                    @description={{urlDisplayText realm.url}}
-                    @wrap={{true}}
-                    class='realm-item'
-                    data-test-public-realm={{realm.url}}
-                  >
-                    <:leading>
+          <Scroller
+            @orientation='vertical'
+            class='realm-list-scroller'
+            data-test-public-realm-list
+          >
+            {{#if this.rows.length}}
+              <ul class='realm-list' aria-label='Public realms'>
+                {{#each this.rows key='url' as |realm|}}
+                  <li>
+                    <Checkbox
+                      @checked={{this.isPicked realm}}
+                      @onCheckedChange={{fn this.setPicked realm}}
+                      class='realm-choice'
+                      data-test-public-realm={{realm.url}}
+                    >
                       <Avatar
                         @name={{displayName realm}}
                         @src={{this.iconSrc realm}}
@@ -192,17 +170,30 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
                         @shape='rounded'
                         aria-hidden='true'
                       />
-                    </:leading>
-                  </Item>
-                </:item>
-              </List>
-            </Scroller>
-          </div>
+                      <span class='realm-text'>
+                        <span class='realm-name'>{{displayName realm}}</span>
+                        <span class='realm-url'>{{urlDisplayText
+                            realm.url
+                          }}</span>
+                      </span>
+                    </Checkbox>
+                  </li>
+                {{/each}}
+              </ul>
+            {{else}}
+              <EmptyState
+                @title='Nothing more to add'
+                @message='Every public realm is already in your Catalogs or Your Workspaces.'
+                @size='s'
+              />
+            {{/if}}
+          </Scroller>
         {{/if}}
         {{#if this.saveError}}
           <Alert
             @tone='danger'
             @title="Couldn't save your catalogs"
+            class='save-error'
             data-test-manage-catalogs-error
           >
             {{this.saveError}}
@@ -236,12 +227,9 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
       }
       /* The dialog inherits the dashboard's scrollbar color;
          restate it from the dialog's own tokens, light or dark. */
-      .realm-list-frame {
-        /* The checkbox marks a picked row; List's selected tint on top of
-           it reads as a third row state beside hover. */
-        --pretui-selected: transparent;
+      .realm-list-scroller {
         /* Realm icons are rounded squares on the workspace tiles; match them. */
-        --pretui-avatar-radius: var(--boxel-border-radius-xs);
+        --pretui-avatar-radius: var(--boxel-border-radius-sm);
         scrollbar-color: color-mix(
             in oklch,
             var(--muted-foreground) 50%,
@@ -251,14 +239,34 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
       }
       /* Scroller has no height argument; cap its viewport so a short
          viewport keeps the footer on screen. */
-      .realm-list-frame :deep(.pretui-scroller-viewport) {
+      .realm-list-scroller :deep(.pretui-scroller-viewport) {
         max-height: min(50dvh, 26rem);
       }
-      /* In a narrow row Item moves its body under the icon, stacking
-         checkbox, icon, name and URL; keep them on one line, with the name
-         and URL wrapping beside the icon. */
-      .realm-item {
-        flex-wrap: nowrap;
+      .realm-list {
+        display: grid;
+        gap: var(--boxel-sp-xs);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .realm-choice {
+        gap: var(--boxel-sp-sm);
+        padding-block: var(--boxel-sp-4xs);
+      }
+      .realm-text {
+        display: grid;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .realm-name {
+        color: var(--foreground);
+        font-weight: 500;
+      }
+      .realm-url {
+        color: var(--muted-foreground);
+      }
+      .save-error {
+        margin-block-start: var(--boxel-sp-sm);
       }
       .loading {
         display: flex;

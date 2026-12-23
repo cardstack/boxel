@@ -483,7 +483,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
 
     // The picker's own checkbox for a realm's row.
     function realmCheckbox(url: string) {
-      return `[data-test-pretui-list-row]:has([data-test-public-realm="${url}"]) [data-test-pretui-list-select]`;
+      return `[data-test-public-realm="${url}"] input[type='checkbox']`;
     }
 
     async function storedCatalogRealms() {
