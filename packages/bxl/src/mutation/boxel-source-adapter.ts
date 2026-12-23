@@ -371,7 +371,7 @@ function relationshipValues(
   if (!relationships) return [];
   const key = path.join('.');
   const exact = relationships[key];
-  let values: BxlCardSourceRelationship[] = [];
+  let values: BxlCardSourceRelationship[];
   if (Array.isArray(exact)) {
     values = exact;
   } else if (exact && Array.isArray(exact.data)) {

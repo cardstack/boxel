@@ -43,7 +43,7 @@ What is right:
 
 - `<label for>` with a matching `labelId`, or a `<span>` in static display.
 - `describedBy` is **description first, then errors**, matching React Spectrum's order, and is `undefined` rather than an empty string when there is nothing — no dangling idrefs, which is exactly what `useSlotId` exists to prevent.
-- `invalid` in the control context is driven by _blocking_ issues only, so the caller sets `aria-invalid` from a value that already respects severity.
+- `invalid` in the control context is driven by _blocking_ issues only, so the caller sets `aria-invalid` from a value that already respects severity. It is false while the field is disabled, since a disabled field can't be fixed.
 - The required marking reaches the accessible name, not just the pixels.
 - **The live-region policy is deliberate and correct.** `role="alert"` interrupts; a field message that re-renders on every keystroke must never be a live region or a screen-reader user is talked over while typing. So `announce` is opt-in and FormField only turns it on for `record` mode, where an error is the result of one discrete commit. In `submit` mode the **ErrorSummary** announces by taking focus; in `live` mode nothing announces, and the message is still read whenever the field is focused because its id is already in `describedBy`. Most kits get this wrong in one direction or the other.
 - `@reserveMessageSpace` (default true) keeps side-by-side fields from jumping when an error appears.

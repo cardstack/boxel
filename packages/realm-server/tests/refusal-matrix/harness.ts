@@ -1173,7 +1173,7 @@ export async function sendCell(
   let status = 0;
   let responseHeaders: Record<string, string> = {};
   let text = '';
-  let lines: { channel: string; level: string; message: string }[] = [];
+  let lines: { channel: string; level: string; message: string }[];
   let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>

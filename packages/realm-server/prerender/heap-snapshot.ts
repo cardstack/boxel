@@ -168,8 +168,6 @@ export async function captureHeapSnapshot(): Promise<HeapSnapshotOutcome> {
     tmpdir(),
     `prerender-${process.pid}-${Date.now()}.heapsnapshot`,
   );
-  let bytes = 0;
-  let writeMs = 0;
 
   try {
     log.info(
@@ -178,8 +176,8 @@ export async function captureHeapSnapshot(): Promise<HeapSnapshotOutcome> {
     );
     let startedAt = Date.now();
     writeHeapSnapshot(path);
-    writeMs = Date.now() - startedAt;
-    bytes = (await stat(path)).size;
+    let writeMs = Date.now() - startedAt;
+    let bytes = (await stat(path)).size;
     log.info(`heap snapshot written bytes=${bytes} writeMs=${writeMs}`);
 
     // The sink can decline before it reads a byte — its per-process budget

@@ -1584,9 +1584,10 @@ export default class RealmServerService
   // one of its realms is unreadable, so routing that through the event would
   // abort a whole render over a single query field the card can render without.
   // `expiredSessionEventMiddleware` reports the one case that is about the
-  // render rather than the realms: its session expired, so the search is
-  // refused, or answered with only the rows open to a caller who isn't signed
-  // in, and the card would be stored with rows missing (ADR 051 §1.1).
+  // render rather than the realms: its session expired or was revoked, so the
+  // search is refused, or answered with only the rows open to a caller who
+  // isn't signed in, and the card would be stored with rows missing (ADR 051
+  // §1.1).
   private fetcherForRealms(realms: string[]): typeof globalThis.fetch {
     return fetcher(
       this.network.fetch,
@@ -1814,7 +1815,9 @@ export default class RealmServerService
       // server has answered, a later failure is that failure — reporting it as
       // a timeout would discard the status and body that did arrive.
       if (!responded && deadline?.signal.aborted) {
-        throw new Error(`Request forward timed out after ${timeoutMs}ms`);
+        throw new Error(`Request forward timed out after ${timeoutMs}ms`, {
+          cause: e,
+        });
       }
       throw e;
     } finally {
