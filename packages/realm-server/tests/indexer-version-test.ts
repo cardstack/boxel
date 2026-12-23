@@ -20,6 +20,7 @@ import { dirSync } from 'tmp';
 import ts from 'typescript';
 import { Preprocessor } from 'content-tag';
 import {
+  INDEXER_VERSION_ICON_MODULES,
   INDEXER_VERSION_INPUTS,
   INDEXER_VERSION_OPERATION_LOWERING,
   INDEXER_VERSION_PACKAGES,
@@ -169,13 +170,17 @@ module(basename(import.meta.filename), function () {
     assert.throws(() => versionOf(root), /can't hash the symlink/);
   });
 
-  test('covers bxl, the Module IR parser and the definition resolver', function (assert) {
+  test('covers bxl, the Module IR parser, the definition resolver and the icons', function (assert) {
     for (let path of [
       'packages/bxl/src',
       'packages/runtime-common/module-ir',
       'packages/runtime-common/definition-resolver',
+      'packages/boxel-icons/src/icons',
+      'packages/boxel-ui/src/icons',
+      'packages/boxel-ui/src/icons.gts',
     ]) {
       assert.true(INDEXER_VERSION_INPUTS.includes(path), path);
+      assert.true(existsSync(join(repoRoot, path)), `${path} exists`);
     }
   });
 
@@ -191,7 +196,11 @@ module(basename(import.meta.filename), function () {
     let uncoveredByLowering = new Set<string>();
     for (let input of INDEXER_VERSION_INPUTS) {
       let path = join(repoRoot, input);
-      if (!existsSync(path)) {
+      if (
+        !existsSync(path) ||
+        // Read as source, never run.
+        INDEXER_VERSION_ICON_MODULES.includes(input)
+      ) {
         continue;
       }
       let isLowering = INDEXER_VERSION_OPERATION_LOWERING.includes(input);
