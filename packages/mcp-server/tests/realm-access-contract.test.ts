@@ -19,7 +19,7 @@ import {
   type Outcome,
   type RealmAccess,
   type DeleteInput,
-  type Done,
+  type DeleteFileResult,
   type RealmRefusal,
   type Workspace,
   type WriteResult,
@@ -165,7 +165,8 @@ function memoryRealmAccess(
       );
     },
     async deleteCard(input, caller) {
-      return memoryDelete(store, files, input, caller, 'card');
+      let removed = memoryDelete(store, files, input, caller, 'card');
+      return 'refused' in removed ? removed : {};
     },
     async deleteFile(input, caller) {
       return memoryDelete(store, files, input, caller, 'file');
@@ -630,12 +631,20 @@ function memoryDelete(
   { url, ifMatch }: DeleteInput,
   caller: MemoryCaller,
   kind: 'card' | 'file',
-): Done | RealmRefusal {
+): DeleteFileResult | RealmRefusal {
   let found = writableWorkspace(store, files, url, caller);
   if ('refused' in found) {
     return found;
   }
-  let path = kind === 'card' ? `${found.path}.json` : found.path;
+  if (found.path.endsWith('/')) {
+    return { refused: 'invalid-input', message: `${url} names a folder` };
+  }
+  // A file's URL without its extension resolves as the realm's fallbacks
+  // resolve it, here only to a `.json` beside it.
+  let path =
+    kind === 'card' || !found.files.has(found.path)
+      ? `${found.path}.json`
+      : found.path;
   let stored = found.files.get(path);
   if (stored === undefined) {
     return { refused: 'not-found', message: `there is nothing at ${url}` };
@@ -649,7 +658,7 @@ function memoryDelete(
     };
   }
   found.files.delete(path);
-  return {};
+  return { url: `${url.slice(0, url.length - found.path.length)}${path}` };
 }
 
 // The workspace that holds `url`, and the caller's read of it: a URL that is

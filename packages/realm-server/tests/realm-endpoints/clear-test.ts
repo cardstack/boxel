@@ -3126,7 +3126,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     // one never meets the other's. The route's answer is read back as the
     // connector would name it: a removal as removed, a refusal by its code.
     test('answers as the delete routes do', async function (assert) {
-      // 125 removals through each transport, each waiting on its own index
+      // 175 removals through each transport, each waiting on its own index
       // pass, take longer than the default minute.
       assert.timeout(600_000);
       let origin = new URL(realmURLOf('private')).origin;
@@ -3169,6 +3169,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ['a card that is not there', 'deleteCard', 'missing'],
         ['a file that is not there', 'deleteFile', 'missing.md'],
         ['a card removal of a file', 'deleteCard', 'note.md'],
+        // A folder's URL, which the fallbacks would resolve to the
+        // `card.json` beside it: refused by both transports, never removed.
+        ['a card removal of a folder', 'deleteCard', 'card/'],
+        ['a file removal of a folder', 'deleteFile', 'card/'],
       ];
       // A file the realm is part-way through writing, which each removal
       // answers as a path holding nothing, removing nothing. The route
@@ -3284,6 +3288,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               route,
               `${at}: ${response.status}`,
             );
+            if (name.endsWith('/')) {
+              assert.notDeepEqual(
+                route,
+                { removed: true },
+                `${at}: a folder's URL removes nothing`,
+              );
+            }
           }
           for (let [call, missing] of partials) {
             let dir = `removal-${removed++}`;

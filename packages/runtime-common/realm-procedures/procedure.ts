@@ -62,7 +62,7 @@ import type {
   WriteCall,
 } from './procedures/card-write.ts';
 import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
-import type { DeleteInput, Deleted } from './procedures/delete.ts';
+import type { DeleteInput, Deleted, FileDeleted } from './procedures/delete.ts';
 import type {
   BatchResults,
   RunOperationsInput,
@@ -398,11 +398,12 @@ export interface RealmProcedureHost {
   ): Promise<Deleted | Refusal>;
   // The card+source removal of the file `removal.url` names, resolved with
   // the realm's fallbacks, as `deleteCard` otherwise, without waiting for
-  // its index pass. A refusal is returned; a failure (a 5xx) is thrown.
+  // its index pass. It answers the URL of the file it removed. A refusal is
+  // returned; a failure (a 5xx) is thrown.
   deleteFile(
     clearance: Clearance,
     removal: DeleteInput,
-  ): Promise<Deleted | Refusal>;
+  ): Promise<FileDeleted | Refusal>;
   // The operations envelope `batch.body` holds, as the call the clearance
   // was granted to: every entry resolved, judged by the policy gate where
   // the caller needs it, the reads run, the writes committed (staged in its

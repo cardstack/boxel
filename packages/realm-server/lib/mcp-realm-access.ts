@@ -575,7 +575,8 @@ export function inProcessRealmAccess(
     // card, a file's version (`readFile`'s `version`) for a file. An OAuth
     // caller's removal of what decides a realm's policy is refused
     // `forbidden` (ADR 021 §1.6). A card's removal waits for its own index
-    // pass within the route's bound; a file's doesn't wait. Each carries the
+    // pass within the route's bound; a file's doesn't wait, and answers the
+    // URL of the file it removed. Each carries the
     // connector's writeId as its client request id, the one `indexingErrors`
     // takes as `touchedBy`.
     deleteCard: ({ url, ifMatch, writeId }, caller) =>
@@ -599,7 +600,7 @@ export function inProcessRealmAccess(
             ifMatch,
           }),
         }),
-        answer: () => ({}),
+        answer: ({ url }) => ({ url }),
         failure: DELETE_FAILURE,
       }),
     // Through the realm's own `execute`, as `/_operations` is served: `mode`

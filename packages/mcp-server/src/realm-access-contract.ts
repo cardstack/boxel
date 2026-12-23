@@ -1522,7 +1522,7 @@ export function realmAccessContract<C extends McpCaller>(
         target,
         (stale as { version?: string }).version,
       );
-      assert.ok(!isRealmRefusal(removed), JSON.stringify(removed));
+      assert.deepEqual(removed, { url: target }, 'answers the file it removed');
       await refusedAs(
         assert,
         harness.access().readFile({ url: target }, caller),
@@ -1576,6 +1576,48 @@ export function realmAccessContract<C extends McpCaller>(
         'not-found',
       );
     };
+    // A URL ending in `/` names a folder. The realm's fallbacks would
+    // resolve `card/` to the `card.json` beside it, so the case writes that
+    // file and finds it kept.
+    for (let call of ['deleteCard', 'deleteFile'] as const) {
+      if (!served.has(call)) {
+        continue;
+      }
+      tests[
+        `${call}: a folder's URL is invalid input, and the file beside it is kept`
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let card = writtenIn(url, 'card');
+        let written = await writeCard(caller, url, card);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        await refusedAs(
+          assert,
+          removals[call](caller, `${card}/`),
+          'invalid-input',
+        );
+        let kept = await harness
+          .access()
+          .readFile({ url: `${card}.json` }, caller);
+        assert.ok(!isRealmRefusal(kept), 'a folder removal removes nothing');
+      };
+    }
+    if (served.has('deleteFile')) {
+      tests[
+        'deleteFile: a URL without an extension answers the file it resolved to'
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let card = writtenIn(url, 'card');
+        let written = await writeCard(caller, url, card);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        let removed = await removals.deleteFile(caller, card);
+        assert.deepEqual(removed, { url: `${card}.json` });
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: `${card}.json` }, caller),
+          'not-found',
+        );
+      };
+    }
     if (served.has('readCard')) {
       tests[
         'deleteCard: a card at the validator readCard answered is removed'

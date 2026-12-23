@@ -17,6 +17,12 @@
 // `card-write-refused` and a file removal's as `file-write-refused`; a
 // failure (a 5xx) is thrown.
 //
+// A URL that ends in `/` names a folder, and neither removal removes one: it
+// is refused `invalid-input` before the realm resolves anything, rather than
+// resolved with the fallbacks to a file beside the folder (`Person/` to
+// `Person.gts`) and answered as removed. A file's removal answers the URL of
+// the file it removed, which the fallbacks may have resolved to.
+//
 // What stays HTTP-shaped belongs to the route's codec: reading the request's
 // headers (`WriteCall`), and the response's status.
 
@@ -25,6 +31,7 @@ import type { Clearance } from '../clearance.ts';
 import { PERMISSIONS_PATH_WRITE } from '../permissions-path.ts';
 import { defineProcedure } from '../contract.ts';
 import type { Refusal } from '../refusal.ts';
+import { invalidInput } from '../work-refusal.ts';
 import type {
   RealmDescriptor,
   RealmProcedure,
@@ -70,8 +77,13 @@ export interface DeleteInput {
   call: WriteCall;
 }
 
-// A removal answers nothing beyond having been done.
+// A card's removal answers nothing beyond having been done.
 export type Deleted = Record<string, never>;
+
+// A file's removal answers the file it removed.
+export interface FileDeleted {
+  url: string;
+}
 
 // What the procedures read of the realm.
 type CardDeletes = Pick<RealmProcedureHost, 'deleteCard'>;
@@ -80,7 +92,7 @@ type FileDeletes = Pick<RealmProcedureHost, 'deleteFile'>;
 export const deleteCard: RealmProcedure<DeleteInput, Deleted, CardDeletes> =
   defineProcedure(DELETE_CARD, cardDelete);
 
-export const deleteFile: RealmProcedure<DeleteInput, Deleted, FileDeletes> =
+export const deleteFile: RealmProcedure<DeleteInput, FileDeleted, FileDeletes> =
   defineProcedure(DELETE_FILE, fileDelete);
 
 // The same removals, at the level an HTTP request to the realm's permissions
@@ -93,7 +105,7 @@ export const deleteCardPermissionsPath: RealmProcedure<
 > = defineProcedure(PERMISSIONS_PATH_WRITE, cardDelete);
 export const deleteFilePermissionsPath: RealmProcedure<
   DeleteInput,
-  Deleted,
+  FileDeleted,
   FileDeletes
 > = defineProcedure(PERMISSIONS_PATH_WRITE, fileDelete);
 
@@ -102,6 +114,12 @@ async function cardDelete(
   clearance: Clearance,
   host: CardDeletes,
 ): Promise<Deleted | Refusal> {
+  if (namesFolder(input.url)) {
+    return invalidInput(
+      clearance,
+      `${input.url} names a folder, and a card removal removes only a card`,
+    );
+  }
   return await host.deleteCard(clearance, input);
 }
 
@@ -109,6 +127,17 @@ async function fileDelete(
   input: DeleteInput,
   clearance: Clearance,
   host: FileDeletes,
-): Promise<Deleted | Refusal> {
+): Promise<FileDeleted | Refusal> {
+  if (namesFolder(input.url)) {
+    return invalidInput(
+      clearance,
+      `${input.url} names a folder, and a file removal removes only a file`,
+    );
+  }
   return await host.deleteFile(clearance, input);
+}
+
+// Whether `url`'s path ends in `/`, its query and fragment aside.
+function namesFolder(url: string): boolean {
+  return new URL(url).pathname.endsWith('/');
 }

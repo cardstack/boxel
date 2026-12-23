@@ -801,6 +801,7 @@ import {
   deleteFilePermissionsPath,
   type DeleteInput,
   type Deleted,
+  type FileDeleted,
 } from './realm-procedures/procedures/delete.ts';
 import {
   OperationsFailure,
@@ -20784,7 +20785,7 @@ export class Realm {
     requestContext: RequestContext,
     clearance: Clearance,
     { url, call }: DeleteInput,
-  ): Promise<Deleted | Refusal> {
+  ): Promise<FileDeleted | Refusal> {
     let run = this.#runOverlay(requestContext);
     // Source-content-type callers, by definition, don't depend on indexed
     // state — symmetric with the card+source write. Return as soon as the
@@ -20932,6 +20933,7 @@ export class Realm {
           await this._deleteUnlocked(path, options);
         });
       }
+      return { url: this.paths.fileURL(path).href };
     } catch (err: unknown) {
       return this.#fileRemovalRefusal(
         await admission.seenBy(err),
@@ -20940,7 +20942,6 @@ export class Realm {
         clearance,
       );
     }
-    return {};
   }
 
   // An automation run's card+source removal of `path`, a file the run sees,
@@ -20956,7 +20957,7 @@ export class Realm {
     { url, call }: DeleteInput,
     run: RunOverlayKey,
     path: LocalPath,
-  ): Promise<Deleted | Refusal> {
+  ): Promise<FileDeleted | Refusal> {
     try {
       let admission = await this.#admitVerbatimWrites(
         call,
@@ -21002,7 +21003,7 @@ export class Realm {
     } catch (err: unknown) {
       return this.#fileRemovalRefusal(err, url, requestContext, clearance);
     }
-    return {};
+    return { url: this.paths.fileURL(path).href };
   }
 
   // we bother with this because typescript is picky about allowing you to use
@@ -24673,7 +24674,7 @@ export class Realm {
   // A removal's own refusal that the route answered as a handler's thrown
   // `CardError` (`#batchRefusals`) is logged in the words the router logs
   // one in.
-  #deleteCodec(): RealmCodec<DeleteInput, Deleted> {
+  #deleteCodec(): RealmCodec<DeleteInput, Deleted | FileDeleted> {
     return {
       target: (request) => ({ url: request.url }),
       input: async (request) => ({
