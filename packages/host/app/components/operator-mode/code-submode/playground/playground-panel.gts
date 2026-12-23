@@ -14,10 +14,8 @@ import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { consume, provide } from 'ember-provide-consume-context';
 import { resource, use } from 'ember-resources';
 
-import {
-  CardContainer,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
+
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { Folder, IconPlusThin } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
@@ -57,6 +55,8 @@ import {
   type RenderableSearchEntryLike,
   type SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import Overlays from '@cardstack/host/components/operator-mode/overlays';
 import consumeContext from '@cardstack/host/helpers/consume-context';

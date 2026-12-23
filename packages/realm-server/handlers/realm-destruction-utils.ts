@@ -62,6 +62,43 @@ export function collectAllFilePaths(realmPath: string): string[] {
   return allPaths;
 }
 
+// Deletes the realm's `module_transpile_cache` rows for files that are no
+// longer in `realmPath`. A republish swaps in the new files as a whole, which
+// reports no file as removed, and the full reindex after it keeps the realm's
+// rows (see `Realm#dropAllTranspiledModuleCacheEntries`), so a module the new
+// files leave out would keep its compiled code in the table. A row for a file
+// that is gone is never served, as no validator is built for it, so a plain
+// DELETE is safe here where a changed file needs a tombstone.
+export async function removeTranspiledModulesOfMissingFiles(args: {
+  dbAdapter: DBAdapter;
+  realmURL: string;
+  realmPath: string;
+}): Promise<void> {
+  let { dbAdapter, realmURL, realmPath } = args;
+  let q = dbAdapterQuerier(dbAdapter);
+  let present = new Set(
+    collectAllFilePaths(realmPath).map((path) => new URL(path, realmURL).href),
+  );
+  let rows = (await q([
+    `SELECT canonical_path FROM module_transpile_cache WHERE realm_url =`,
+    param(realmURL),
+  ])) as { canonical_path: string }[];
+  let missing = rows
+    .map(({ canonical_path }) => canonical_path)
+    .filter((path) => !present.has(path));
+  if (missing.length === 0) {
+    return;
+  }
+  await q([
+    `DELETE FROM module_transpile_cache WHERE realm_url =`,
+    param(realmURL),
+    `AND canonical_path IN`,
+    ...(addExplicitParens(
+      separatedByCommas(missing.map((path) => [param(path)])),
+    ) as Expression),
+  ]);
+}
+
 // Phase 3 PR 2: handlers stop touching mount state. This util is a
 // pure FS removal — `rm -rf` against the realm directory. The realm-
 // registry DELETE that the caller performs in the same transaction
@@ -145,6 +182,13 @@ export async function removeRealmDatabaseArtifacts(args: {
     ]);
   }
   await q([`DELETE FROM modules WHERE resolved_realm_url =`, param(realmURL)]);
+  // A full reindex keeps these rows (see
+  // `Realm#dropAllTranspiledModuleCacheEntries`), so without this a deleted
+  // realm's compiled code would stay in the table.
+  await q([
+    `DELETE FROM module_transpile_cache WHERE realm_url =`,
+    param(realmURL),
+  ]);
   await q([
     `DELETE FROM boxel_index_pending WHERE realm_url =`,
     param(realmURL),

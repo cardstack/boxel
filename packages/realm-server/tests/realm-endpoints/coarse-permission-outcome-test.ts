@@ -23,6 +23,10 @@ import {
   WRITE_SOURCE,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
 import {
+  DELETE_CARD,
+  DELETE_FILE,
+} from '@cardstack/runtime-common/realm-procedures/procedures/delete';
+import {
   RUN_OPERATIONS_READ,
   RUN_OPERATIONS_WRITE,
 } from '@cardstack/runtime-common/realm-procedures/procedures/run-operations';
@@ -807,6 +811,49 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    for (let [label, mimeType, path, descriptor] of [
+      ['card+json', SupportedMimeType.CardJson, '/|/.+(?<!.json)', DELETE_CARD],
+      ['card+source', SupportedMimeType.CardSource, '/.+', DELETE_FILE],
+    ] as const) {
+      test(`the ${label} removal route takes its options and level from the procedure's descriptor`, async function (assert) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter(
+            (route) =>
+              route.method === 'DELETE' &&
+              route.mimeType === mimeType &&
+              route.path === path,
+          );
+        assert.strictEqual(others.length, 0, 'one route');
+        let {
+          method: _m,
+          mimeType: _t,
+          path: _p,
+          name,
+          level,
+          ...options
+        } = route;
+        assert.strictEqual(name, descriptor.name, 'name');
+        assert.strictEqual(level, descriptor.level, 'level');
+        assert.deepEqual(
+          options,
+          routeFlagsOf(descriptor.posture),
+          "the options are the procedure's posture",
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}person-1`, {
+            method: 'DELETE',
+            headers: { Accept: mimeType },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          "the pipeline asks for the procedure's level",
+        );
+      });
+    }
+
     test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
@@ -991,6 +1038,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           'a removal at the permissions path',
         ],
         [
+          at('DELETE', '_permissions', { Accept: SupportedMimeType.CardJson }),
+          'permissions-path.write',
+          'administer',
+          'a card removal at the permissions path (deleteCard)',
+        ],
+        [
+          at('DELETE', '_permissions', {
+            Accept: SupportedMimeType.CardSource,
+          }),
+          'permissions-path.write',
+          'administer',
+          'a source removal at the permissions path (deleteFile)',
+        ],
+        [
           at('OPTIONS', '_permissions'),
           'permissions-path.other',
           'administer',
@@ -1097,6 +1158,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
@@ -1110,7 +1172,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the lint, the automation routes and the hashed stylesheet serve",
+        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes, the lint, the automation routes and the hashed stylesheet serve",
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -1154,7 +1216,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSONAPI} /_definition`,
           `GET ${SupportedMimeType.JSONAPI} /_module-definitions`,
-          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit-check`,
@@ -1224,6 +1285,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
@@ -1236,7 +1298,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
+        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
       );
       assert.deepEqual(
         testRealm
@@ -1780,14 +1842,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // policy's query lane, which answers with rows (below). The capability
       // check answers a decision per pair, a 200 with denials in it (its own
       // module). The realm info resolves no operation, and answers them with
-      // the info (below). The automation routes resolve none either, and tell
-      // them they aren't a direct writer (below). The lint runs no operation
-      // and admits only a caller the policy lets update a module (the
-      // verbatim-write policy module). The hashed stylesheet serve
-      // hands them nothing to judge and serves the stylesheet (the
-      // capture-authority module). The byte reads, the card+source read and
-      // the fallback file serve, hand them to the gate for a file only, which
-      // is pinned on its own (below).
+      // the info (below). The host routes resolve none either, and answer them
+      // as a realm with no routes (the host routes module). The automation
+      // routes resolve none either, and tell them they aren't a direct writer
+      // (below). The lint runs no operation and admits only a caller the
+      // policy lets update a module (the verbatim-write policy module). The
+      // hashed stylesheet serve hands them nothing to judge and serves the
+      // stylesheet (the capture-authority module). The byte reads, the
+      // card+source read and the fallback file serve, hand them to the gate
+      // for a file only, which is pinned on its own (below).
       let byteReads = [
         `GET ${SupportedMimeType.CardSource}`,
         `HEAD ${SupportedMimeType.CardSource}`,
@@ -1802,6 +1865,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_search' &&
             route.path !== '/_capabilities' &&
             route.path !== '/_info' &&
+            route.path !== '/_host-routes' &&
             route.path !== '/_lint' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
             route.path !== AUTOMATION_RUN_CARD_ROUTE &&

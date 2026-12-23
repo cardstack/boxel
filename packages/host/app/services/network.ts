@@ -69,7 +69,7 @@ export default class NetworkService extends Service {
   }
 
   // Every fetch the app makes goes through here: `authedFetch` and the
-  // loader build on it. It is the virtual network's fetch, seen by any
+  // loader (through `countedFetch`) build on it. It is the virtual network's fetch, seen by any
   // watchers (`watchFetches`).
   get fetch(): typeof globalThis.fetch {
     return this.watchedFetch;
@@ -84,6 +84,66 @@ export default class NetworkService extends Service {
         'This tab was signed out when another tab switched accounts',
       );
     }
+    return await this.watchFetch(input, init);
+  };
+
+  // The fetch the loader builds on, so it carries what cards load: their
+  // modules and their own requests (`import.meta.loader.fetch`). These are
+  // counted in `fetchActivity`. The app's own requests, such as the realm
+  // server's list of catalog realms, use `fetch` and are not.
+  countedFetch: typeof globalThis.fetch = async (input, init) => {
+    this.#fetchesStarted++;
+    this.#fetchesInFlight++;
+    let response: Response;
+    try {
+      response = await this.watchedFetch(input, init);
+    } catch (error) {
+      this.#fetchesInFlight--;
+      throw error;
+    }
+    if (this.#bodyCounters > 0 && response.body) {
+      // A copy is read alongside the caller's, so the fetch stays counted
+      // until its body has arrived, whether or not the caller reads it.
+      void response
+        .clone()
+        .arrayBuffer()
+        .catch(() => undefined)
+        .finally(() => this.#fetchesInFlight--);
+    } else {
+      this.#fetchesInFlight--;
+    }
+    return response;
+  };
+
+  #fetchesStarted = 0;
+  #fetchesInFlight = 0;
+  #bodyCounters = 0;
+
+  // Until the returned function is called, a fetch stays in flight until its
+  // body has arrived rather than only its headers. Only then, since reading a
+  // copy of each body costs memory.
+  countResponseBodies(): () => void {
+    this.#bodyCounters++;
+    let stopped = false;
+    return () => {
+      if (!stopped) {
+        stopped = true;
+        this.#bodyCounters--;
+      }
+    };
+  }
+
+  // How many of the loader's fetches have started, and how many still wait
+  // on their answer, so a caller can tell when cards have stopped loading
+  // what they show.
+  get fetchActivity() {
+    return {
+      started: this.#fetchesStarted,
+      inFlight: this.#fetchesInFlight,
+    };
+  }
+
+  private watchFetch: typeof globalThis.fetch = async (input, init) => {
     if (this.watchers.size === 0) {
       return await this.virtualNetwork.fetch(input, init);
     }

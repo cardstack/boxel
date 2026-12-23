@@ -135,6 +135,8 @@ export default class Directory extends Component<Args> {
       }
 
       .file-row {
+        /* the teal ring cannot be seen on these light and teal rows */
+        --ring: var(--boxel-dark);
         display: flex;
         align-items: center;
         border-radius: var(--boxel-border-radius-xs);

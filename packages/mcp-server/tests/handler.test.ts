@@ -32,13 +32,17 @@ import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
 import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
 import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { CREATE_CARDS_TOOL_NAME } from '../src/tools/create-cards.ts';
 import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
+import { UPDATE_CARDS_TOOL_NAME } from '../src/tools/update-cards.ts';
 import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
 import { READ_CARD_TOOL_NAME } from '../src/tools/read-card.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
 import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
+import { CREATE_WORKSPACE_TOOL_NAME } from '../src/tools/create-workspace.ts';
+import { CREATE_FILES_TOOL_NAME } from '../src/tools/create-files.ts';
 import { UPLOAD_FILE_TOOL_NAME } from '../src/tools/upload-file.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
@@ -68,13 +72,26 @@ const TEST_TOOLS = [
 
 const NO_TELEMETRY: Telemetry = { toolCall() {}, toolThrew() {} };
 
+// The handler records a call after it answers, so its answers here come once
+// the record is made.
+function handlerOf(
+  options: Parameters<typeof createMcpHandler>[0],
+): McpHandler {
+  let handler = createMcpHandler(options);
+  return async (request, caller) => {
+    let result = await handler(request, caller);
+    await new Promise((resolve) => setImmediate(resolve));
+    return result;
+  };
+}
+
 function buildHandler(
   tools?: McpTool[],
   telemetry: Telemetry = NO_TELEMETRY,
   scopeIncludes?: Record<string, string[]>,
   limits: Limits = DEFAULT_LIMITS,
 ): McpHandler {
-  return createMcpHandler({
+  return handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits,
@@ -188,8 +205,12 @@ test("tools/list lists the server's own tools", async () => {
     READ_CARD_TOOL_NAME,
     FETCH_TOOL_NAME,
     CHECK_TOOL_NAME,
+    CREATE_WORKSPACE_TOOL_NAME,
+    CREATE_FILES_TOOL_NAME,
+    CREATE_CARDS_TOOL_NAME,
     UPLOAD_FILE_TOOL_NAME,
     EDIT_FILE_TOOL_NAME,
+    UPDATE_CARDS_TOOL_NAME,
   ]);
 });
 
@@ -203,7 +224,7 @@ test('a tool is handed the realm access the handler was built with', async () =>
       return { content: [{ type: 'text', text: 'ok' }] };
     },
   };
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess,
     outcomes: {},
     limits: DEFAULT_LIMITS,
@@ -897,6 +918,115 @@ test('a reported writeId or refusal code not shaped like an id is left off the r
   assert.ok(!JSON.stringify(calls).includes('secret plans'));
 });
 
+test('a write report is recorded with only its counts, times, codes and flags', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_reports_write', async (_args, report) => {
+        report.write = {
+          files: 3,
+          saved: 'saved',
+          checkBudgetMs: 5000,
+          indexWaitMs: 5001,
+          checks: 'pending',
+          budgetRanOut: true,
+        };
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+      toolAnswering('test_reports_bad_write', async (_args, report) => {
+        report.write = {
+          files: -1,
+          saved: 'card says: secret plans',
+          checkBudgetMs: 1.5,
+          indexWaitMs: '12',
+          checks: 'secret plans',
+          cause: 'secret plans',
+          budgetRanOut: 'yes',
+        } as unknown as McpCallReport['write'];
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+    ],
+    telemetry,
+  );
+  for (let name of ['test_reports_write', 'test_reports_bad_write']) {
+    await rpc(handler, 'tools/call', { name, arguments: {} });
+  }
+  assert.deepEqual(
+    calls.map(({ record }) => record.write),
+    [
+      {
+        files: 3,
+        saved: 'saved',
+        checkBudgetMs: 5000,
+        indexWaitMs: 5001,
+        checks: 'pending',
+        budgetRanOut: true,
+      },
+      undefined,
+    ],
+  );
+  assert.ok(!JSON.stringify(calls).includes('secret plans'));
+});
+
+test("a tool that may write has its input recorded only as the mounting server's hash, alike in any key order", async () => {
+  let { calls, telemetry } = recording();
+  let hashed: { tool: string; input: string }[] = [];
+  let reader = toolAnswering('test_reads', async () => ({
+    content: [{ type: 'text', text: 'read' }],
+  }));
+  reader.definition.annotations = { readOnlyHint: true };
+  let handler = handlerOf({
+    realmAccess: realmAccessWith({}),
+    outcomes: {},
+    limits: DEFAULT_LIMITS,
+    telemetry,
+    docs: NO_DOCS,
+    tools: [
+      toolAnswering('test_writes', async () => ({
+        content: [{ type: 'text', text: 'saved' }],
+      })),
+      reader,
+    ],
+    hashInput(_caller, tool, input) {
+      hashed.push({ tool, input });
+      return sha256Prefix(`key:${input}`);
+    },
+  });
+  let call = (name: string, args: Record<string, unknown>) =>
+    rpc(handler, 'tools/call', { name, arguments: args });
+  await call('test_writes', { path: 'a.gts', content: { b: 1, a: 'secret' } });
+  await call('test_writes', { content: { a: 'secret', b: 1 }, path: 'a.gts' });
+  await call('test_writes', { path: 'a.gts', content: { a: 'other', b: 1 } });
+  await call('test_reads', { path: 'a.gts' });
+  // A notification is refused before it reaches the tool.
+  await handler(
+    post({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'test_writes', arguments: { path: 'a.gts' } },
+    }),
+    WRITER,
+  );
+  let canonical = '{"content":{"a":"secret","b":1},"path":"a.gts"}';
+  assert.deepEqual(hashed.slice(0, 2), [
+    { tool: 'test_writes', input: canonical },
+    { tool: 'test_writes', input: canonical },
+  ]);
+  assert.equal(
+    hashed.length,
+    3,
+    'a read-only tool, or a refused call, is not hashed',
+  );
+  let hashes = calls.map(({ record }) => record.inputHash);
+  assert.equal(hashes[0], sha256Prefix(`key:${canonical}`));
+  assert.equal(hashes[1], hashes[0], 'the same input in another key order');
+  assert.notEqual(hashes[2], hashes[0], 'another input');
+  assert.equal(hashes[3], undefined, 'a read-only tool');
+  assert.equal(calls[4]!.record.outcome, 'invalid-request');
+  assert.equal(hashes[4], undefined, 'a call that never reached the tool');
+  assert.ok(!JSON.stringify(calls).includes('secret'));
+});
+
 test('a notification is accepted with 202 and no body', async () => {
   let response = await buildHandler()(
     post({ jsonrpc: '2.0', method: 'notifications/initialized' }),
@@ -1156,7 +1286,7 @@ function rateLimited(
   telemetry: Telemetry = NO_TELEMETRY,
 ) {
   let runs = 0;
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits: DEFAULT_LIMITS,

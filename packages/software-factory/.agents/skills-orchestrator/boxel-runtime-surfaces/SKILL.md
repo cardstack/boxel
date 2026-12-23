@@ -64,7 +64,7 @@ reindexing controls, catalog/listing operations, and more.
 - Icons come from `@cardstack/boxel-icons/<name>`
   (`import CheckIcon from '@cardstack/boxel-icons/check'`).
 - Still from `@cardstack/boxel-ui`, because Pret UI has no counterpart yet
-  (each moves when one lands): `/components` `CardContainer`, `FittedCard`
+  (each moves when one lands): `/components` `FittedCard`
   (the slot layout for a card's fitted template), `FilterList`, and the kanban
   placement types and helpers `Board` takes (`KanbanColumnConfig`,
   `KanbanPlacement`, `autoPlaceKanban`, …); `/helpers` `cn`,

@@ -221,6 +221,7 @@ export const BXL_BOUNDED_SCALAR_CALLS = names([
   'js_div',
   'js_floor',
   'js_index',
+  'js_join',
   'js_le',
   'js_lt',
   'js_max',

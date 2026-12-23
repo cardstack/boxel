@@ -149,7 +149,8 @@ export default class PastSessionItem extends Component<Signature> {
                 class='menu-button'
                 @variant='highlight-icon'
                 @size='extra-small'
-                @label='past session options'
+                @label='Past session options'
+                title=''
                 data-test-past-session-options-button={{@session.roomId}}
                 {{bindings}}
                 {{this.registerTriggerElement}}

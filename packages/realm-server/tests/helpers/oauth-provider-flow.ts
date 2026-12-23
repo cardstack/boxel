@@ -14,6 +14,7 @@ import type {
   QueuePublisher,
   QueueRunner,
   Realm,
+  RealmPermissions,
 } from '@cardstack/runtime-common';
 import {
   createVirtualNetwork,
@@ -103,7 +104,9 @@ export async function startOAuthProviderServer(
     mode,
     loopbackNetworkCheck,
     mcpTools,
+    realmPath,
     extraFiles,
+    permissions,
   }: {
     // Handed the realm the server mounts at its root, for a test that writes
     // to it directly.
@@ -127,8 +130,14 @@ export async function startOAuthProviderServer(
     loopbackNetworkCheck?: LoopbackNetworkCheck;
     // Tools added to the MCP server at `/mcp`.
     mcpTools?: readonly McpTool[];
+    // Where the server's realm is mounted, such as `test/`: at the server's
+    // root unless a test names a path. A server with a realm at its root
+    // creates no other realm.
+    realmPath?: string;
     // Files the realm holds beside the `simple` fixture's, by path.
     extraFiles?: Readonly<Record<string, string | Uint8Array>>;
+    // Who may do what in the realm: anyone may read unless a test says.
+    permissions?: RealmPermissions;
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
@@ -143,7 +152,10 @@ export async function startOAuthProviderServer(
     virtualNetwork: createVirtualNetwork(),
     testRealmDir,
     realmsRootPath,
-    realmURL: OAUTH_TEST_SERVER_URL,
+    realmURL: realmPath
+      ? new URL(realmPath, OAUTH_TEST_SERVER_URL)
+      : OAUTH_TEST_SERVER_URL,
+    ...(permissions ? { permissions } : {}),
     dbAdapter,
     publisher,
     runner,

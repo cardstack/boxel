@@ -1,14 +1,10 @@
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 
-import {
-  CardContainer,
-  Header,
-  IconButton,
-  Tooltip,
-} from '@cardstack/boxel-ui/components';
+import { Header, IconButton, Tooltip } from '@cardstack/boxel-ui/components';
 import { IconX } from '@cardstack/boxel-ui/icons';
 
+import CardContainer from '@cardstack/host/components/card-container';
 import Modal from '@cardstack/host/components/modal';
 
 interface Signature {

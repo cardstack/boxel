@@ -6,8 +6,10 @@ scope:
   - packages/runtime-common/definition-resolver/**
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/runtime-common/tasks/lint*.ts
+  - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
   - packages/bxl/src/index.ts
+  - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
   - packages/bxl/README.md
   - docs/card-definition-syntax.md
@@ -104,9 +106,12 @@ other class reference.
 
 The parser MUST read only modules a realm serves, the base realm included. It
 MUST NOT read an npm package or a module the host provides, such as
-`@cardstack/boxel-ui` or `@cardstack/runtime-common`. A definition that
-extends an import from one of those, or uses one as a field type, is rejecting
-with `non-realm-definition`.
+`@cardstack/boxel-ui` or `@cardstack/runtime-common`. The one exception is the
+platform's icons: it MAY read an icon module of `@cardstack/boxel-icons` or
+`@cardstack/boxel-ui`, and the `@cardstack/boxel-ui/icons` index that
+re-exports them, to find an icon's markup alone (§1.6). A definition that
+extends an import from one of those packages, or uses one as a field type, is
+rejecting with `non-realm-definition`.
 
 The resolver MUST decide which exports are definitions by following each
 `extends` chain to a base realm card or field class. It MUST NOT need a marker
@@ -115,18 +120,18 @@ ask for it only while the compiler needs it to tag an export built by a call.
 
 ### 1.5. Module-level forms
 
-| Form                                                                                                        | Kind                             |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Static `import` with named, default or namespace bindings                                                   | Read, as an address only         |
-| `ns.Name` as a reference outside a formula (`extends ns.Base`, `contains(ns.MoneyField)`, `{ as: ns.Tag }`) | Read, as an address only         |
-| `export class Name extends Parent { … }`, `export default class …`                                          | Read                             |
-| A non-exported class that an exported definition uses as a field type or a parent                           | Read, private to the module      |
-| `export { A, B as C }`, `export { A } from './x'`, `export * from './x'`, `export * as ns from './x'`       | Read, as aliases                 |
-| `enumField(Base, { … })` exported or as the default export, with or without `markDefinition(…)` around it   | Read; its `options` are ignored  |
-| `extends` naming anything but an identifier bound to an import or a class in the module, or `ns.Name`       | Rejecting: `non-literal-extends` |
-| A class built by any other function, a mixin or a class expression, `markDefinition` around any other call  | Rejecting: `class-factory`       |
-| An exported BXL helper (§1.8)                                                                               | Read                             |
-| Anything else: functions, constants, components, templates                                                  | Ignored                          |
+| Form                                                                                                                                                                         | Kind                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Static `import` with named, default or namespace bindings                                                                                                                    | Read, as an address only                                                                                                              |
+| `ns.Name` as a reference outside a formula (`extends ns.Base`, `contains(ns.MoneyField)`, `{ as: ns.Tag }`)                                                                  | Read, as an address only                                                                                                              |
+| `export class Name extends Parent { … }`, `export default class …`                                                                                                           | Read                                                                                                                                  |
+| A non-exported class that an exported definition uses as a field type or a parent                                                                                            | Read, private to the module                                                                                                           |
+| `export { A, B as C }`, `export { A } from './x'`, `export * from './x'`, `export * as ns from './x'`                                                                        | Read, as aliases                                                                                                                      |
+| `enumField(Base, { … })` bound at module level, exported or not, as the default export, or written as a field's `Type` (§1.6), with or without `markDefinition(…)` around it | Read; its `options` are ignored; a binding the module doesn't export, or a call written as a field's `Type`, is private to the module |
+| `extends` naming anything but an identifier bound to an import, a class in the module or an `enumField` binding in the module, or `ns.Name`                                  | Rejecting: `non-literal-extends`                                                                                                      |
+| A class built by any other function, a mixin or a class expression, `markDefinition` around any other call                                                                   | Rejecting: `class-factory`                                                                                                            |
+| An exported BXL helper (§1.8)                                                                                                                                                | Read                                                                                                                                  |
+| Anything else: functions, constants, components, templates                                                                                                                   | Ignored                                                                                                                               |
 
 ### 1.6. Class members
 
@@ -134,7 +139,7 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
 | `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
-| `Type` as an identifier, `ns.Type`, or for links a thunk `() => Identifier`                                                  | Read                                          |
+| `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`         | Read                                          |
 | Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
 | `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |
 | `static displayName = 'literal'`                                                                                             | Read; any other: `non-literal-display-name`   |
@@ -144,8 +149,15 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                              | Rejecting: `serializer-override`              |
 | Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), methods, getters, other statics | Ignored                                       |
 
-A `static icon` that names a non-template value isn't rejecting. It resolves
-later, outside the parser.
+An `icon` in an `enumField` config is read as `static icon` is.
+
+The parser MUST lift the markup of a template-literal icon that a class in the
+module names, or that the module exports: a module-level `const`, or the
+default export, whose value is a template holding one `<svg>` of static
+markup: SVG's own elements, with no expression, component, HTML, `<style>` or
+`<script>` in it. `...attributes` and template comments are left out of the
+markup. An icon that names anything else isn't rejecting. It resolves later,
+outside the parser.
 
 ### 1.7. Field options
 
@@ -171,24 +183,32 @@ A `computeVia` formula MUST take one of two forms, both from the `bxl` export
 of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
 ``bxl(jq`…`)``. Either form MAY follow `bxl.with({ … })`. These rules apply:
 
-- The call's second argument MAY be `{ as: Identifier }`. Any other second
-  argument is rejecting with `bxl-options`.
+- The call's second argument MAY be `{ as: Identifier }`, naming a definition
+  that its module exports or that is the type of one of the card's fields. Any
+  other second argument is rejecting with `bxl-options`.
 - `bxl('…')`, `expression`, `expr` and other plain-string forms are rejecting
   with `bxl-string-form`. Lint SHOULD fix them automatically.
 - A `${}` in a BXL literal, or BXL built by concatenation, is rejecting with
   `bxl-interpolation`. BXL's own `\(…)` interpolation is read.
 - A helper is a BXL `def` in an exported `fx` or `jq` literal, exported under
   its `def` name; any other export name is rejecting with
-  `helper-name-mismatch`.
+  `helper-name-mismatch`. A value passed as a helper that isn't a literal holding
+  one `def` is rejecting with `helper-not-one-def`, and a `def` that a
+  readable call can't reach because a builtin has its name is rejecting with
+  `helper-shadows-builtin`.
+- A formula or helper that isn't valid BXL is rejecting with `bxl-syntax`.
 - The `bxl.with` argument MUST be an object literal with no spread whose
-  values are named-import bindings or `ns.name` on a namespace import, or it
-  is rejecting with `with-not-literal`. Each key MUST equal its helper's
-  `def` name, or it is rejecting with `with-key-mismatch`.
+  values are named-import bindings, `ns.name` on a namespace import, or
+  exported helpers of the same module declared above the formula, or it is
+  rejecting with `with-not-literal`. Each key MUST equal its helper's `def`
+  name, or it is rejecting with `with-key-mismatch`.
 - A helper call resolves only to a key of the `with` object or a BXL builtin.
   Any other name is rejecting with `unknown-helper`. Inside a formula,
   `ns.name` is a field path, never a helper.
 - The helper call graph MUST be acyclic. A helper that calls itself, directly
-  or through others, is rejecting with `recursive-helper`.
+  or through others, is rejecting with `recursive-helper`. A `def` written
+  inside a formula or helper that recurses is rejecting with the `derive`
+  profile's code.
 - Every formula and every helper it reaches MUST pass BXL's `derive` profile.
   A failure is rejecting with the profile's own code.
 
@@ -207,9 +227,10 @@ for it. The codes have these owners:
   them, and narrows `serializer-override` to the four hooks in §1.6, so a
   realm `[primitive]` is read (ADR 065 §1.2).
 - **Resolver:** `non-realm-definition`, `unknown-serializer`,
-  `helper-name-mismatch`, `with-key-mismatch`, `unknown-helper`,
-  `recursive-helper` and the `derive` profile's codes. Lint MAY report them
-  too.
+  `helper-name-mismatch`, `helper-not-one-def`, `helper-shadows-builtin`,
+  `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
+  the `derive` profile's codes, and `bxl-options` for an `as` that names no
+  definition it can refer to. Lint MAY report them too.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.
@@ -224,7 +245,8 @@ One lint engine MUST check the subset wherever authors write code: the realm's
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
 and source span. Its severity MUST come from the same rollout-stage setting
 that routes definitions between the Node indexer and the browser, never from a
-severity written into the rule:
+severity written into the rule. That setting is `INDEXING_STAGE`, read through
+`packages/runtime-common/etc/indexing-stage.cjs`:
 
 | Stage                      | Lint                                                          |
 | -------------------------- | ------------------------------------------------------------- |
@@ -238,6 +260,8 @@ The realm server MUST accept a module write whatever forms it uses, and
 whether or not it parses. It MUST NOT run lint or the parser on the write
 path to refuse a write. A module the parser can't read takes the
 broken-module path, or routes its definitions to the browser, as §1.1 says.
+The `/mcp` write tools
+refuse a module with lint errors, and MUST NOT count this rule's among them.
 Tools such as the Boxel CLI MAY refuse to push a module locally when lint
 errors.
 
@@ -271,8 +295,18 @@ through a binding or a wrapper can only be followed by running the code [1].
 The parser stops at realm modules and the base realm because a module from
 npm or the host is code it can't keep up with, and in a sample of 11,925 realm
 modules no such import was used as a card's parent or a field type [1].
-Primitives follow ADR 065: naming a registered serializer is data, while a
-hook is code [3].
+The platform's icon modules are the exception because they are generated from
+SVG files in one fixed shape, so an icon's markup can be read from its module,
+reached directly or through one generated index, without following any other
+code [1].
+An `enumField(…)` binding the module doesn't export is read like a
+non-exported class: its base and literal config are as readable either way.
+A December 2026 count found 588 such bindings in production, reached by
+12,315 instance rows [6]. An `enumField(…)` call written as a field's type,
+`contains(enumField(StringField, { … }))`, is read the same way, named for
+its field: the same count found 113 of them among 165 definitions with a
+non-reference field type, which together reached 10,458 rows [6]. Primitives follow ADR 065: naming a registered
+serializer is data, while a hook is code [3].
 
 Enforcement is lint, not write refusal, for three reasons. Realms hold
 definitions outside the subset, many of them copied from the
@@ -311,13 +345,16 @@ change together.
 
 1. Indexing Speed Up spec: §1.2 (non-goals and the rejected syntaxes), §2.3
    (the spike), §3.1 (invariants), §3.2 and its subsections (the subset),
-   §3.3 and §3.3.1 (lint and the authoring reference), §3.10 (error rows),
-   §6 (the codemod), §10 (risks) and decisions 14, 20, 45, 46, 47 and 48.
-   The Module IR format, §1, §3 and §5. The Resolved definition format, §2.
+   §3.3 and §3.3.1 (lint and the authoring reference), §3.7 (icons), §3.10
+   (error rows), §6 (the codemod), §10 (risks) and decisions 14, 20, 45, 46,
+   47 and 48. The Module IR format, §1, §3 and §5. The Resolved definition
+   format, §2.
 2. `packages/runtime-common/module-syntax.ts`.
 3. ADR 065 §1.2, §1.4 and §1.5, proposed in #8281.
 4. ADR 064 §1.2 and §1.3, proposed in #8278.
 5. #8193, a proof of concept of the `<schema>` tag.
+6. A December 2026 count of production definitions, by
+   `scripts/count-js-definitions/`.
 
 ## 5. Remediation
 
