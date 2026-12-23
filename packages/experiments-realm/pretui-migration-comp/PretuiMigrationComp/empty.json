@@ -1,0 +1,24 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "cardInfo": {
+        "name": "Pret UI migration comp, empty",
+        "summary": "The same fields with nothing filled in."
+      }
+    },
+    "relationships": {
+      "searchResult": {
+        "links": {
+          "self": "../sample-empty-search-result"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../pretui-migration-comp",
+        "name": "PretuiMigrationComp"
+      }
+    }
+  }
+}
