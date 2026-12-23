@@ -44,15 +44,6 @@ const CardContainer: TemplateOnlyComponent<Signature> = <template>
       ...attributes
     >
       {{yield}}
-      {{#if @cssImports.length}}
-        {{! template-lint-disable require-scoped-style no-dynamic-style-content }}
-        <style>
-          {{#each @cssImports as |url|}}
-            @import url('{{sanitizeHtml url}}');
-          {{/each}}
-        </style>
-        {{! template-lint-enable require-scoped-style no-dynamic-style-content }}
-      {{/if}}
       {{#if @themeCss}}
         {{! template-lint-disable require-scoped-style  }}
         {{! data-boxel-theme-style marks this as a dedupable theme stylesheet;
@@ -62,6 +53,18 @@ const CardContainer: TemplateOnlyComponent<Signature> = <template>
           {{themeScopedCss @themeScope @themeCss}}
         </style>
         {{! template-lint-enable require-scoped-style  }}
+      {{/if}}
+      {{! After the theme's values: a stylesheet that imports another holds
+          up the ones after it until the import arrives, and stored HTML would
+          paint in the default theme meanwhile. }}
+      {{#if @cssImports.length}}
+        {{! template-lint-disable require-scoped-style no-dynamic-style-content }}
+        <style>
+          {{#each @cssImports as |url|}}
+            @import url('{{sanitizeHtml url}}');
+          {{/each}}
+        </style>
+        {{! template-lint-enable require-scoped-style no-dynamic-style-content }}
       {{/if}}
     </Tag>
   {{/let}}
