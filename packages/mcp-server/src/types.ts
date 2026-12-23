@@ -58,7 +58,8 @@ export type RateBucket =
   | 'call'
   | 'capture'
   | 'prerender-module'
-  | 'definition-miss';
+  | 'definition-miss'
+  | 'create-workspace';
 
 // A burst of `burst` calls, then a steady `refillPerMinute`.
 export interface TokenBucket {
@@ -173,6 +174,10 @@ export interface McpCallReport {
   // a writeId derived from a key is derived by hashing it. Recorded only if
   // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
   writeId?: string;
+  // The call's cards are being saved at paths the workspace chooses, so a
+  // save whose outcome isn't known can't be found at the paths it named.
+  // Never logged.
+  choosesPaths?: boolean;
   // The result was cut down to the size limit, or, with the refusal
   // `result-too-large`, refused for being over it.
   truncated?: boolean;

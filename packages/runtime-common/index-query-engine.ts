@@ -14,6 +14,7 @@ import {
 } from './index.ts';
 import { isValidPrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import { verdictCoversRow } from './index-writer.ts';
+import { publiclyReadablePrerenderColumn } from './publicly-readable-prerender.ts';
 import {
   type Expression,
   type CardExpression,
@@ -375,6 +376,12 @@ export type QueryOptions = WIPOptions & {
   // `DefinitionReadScope`). A search without one makes its own, so a caller
   // sets this only to share the reads of several searches.
   definitionReadScope?: DefinitionReadScope;
+  // Serve each instance row's markup, and the deps its scoped CSS is read from,
+  // out of the copy rendered as a visitor who isn't signed in, where that copy
+  // was made under the realm's current publicly readable prerender epoch, and
+  // no markup where it wasn't (see `publicly-readable-prerender.ts`). A file
+  // row serves its one rendering. Read by the `renderSet` projection alone.
+  publiclyReadablePrerenderEpoch?: number;
 };
 
 // The part of a definition lookup the engine calls.
@@ -658,6 +665,57 @@ export class IndexQueryEngine {
         }
         if (row.file_alias && chunkSet.has(row.file_alias)) {
           resultMap.set(row.file_alias, target);
+        }
+      }
+    }
+    return resultMap;
+  }
+
+  // The types of each instance `urls` names, as one read per chunk rather
+  // than a `getInstance` each. Keyed by the lookup URL, matching `i.url` or
+  // `i.file_alias` as `getLinkTargetInstances` does. A URL with no
+  // undeleted instance row is not in the map.
+  async getInstanceTypes(
+    urls: URL[],
+    opts?: GetEntryOptions,
+  ): Promise<Map<string, string[]>> {
+    let resultMap = new Map<string, string[]>();
+    let lookupHrefs = [...new Set(urls.map((u) => u.href))];
+    // The same chunking as `getLinkTargetInstances`, for the same reason.
+    let chunkSize = this.#dbAdapter.kind === 'sqlite' ? 450 : 2500;
+    for (let start = 0; start < lookupHrefs.length; start += chunkSize) {
+      let chunk = lookupHrefs.slice(start, start + chunkSize);
+      let chunkSet = new Set(chunk);
+      let chunkParams = chunk.map((href) => [param(href)]);
+      let rows = (await this.#query([
+        `SELECT i.url, i.file_alias, i.types`,
+        `FROM ${tableFromOpts(opts)} as i WHERE`,
+        ...every([
+          any([
+            ['i.url IN', ...addExplicitParens(separatedByCommas(chunkParams))],
+            [
+              'i.file_alias IN',
+              ...addExplicitParens(separatedByCommas(chunkParams)),
+            ],
+          ]),
+          ['i.type =', param('instance')],
+          any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
+        ]),
+      ] as Expression)) as unknown as {
+        url: string | null;
+        file_alias: string | null;
+        types: string[] | null;
+      }[];
+      for (let row of rows) {
+        if (!row.url) {
+          continue;
+        }
+        let types = row.types ?? [];
+        if (chunkSet.has(row.url)) {
+          resultMap.set(row.url, types);
+        }
+        if (row.file_alias && chunkSet.has(row.file_alias)) {
+          resultMap.set(row.file_alias, types);
         }
       }
     }
@@ -1509,7 +1567,20 @@ export class IndexQueryEngine {
       // generation all come from the prerendered_html channel (`ph`); a row
       // with no prerendered row reads them as NULL and falls back to its
       // `item` serialization.
-      let renderSet = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.file_alias) as file_alias, ANY_VALUE(ph.fitted_html) as fitted_html, ANY_VALUE(ph.embedded_html) as embedded_html, ANY_VALUE(ph.atom_html) as atom_html, ANY_VALUE(ph.head_html) as head_html, ANY_VALUE(ph.isolated_html) as isolated_html, ANY_VALUE(i.types) as types, ANY_VALUE(ph.deps) as deps, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(i.icon_html) as icon_html, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.generation) as generation, ANY_VALUE(ph.generation) as html_generation`;
+      let epoch = opts.publiclyReadablePrerenderEpoch;
+      let ph = (
+        column:
+          | 'fitted_html'
+          | 'embedded_html'
+          | 'atom_html'
+          | 'head_html'
+          | 'isolated_html'
+          | 'deps',
+      ) =>
+        epoch === undefined
+          ? `ph.${column}`
+          : publiclyReadablePrerenderColumn('ph', column, epoch);
+      let renderSet = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.file_alias) as file_alias, ANY_VALUE(${ph('fitted_html')}) as fitted_html, ANY_VALUE(${ph('embedded_html')}) as embedded_html, ANY_VALUE(${ph('atom_html')}) as atom_html, ANY_VALUE(${ph('head_html')}) as head_html, ANY_VALUE(${ph('isolated_html')}) as isolated_html, ANY_VALUE(i.types) as types, ANY_VALUE(${ph('deps')}) as deps, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(i.icon_html) as icon_html, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.generation) as generation, ANY_VALUE(ph.generation) as html_generation`;
       selectClauseExpression =
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }

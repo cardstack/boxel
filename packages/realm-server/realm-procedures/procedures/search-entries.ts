@@ -543,6 +543,7 @@ async function searchEntriesRun(
     unshareableFormats,
     refusal,
     oauthCaller: requester.kind === 'user' && requester.oauth !== undefined,
+    anonymousCaller: !principal || principal.kind === 'anonymous',
     principal,
     input,
     clearance,
@@ -797,6 +798,7 @@ async function prepare(
     unshareableFormats,
     refusal,
     oauthCaller,
+    anonymousCaller,
     principal,
     input,
     clearance,
@@ -814,6 +816,8 @@ async function prepare(
     // The caller was judged as an OAuth caller, by an access token or a tab
     // token.
     oauthCaller: boolean;
+    // The caller presented no credential.
+    anonymousCaller: boolean;
     // Who the request authenticated as, which a card a result reaches in
     // another realm is read as. Absent for a caller who presented none.
     principal: SearchPrincipal | undefined;
@@ -948,6 +952,7 @@ async function prepare(
     omitIncluded?: true;
     links?: LinkStrategy;
     unshareableFormats?: PrerenderedHtmlFormat[];
+    publiclyReadablePrerender?: true;
     priority?: number;
   } = {};
   if (cacheOnlyDefinitions) searchOpts.cacheOnlyDefinitions = true;
@@ -966,6 +971,11 @@ async function prepare(
     searchOpts.unshareableFormats = unshareableFormats;
   }
   if (jobPriority !== null) searchOpts.priority = jobPriority;
+  // A caller who presented no credential is served the markup rendered as one,
+  // by each realm that has a host URL (see `publicly-readable-prerender.ts`).
+  if (anonymousCaller) {
+    searchOpts.publiclyReadablePrerender = true;
+  }
 
   // The inner cache key: the membership query is the key's `query` member
   // (canonicalized by the cache), and every other body-changing request

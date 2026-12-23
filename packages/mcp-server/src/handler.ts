@@ -2,7 +2,7 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, with the server's instructions
+// It answers `initialize`, with the instructions for the caller's tools
 // (`instructions.ts`), `ping`, `tools/list` and `tools/call`, one message per
 // request: a JSON-RPC batch is refused. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
@@ -47,7 +47,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { MCP_INSTRUCTIONS } from './instructions.ts';
+import { mcpInstructions } from './instructions.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { resultImageBytes, resultTextBytes } from './limits.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
@@ -513,14 +513,17 @@ function buildServer<C extends McpCaller>(
   telemetry: Telemetry<C>,
   takeCall: McpHandlerOptions<C>['takeCall'],
 ): Server {
+  // What `tools/list` lists for the caller, and the instructions chosen for
+  // it, so they name only tools it can call.
+  let listed = [...tools.values()]
+    .filter((tool) => holds(caller, tool))
+    .map((tool) => tool.definition);
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-    { capabilities: { tools: {} }, instructions: MCP_INSTRUCTIONS },
+    { capabilities: { tools: {} }, instructions: mcpInstructions(listed) },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...tools.values()]
-      .filter((tool) => holds(caller, tool))
-      .map((tool) => tool.definition),
+    tools: listed,
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     let tool = tools.get(request.params.name);
