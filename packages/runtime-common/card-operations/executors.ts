@@ -284,12 +284,13 @@ export interface UpdateEntry extends EntryCommon {
   // cannot be read. Nothing on the envelope path sets it — a batch reports
   // the version a card holds and never reads the row that would justify it.
   reserialize?: true;
-  // Let the patch name a type the stored card extends, read as a patch of the
-  // card as it is. Set where an update arrives as an operation through the
-  // operations envelope: the caller may not be able to read the card, and
-  // knows it by the type a policy's grant names. A card's own `PATCH` leaves
-  // it unset, so a patch naming any other type there is still refused as a
-  // change of type.
+  // Let the patch name a type the stored card extends, or no type at all,
+  // read as a patch of the card as it is. Set where an update arrives as an
+  // operation through the operations envelope: the caller may not be able to
+  // read the card, and knows it by the type a policy's grant names, or not at
+  // all. A card's own `PATCH` leaves it unset, so a patch naming any other
+  // type there is still refused as a change of type, and one naming none as
+  // not a card document.
   acceptsExtendedType?: true;
 }
 
@@ -796,6 +797,18 @@ export async function stageUpdate(
     });
   }
   let patch = cloneDeep(entry.document.data);
+  // An operation's patch may leave the type out, and is then a patch of the
+  // card as it is: the realm reads the stored file to merge into anyway, so it
+  // knows the card's type better than a caller who would have to read the
+  // card first to name it.
+  if (
+    entry.acceptsExtendedType &&
+    isPlainRecord(patch) &&
+    (patch.meta === undefined || isPlainRecord(patch.meta)) &&
+    patch.meta?.adoptsFrom === undefined
+  ) {
+    patch.meta = { ...patch.meta, adoptsFrom: original.meta.adoptsFrom };
+  }
   if (!isCardResource(patch)) {
     throw new OperationFailure({
       id: url.href,

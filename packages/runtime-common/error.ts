@@ -1108,7 +1108,7 @@ export function stringifyErrorForLog(err: unknown): string {
 // I/O callback ran the microtasks directly. They say nothing about which code
 // path raised the error, but they do differ between two paths that awaited
 // different kinds of I/O. A response that must be identical for a card that
-// exists and one that does not (see `Realm#cardWriteRefusal`) would otherwise
+// exists and one that does not (see `Realm#cardWriteRefusalValue`) would otherwise
 // differ by one of these frames, so they are left out of every error body.
 const SCHEDULING_FRAME =
   /^\s*at .*\(node:internal\/(process\/task_queues|timers):\d+:\d+\)$/;
@@ -1185,18 +1185,6 @@ export function responseWithError(
     },
     requestContext,
   });
-}
-
-export function methodNotAllowed(
-  request: Request,
-  requestContext: RequestContext,
-): Response {
-  return responseWithError(
-    new CardError(`${request.method} not allowed for ${request.url}`, {
-      status: 405,
-    }),
-    requestContext,
-  );
 }
 
 export function unsupportedMediaType(
