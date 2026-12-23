@@ -405,8 +405,8 @@ module(basename(import.meta.filename), function (hooks) {
         'boxel:write',
         [
           ...SERVER_READ_TOOLS,
-          ...SERVER_WRITE_TOOLS,
           CREATE_WORKSPACE_TOOL_NAME,
+          ...SERVER_WRITE_TOOLS,
           UPLOAD_FILE_TOOL_NAME,
           EDIT_FILE_TOOL_NAME,
           'test_write',
