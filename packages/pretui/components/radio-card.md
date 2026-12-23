@@ -24,13 +24,13 @@ One-of-N where every option is a card. The card is the label and the whole hit t
 
 **`@name` makes it a form field.** A `<form>` around the group submits the chosen value under `@name`. Without it the radios share a generated name, which groups them for the keyboard but submits under a meaningless key.
 
-**One option is disabled through `disabled` on the option; the group through `@disabled`.** Either disables the real radio, so the platform skips it, and stamps `data-disabled` on the card.
+**One option is disabled through `disabled` on the option; the group through `@disabled`.** Either disables the real radio, so the platform skips it, and stamps `data-disabled` on the card. The one exception is a disabled option that `@value` or `@defaultValue` selects: its radio is checked and `aria-disabled` instead, and its card is stamped `data-unavailable='true'`, until the selection moves. Safari keeps Tab out of a group whose checked radio is natively disabled, and a screen reader then hears the selection as checked and unavailable. A click or Space on it changes nothing and reports nothing. Its contents dim to `--boxel-disabled-opacity` rather than the card, so its focus ring stays undimmed.
 
 **Selection is a hairline, not a border.** The chosen card wears a 1px ring in `--primary` and a soft 4px halo of the same hue at 12%; the rest of the card does not change. The corner mark is the same 15px disc **RadioGroup** draws, so a card group and a plain group read as one family.
 
 **`@variant='list'` is the compact look.** The options become rows inside one bordered group, split by hairlines, each with its mark on the trailing edge and `meta` just before it: a name and a price per line, so six add-ons fit in one short group on a phone. The selected row is tinted with the tone at 8% instead of ringed, and the focus ring is drawn inside the row so the group's edge doesn't cut it. `list` always stacks; `@orientation` and `@columns` don't apply. The radios, keyboard model and `description` work as in `cards`.
 
-**State attributes are strings both ways.** `data-selected='true' | 'false'` and `data-disabled='true' | 'false'` on every card, and `data-test-pretui-choice-card` with the option's value; `data-orientation`, `data-columns` and `data-variant` on the root, and `data-variant` on every card.
+**State attributes are strings both ways.** `data-selected='true' | 'false'` and `data-disabled='true' | 'false'` on every card, and `data-test-pretui-choice-card` with the option's value; `data-unavailable='true'` only on a selected card whose option is disabled; `data-orientation`, `data-columns` and `data-variant` on the root, and `data-variant` on every card.
 
 ## Prior art
 
