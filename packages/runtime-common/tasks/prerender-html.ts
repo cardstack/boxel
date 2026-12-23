@@ -473,10 +473,12 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       permissions,
       realmURL,
     );
-    let auth = renewedRenderSessions(() =>
-      createPrerenderAuth(userId, prerenderPermissions, {
-        realmAuthority: true,
-      }),
+    let renderSessions = renewedRenderSessions(
+      () =>
+        createPrerenderAuth(userId, prerenderPermissions, {
+          realmAuthority: true,
+        }),
+      meter?.prerenderer ?? prerenderer,
     );
 
     let _fetch = await getAuthedFetch(args);
@@ -495,8 +497,8 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       reader,
       fetch: _fetch,
       realmOwnerUserId: userId,
-      prerenderer: meter?.prerenderer ?? prerenderer,
-      auth,
+      prerenderer: renderSessions.prerenderer,
+      auth: renderSessions.auth,
       // `-1` keeps the logging shape when the queue supplies no job (it always
       // does in production). It must not reach the render scope, though:
       // `<realm>@-1` would be one bucket shared by every such pass, which is

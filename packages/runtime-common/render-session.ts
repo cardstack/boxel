@@ -23,9 +23,11 @@
  * names the scope rather than listing the realms, so a session's size does not
  * grow with the read set.
  *
- * Deliberately a leaf module with no imports, so the realm, the realm server
- * and the host can share it without pulling in the runtime-common barrel.
+ * Deliberately a leaf module that imports only types, so the realm, the realm
+ * server and the host can share it without pulling in the runtime-common barrel.
  */
+
+import type { Prerenderer, RenderVisitResponse } from './index.ts';
 
 export const RENDER_SESSION_SCOPE = 'render-session';
 
@@ -53,20 +55,64 @@ export function renderSessionSecret(realmSecretSeed: string): string {
 export const RENDER_SESSION_RENEWAL_MS = 5 * 60 * 1000;
 
 /**
- * The render sessions of a job that visits many files, asked for at each visit
- * and minted again once they reach `RENDER_SESSION_RENEWAL_MS`. A job runs for
- * as long as it makes progress, so sessions minted once at its start can expire
- * while it is still rendering, and every render after that is refused.
+ * The render sessions of a job that visits many files, and the prerenderer it
+ * visits them with. `auth` is asked at each visit, and mints again once the
+ * sessions reach `RENDER_SESSION_RENEWAL_MS` or a visit made through
+ * `prerenderer` was refused because they were over.
+ *
+ * A job runs for as long as it makes progress, so sessions minted once at its
+ * start can expire while it is still rendering, and every render after that is
+ * refused. They can also end before they expire, when the user they read as has
+ * their sessions revoked, which a job learns only from the refusal.
  */
-export function renewedRenderSessions(mint: () => string): () => string {
+export function renewedRenderSessions(
+  mint: () => string,
+  prerenderer: Prerenderer,
+): { auth: () => string; prerenderer: Prerenderer } {
   let current: { sessions: string; mintedAt: number } | undefined;
-  return () => {
-    let now = Date.now();
-    if (!current || now - current.mintedAt >= RENDER_SESSION_RENEWAL_MS) {
-      current = { sessions: mint(), mintedAt: now };
-    }
-    return current.sessions;
+  return {
+    auth() {
+      let now = Date.now();
+      if (!current || now - current.mintedAt >= RENDER_SESSION_RENEWAL_MS) {
+        current = { sessions: mint(), mintedAt: now };
+      }
+      return current.sessions;
+    },
+    prerenderer: {
+      prerenderModule: (args) => prerenderer.prerenderModule(args),
+      async prerenderVisit(args) {
+        let response = await prerenderer.prerenderVisit(args);
+        // A visit that started on an earlier set says nothing about this one.
+        if (sessionWasOver(response) && current?.sessions === args.auth) {
+          current = undefined;
+        }
+        return response;
+      },
+      runCommand: (args) => prerenderer.runCommand(args),
+      ...(prerenderer.releaseBatch
+        ? { releaseBatch: (args) => prerenderer.releaseBatch!(args) }
+        : {}),
+      ...(prerenderer.prerenderCapture
+        ? { prerenderCapture: (args) => prerenderer.prerenderCapture!(args) }
+        : {}),
+    },
   };
+}
+
+// Whether any part of a visit was refused because its session had expired or
+// been revoked.
+function sessionWasOver({
+  card,
+  fileExtract,
+  fileRender,
+  pageUnusableError,
+}: RenderVisitResponse): boolean {
+  return [
+    card?.error,
+    fileExtract?.error,
+    fileRender?.error,
+    pageUnusableError,
+  ].some((failure) => failure?.error.sessionExpired === true);
 }
 
 /**
