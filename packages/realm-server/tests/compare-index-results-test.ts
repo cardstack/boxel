@@ -169,6 +169,69 @@ module(basename(import.meta.filename), function () {
       ]);
     });
 
+    test('a link the browser spelled by its loaded target is an allowed difference', function (assert) {
+      let catalog = 'https://catalog.test/catalog/';
+      let result = (id: string, self: string | null) =>
+        cardResult({
+          serialized: {
+            data: {
+              id,
+              type: 'card',
+              relationships: { 'cardInfo.theme': { links: { self } } },
+            },
+          },
+        });
+      let compareLinks = (
+        id: string,
+        browser: string | null,
+        node: string | null,
+      ) =>
+        compareIndexResults(result(id, browser), result(id, node), {
+          ...options,
+          unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
+        });
+      let inPrefix = '@cardstack/catalog/cards/one';
+      let inURL = `${realm}cards/one`;
+      let dark = '@cardstack/catalog/themes/dark';
+      for (let [id, browser, node] of [
+        [inPrefix, dark, '../themes/dark'],
+        [inPrefix, dark, '../themes/dark.json'],
+        [inPrefix, dark, `${dark}.json`],
+        [inPrefix, '@cardstack/catalog/a.json', '../a.json'],
+        [inURL, dark, `${catalog}themes/dark`],
+        [inURL, '../themes/dark', '../themes/dark.json'],
+      ]) {
+        assert.deepEqual(
+          compareLinks(id, browser, node),
+          {
+            verdict: 'match',
+            differences: [
+              {
+                column: 'pristine_doc',
+                path: 'data.relationships["cardInfo.theme"].links.self',
+                code: 'loaded-link-spelling',
+              },
+            ],
+          },
+          `${browser} for ${node}`,
+        );
+      }
+      for (let [id, browser, node] of [
+        [inPrefix, dark, '../themes/light'],
+        [inPrefix, dark, './themes/dark'],
+        // The Node result never spells a link by its target's id itself.
+        [inPrefix, '../themes/dark', dark],
+        [inURL, '../themes/dark', `${realm}themes/dark`],
+        [inURL, '../themes/dark.json', '../themes/dark'],
+        [inPrefix, dark, null],
+        [inPrefix, null, '../themes/dark'],
+      ]) {
+        let { verdict, differences } = compareLinks(id!, browser, node);
+        assert.strictEqual(verdict, 'mismatch', `${browser} for ${node}`);
+        assert.strictEqual(differences[0].code, undefined);
+      }
+    });
+
     test('a key that is not an identifier is quoted in the path', function (assert) {
       let browser = cardResult({
         serialized: {
