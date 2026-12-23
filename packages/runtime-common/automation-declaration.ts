@@ -1,3 +1,4 @@
+import { AUTOMATION_FOLDER_FILE_LIMIT } from './automation-files.ts';
 import { cronTriggerProblem } from './automation-cron-rule.ts';
 import {
   isValidTimeZone,
@@ -28,6 +29,11 @@ export const automationRef: ResolvedCodeRef = {
 
 // The most a run's `seconds` cap may be: 20 minutes.
 export const MAX_RUN_SECONDS = 20 * 60;
+
+// The most a run's `writes` cap may be: the files an automation can keep in one
+// folder. The file limit is checked once a run has ended, so without this one
+// run could create any number of files first.
+export const MAX_RUN_WRITES = AUTOMATION_FOLDER_FILE_LIMIT;
 
 // How long a batch of AI requests may take before its requests are sent again
 // at the normal price: at most 24 hours, and an hour when the card leaves it
@@ -185,6 +191,7 @@ export type AutomationProblemCode =
   | 'missing-credit-cap'
   | 'invalid-cap'
   | 'seconds-cap-too-high'
+  | 'writes-cap-too-high'
   | 'daily-credits-above-monthly'
   | 'invalid-param'
   | 'invalid-batch-deadline'
@@ -754,6 +761,15 @@ function readCaps(raw: unknown, report: Report): AutomationCaps | undefined {
         'seconds-cap-too-high',
         path,
         `"Run time" is at most 20 minutes (${MAX_RUN_SECONDS} seconds), not ${value} seconds`,
+      );
+      ok = false;
+      continue;
+    }
+    if (name === 'writes' && value > MAX_RUN_WRITES) {
+      report(
+        'writes-cap-too-high',
+        path,
+        `"${CAP_LABELS[name]}" is at most ${MAX_RUN_WRITES.toLocaleString('en-US')} a run, not ${value.toLocaleString('en-US')}`,
       );
       ok = false;
       continue;

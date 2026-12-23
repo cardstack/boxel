@@ -336,6 +336,13 @@ const NOTIFICATION_KEEPALIVE_INITIAL_DELAY_MS = 10_000;
 const NOTIFICATION_HEARTBEAT_INTERVAL_MS = 30_000;
 const NOTIFICATION_HEARTBEAT_TIMEOUT_MS = 10_000;
 
+// How long opening a connection may take, from the hostname lookup to
+// Postgres accepting it. An attempt holds its turn in the
+// `ConnectionScheduler` until it ends, so attempts that never ended would take
+// every turn and hang each later query. One that times out fails its query and
+// gives the turn back.
+const CONNECT_TIMEOUT_MS = 10_000;
+
 // `pg` reports a connection dying as an `error` event, and an `error` event
 // with no listener is an uncaught exception — so every connection whose
 // lifecycle this module owns carries one, whether it lives for a query or for
@@ -416,6 +423,7 @@ export class PgAdapter implements DBAdapter {
   // cards never meet here at all. See withFileWriteLocks.
   #fileWriteQueue = new Map<string, Promise<void>>();
   readonly #writeLockWaitMs: number;
+  readonly #connectTimeoutMs: number;
 
   constructor(opts?: {
     autoMigrate?: boolean;
@@ -423,6 +431,8 @@ export class PgAdapter implements DBAdapter {
     // How long a writer may wait for its write locks; see
     // DEFAULT_WRITE_LOCK_WAIT_MS.
     writeLockWaitMs?: number;
+    // How long opening a connection may take; see CONNECT_TIMEOUT_MS.
+    connectTimeoutMs?: number;
     // A pool to check connections out of instead of one this adapter opens,
     // for tests that stand in for Postgres. It gets the same wiring, and must
     // allow the scheduler's ceiling of connections like the one it replaces.
@@ -430,6 +440,7 @@ export class PgAdapter implements DBAdapter {
   }) {
     this.#writeLockWaitMs =
       opts?.writeLockWaitMs ?? configuredWriteLockWaitMs();
+    this.#connectTimeoutMs = opts?.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     if (opts?.autoMigrate) {
       this.started = this.migrateDb(opts.migrationLogging !== false);
     } else {
@@ -456,6 +467,7 @@ export class PgAdapter implements DBAdapter {
         // connection is held by a hold waiting on nested work. It never
         // grants more than this, so the pool's own queue still never forms.
         max: this.#scheduler.ceiling,
+        connectionTimeoutMillis: this.#connectTimeoutMs,
       });
     // An idle client whose connection dies — a failover, a restart, an
     // administrator terminating the backend — emits `error` on the pool, and
@@ -664,6 +676,7 @@ export class PgAdapter implements DBAdapter {
         ...this.config,
         keepAlive: true,
         keepAliveInitialDelayMillis: NOTIFICATION_KEEPALIVE_INITIAL_DELAY_MS,
+        connectionTimeoutMillis: this.#connectTimeoutMs,
       });
       client.on('notification', (n) => {
         log.debug(`heard pg notification for channel %s`, n.channel);
@@ -1813,7 +1826,10 @@ export class PgAdapter implements DBAdapter {
   private async migrateDb(enableLogging: boolean) {
     const config = postgresConfig();
     let client = new Client(
-      Object.assign({}, config, { database: 'postgres' }),
+      Object.assign({}, config, {
+        database: 'postgres',
+        connectionTimeoutMillis: this.#connectTimeoutMs,
+      }),
     );
     recordConnectionErrors(
       client,
@@ -1858,6 +1874,7 @@ export class PgAdapter implements DBAdapter {
             database: config.database,
             password: config.password,
             port: config.port,
+            connectionTimeoutMillis: this.#connectTimeoutMs,
           },
           count: Infinity,
           dir: join(import.meta.dirname, 'migrations'),
@@ -1895,7 +1912,10 @@ export class PgAdapter implements DBAdapter {
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '');
 
-    let client = new Client(config);
+    let client = new Client({
+      ...config,
+      connectionTimeoutMillis: this.#connectTimeoutMs,
+    });
     recordConnectionErrors(
       client,
       'the environment-mode permission fixup',
@@ -1942,7 +1962,10 @@ export class PgAdapter implements DBAdapter {
       return;
     }
 
-    let client = new Client(config);
+    let client = new Client({
+      ...config,
+      connectionTimeoutMillis: this.#connectTimeoutMs,
+    });
     recordConnectionErrors(client, 'the migration-rename fixup', 'warn');
     try {
       await client.connect();
