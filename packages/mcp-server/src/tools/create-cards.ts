@@ -25,7 +25,6 @@ import type {
 } from '../realm-access.ts';
 import { isRealmRefusal } from '../realm-access.ts';
 import type { McpCaller, McpTool } from '../types.ts';
-import type { McpCallReport } from '../types.ts';
 import { refusedResult } from '../tool-results.ts';
 import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
 
@@ -41,9 +40,6 @@ const TITLE = 'Create cards';
 // nothing.
 export const MINTED_UNKNOWN_NEXT =
   "The cards may have been saved at paths the workspace chose, not the ones you named. Search for them by type before retrying, and don't create them again unless the user agrees.";
-
-// The calls whose cards the realm is naming, from when that send starts.
-const minting = new WeakSet<McpCallReport>();
 
 interface CardInput {
   // The card's file in the workspace, ending `.json`.
@@ -144,7 +140,7 @@ export const createCardsTool: McpTool = {
       workspace,
       kind: 'card',
       unknownNext: () =>
-        minting.has(report) ? MINTED_UNKNOWN_NEXT : undefined,
+        report.choosesPaths ? MINTED_UNKNOWN_NEXT : undefined,
       files: cards.map((card) => ({
         path: card.file,
         bytes: Buffer.byteLength(
@@ -185,7 +181,7 @@ export const createCardsTool: McpTool = {
         if (Date.now() >= context.deadline) {
           return named;
         }
-        minting.add(report);
+        report.choosesPaths = true;
         let minted = await send(false);
         if (hiddenRefusal(minted)) {
           return named;
@@ -197,7 +193,7 @@ export const createCardsTool: McpTool = {
   timedOut: (report) =>
     writeTimedOut(
       report,
-      minting.has(report) ? MINTED_UNKNOWN_NEXT : undefined,
+      report.choosesPaths ? MINTED_UNKNOWN_NEXT : undefined,
     ),
 };
 

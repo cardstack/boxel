@@ -21,6 +21,7 @@ import {
   createCardsTool,
 } from '../src/tools/create-cards.ts';
 import { RETRY_NEXT, UNKNOWN_NEXT } from '../src/write-core.ts';
+import { createMcpHandler } from '../src/handler.ts';
 
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
 const NOTES = 'https://boxel.example/u/notes/';
@@ -273,6 +274,50 @@ test('a second send whose outcome is not known says the cards may be at paths th
     (createCardsTool.timedOut!(named.report).structuredContent as any).next,
     UNKNOWN_NEXT,
   );
+});
+
+// Through the handler, which hands the tool a report of its own and copies it
+// into the one its time-limit answer reads.
+test("a second send still running at the call's time limit says the cards may be at paths the workspace chose", async () => {
+  let sends = 0;
+  let handler = createMcpHandler({
+    realmAccess: realmAccessWith({
+      async runOperations() {
+        sends++;
+        return sends === 1
+          ? { refused: 'not-found', message: 'hidden' }
+          : await new Promise<never>(() => {});
+      },
+      async listDirectory() {
+        return { refused: 'not-found', message: 'no such folder' };
+      },
+    }),
+    outcomes: {},
+    limits: { ...DEFAULT_LIMITS, callTimeoutMs: 100 },
+    docs: NO_DOCS,
+    tools: [createCardsTool],
+  });
+  let response = await handler(
+    new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: createCardsTool.definition.name, arguments: LINKED },
+      }),
+    }),
+    WRITER,
+  );
+  assert.ok(response instanceof Response);
+  let { result } = await response.json();
+  assert.equal(sends, 2);
+  assert.equal(result.structuredContent.saved, 'unknown');
+  assert.equal(result.structuredContent.next, MINTED_UNKNOWN_NEXT);
 });
 
 test('a field of many links sent as a list goes as one numbered link per card', async () => {
