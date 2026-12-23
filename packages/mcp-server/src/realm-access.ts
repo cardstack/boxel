@@ -364,7 +364,12 @@ export interface WriteResult {
   version?: string;
 }
 
-// Card `DELETE` and source `DELETE`, by URL.
+// Card `DELETE` and source `DELETE`, by URL. `ifMatch` is sent as the route's
+// `If-Match`: for a card, the validator `readCard` answered (`etag`); for a
+// file, the version `readFile` answered. The realm refuses the removal
+// `version-conflict` when what it names is no longer at that version, and
+// removes nothing. A URL that ends in `/` names a folder, which neither
+// removes: it is refused `invalid-input`.
 export interface DeleteInput {
   url: string;
   ifMatch?: string;
@@ -373,6 +378,12 @@ export interface DeleteInput {
 
 // A call that answers nothing beyond having been done.
 export type Done = Record<string, never>;
+
+// What a file removal answers: the URL of the file it removed, which the
+// realm's fallbacks may have resolved an extensionless URL to.
+export interface DeleteFileResult {
+  url: string;
+}
 
 // `QUERY _lint`: the file's text under its name, which picks the parser and
 // the rules. A source that is empty, or only whitespace, is refused
@@ -585,7 +596,7 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
     caller: C,
   ): Promise<Outcome<WriteResult>>;
   deleteCard(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
-  deleteFile(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
+  deleteFile(input: DeleteInput, caller: C): Promise<Outcome<DeleteFileResult>>;
   lint(input: LintInput, caller: C): Promise<Outcome<LintReport>>;
   checkCapabilities(
     input: CheckCapabilitiesInput,
