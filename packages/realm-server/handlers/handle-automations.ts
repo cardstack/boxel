@@ -706,6 +706,7 @@ export function handleAutomationNotices(args: CreateRoutesArgs): Handler {
       );
       let notices = await automationNotices(args.dbAdapter, rows, {
         viewer: caller,
+        virtualNetwork: args.virtualNetwork,
         credentialNotices: (run) =>
           automationCredentialNotices(args.dbAdapter, run),
       });
