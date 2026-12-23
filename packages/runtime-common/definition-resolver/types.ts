@@ -12,6 +12,8 @@ import type {
 } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { SerializerName } from '../serializers/names.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
+import type { TranslatorReasonCode } from '../translator/reasons.ts';
 
 // The resolved definition: the second of the two layers of a module
 // definition, compiled from the module IR of its module and of the modules it
@@ -44,9 +46,10 @@ export interface ResolvedDefinition extends Definition {
 }
 
 export interface ResolvedFieldDefinition extends FieldDefinition {
-  // The field's formula. Absent for a computed field that can't be evaluated
-  // from its definition: one written in JavaScript, or whose formula is among
-  // the reasons the definition is rejected.
+  // The field's formula, as authored or as the translator gave it for a
+  // JavaScript body. Absent for a computed field that can't be evaluated from
+  // its definition: one the base realm writes in JavaScript, or whose formula
+  // or body is among the reasons the definition is rejected.
   computed?: ComputedField;
 }
 
@@ -75,7 +78,9 @@ export interface Taint {
 }
 
 export interface ResolvedHelper {
-  // The module and export that declare it.
+  // The module and export that declare it. For a helper translated from a
+  // JavaScript function, the module is the function's, and the name is the one
+  // the codemod exports the translation under.
   defined: { module: RealmResourceIdentifier; name: string };
   mode: HelperIR['mode'];
   source: string;
@@ -96,6 +101,11 @@ export type ResolvedIcon =
 export type Translation =
   // The source is already in the supported syntax.
   | { status: 'authored' }
+  // The source is in the supported syntax but for computed fields written in
+  // JavaScript, and each of those has a translation. `fields` names them,
+  // inherited ones included. Those of a field's type are named on the type's
+  // own definition, even when only this one can name the type.
+  | { status: 'translated'; fields: string[] }
   // The definition is still built, as far as it goes: a field whose type
   // can't be known is left out.
   | { status: 'rejected'; reasons: RejectReason[] };
@@ -123,9 +133,10 @@ export const resolverReasons = [
 ] as const;
 
 // The rest of the codes are the BXL analysis's, for a formula or a helper it
-// reaches.
+// reaches, and the translator's, for a JavaScript body or a function it calls.
 export type RejectCode =
   | UnreadReason
+  | TranslatorReasonCode
   | (typeof resolverReasons)[number]
   | BxlFormulaViolationCode;
 
@@ -163,14 +174,14 @@ export type ResolvedModule =
   | { error: ResolutionError };
 
 export interface ResolverContext {
-  // The IR of the module an identifier names, read from the cache. The
-  // identifier is absolute and may lack its extension. The IR's `moduleURL`
-  // must be the module's canonical identifier, in the prefix form for a realm
-  // that has one, since code refs are built from it. `non-realm` is for a URL
-  // no realm serves, such as a package on a CDN.
-  lookupModuleIR(
+  // The module an identifier names: its IR and the authored source the IR was
+  // parsed from. The identifier is absolute and may lack its extension. The
+  // IR's `moduleURL` must be the module's canonical identifier, in the prefix
+  // form for a realm that has one, since code refs are built from it.
+  // `non-realm` is for a URL no realm serves, such as a package on a CDN.
+  lookupModule(
     identifier: RealmResourceIdentifier,
-  ): Promise<ModuleIR | 'missing' | 'non-realm'>;
+  ): Promise<ModuleSource | 'missing' | 'non-realm'>;
   // The IR of one of the platform's icon modules. The IR's `moduleURL` must be
   // the specifier with the extension of the module's source.
   lookupIconModuleIR(
