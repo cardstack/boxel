@@ -16,12 +16,18 @@ import {
 } from '../lib/bxl-evaluation-pool.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 
-// Catastrophic backtracking: regular expressions aren't metered by BXL's step
-// limit, and each extra `a` doubles the work, so this runs for minutes unless
-// something stops the thread.
-const RUNAWAY_REGEX = '"' + 'a'.repeat(34) + '!" | test("^(a+)+$")';
-// Doubles an array 40 times in 40 steps, far under BXL's step limit, asking
-// for terabytes long before anything measures the output.
+// BXL stops a runaway formula itself (ADR 064 §1.4), so the tests of the
+// pool's own budgets switch BXL's limits off, and these formulas run until
+// the pool stops them.
+const UNMETERED = {
+  maxSteps: Infinity,
+  maxMillis: Infinity,
+  maxAllocation: Infinity,
+};
+// Runs for longer than any test, in about 20 MB of heap, well under the
+// pool's memory budget.
+const RUNAWAY_LOOP = 'any(range(1e18); . < 0)';
+// Doubles an array 40 times in 40 steps, asking for terabytes.
 const RUNAWAY_ALLOCATION = 'reduce range(0; 40) as $i ([0]; . + .) | length';
 // Doubles a string to 134 million characters, then makes an array of them.
 const RUNAWAY_EXPLODE =
@@ -162,10 +168,14 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a formula that never ends fails its card with bxl-time-budget', async function (assert) {
-    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 300 });
+    pool = new BxlEvaluationPool({
+      threads: 1,
+      timeBudgetMs: 300,
+      runtimeLimits: UNMETERED,
+    });
     let pass = pool.beginPass(reader());
     let evaluation = await pass.evaluateCard({
-      card: card({ stuck: RUNAWAY_REGEX }, STUCK_ID),
+      card: card({ stuck: RUNAWAY_LOOP }, STUCK_ID),
       fields: ['stuck'],
       definition: 'https://example.test/realm/post/Stuck',
     });
@@ -192,7 +202,11 @@ module(basename(import.meta.filename), function (hooks) {
     'a huge string turned into an array': RUNAWAY_EXPLODE,
   })) {
     test(`${name} fails its card with bxl-memory-budget`, async function (assert) {
-      pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
+      pool = new BxlEvaluationPool({
+        threads: 1,
+        timeBudgetMs: 30_000,
+        runtimeLimits: UNMETERED,
+      });
       let pass = pool.beginPass(reader());
       let evaluation = await pass.evaluateCard({
         card: card({ huge: source }, HUGE_ID),
@@ -209,7 +223,13 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   test('garbage a formula leaves behind does not count as going over the memory budget', async function (assert) {
-    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
+    // Appending copies the list each step, which can take longer than BXL's
+    // default time limit on a thread that just started.
+    pool = new BxlEvaluationPool({
+      threads: 1,
+      timeBudgetMs: 30_000,
+      runtimeLimits: { maxMillis: 30_000 },
+    });
     let pass = pool.beginPass(reader());
     // Holds one list of 6,000 numbers, and drops a copy of it at every step.
     let evaluation = await pass.evaluateCard({
@@ -229,6 +249,7 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 2,
       timeBudgetMs: 2_000,
+      runtimeLimits: UNMETERED,
     });
     let pass = pool.beginPass(reader());
     let normal = (n: number) =>
@@ -245,7 +266,7 @@ module(basename(import.meta.filename), function (hooks) {
     // finishes whatever happens to the runaway card's thread.
     let [stuck, beside1] = await Promise.all([
       pass.evaluateCard({
-        card: card({ stuck: RUNAWAY_REGEX }, STUCK_ID),
+        card: card({ stuck: RUNAWAY_LOOP }, STUCK_ID),
         fields: ['stuck'],
         definition: 'https://example.test/realm/post/Stuck',
       }),
@@ -343,10 +364,14 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('closing the pool fails the cards running and queued, and stops its threads', async function (assert) {
-    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
+    pool = new BxlEvaluationPool({
+      threads: 1,
+      timeBudgetMs: 30_000,
+      runtimeLimits: UNMETERED,
+    });
     let pass = pool.beginPass(reader());
     let running = pass.evaluateCard({
-      card: card({ stuck: RUNAWAY_REGEX }, STUCK_ID),
+      card: card({ stuck: RUNAWAY_LOOP }, STUCK_ID),
       fields: ['stuck'],
       definition: 'https://example.test/realm/post/Stuck',
     });
@@ -441,6 +466,7 @@ module(basename(import.meta.filename), function (hooks) {
     pool = new BxlEvaluationPool({
       threads: 2,
       timeBudgetMs: 30_000,
+      runtimeLimits: UNMETERED,
     });
     // Each read takes longer than a thread takes to start, so the two
     // warm-up cards land on different threads, and each thread's memo for
@@ -481,14 +507,18 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('reports queue wait, busy threads and over-budget cards by definition', async function (assert) {
-    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 300 });
+    pool = new BxlEvaluationPool({
+      threads: 1,
+      timeBudgetMs: 300,
+      runtimeLimits: UNMETERED,
+    });
     let pass = pool.beginPass(reader());
     let lines = await logLinesDuring([NODE_INDEX_CHANNEL], async () => {
       // One thread, three cards: the second and third wait behind the
       // runaway card's whole budget.
       let results = await Promise.all([
         pass.evaluateCard({
-          card: card({ stuck: RUNAWAY_REGEX }, STUCK_ID),
+          card: card({ stuck: RUNAWAY_LOOP }, STUCK_ID),
           fields: ['stuck'],
           definition: 'https://example.test/realm/post/Stuck',
         }),

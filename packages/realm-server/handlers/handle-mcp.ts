@@ -47,6 +47,7 @@ import {
   refusedRoute,
 } from '../lib/oauth-provider/events.ts';
 import {
+  mcpInputHasher,
   mcpTelemetry,
   type RealmServerMcpCaller,
 } from '../lib/mcp-telemetry.ts';
@@ -75,6 +76,7 @@ export function mcpHandler({
   realmAccess,
   downloads,
   docs,
+  realmSecretSeed,
 }: {
   issuer: string;
   resource: OAuthResource;
@@ -90,6 +92,8 @@ export function mcpHandler({
   downloads?: Downloads;
   // What `boxel_docs` serves (`lib/mcp-docs.ts`).
   docs: Docs;
+  // Keys the hash a write's input is logged as (`mcpInputHasher`).
+  realmSecretSeed: string;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
@@ -98,6 +102,7 @@ export function mcpHandler({
     limits,
     takeCall,
     telemetry: mcpTelemetry,
+    hashInput: mcpInputHasher(realmSecretSeed),
     docs,
     tools,
     // A `boxel:write` connection reads too, as its ceiling does.

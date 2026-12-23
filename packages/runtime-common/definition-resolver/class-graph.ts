@@ -1,7 +1,13 @@
 import type { CodeRef } from '../code-ref.ts';
 import type { DefinitionKind } from '../definitions.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
-import type { ClassIR, ModuleIR, Ref } from '../module-ir/types.ts';
+import type {
+  ClassIR,
+  FieldIR,
+  HelperIR,
+  ModuleIR,
+  Ref,
+} from '../module-ir/types.ts';
 import {
   resolveRRIReference,
   rri,
@@ -40,8 +46,9 @@ export type Target =
   // IR doesn't record it.
   | { kind: 'base-def' }
   // Something the module declares that the IR holds no class for: a function,
-  // a value, a class that extends nothing, or a class a function built.
-  | { kind: 'other' }
+  // a value, a class that extends nothing, or a class a function built. `ir`
+  // is the module that declares it, and `helper` is set for a BXL helper.
+  | { kind: 'other'; ir?: ModuleIR; helper?: HelperIR }
   // An import from a package or the host.
   | { kind: 'non-realm' };
 
@@ -51,6 +58,21 @@ export interface Lineage {
   // Where the chain stops: at `BaseDef`, at an `extends` the parser couldn't
   // read, or at a target that isn't a class in a realm.
   end: 'base-def' | 'unread' | 'other' | 'non-realm';
+}
+
+// A field as a class has it: the nearest declaration of its name.
+export interface ResolvedField {
+  field: FieldIR;
+  // The place in the lineage of the class that declares it.
+  owner: number;
+  // Undefined when the type is a marker.
+  type?: FieldType;
+}
+
+export interface FieldType {
+  target: Target;
+  // Set for a class.
+  lineage?: Lineage;
 }
 
 export class ResolutionFailure extends Error {
@@ -102,9 +124,10 @@ function isPlatformIcon(module: string): module is PlatformIconSpecifier {
   return PLATFORM_ICON_MODULE.test(module);
 }
 
-// Where a name is declared: in the module whose IR this is, under `local`.
+// Where a name is declared: in the module whose IR this is, under `local`,
+// which that module exports as `exported`.
 type Declaration =
-  | { kind: 'declared'; ir: ModuleIR; local: string }
+  | { kind: 'declared'; ir: ModuleIR; local: string; exported: string }
   // A whole module, as `export * as ns` gives.
   | { kind: 'other' }
   | { kind: 'non-realm' };
@@ -139,6 +162,7 @@ export class ClassGraph {
   #context: ModuleLookups;
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
+  #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
   constructor(root: ModuleIR, context: ModuleLookups) {
     this.#context = context;
@@ -260,7 +284,7 @@ export class ClassGraph {
   async findExport(ir: ModuleIR, name: string): Promise<Target | undefined> {
     let found = await this.#findDeclaration(ir, name, false);
     return found?.kind === 'declared'
-      ? localTarget(found.local, found.ir)
+      ? localTarget(found.local, found.ir, found.exported)
       : found;
   }
 
@@ -287,7 +311,7 @@ export class ClassGraph {
         let { local } = entry;
         from = ir.imports.find((binding) => binding.local === local);
         if (!from) {
-          return { kind: 'declared', ir, local };
+          return { kind: 'declared', ir, local, exported: name };
         }
       }
       if (from.imported === '*') {
@@ -361,6 +385,46 @@ export class ClassGraph {
     return await lineage;
   }
 
+  // Every field of a class, inherited ones included, by name.
+  async fields(lineage: Lineage): Promise<Map<string, ResolvedField>> {
+    let { cls } = lineage.classes[0];
+    let fields = this.#fields.get(cls);
+    if (!fields) {
+      fields = this.#readFields(lineage);
+      this.#fields.set(cls, fields);
+    }
+    return await fields;
+  }
+
+  async #readFields({ classes }: Lineage) {
+    let fields = new Map<string, ResolvedField>();
+    for (let [owner, { ir, cls }] of classes.entries()) {
+      for (let field of cls.fields) {
+        if (!fields.has(field.name)) {
+          fields.set(field.name, {
+            field,
+            owner,
+            type: await this.#fieldTypeOf(field, ir),
+          });
+        }
+      }
+    }
+    return fields;
+  }
+
+  async #fieldTypeOf(
+    field: FieldIR,
+    ir: ModuleIR,
+  ): Promise<FieldType | undefined> {
+    if (field.type.kind === 'unread') {
+      return undefined;
+    }
+    let target = await this.resolve(field.type, ir);
+    return target.kind === 'class'
+      ? { target, lineage: await this.lineage(target) }
+      : { target };
+  }
+
   async #walk(node: ClassNode): Promise<Lineage> {
     let classes: ClassNode[] = [];
     for (;;) {
@@ -398,14 +462,33 @@ function exportNamedBy(ref: Exclude<Ref, { kind: 'local' }>): string {
   return ref.kind === 'import' ? ref.imported : ref.member;
 }
 
-function localTarget(local: string, ir: ModuleIR): Target {
+function localTarget(
+  local: string,
+  ir: ModuleIR,
+  // The name it is exported under, when an export led to it.
+  exported?: string,
+): Target {
   let cls = ir.classes.find((c) => c.local === local);
   if (cls) {
     return { kind: 'class', ir, cls };
   }
-  return local === 'BaseDef' && moduleOf(ir) === CARD_API
-    ? { kind: 'base-def' }
-    : { kind: 'other' };
+  if (local === 'BaseDef' && moduleOf(ir) === CARD_API) {
+    return { kind: 'base-def' };
+  }
+  return { kind: 'other', ir, helper: localHelper(local, ir, exported) };
+}
+
+// The IR has an entry for each name a helper is exported under. A reference
+// from inside the module gives none of them, so it takes the one that is the
+// helper's `def` name, if any is.
+function localHelper(local: string, ir: ModuleIR, exported?: string) {
+  let names = ir.exports.flatMap((e) =>
+    'local' in e && e.local === local ? [e.exported] : [],
+  );
+  let entries = ir.helpers.filter((h) => names.includes(h.exported));
+  return exported === undefined
+    ? (entries.find((h) => h.exported === h.defName) ?? entries[0])
+    : entries.find((h) => h.exported === exported);
 }
 
 // The name the compiler tags a class with, which is the name its code ref

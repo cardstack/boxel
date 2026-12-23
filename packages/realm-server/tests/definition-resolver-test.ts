@@ -11,6 +11,7 @@ import {
   type CodeRef,
   type Definition,
   type ErrorEntry,
+  type FieldDefinition,
   type ModuleDefinitionResult,
 } from '@cardstack/runtime-common';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
@@ -21,6 +22,7 @@ import type {
   ResolvedDefinition,
   ResolverContext,
 } from '@cardstack/runtime-common/definition-resolver/types';
+import { internFieldDefinitions } from '@cardstack/runtime-common/intern-field-definitions';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -140,6 +142,10 @@ function fieldOf(definition: Definition, name: string) {
 
 function reasonsOf({ translation }: ResolvedDefinition): RejectReason[] {
   return translation.status === 'rejected' ? translation.reasons : [];
+}
+
+function computedOf(definition: ResolvedDefinition, name: string) {
+  return definition.fieldDefs[definition.fields[name]].computed;
 }
 
 // The source a reason points at.
@@ -285,6 +291,39 @@ export class Notes extends FileDef {
 }
 export class Plain extends BaseDef {
   @field value = contains(StringField);
+}
+`,
+  'money.gts': `
+import { fx, jq } from '@cardstack/bxl';
+export const half = jq\`def half(x): x / 2;\`;
+export const netOf = fx\`def netOf(amount; pct): amount - half(amount * pct / 100);\`;
+`,
+  'computed.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import NumberField from '@cardstack/base/number';
+import { half, netOf } from './money';
+import { Person } from './person';
+
+export class RangeField extends FieldDef {
+  @field low = contains(NumberField);
+  @field high = contains(NumberField);
+}
+export class Invoice extends CardDef {
+  static displayName = 'Invoice';
+  @field subtotal = contains(NumberField);
+  @field payer = linksTo(() => Person);
+  @field payers = linksToMany(() => Person, {
+    query: { filter: { eq: { firstName: 'Ada' } } },
+  });
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ half, netOf })\`netOf(Subtotal; 10)\`,
+  });
+  @field payerName = contains(StringField, { computeVia: bxl\`Payer.FirstName\` });
+  @field payerCount = contains(NumberField, { computeVia: bxl(jq\`.payers | length\`) });
+  @field range = contains(RangeField, {
+    computeVia: bxl(jq\`{ low: 0, high: .subtotal }\`, { as: RangeField }),
+  });
 }
 `,
   'operations.gts': `
@@ -445,6 +484,395 @@ module(basename(import.meta.filename), function () {
       );
       let employee = await resolveOne(FIXTURE, 'employee.gts', 'Employee');
       assert.strictEqual(employee.displayName, 'Person', 'inherited');
+    });
+
+    test('gives each formula its helpers and reads', async function (assert) {
+      let invoice = await resolveOne(FIXTURE, 'computed.gts', 'Invoice');
+      assert.deepEqual(invoice.translation, { status: 'authored' });
+      assert.deepEqual(computedOf(invoice, 'net'), {
+        mode: 'tag',
+        source: 'netOf(Subtotal; 10)',
+        with: { half: 'half', netOf: 'netOf' },
+        reads: ['subtotal'],
+      });
+      assert.deepEqual(invoice.helpers, {
+        half: {
+          defined: { module: rri(`${REALM}money`), name: 'half' },
+          mode: 'jq',
+          source: 'def half(x): x / 2;',
+          calls: [],
+        },
+        netOf: {
+          defined: { module: rri(`${REALM}money`), name: 'netOf' },
+          mode: 'fx',
+          source: 'def netOf(amount; pct): amount - half(amount * pct / 100);',
+          calls: ['half'],
+        },
+      });
+      assert.deepEqual(
+        computedOf(invoice, 'payerName'),
+        {
+          mode: 'tag',
+          source: 'Payer.FirstName',
+          with: {},
+          reads: ['payer.firstName'],
+        },
+        'a read through a link',
+      );
+      assert.deepEqual(computedOf(invoice, 'range')!.as, {
+        module: rri(`${REALM}computed`),
+        name: 'RangeField',
+      });
+      assert.deepEqual(computedOf(invoice, 'payerCount')!.tainted, {
+        reason: 'reads-query-field',
+        path: 'payers',
+      });
+      assert.strictEqual(
+        computedOf(invoice, 'cardTitle'),
+        undefined,
+        'a base realm field computed in JavaScript is only marked computed',
+      );
+      let range = await resolveOne(FIXTURE, 'computed.gts', 'RangeField');
+      assert.deepEqual(range.helpers, {}, 'only what its own formulas reach');
+    });
+
+    test('finds a helper through re-exports, for an inherited formula', async function (assert) {
+      let files = {
+        'math.gts': `import { jq } from '@cardstack/bxl';
+export const twice = jq\`def twice(x): x * 2;\`;
+export const unused = jq\`def unused(x): x;\`;`,
+        'lib.gts': `export * from './math';`,
+        'parent.gts': `
+${CARD_API}
+import { bxl } from '@cardstack/bxl';
+import * as lib from './lib';
+export class Parent extends CardDef {
+  @field size = contains(StringField);
+  @field double = contains(StringField, {
+    computeVia: bxl.with({ twice: lib.twice, unused: lib.unused })\`twice(Size)\`,
+  });
+}`,
+        'child.gts': `import { Parent } from './parent';
+export class Child extends Parent {}`,
+      };
+      let child = await resolveOne(files, 'child.gts', 'Child');
+      assert.deepEqual(child.translation, { status: 'authored' });
+      assert.deepEqual(Object.keys(child.helpers), ['twice']);
+      assert.deepEqual(child.helpers.twice.defined, {
+        module: rri(`${REALM}math`),
+        name: 'twice',
+      });
+      assert.deepEqual(computedOf(child, 'double')!.with, { twice: 'twice' });
+    });
+
+    test('keeps helpers that share a name apart', async function (assert) {
+      let helper = (name: string, body: string) =>
+        `export const ${name} = jq\`def ${name}(x): ${body};\`;`;
+      let files = {
+        'x.gts': `import { jq } from '@cardstack/bxl';
+${helper('markup', 'x * 2')}
+${helper('cost', 'markup(x) + 1')}`,
+        'y.gts': `import { jq } from '@cardstack/bxl';
+${helper('markup', 'x * 3')}`,
+        'a.gts': `
+${CARD_API}
+import { bxl } from '@cardstack/bxl';
+import { markup, cost } from './x';
+import { markup as otherMarkup } from './y';
+export class Card extends CardDef {
+  @field size = contains(StringField);
+  @field a = contains(StringField, { computeVia: bxl.with({ markup, cost })\`cost(Size)\` });
+  @field b = contains(StringField, { computeVia: bxl.with({ markup: otherMarkup, cost })\`cost(Size)\` });
+  @field c = contains(StringField, { computeVia: bxl.with({ markup })\`markup(Size)\` });
+}`,
+      };
+      let card = await resolveOne(files, 'a.gts', 'Card');
+      assert.deepEqual(computedOf(card, 'a')!.with, {
+        cost: 'cost',
+        markup: 'markup',
+      });
+      assert.deepEqual(computedOf(card, 'b')!.with, {
+        cost: 'cost#2',
+        markup: 'markup#2',
+      });
+      assert.deepEqual(computedOf(card, 'c')!.with, { markup: 'markup' });
+      assert.deepEqual(
+        Object.entries(card.helpers).map(([key, { defined, calls }]) => [
+          key,
+          `${defined.module.slice(REALM.length)}/${defined.name}`,
+          calls,
+        ]),
+        [
+          ['markup', 'x/markup', []],
+          ['cost', 'x/cost', ['markup']],
+          ['markup#2', 'y/markup', []],
+          ['cost#2', 'x/cost', ['markup#2']],
+        ],
+      );
+    });
+
+    test('follows each helper once, however many others call it', async function (assert) {
+      let names = Array.from({ length: 40 }, (_, i) => `step${i}`);
+      let helpers = names.map(
+        (name, i) =>
+          `export const ${name} = jq\`def ${name}(x): ${
+            i < 2 ? 'x' : `step${i - 1}(x) + step${i - 2}(x)`
+          };\`;`,
+      );
+      let card = await resolveOne(
+        {
+          'a.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+${helpers.join('\n')}
+export class Card extends CardDef {
+  @field size = contains(StringField);
+  @field last = contains(StringField, {
+    computeVia: bxl.with({ ${names.join(', ')} })(jq\`step39(.size)\`),
+  });
+}`,
+        },
+        'a.gts',
+        'Card',
+      );
+      assert.strictEqual(Object.keys(card.helpers).length, 40);
+      assert.deepEqual(card.helpers.step39.calls, ['step37', 'step38']);
+    });
+
+    test('rejects a helper cycle across modules on every definition that reaches it', async function (assert) {
+      let files = {
+        'x.gts': `import { jq } from '@cardstack/bxl';
+export const ping = jq\`def ping(x): pong(x);\`;`,
+        'y.gts': `import { jq } from '@cardstack/bxl';
+export const pong = jq\`def pong(x): ping(x);\`;`,
+        'a.gts': `
+${CARD_API}
+import { bxl } from '@cardstack/bxl';
+import { ping } from './x';
+import { pong } from './y';
+export class Card extends CardDef {
+  @field size = contains(StringField);
+  @field looped = contains(StringField, { computeVia: bxl.with({ ping, pong })\`ping(Size)\` });
+}
+export class Linking extends CardDef { @field card = linksTo(Card); }`,
+        'b.gts': `import { Card } from './a';
+export class Child extends Card {}`,
+      };
+      let card = await resolveOne(files, 'a.gts', 'Card');
+      assert.deepEqual(
+        reasonsOf(card).map(({ code, field, at, module }) => [
+          code,
+          field,
+          at,
+          module,
+        ]),
+        [['recursive-helper', 'looped', undefined, rri(`${REALM}y`)]],
+      );
+      assert.true(
+        textAt(files['y.gts'], reasonsOf(card)[0]).startsWith('jq`def pong'),
+      );
+      assert.true(fieldOf(card, 'looped').isComputed);
+      assert.strictEqual(computedOf(card, 'looped'), undefined);
+      assert.deepEqual(card.helpers, {});
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'b.gts', 'Child')).map(
+          ({ code, field, at }) => [code, field, at],
+        ),
+        [
+          [
+            'recursive-helper',
+            'looped',
+            { module: rri(`${REALM}a`), name: 'Card' },
+          ],
+        ],
+      );
+      assert.deepEqual(
+        (await resolveOne(files, 'a.gts', 'Linking')).translation,
+        { status: 'authored' },
+      );
+    });
+
+    test('gives a formula or helper that cannot be used one reason, where the fault is', async function (assert) {
+      let helpers = `import { fx, jq } from '@cardstack/bxl';
+export const misnamed = jq\`def other(x): x;\`;
+export const clock = fx\`def clock(x): NOW();\`;
+export const fine = jq\`def fine(x): x;\`;
+export const caller = jq\`def caller(x): fine(x);\`;
+export const value = 3;`;
+      let interpolated = `import { jq } from '@cardstack/bxl';
+export const filled = jq\`def filled(x): x * ${'${'}2};\`;`;
+      let source = `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import Component from '@glimmer/component';
+import { misnamed, clock, fine, caller, value } from './helpers';
+import { filled } from './interpolated';
+import { packaged } from 'some-package';
+class Hidden extends FieldDef {}
+export class Widget extends Component {}
+export class Misnamed extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ misnamed })\`misnamed(1)\` }); }
+export class Clock extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ clock })\`clock(1)\` }); }
+export class Key extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ ok: fine })\`ok(1)\` }); }
+export class Value extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ value })\`value(1)\` }); }
+export class Packaged extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ packaged })\`packaged(1)\` }); }
+export class Filled extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ filled })\`filled(1)\` }); }
+export class Unknown extends CardDef { @field f = contains(StringField, { computeVia: bxl\`fine(1)\` }); }
+export class Omitted extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ caller })\`caller(1)\` }); }
+export class AsWidget extends CardDef { @field f = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Widget }) }); }
+export class As extends CardDef { @field f = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Hidden }) }); }
+export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: bxl(jq\`{}\`, { as: Hidden }) }); }
+`;
+      let files = {
+        'a.gts': source,
+        'helpers.gts': helpers,
+        'interpolated.gts': interpolated,
+      };
+      for (let [name, code, file, text] of [
+        ['Misnamed', 'helper-name-mismatch', 'helpers', 'jq`def other'],
+        ['Clock', 'derive-call-banned', 'helpers', 'fx`def clock'],
+        ['Key', 'with-key-mismatch', 'a', 'bxl.with({ ok'],
+        ['Value', 'helper-not-one-def', 'a', 'bxl.with({ value'],
+        ['Packaged', 'helper-not-one-def', 'a', 'bxl.with({ packaged'],
+        ['Filled', 'bxl-interpolation', 'interpolated', 'jq`def filled'],
+        ['Unknown', 'unknown-helper', 'a', 'bxl`fine'],
+        ['Omitted', 'unknown-helper', 'a', 'bxl.with({ caller'],
+        ['AsWidget', 'bxl-options', 'a', 'bxl(jq`{}`'],
+        ['As', 'bxl-options', 'a', 'bxl(jq`{}`'],
+      ]) {
+        let reasons = reasonsOf(await resolveOne(files, 'a.gts', name));
+        assert.deepEqual(
+          reasons.map((r) => [r.code, r.field, r.module]),
+          [[code, 'f', `${REALM}${file}`]] as any,
+          name,
+        );
+        assert.true(
+          textAt((files as any)[`${file}.gts`], reasons[0]).startsWith(text),
+          `${name}: ${textAt((files as any)[`${file}.gts`], reasons[0])}`,
+        );
+      }
+      let asType = await resolveOne(files, 'a.gts', 'AsType');
+      assert.deepEqual(computedOf(asType, 'f')!.as as any, {
+        type: 'fieldOf',
+        field: 'f',
+        card: { module: `${REALM}a`, name: 'AsType' },
+      });
+    });
+
+    test('taints a computed field that depends on a query field or an unknown path', async function (assert) {
+      let files = {
+        'person.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import { Gone } from './gone';
+export class Person extends CardDef {
+  @field name = contains(StringField);
+  @field friend = linksTo(() => Person);
+  @field pets = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
+  @field petCount = contains(StringField, { computeVia: bxl(jq\`.pets | length\`) });
+  @field jsCount = contains(StringField, { computeVia: function () { return this.pets.length; } });
+  @field clock = contains(StringField, { computeVia: bxl\`NOW()\` });
+}
+export class Broken extends CardDef { @field gone = linksTo(Gone); }`,
+        'a.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import { Person, Broken } from './person';
+export const firstOf = jq\`def firstOf(xs): xs | first;\`;
+export class Plain extends FieldDef {
+  @field label = contains(StringField);
+}
+export class Policy extends FieldDef {
+  @field label = contains(StringField);
+  @field holders = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
+}
+export class Slim extends FieldDef {
+  @field label = contains(StringField);
+  @field who = linksTo(() => Person);
+}
+export class Holder extends FieldDef {
+  @field inner = contains(Policy);
+}
+export class Card extends CardDef {
+  @field title = contains(StringField);
+  @field owner = linksTo(() => Person);
+  @field broken = linksTo(() => Broken);
+  @field people = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
+  @field policy = contains(Policy);
+  @field policies = containsMany(Policy);
+  @field plain = contains(Plain);
+
+  @field direct = contains(StringField, { computeVia: bxl(jq\`.people | length\`) });
+  @field beyond = contains(StringField, { computeVia: bxl(jq\`.people[0].name\`) });
+  @field byHelper = contains(StringField, { computeVia: bxl.with({ firstOf })(jq\`firstOf(.people) | .name\`) });
+  @field byLink = contains(StringField, { computeVia: bxl(jq\`.owner.friend.pets | length\`) });
+  @field byComputed = contains(StringField, { computeVia: bxl(jq\`.owner.petCount\`) });
+  @field byOwnComputed = contains(StringField, { computeVia: bxl\`Direct\` });
+  @field whole = contains(StringField, { computeVia: bxl(jq\`.policy | tostring\`) });
+  @field entries = contains(StringField, { computeVia: bxl(jq\`[.policy[]] | length\`) });
+  @field asPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: Policy }) });
+  @field wholeCopy = contains(StringField, { computeVia: bxl(jq\`.policyCopy | tostring\`) });
+  @field nested = contains(Holder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: Holder }) });
+  @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
+  @field byRejected = contains(StringField, { computeVia: bxl(jq\`.owner.clock\`) });
+  @field unknown = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
+  @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
+
+  @field inside = contains(StringField, { computeVia: bxl(jq\`.policy.label\`) });
+  @field policyCopy = contains(Policy, { computeVia: bxl(jq\`.policy\`) });
+  @field policyCopies = containsMany(Policy, { computeVia: bxl(jq\`[.policies[]]\`) });
+  @field elements = contains(StringField, { computeVia: bxl(jq\`[.policies[]] | length\`) });
+  @field wholePlain = contains(StringField, { computeVia: bxl(jq\`.plain | tostring\`) });
+  @field baseComputed = contains(StringField, { computeVia: bxl(jq\`.owner.cardTitle\`) });
+  @field asSlim = contains(Slim, { computeVia: bxl(jq\`{ who: .owner, label: "x" }\`, { as: Slim }) });
+  @field policyAsSlim = contains(Slim, { computeVia: bxl(jq\`.policy\`, { as: Slim }) });
+  @field pastPrimitive = contains(StringField, { computeVia: bxl(jq\`.title.anything\`) });
+  @field one = contains(StringField, { computeVia: bxl\`Two\` });
+  @field two = contains(StringField, { computeVia: bxl\`One\` });
+}
+`,
+      };
+      let card = await resolveOne(files, 'a.gts', 'Card');
+      assert.deepEqual(card.translation, { status: 'authored' });
+      for (let [name, reason, path] of [
+        ['direct', 'reads-query-field', 'people'],
+        ['beyond', 'reads-query-field', 'people'],
+        ['byHelper', 'reads-query-field', 'people'],
+        ['byLink', 'reads-query-field', 'owner.friend.pets'],
+        ['byComputed', 'reads-query-field', 'owner.pets'],
+        ['byOwnComputed', 'reads-query-field', 'people'],
+        ['whole', 'reads-query-field', 'policy.holders'],
+        ['entries', 'reads-query-field', 'policy.holders'],
+        ['asPolicy', 'reads-query-field', 'policy.holders'],
+        ['wholeCopy', 'reads-query-field', 'policyCopy.holders'],
+        ['nested', 'reads-query-field', 'policy.holders'],
+        ['byJavaScript', 'unresolved-read', 'owner.jsCount'],
+        ['byRejected', 'unresolved-read', 'owner.clock'],
+        ['unknown', 'unresolved-read', 'owner.nickname'],
+        ['missing', 'unresolved-read', 'broken.gone'],
+      ]) {
+        assert.deepEqual(
+          computedOf(card, name)!.tainted as any,
+          { reason, path },
+          name,
+        );
+      }
+      assert.deepEqual(computedOf(card, 'byComputed')!.reads, [
+        'owner.petCount',
+      ]);
+      for (let name of [
+        'inside',
+        'policyCopy',
+        'policyCopies',
+        'elements',
+        'wholePlain',
+        'baseComputed',
+        'asSlim',
+        'policyAsSlim',
+        'pastPrimitive',
+        'one',
+      ]) {
+        assert.strictEqual(computedOf(card, name)!.tainted, undefined, name);
+      }
     });
 
     test('names each export by the class it leads to', async function (assert) {
@@ -1329,9 +1757,19 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
               icon: _icon,
               route: _route,
               translation: _translation,
+              helpers: _helpers,
               ...definition
             } = entry.definition;
-            return [name, definition];
+            // Without their formulas, more fields can share a `fieldDefs`
+            // entry.
+            let fields = Object.entries(definition.fields).map(
+              ([field, id]): [string, FieldDefinition] => {
+                let { computed: _computed, ...fieldDefinition } =
+                  definition.fieldDefs[id];
+                return [field, fieldDefinition];
+              },
+            );
+            return [name, { ...definition, ...internFieldDefinitions(fields) }];
           }),
         );
         assert.deepEqual(JSON.parse(JSON.stringify(node)), tab, file);
