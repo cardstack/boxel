@@ -26,6 +26,11 @@ export async function logLinesDuring(
     | Record<string, string>
     | undefined;
   for (let channel of channels) {
+    // Read the logger's level before the definition changes, since fetching
+    // it applies the definition.
+    let log = logger(channel);
+    let originalFactory = log.methodFactory;
+    let originalLevel = log.getLevel();
     let original = definitions?.[channel];
     if (definitions && original !== 'debug' && original !== 'trace') {
       definitions[channel] = 'info';
@@ -37,9 +42,6 @@ export async function logLinesDuring(
         }
       });
     }
-    let log = logger(channel);
-    let originalFactory = log.methodFactory;
-    let originalLevel = log.getLevel();
     log.methodFactory = (methodName, level, loggerName) => {
       let raw = originalFactory(methodName, level, loggerName);
       return (...args: unknown[]) => {
