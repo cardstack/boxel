@@ -32,6 +32,7 @@ import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
 import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
 import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { CREATE_CARDS_TOOL_NAME } from '../src/tools/create-cards.ts';
 import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
 import { UPDATE_CARDS_TOOL_NAME } from '../src/tools/update-cards.ts';
 import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
@@ -193,6 +194,7 @@ test("tools/list lists the server's own tools", async () => {
     CHECK_TOOL_NAME,
     CREATE_WORKSPACE_TOOL_NAME,
     CREATE_FILES_TOOL_NAME,
+    CREATE_CARDS_TOOL_NAME,
     UPLOAD_FILE_TOOL_NAME,
     EDIT_FILE_TOOL_NAME,
     UPDATE_CARDS_TOOL_NAME,
