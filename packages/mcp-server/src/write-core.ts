@@ -75,11 +75,14 @@ export interface WriteRequest {
   files: readonly WriteFile[];
   // The tool's realm call, sent with the write's id as its client request id
   // and the files' URLs in the order `files` names them. It answers what was
-  // saved, or the realm's refusal.
+  // saved, or the realm's refusal, or a refusal it knows wrote nothing (such
+  // as of a body it failed to read), which is passed on as it is.
   save(
     writeId: string,
     urls: readonly string[],
-  ): Promise<Outcome<SavedFile[] | SaveAnswer>>;
+  ): Promise<
+    Outcome<SavedFile[] | SaveAnswer> | { nothingWritten: RealmRefusal }
+  >;
 }
 
 // What a save that learns what it wrote from the realm's answer answers: the
@@ -140,11 +143,16 @@ export async function saveThenCheck<C extends McpCaller>(
   // Before the save is awaited, so a call still saving at the time limit
   // names its write (`writeTimedOut`).
   report.writeId = writeId;
-  let answered: Outcome<SavedFile[] | SaveAnswer>;
+  let answered:
+    | Outcome<SavedFile[] | SaveAnswer>
+    | { nothingWritten: RealmRefusal };
   try {
     answered = await request.save(writeId, targets.urls);
   } catch {
     return toolResult(unknownSave(writeId));
+  }
+  if ('nothingWritten' in answered) {
+    return refusedResult(answered.nothingWritten, report);
   }
   if (isRealmRefusal(answered)) {
     // A save the access could not complete (`unavailable`) may have committed
@@ -437,7 +445,7 @@ export const FILE_EXTENSIONS = [
   'yml',
 ];
 
-function fileLimitFor(path: string, limits: WriteByteLimits): number {
+export function fileLimitFor(path: string, limits: WriteByteLimits): number {
   let name = path.slice(path.lastIndexOf('/') + 1);
   if (!name.includes('.')) {
     // No extension: the realm reads it as `application/octet-stream`.

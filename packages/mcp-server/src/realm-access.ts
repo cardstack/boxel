@@ -322,12 +322,31 @@ export interface WriteSourceInput {
 
 // Binary `POST`: the file's new bytes, as `WriteSourceInput` otherwise. The
 // realm stores them under the media type the file's name implies.
-export interface WriteBinaryInput {
+//
+// The bytes are given, or opened by `open`, which the write calls only when
+// the realm reads the body, once it has admitted the write, so a caller who
+// may not write the file costs nothing to open (a download, say). `open` answers the bytes as a stream, or
+// its refusal; a stream that errors with a `BodyRefused` mid-read is that
+// refusal. Either way the write answers the refusal and writes nothing.
+export type WriteBinaryInput = {
   url: string;
   contentType: string;
-  bytes: Uint8Array;
   ifMatch?: string;
   writeId: string;
+} & (
+  | { bytes: Uint8Array }
+  | { open: () => Promise<Outcome<ReadableStream<Uint8Array>>> }
+);
+
+// The error a body opened for a write errors with when its source refuses
+// partway through, carrying the refusal the write answers.
+export class BodyRefused extends Error {
+  readonly refusal: RealmRefusal;
+  constructor(refusal: RealmRefusal) {
+    super(refusal.message);
+    this.refusal = refusal;
+    this.name = 'BodyRefused';
+  }
 }
 
 // What a write answers: the written file's URL (where the card's type

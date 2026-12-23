@@ -507,16 +507,16 @@ export function runTests() {
         await waitFor('[data-test-hidden-columns]');
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'on');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true');
 
         // Turn hide-empty back off
         await click('[data-test-hide-empty-switch]');
         await settled();
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'off', 'switch is off');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'false', 'switch is off');
         assert
           .dom('[data-kanban-column]')
           .exists({ count: 5 }, 'all columns visible again');
@@ -613,8 +613,8 @@ export function runTests() {
         await waitFor('[data-test-hidden-columns]');
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'on', 'switch is on');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true', 'switch is on');
         assert
           .dom('[data-kanban-column]')
           .exists({ count: 3 }, 'two empty columns hidden');
@@ -636,16 +636,16 @@ export function runTests() {
 
         // Switch must still appear ON
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'on', 'switch still on');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true', 'switch still on');
 
         // Turn off hide-empty — reveals only the empty-hidden columns
         await click('[data-test-hide-empty-switch]');
         await settled();
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'off', 'switch now off');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'false', 'switch now off');
         assert
           .dom(`[data-kanban-column="blocked"]`)
           .exists('blocked is visible again (was empty-hidden)');

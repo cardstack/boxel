@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -394,7 +394,7 @@ name that was written. Update the audit in the same change that moves the code.
 ### Imported helpers are joined into one program, callee first
 
 `bxl.with({ … })` (`src/index.ts`) has no runtime notion of a helper scope.
-`parseWithHelpers` compiles each helper literal and the formula to jq
+`parseWithHelpers` (`src/bxl/bridge/with-helpers.ts`) compiles each helper literal and the formula to jq
 separately, because a helper and the formula calling it may be written in
 different modes, then joins them into one program, every helper ahead of the
 helpers and formula that call it. From there the formula is an ordinary
@@ -414,7 +414,7 @@ defined`. The order comes from each helper's body calls, not the key order.
   way an inline `def` binds its name. Drop it and `fee` reads the card's Fee
   field on any card that has one, and stays a helper call everywhere else.
 - **The scope check is lexical and knows every builtin, lazy ones
-  included.** `assertCallsInScope` walks the joined tree the way jq scopes it,
+  included.** `callsOutOfScope` walks the joined tree the way jq scopes it,
   a def's name visible in its body and after it and its parameters only in
   its body, and refuses a call nothing in scope or the registry answers. So
   an out-of-scope helper fails when the field is built, not when a card reads
@@ -447,6 +447,80 @@ defined`. The order comes from each helper's body calls, not the key order.
 
 The joined program is what `.bxl.compiledSource` reports; `.bxl.source` stays
 the formula as written and `.bxl.helpers` holds each helper's source by key.
+
+## Static analysis: what a formula reads
+
+`analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
+answers, without running anything, what the definition resolver needs of a
+formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
+`{ mode, source }` by key. `schema` holds the field labels the formula is
+compiled with, so pass it only where `bxl()` gets it as an option. A
+`` bxl`…` `` tag compiles without one: given labels, the analysis would resolve
+a name to a field the running formula doesn't read, and miss the one it does.
+
+| Result          | What it holds                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `reads`         | Every field path read, dotted, through links and lists alike. A path that only leads to a deeper one isn't listed.         |
+| `wholeReads`    | Paths read with everything inside them (`tojson`, a comparison, a computed key). `''` is the whole card.                   |
+| `elementReads`  | Paths whose entries are taken without naming them (`.[]`, `map`, `+`). A list's elements, or a single value's every field. |
+| `returnedReads` | Paths whose value the formula may return, itself or inside what it builds.                                                 |
+| `calls`         | The keys of the helpers the formula reaches, directly or through others.                                                   |
+| `helperCalls`   | For each helper in `with`, the helpers it calls itself.                                                                    |
+| `violations`    | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+
+It follows no path into another definition: `customer.name` is a path, and
+whether `customer` is a link, a list or a query field is for the caller, which
+has the types. That is also why `elementReads` is separate. A list there reads
+nothing more; any other field is read whole. A path the formula tests or counts
+is only in `reads`, where `''` is the card itself. One it returns is in
+`returnedReads` too, because whatever takes the result can read everything
+inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+
+A computed key that could be a list (`.items[.others]`) reads the value it
+indexes whole, because `access` then searches for the list by comparing
+elements in full. `.items[.n]` does too, since only the type of `n` says it is
+a number. A key known to be a number, such as `length - 1`, names one element.
+
+The codes are ADR 066 §1.8's. A cycle among the helpers in `with` is
+`recursive-helper`, where `bxl()` throws `derive-def-recursive`, which stays
+the code for a `def` that recurses inside one formula or helper. A formula or
+helper that doesn't parse, or a helper that can't join the program, is the only
+violation reported and leaves everything else empty. Recursion leaves the reads
+empty. Beside any other violation the results are filled in.
+
+Past its limits on steps, nesting and paths, the analysis stops and reports the
+whole card as read (`wholeReads: ['']`) beside what it found. A path over 32
+fields long is read whole at that point. A loop up one link, as
+`recurse(.parent)` is, stops growing its path at 24 fields, because by then the
+types along it have repeated.
+
+`reads.ts` runs the program over descriptions of values, so a change to the
+evaluator can make it wrong with every existing test green:
+
+- **It must never miss a read.** A formula whose read is missed is computed
+  from a field the indexer took for unread. A new native with arguments is
+  taken to read all of each argument and none of its input. One that reads its
+  input, takes its rows' keys as text (add it to `ROW_KEY_ARGS`) or runs a
+  closure argument on something other than its input needs a case in `#native`.
+  A core jq native is taken to read its input too, unless
+  `CORE_IGNORES_INPUT` lists it.
+- **It must not invent a path.** The resolver marks a path it can't resolve as
+  tainted, so a made-up `title.x` stops the field being indexed. Builtins
+  written in jq run through their own definitions. One that indexes a value in
+  ways that name no field needs describing instead: a text search such as
+  `index("x")` goes in `TEXT_SEARCHES`, and others get a case in `#call`, as
+  `from_entries` does.
+- **A value read whole is dropped to `computed`.** Everything inside it is
+  already covered, and carrying its paths on lets a loop build paths out of
+  its own state.
+
+To check a change to it, evaluate formulas over an input wrapped in a proxy
+that records each property read, and compare that with the analysis. Every
+recorded path has to be a listed path, lead to one, or sit inside a whole read,
+and each of the input's own objects in the result has to sit inside a returned
+path or a whole read.
+The function-coverage cases, with their literals moved into fields of the
+input, reach every builtin.
 
 ## Cards reaching jq
 
@@ -591,6 +665,138 @@ stringifying through the getters would read every card the result can
 reach. Browser evaluation through `bxl()` does not use this
 path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
 
+## The evaluation budget the indexer enforces
+
+The pool is the worker's evaluator for the Node indexer.
+
+The Node indexer evaluates a card's computed fields through the
+`BxlEvaluator` interface (`packages/runtime-common/bxl-evaluator.ts`), one
+card per `evaluateCard` and one memo per `beginPass`, and never knows where
+the evaluation runs. The worker supplies `BxlEvaluationPool`
+(`packages/realm-server/lib/bxl-evaluation-pool.ts`), which runs each card on
+one of a pool of worker threads (`bxl-evaluation-thread.ts`) with a per-card
+budget; the host can supply `createInlineBxlEvaluator`, or later a web-worker
+version.
+
+**The budget covers what the runtime limits can't.** The runtime limits above
+meter the streaming evaluator's loops, so an infinite `until` already ends in
+a step-limit error that blanks one field and costs nothing else. They don't
+meter the compiled scalar route, regular expressions, formula preparation or
+allocation, and nothing on one thread can stop synchronous code on it. Two
+formulas that escape every limit, and that the pool's tests use:
+
+```
+"aaaa…a!" | test("^(a+)+$")                   catastrophic backtracking: each extra `a` doubles the time
+reduce range(0; 40) as $i ([0]; . + .)        40 steps, terabytes of array
+```
+
+So the pool enforces its own budget, by terminating the thread:
+
+| Budget                                | Default  | Over it                                                                             |
+| ------------------------------------- | -------- | ----------------------------------------------------------------------------------- |
+| Compute time per card, `timeBudgetMs` | 1,000 ms | `bxl-time-budget`; the thread is terminated and replaced                            |
+| Heap per thread, `heapLimitMb`        | 128 MB   | One retry on a fresh thread, then `bxl-memory-budget`; each dead thread is replaced |
+
+- **The clock is the thread's own compute.** A card's time is its thread's
+  event-loop active time since the card started
+  (`worker.performance.eventLoopUtilization()`), not wall time. The
+  `LinkedCardReader` runs on the worker's own thread, because it reads the
+  database, and the evaluating thread waits idle for each read, so a slow
+  database never fails a card. A stall on the worker's own thread doesn't
+  either: the budget timer can fire late, but it only checks the thread's
+  active time and waits again for what's left. A wall-clock timer would fail
+  a card that finished in a millisecond whenever the worker stalled past the
+  budget before reading its result. The flip side: a read that never settles
+  holds its card and thread, so the reader bounds its own waits.
+- **Every read is answered, even after its card ended.** The thread's pass
+  keeps a slot for each read it started, and a later card reading the same
+  card awaits that slot. When one read rejects and fails its card while
+  another is in flight, the pool still forwards the second answer; dropping
+  it would leave the next card awaiting it until its budget ran out.
+- **A formula run that outlasts BXL's own `maxMillis`** (2 s per run by
+  default) also answers `bxl-time-budget`, without costing the thread. The
+  pass rejects for it rather than keeping a `null`, as above, and
+  `isBxlClockLimit` finds it down the `cause` chain by name, since the error
+  class isn't exported.
+- **One card per thread at a time,** so terminating a thread fails only the
+  card that ran out of budget. A thread that dies for any other reason
+  rejects its card, which is a host failure, not a verdict on the card.
+- **The pool samples the heap; V8's limit is only a backstop.** While a thread
+  works, and once after, the pool reads its heap every 5 ms
+  (`worker.getHeapStatistics()`) and terminates it over `heapLimitMb`. Don't
+  go back to `resourceLimits` as the budget. When one allocation overshoots
+  that limit by more than the 16 MB Node adds, V8 aborts the whole process, and
+  whether a formula does so changes back and forth as the limit rises, so a
+  test that passes at one limit says nothing about another. A process started
+  with `--max-old-space-size`, as the deployed workers are, also gives that
+  limit to its threads in place of `resourceLimits`.
+- **A sample counts garbage not yet collected,** so the pool caps the young
+  generation (`maxYoungGenerationSizeMb`), which V8 honours beside
+  `--max-old-space-size`. Without the cap, a formula that appends to a list
+  6,000 times goes over budget holding tens of KB. One that churns through
+  arrays of tens of megabytes still can.
+- **A sample wakes the thread,** which counts against its card's time budget,
+  so a thread that hasn't computed since its last sample isn't sampled.
+- **Some formulas can still abort the process:** a native call that allocates
+  hundreds of megabytes at once, or a runaway during a stall on the worker's
+  own thread. `docs/adr/remediation/064.md` lists the cases.
+- **The memory budget is the thread's heap, not the card's.** V8 can't meter
+  one evaluation's allocation, and the memos of the passes a thread holds
+  live in the same heap and grow with every card a pass reads, so a large
+  pass fills the heap under an ordinary card every few thousand cards. That
+  is why a card that runs a thread out of memory gets one more try on a
+  fresh thread, whose memos are empty, before it answers `bxl-memory-budget`:
+  the runaway runs out alone, and any other card evaluates. The retry waits
+  for a thread that has run no card yet, even when an older thread is idle:
+  that thread's memos may be what filled the heap. Removing the retry, or
+  letting it run on any idle thread, would fail ordinary cards in big passes
+  on the memo's account.
+- **A result is bounded in depth before it leaves the thread.** Cloning a
+  value back to the worker's thread, and serializing it there, recurse on the
+  stack, so a value nested deeper than `MAX_RESULT_DEPTH` (256) becomes an
+  `evaluation-error` for its field. Without the bound, a result too deep to
+  clone arrives as a `messageerror` (the pool's backstop stops the thread and
+  rejects the card), and one just shallower arrives whole and overflows
+  `JSON.stringify` on the worker's thread.
+- **The pool never passes `runtimeLimits`.** Explicit limits force every
+  formula onto the streaming route (see above), which would slow every card
+  to bound a few; the thread budget bounds them instead.
+- **The codes are stable.** `bxl-time-budget` and `bxl-memory-budget` are
+  what the card's evaluation fails with, and what telemetry and the card's
+  error row carry. Rename one only with every reader of it.
+- **Close a pass in a `finally`.** Its memos live in every thread it touched
+  until it closes, and an unclosed pass's memos eventually fail some innocent
+  card with `bxl-memory-budget`.
+
+**Telemetry** goes to the `boxel:node-index` log channel as JSON lines. A card
+stopped over budget logs one `bxl-over-budget` line with its `definition`,
+`card` URL, `reason`, both budgets, `computedMs`, `queueWaitMs` and
+`evaluationMs`. Every `reportIntervalMs` (60 s) in which anything ran, the pool
+logs a `bxl-pool` summary: `size`, `threads`, `busyThreadsMean` (busy threads
+averaged over the window) and `busyThreadsMax`, `queuedMax`, `queueWaitMs`
+(`p50`, `p95`, `max`), `evaluations`, `restarts`, and `overBudget` as
+`{ definition, reason, count }`. Each card's own `queueWaitMs` and
+`evaluationMs` also come back in its result, for the row's diagnostics. The
+lines carry URLs, definitions, codes, counts and timings, never field values.
+
+Reading them on staging or production layers on `aws-access` and `tail-logs`:
+
+```sh
+# Which cards went over budget in the last day, and why
+packages/observability/scripts/tail-logs.sh --env production --confirm \
+  --service worker --filter '"event":"bxl-over-budget"' --since 1d --no-follow
+
+# Is the pool saturated? A busyThreadsMean near size, or a queueWaitMs p95
+# that grows window over window, means cards wait for a thread
+packages/observability/scripts/tail-logs.sh --env production --confirm \
+  --service worker --filter '"event":"bxl-pool"' --since 1h --no-follow
+```
+
+Group the over-budget lines by `definition` and `reason` to find the formula
+to fix: a definition that keeps going over budget has a formula that won't
+finish on some of its cards, and every such card stays out of the shadow's
+parity until it does.
+
 ## Package conventions
 
 - **Strict layering**: `jqtools/` and `formulajs/` import neither each other nor
@@ -683,12 +889,12 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
 `js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
-`js_min/2` and `js_index/2`. They reproduce JavaScript's `Boolean(v)`,
-`String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other arithmetic
-operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max` and
-`min`, and `v[n]` on a string, array or object, coercions included, for the
-translator that turns JavaScript `computeVia` bodies into BXL: a translation
-must give the value the JavaScript did, and BXL's own rules differ in
+`js_min/2`, `js_index/2` and `js_join/2`. They reproduce JavaScript's
+`Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
+arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
+and `min`, `v[n]` on a string, array or object, and an array's
+`join(separator)`, coercions included, for the translator that turns
+JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
 prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
 rounds `-2.5` to `-3` where `Math.round` gives `-2`, `null * 2` fails where
@@ -710,11 +916,12 @@ to call them.
   resolves them, and they are classified `boundedScalar`, so `derive` allows
   them explicitly rather than by the unclassified default.
 - Each yields exactly once, so all of them are in
-  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body stays on the
-  compiled scalar path.
-- `js_string` walks arrays element by element instead of calling `String()`
-  on them, so its Date refusal reaches a Date nested in an array.
-  `String([date])` would quietly give the host-zone string, and a coverage
+  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body of nothing but
+  paths and calls to them stays on the compiled scalar path. An `if`, a
+  template literal or a list method sends the body to the streaming evaluator.
+- `js_string` and `js_join` walk arrays element by element instead of calling
+  `String()` or `join` on them, so the Date refusal reaches a Date nested in
+  an array. `String([date])` would quietly give the host-zone string, and a coverage
   case pins the refusal.
 - `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
   dispatch as helpers and take `,` or `;` between arguments. Without that
@@ -768,6 +975,13 @@ translation can still differ from the JavaScript. Its tests
 JavaScript for the expected value, so a fixture can't ratify a wrong
 translation.
 
+Every translated read of a card field is a path from `.`, so `.` has to stay
+the card. A list callback therefore binds its item with
+`.items[] as $item | …` rather than piping into it. `reduce` is the one form
+where jq replaces `.`, with the accumulator, so inside its body a card field
+reads through `$card`, bound before the `reduce`. A new form that changes `.`
+needs the same treatment, or its card reads silently read something else.
+
 ## Key files
 
 Paths are relative to `packages/bxl/`.
@@ -784,6 +998,9 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
 - `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
 - `src/bxl/bridge/card-input-native.ts` — the card-input builtins
+- From the repo root, `packages/runtime-common/bxl-evaluator.ts` and
+  `packages/realm-server/lib/bxl-evaluation-pool.ts` — the indexer's
+  evaluator interface and the worker's budgeted thread pool
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),
