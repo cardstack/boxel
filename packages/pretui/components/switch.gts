@@ -74,8 +74,6 @@ export class Switch extends Component<SwitchSignature> {
   };
   <template>
     <button
-      type='button'
-      role='switch'
       id={{@controlId}}
       aria-checked={{if this.on 'true' 'false'}}
       class='pretui-switch'
@@ -86,6 +84,10 @@ export class Switch extends Component<SwitchSignature> {
       {{on 'click' this.toggle}}
       {{on 'keydown' this.ignoreHeldEnter}}
       ...attributes
+      {{! after the splat, so a caller can't make the switch submit a form
+        or drop its role }}
+      type='button'
+      role='switch'
     >{{! a span, not VisuallyHidden: a switch's children are presentational,
       and realm lint rejects any component inside one }}
       {{#if @label}}<span

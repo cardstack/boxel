@@ -18,7 +18,7 @@ Hybrid controlled/uncontrolled — `@checked ?? @internal`, with `@internal` wri
 
 The implementation is a `<button role="switch">` rather than `<input type="checkbox" role="switch">`. That is the one decision worth questioning: the checkbox route keeps native `checked` state, form participation and the platform's own toggle semantics, and it is what React Aria and Web Awesome both do. The button route is simpler to style and is what Radix does. Neither is wrong; the button route just means form submission is entirely on the caller.
 
-The `disabled` guard is doubled — the native `disabled` attribute _and_ an early return in `toggle` — which is belt-and-braces rather than redundant, since `...attributes` could in principle re-enable the element.
+The `disabled` guard is doubled — the native `disabled` attribute _and_ an early return in `toggle` — which is belt-and-braces rather than redundant, since `...attributes` could in principle re-enable the element. `type='button'` and `role='switch'` come after `...attributes`, so a caller can't make the switch submit a form or lose its role.
 
 ## Prior art
 

@@ -46,6 +46,12 @@ module('Pretui | components/switch', function (hooks) {
     );
   });
 
+  test("a caller's type and role don't replace the switch's own", async function (assert) {
+    await render(<template><Switch type='submit' role='button' /></template>);
+    assert.strictEqual(sw().getAttribute('type'), 'button');
+    assert.strictEqual(sw().getAttribute('role'), 'switch');
+  });
+
   test('an auto-repeated Enter keydown is prevented', async function (assert) {
     await render(<template><Switch /></template>);
     let first = await pressEnter(false);
