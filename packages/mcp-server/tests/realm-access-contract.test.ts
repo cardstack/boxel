@@ -394,10 +394,11 @@ function memoryRealmAccess(
         })),
       };
     },
-    // A batch of `read` and `create` entries, all or nothing: a read
-    // batch needs the user's read and refuses a create, a write batch needs
-    // the connection's write and then the user's. A read answers the card's
-    // document, and a create stores the card at its path.
+    // A batch of `read`, `create` and `update` entries, all or nothing: a
+    // read batch needs the user's read and refuses a create, a write batch
+    // needs the connection's write and then the user's. A read answers the
+    // card's document, a create stores the card at its path, and an update
+    // merges its attributes over the card's.
     async runOperations({ realm, mode, body, writeId }, caller) {
       if (mode === 'write' && !caller.scopes.includes('boxel:write')) {
         if (!URL.canParse(realm)) {
@@ -439,7 +440,44 @@ function memoryRealmAccess(
       }
       let results: unknown[] = [];
       let created = new Map<string, string>();
+      let stale: { url: string; contentVersion?: string }[] = [];
       for (let entry of entries) {
+        if (entry['boxel:name'] === 'update') {
+          // An update merges its attributes over the card's; with base
+          // versions enforced, a card whose stored version isn't the one
+          // named is stale, and the batch writes nothing.
+          let href = entry.href as string;
+          let path = `${href.slice(workspace.length)}.json`;
+          let stored = found.files.get(path);
+          if (typeof stored !== 'string') {
+            return {
+              refused: 'not-found',
+              message: `there is no card at ${href}`,
+            };
+          }
+          let version = createHash('md5').update(stored).digest('hex');
+          let { data: patch } = entry as {
+            data: JsonApiResource & { meta: { baseVersion?: string } };
+          };
+          if (
+            body['boxel:enforceBaseVersions'] === true &&
+            patch.meta.baseVersion !== undefined &&
+            patch.meta.baseVersion !== version
+          ) {
+            stale.push({ url: href, contentVersion: version });
+            continue;
+          }
+          let { data } = JSON.parse(stored) as { data: JsonApiResource };
+          let merged = {
+            data: {
+              ...data,
+              attributes: { ...data.attributes, ...patch.attributes },
+            },
+          };
+          created.set(path, JSON.stringify(merged));
+          results.push({ data: { id: href } });
+          continue;
+        }
         if (entry['boxel:name'] === 'create') {
           let path = entry['boxel:creationPath'] as string;
           let { data } = entry as { data: JsonApiResource };
@@ -457,6 +495,13 @@ function memoryRealmAccess(
         }
         let { data } = JSON.parse(stored) as { data: JsonApiResource };
         results.push({ data: { ...data, id: href } });
+      }
+      if (stale.length > 0) {
+        return {
+          refused: 'version-conflict',
+          message: 'a card moved from the version its entry names',
+          stale,
+        };
       }
       for (let [path, content] of created) {
         found.files.set(path, content);
