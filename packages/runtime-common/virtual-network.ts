@@ -5,7 +5,7 @@ import {
 import { PREFIX_REALM_PREFIXES } from './realm-prefixes.ts';
 import { RealmPaths, ensureTrailingSlash } from './paths.ts';
 import { baseRealm } from './index.ts';
-import { isPrefixForm } from './realm-identifiers.ts';
+import { isPrefixForm, isUrlLike } from './realm-identifiers.ts';
 import type {
   RealmIdentifier,
   RealmResourceIdentifier,
@@ -1048,15 +1048,6 @@ export class VirtualNetwork {
       response.headers.set('Location', finalRedirectionURL);
     }
   }
-}
-
-export function isUrlLike(moduleIdentifier: string): boolean {
-  return (
-    moduleIdentifier.startsWith('.') ||
-    moduleIdentifier.startsWith('/') ||
-    moduleIdentifier.startsWith('http://') ||
-    moduleIdentifier.startsWith('https://')
-  );
 }
 
 // `url` in the URL parser's serialization when it is an http(s) URL, and as

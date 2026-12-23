@@ -3579,6 +3579,18 @@ export interface RealmAdapter {
     },
   ): AsyncGenerator<{ name: string; path: LocalPath; kind: Kind }, void>;
 
+  // Drops what this process still remembers of a directory's entries if
+  // another process has changed them, so the next lookup in it is answered by
+  // the storage. Must cost no operation per entry, because it runs for every
+  // file written. Does nothing for a directory that isn't there.
+  revalidateDirectory(path: LocalPath): Promise<void>;
+
+  // Runs `work` with every file operation it starts counted for an automation
+  // run, or for none when `runId` is undefined. The person the run acts as is
+  // charged for the traffic (ADR 072). Absent where files cost nothing to
+  // reach.
+  countFilesFor?<T>(runId: string | undefined, work: () => T): T;
+
   openFile(path: LocalPath): Promise<FileRef | undefined>;
 
   // this should return unix time as it's the finest resolution that we can rely
@@ -5188,13 +5200,7 @@ export class Realm {
   // Each card+source request's state between its decode and its encode.
   #sourceReads = new WeakMap<Request, SourceReadState>();
   #directoryViewRefresher = new DirectoryViewRefresher(
-    async (directory) => {
-      let names: string[] = [];
-      for await (let entry of this.#adapter.readdir(directory)) {
-        names.push(entry.name);
-      }
-      return names;
-    },
+    (directory) => this.#adapter.revalidateDirectory(directory),
     { exists: (path) => this.#adapter.exists(path) },
   );
   // Per-path generation counters for #sourceCache — the source-read analogue
@@ -7509,8 +7515,20 @@ export class Realm {
   // `path`, after a peer instance wrote or deleted that path. See
   // DirectoryViewRefresher for why a shared-filesystem peer needs this and how
   // repeated requests for one directory are coalesced.
-  refreshDirectoryView(path: LocalPath): Promise<void> {
-    return this.#directoryViewRefresher.refresh(path);
+  //
+  // `runId` is the automation run whose commit changed the path, if one did,
+  // which the refresh is counted for. A refresh two changes share is counted
+  // for the one that started it.
+  refreshDirectoryView(path: LocalPath, runId?: string): Promise<void> {
+    return this.#countingFilesFor(runId, () =>
+      this.#directoryViewRefresher.refresh(path),
+    );
+  }
+
+  #countingFilesFor<T>(runId: string | undefined, work: () => T): T {
+    return this.#adapter.countFilesFor
+      ? this.#adapter.countFilesFor(runId, work)
+      : work();
   }
 
   // CS-11028: shared drop helper for any in-process site that invalidates a
@@ -7746,8 +7764,21 @@ export class Realm {
   // staleness window (see docs §9 "Cache-invalidation NOTIFY missed"), not
   // a correctness failure. Adapters without pub/sub (e.g. SQLite in the
   // host/browser context) implement notify as a no-op.
-  async #notifyFileChange(path: LocalPath): Promise<void> {
+  //
+  // A change an automation run's commit made is preceded by a second
+  // notification that names the run, so each instance counts its refresh for
+  // that run. It is a notification of its own because an instance that doesn't
+  // know it, as one still running the previous release during a deploy, must
+  // go on reading the first as it is: it takes this one for a change in a realm
+  // it doesn't have, and ignores it.
+  async #notifyFileChange(path: LocalPath, runId?: string): Promise<void> {
     try {
+      if (runId) {
+        await this.#dbAdapter.notify(
+          REALM_FILE_CHANGES_CHANNEL,
+          `${runId} ${this.url}:${path}`,
+        );
+      }
       await this.#dbAdapter.notify(
         REALM_FILE_CHANGES_CHANNEL,
         `${this.url}:${path}`,
@@ -8819,7 +8850,7 @@ export class Realm {
           : await this.#adapter.write(path, content);
         (isNewFile ? addedFiles : updatedFiles).push(path);
         this.invalidateCache(path);
-        await this.#notifyFileChange(path);
+        await this.#notifyFileChange(path, options?.automationRun?.runId);
         if (currentWriteType === 'module') {
           // The definition cache is keyed by module URL with no freshness
           // check on the row — `readFromDatabaseCache` never compares content
@@ -8944,7 +8975,7 @@ export class Realm {
         let { lastModified, size } = await this.#adapter.append(path, content);
         appendedPaths.add(path);
         this.invalidateCache(path);
-        await this.#notifyFileChange(path);
+        await this.#notifyFileChange(path, options?.automationRun?.runId);
         let contentHash = await computeContentHashFromRanges(
           size,
           async (start, length) =>
@@ -8995,7 +9026,7 @@ export class Realm {
         await this.trackOwnWrite(path, { isDelete: true });
         await this.#adapter.remove(path);
         this.invalidateCache(path);
-        await this.#notifyFileChange(path);
+        await this.#notifyFileChange(path, options?.automationRun?.runId);
         removedFiles.push(path);
         deleteURLs.push(url);
       }
@@ -12631,6 +12662,18 @@ export class Realm {
       this.#identifyDeps,
     );
     let http = this.#httpCall(request, { automation, search });
+    return requester.kind === 'run'
+      ? await this.#countingFilesFor(requester.run.id, () =>
+          this.#answerHttpCall(requester, http),
+        )
+      : await this.#answerHttpCall(requester, http);
+  }
+
+  async #answerHttpCall(
+    requester: Requester,
+    http: HttpCall,
+  ): Promise<ResponseWithNodeStream> {
+    let { request } = http;
     let served =
       http.choice.kind === 'route'
         ? this.#served.get(http.choice.matched.handler)
