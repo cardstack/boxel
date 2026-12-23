@@ -1,6 +1,9 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { LoadingIndicator } from '@cardstack/boxel-ui/components';
+import { on } from '@ember/modifier';
+
+import { Button } from '@cardstack/pretui/components/button';
+import { Spinner } from '@cardstack/pretui/components/spinner';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 
@@ -16,6 +19,7 @@ interface Signature {
     fileName?: string;
     isLoading: boolean;
     hasError: boolean;
+    onRetry: () => void;
   };
 }
 
@@ -31,10 +35,18 @@ const FileChooserPreview: TemplateOnlyComponent<Signature> = <template>
     ...attributes
   >
     {{#if @hasError}}
-      <p class='message' data-test-file-chooser-preview-error>
-        Couldn't load a preview of
-        {{@fileName}}.
-      </p>
+      <div class='failed'>
+        <p class='message' role='status' data-test-file-chooser-preview-error>
+          Couldn't load a preview of
+          {{@fileName}}.
+        </p>
+        <Button
+          @variant='secondary'
+          @size='s'
+          {{on 'click' @onRetry}}
+          data-test-file-chooser-preview-retry
+        >Try again</Button>
+      </div>
     {{else if @file}}
       <div
         class='frame {{if @isLoading "is-loading"}}'
@@ -47,8 +59,9 @@ const FileChooserPreview: TemplateOnlyComponent<Signature> = <template>
         />
       </div>
     {{else if @isLoading}}
-      <LoadingIndicator
+      <Spinner
         class='spinner'
+        @size={{24}}
         data-test-file-chooser-preview-loading
       />
     {{else}}
@@ -75,6 +88,24 @@ const FileChooserPreview: TemplateOnlyComponent<Signature> = <template>
     .frame.is-loading {
       opacity: 0.5;
     }
+    /* A fitted image fills its cell edge to edge, cropping what doesn't fit.
+       Here the picture is how someone tells similar photos apart, so it shows
+       whole. The fitted format offers no argument for this, and the stage's
+       thumbnail and the image renderer are both inside it. */
+    .frame :deep(.generated-thumbnail),
+    .frame :deep(.image-preview[data-image-fit='cover']) {
+      object-fit: contain;
+    }
+    .failed {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: var(--boxel-sp-xs);
+      padding: var(--boxel-sp);
+    }
+    .failed .message {
+      padding: 0;
+    }
     .message {
       margin: 0;
       padding: var(--boxel-sp);
@@ -84,7 +115,7 @@ const FileChooserPreview: TemplateOnlyComponent<Signature> = <template>
       overflow-wrap: anywhere;
     }
     .spinner {
-      --boxel-loading-indicator-size: 1.5rem;
+      color: var(--muted-foreground);
     }
   </style>
 </template>;

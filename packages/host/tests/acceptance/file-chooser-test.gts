@@ -1276,6 +1276,119 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 
+  // The store usually already holds a file's metadata by the time it is
+  // previewed, so these tests watch the store's reads rather than requests.
+  function watchFileMetaReads(onRead: (id: string) => void): () => void {
+    let store = getService('store');
+    let original = store.get;
+    store.get = function (this: typeof store, id: any, opts?: any) {
+      if (opts?.type === 'file-meta') {
+        onRead(String(id));
+      }
+      return original.call(this, id, opts);
+    } as typeof store.get;
+    return () => {
+      store.get = original;
+    };
+  }
+
+  test('the preview pane loads only the file the cursor stops on', async function (assert) {
+    let read: string[] = [];
+    let restore = watchFileMetaReads((id) => read.push(id));
+    try {
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+      });
+      await click(
+        '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+      );
+      await waitFor('[data-test-directory="FileLinkCard/"]');
+      await focus('[data-test-file-tree-nav]');
+      await moveCursorToDirectory('FileLinkCard/');
+      // Opens the folder and moves the cursor to its first file.
+      await triggerKeyEvent(
+        '[data-test-file-tree-nav]',
+        'keydown',
+        'ArrowRight',
+      );
+      let firstFile = document
+        .querySelector('[data-test-file].cursor')
+        ?.getAttribute('data-test-file');
+      read = [];
+
+      // Three moves inside one run of the event loop, as a held arrow key
+      // makes, with no time for the pane's wait to pass between them.
+      let nav = document.querySelector('[data-test-file-tree-nav]')!;
+      for (let key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) {
+        nav.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      }
+      await settled();
+
+      let cursorFile = document
+        .querySelector('[data-test-file].cursor')
+        ?.getAttribute('data-test-file');
+      assert.ok(cursorFile, 'the cursor is on a file');
+      assert.notStrictEqual(
+        cursorFile,
+        firstFile,
+        'the cursor moved to another file',
+      );
+      assert.deepEqual(
+        read,
+        [`${testRealmURL}${cursorFile}`],
+        'only the file under the cursor at the end is read',
+      );
+      assert
+        .dom(
+          `[data-test-file-chooser-preview-file="${testRealmURL}${cursorFile}"]`,
+        )
+        .exists();
+
+      await click('[data-test-choose-file-modal-cancel-button]');
+    } finally {
+      restore();
+    }
+  });
+
+  test('a preview that fails to load says so and can be tried again', async function (assert) {
+    let failing = true;
+    let restore = watchFileMetaReads((id) => {
+      if (failing && id === `${testRealmURL}README.txt`) {
+        throw new Error('the read failed');
+      }
+    });
+    try {
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+      });
+      await click(
+        '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+      );
+      await click('[data-test-file="README.txt"]');
+
+      assert
+        .dom('[data-test-file-chooser-preview-error]')
+        .hasText("Couldn't load a preview of README.txt.");
+      assert
+        .dom('[data-test-file-chooser-preview-file]')
+        .doesNotExist('no stale preview stands in for the failed file');
+
+      failing = false;
+      await click('[data-test-file-chooser-preview-retry]');
+
+      assert.dom('[data-test-file-chooser-preview-error]').doesNotExist();
+      assert
+        .dom(
+          `[data-test-file-chooser-preview-file="${testRealmURL}README.txt"]`,
+        )
+        .exists('trying again loads the preview');
+
+      await click('[data-test-choose-file-modal-cancel-button]');
+    } finally {
+      restore();
+    }
+  });
+
   test('in multi-select the preview pane shows the file under the cursor before it is selected', async function (assert) {
     await visitOperatorMode({
       stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],

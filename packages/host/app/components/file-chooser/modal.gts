@@ -111,6 +111,7 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked initialRealmURL?: string;
   // The file under the tree's cursor, shown in the preview pane.
   @tracked private previewPath?: LocalPath;
+  private previewRealm?: FileChooserRealm;
   @tracked private previewFile?: FileDef;
   @tracked private previewFailed = false;
   private kind = chooserKind();
@@ -322,9 +323,21 @@ export default class FileChooserModal extends Component<Signature> {
       return;
     }
     this.previewPath = path as LocalPath;
+    this.previewRealm = realm;
     // A failure belongs to the file that failed, not the one now loading.
     this.previewFailed = false;
     this.loadPreview.perform(realm, path as LocalPath);
+  }
+
+  // Choosing the same file again doesn't move the cursor, so a failed
+  // preview offers its own retry.
+  @action
+  private retryPreview() {
+    if (!this.previewPath || !this.previewRealm) {
+      return;
+    }
+    this.previewFailed = false;
+    this.loadPreview.perform(this.previewRealm, this.previewPath);
   }
 
   private loadPreview = restartableTask(
@@ -355,6 +368,7 @@ export default class FileChooserModal extends Component<Signature> {
   private clearPreview() {
     this.loadPreview.cancelAll();
     this.previewPath = undefined;
+    this.previewRealm = undefined;
     this.previewFile = undefined;
     this.previewFailed = false;
   }
@@ -497,6 +511,9 @@ export default class FileChooserModal extends Component<Signature> {
         margin-top: var(--boxel-sp-sm);
       }
       .field {
+        /* The dialog body scrolls; a field that shrank to fit it would push
+           its taller content above the scroll area. */
+        flex-shrink: 0;
         display: flex;
         flex-wrap: wrap;
         gap: var(--boxel-sp-xxxs) var(--horizontal-gap);
@@ -542,6 +559,7 @@ export default class FileChooserModal extends Component<Signature> {
       .choose-file :deep(.content) {
         flex: 1 1 auto;
         min-width: 0;
+        align-self: flex-start;
       }
       .browser {
         display: flex;
@@ -565,11 +583,35 @@ export default class FileChooserModal extends Component<Signature> {
         outline: 2px solid var(--ring, var(--boxel-highlight-hover));
         outline-offset: 2px;
       }
-      /* Close to 4:3, the shape most photos and the image renditions share,
-         so the fitted format crops them as little as it can. */
       .preview-box {
         flex: 0 1 26rem;
-        min-width: 14rem;
+        min-width: min(14rem, 100%);
+      }
+      /* Below this width the preview wraps under the tree; both get shorter
+         so a file and its preview fit on a phone screen together. */
+      @media (max-width: 55rem) {
+        .tree-box,
+        .preview-box {
+          height: 12rem;
+        }
+        .preview-box {
+          flex-basis: 100%;
+        }
+      }
+      /* On a phone the label goes above the field, as Workspace's does, so
+         the tree and preview get the dialog's whole width, and both shrink
+         again to fit the shorter dialog together. The preview stays above
+         130px, where the fitted format still shows the picture. */
+      @media (max-width: 40rem) {
+        .choose-file {
+          flex-wrap: wrap;
+        }
+        .tree-box {
+          height: 7rem;
+        }
+        .preview-box {
+          height: 9rem;
+        }
       }
       .upload-progress {
         display: flex;
@@ -677,6 +719,7 @@ export default class FileChooserModal extends Component<Signature> {
                   @fileName={{this.previewFileName}}
                   @isLoading={{this.loadPreview.isRunning}}
                   @hasError={{this.previewFailed}}
+                  @onRetry={{this.retryPreview}}
                 />
               </div>
             </FieldContainer>
