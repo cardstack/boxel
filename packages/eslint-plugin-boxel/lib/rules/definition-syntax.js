@@ -43,7 +43,7 @@ const REASONS = {
   'platform-name-not-static':
     "Use this platform function directly where it does its work. Don't assign it to another name, pass it to a function, wrap it or reach it with a computed key.",
   'bxl-options':
-    'The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is the name of a class.',
+    "The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is a field definition this module exports, or the type of one of the card's own fields.",
 };
 
 // The parser is TypeScript, so it is loaded when the rule first runs rather

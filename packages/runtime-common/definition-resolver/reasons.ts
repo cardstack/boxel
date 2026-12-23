@@ -83,6 +83,14 @@ export function hasDefinitionMembers(
   );
 }
 
+export function isUnread(value: unknown): value is Unread {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { kind?: unknown }).kind === 'unread'
+  );
+}
+
 function isMarker(value: unknown, marker: Unread): boolean {
   let { kind, span } = (value ?? {}) as Partial<Unread>;
   return (
@@ -104,7 +112,8 @@ function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
 
 // The markers in the classes of a definition's own lineage, and where that
 // lineage leaves the realm. A member a nearer class declares again is out of
-// the definition's reach, so its markers don't count.
+// the definition's reach, so its markers don't count. A display name is the
+// exception: `displayNames` holds every ancestor's own.
 export function lineageReasons(
   lineage: Lineage,
   refs: CodeRef[],
@@ -138,7 +147,11 @@ export function lineageReasons(
               c.operations.some((o) => o.name === operation.name),
             )
           : held.length > 0 &&
-            held.every((member) => nearer.some((c) => c[member] !== undefined));
+            held.every(
+              (member) =>
+                member !== 'displayName' &&
+                nearer.some((c) => c[member] !== undefined),
+            );
       if (!redeclared) {
         reasons.add(ir, {
           code: marker.reason,
@@ -233,4 +246,16 @@ function serializerNameReason(
       span: cls.span,
     });
   }
+}
+
+// Whether a class is a card or field definition. A chain that reaches
+// `BaseDef` always is. One that stops anywhere else is usually an ordinary
+// class, such as a component, a command or an error, so it counts only when a
+// class in it has members that belong to a definition; it is then a
+// definition to reject.
+export function isDefinition({ classes, end }: Lineage): boolean {
+  return (
+    end === 'base-def' ||
+    classes.some((node) => hasDefinitionMembers(node, end))
+  );
 }

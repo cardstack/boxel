@@ -25,11 +25,11 @@ module('Integration | bundled base oracle', function (hooks) {
     );
   });
 
-  // The payoff. `getTypes` walks a prototype chain and stops at the first level
-  // it cannot name, so bundling a leaf def beside its parent used to truncate
-  // the types a file is indexed under — a file tree filtering on `FileDef`
-  // then showed nothing. Both are bundled here, and every level is pinned: a
-  // length check would pass on a chain whose middle names the wrong module.
+  // The payoff. A level the loader doesn't name is indexed as an unexported
+  // class, so a file tree filtering on `FileDef` shows nothing when bundling a
+  // leaf def beside its parent loses the parent's name. Both are bundled here,
+  // and every level is pinned: a length check would pass on a chain whose
+  // middle names the wrong module.
   test('an adoption chain stays whole when parent and leaf are both bundled', async function (assert) {
     let loader = getService('loader-service').loader;
     let { PngDef } = await loader.import<any>('@cardstack/base/png-image-def');

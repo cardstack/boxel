@@ -14,6 +14,7 @@ import {
   generateValues,
   isTrue,
   relativizePath,
+  countSplitPieces,
   repeatString,
   Type,
   typeOf,
@@ -30,7 +31,14 @@ import {
   BinaryOperatorType,
   isBinaryOperatorType,
 } from './utils/binaryOperator.ts';
-import { checkRuntimeBudget } from './runtimeState.ts';
+import {
+  chargeAllocation,
+  chargeConcatenated,
+  chargeCreated,
+  chargeWork,
+  checkRuntimeBudget,
+  sizeOfStringArray,
+} from './runtimeState.ts';
 
 function cannotApplyOperatorToError(op: BinaryOperator, left: any, right: any) {
   return new JqEvaluateError(
@@ -98,13 +106,14 @@ export function applyNormalBinaryOperator(
         throw cannotApplyOperatorToError(op, left, right);
       }
       switch (typeOf(left)) {
-        case Type.string:
         case Type.number:
           return left + right;
+        case Type.string:
+          return chargeCreated(left + right);
         case Type.array:
-          return [...left, ...right];
+          return chargeConcatenated([...left, ...right], left, right);
         case Type.object:
-          return { ...left, ...right };
+          return chargeConcatenated({ ...left, ...right }, left, right);
         default:
           throw cannotApplyOperatorToError(op, left, right);
       }
@@ -119,12 +128,15 @@ export function applyNormalBinaryOperator(
         case Type.number:
           return left - right;
         case Type.array:
-          // Set subtraction
-          return left.filter(
-            (leftItem: any) =>
-              !right.some(
+          // Set subtraction, charged a work unit for each comparison it
+          // may make, as a native sort is.
+          return chargeCreated(
+            left.filter((leftItem: any) => {
+              chargeWork(right.length);
+              return !right.some(
                 (rightItem: any) => compare(leftItem, rightItem) === 0,
-              ),
+              );
+            }),
           );
         default:
           throw cannotApplyOperatorToError(op, left, right);
@@ -137,7 +149,7 @@ export function applyNormalBinaryOperator(
         const num = typeOf(left) === Type.number ? left : right;
         return repeatString(str, num);
       } else if (typesMatch(left, right, Type.object)) {
-        return deepMerge(left, right);
+        return chargeCreated(deepMerge(left, right));
       }
       {
         // Excel-style coercion: try numeric multiplication before failing
@@ -150,6 +162,11 @@ export function applyNormalBinaryOperator(
         if (right === 0) return null;
         return left / right;
       } else if (typesMatch(left, right, Type.string)) {
+        // Splitting into one string per character makes an array many times
+        // the input's size, so its size is checked before splitting.
+        chargeAllocation(
+          sizeOfStringArray(countSplitPieces(left, right), left.length),
+        );
         return left.split(right);
       }
       {
@@ -199,7 +216,7 @@ export function* evaluateSimpleAssignment(
         deepClone(value),
       );
     }
-    yield createItem(out);
+    yield createItem(chargeCreated(out));
   }
 }
 
@@ -233,7 +250,7 @@ export function* evaluateArithmeticUpdateAssignment(
           : applyNormalBinaryOperator(subOp, originalValue, value),
       );
     }
-    yield createItem(out);
+    yield createItem(chargeCreated(out));
   }
 }
 

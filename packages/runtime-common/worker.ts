@@ -453,6 +453,11 @@ export class Worker {
         this.#queue.register(`lint-source`, Tasks['lintSource'](taskArgs)),
       'full-reindex': () =>
         this.#queue.register(`full-reindex`, Tasks['fullReindex'](taskArgs)),
+      'full-reindex-advance': () =>
+        this.#queue.register(
+          `full-reindex-advance`,
+          Tasks['fullReindexAdvance'](taskArgs),
+        ),
       'daily-credit-grant': () =>
         this.#queue.register(
           `daily-credit-grant`,

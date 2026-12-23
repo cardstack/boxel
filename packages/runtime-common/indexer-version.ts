@@ -14,7 +14,7 @@
 // The hash covers everything the code under these paths runs: a realm-server
 // test fails when a file under an input imports, other than as a type, a
 // module outside the inputs or a package not in `INDEXER_VERSION_PACKAGES`.
-// Add the Node indexer's directory, and what it imports, as it lands.
+// Add what the Node indexer imports as it grows.
 
 // Operation lowering, and the files it takes its rules from: which queries,
 // paths, strategies and code refs it accepts, and what it stores for them. The
@@ -62,13 +62,28 @@ export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
   'packages/runtime-common/index-query-engine.ts',
   'packages/runtime-common/index.ts',
   'packages/runtime-common/invalid-query-error.ts',
-  'packages/runtime-common/paths.ts',
   'packages/runtime-common/request-timings.ts',
   'packages/runtime-common/resource-types.ts',
   'packages/runtime-common/search-resource-helpers.ts',
   'packages/runtime-common/search-utils.ts',
   'qs',
 ];
+
+// Where the source of the platform's icon modules is, by the specifier each
+// path stands for. The resolver's reader of them finds a module by replacing
+// the specifier with the path and adding `.gts`.
+export const PLATFORM_ICON_SOURCES: Readonly<Record<string, string>> = {
+  '@cardstack/boxel-icons': 'packages/boxel-icons/src/icons',
+  '@cardstack/boxel-ui/icons': 'packages/boxel-ui/src/icons',
+};
+
+// Every file that reader can read: the icons in each directory, and the index
+// next to it. The parser reads them as source, and resolved definitions hold
+// the markup found in them; nothing here runs one, so what they import doesn't
+// matter.
+export const INDEXER_VERSION_ICON_MODULES: readonly string[] = Object.values(
+  PLATFORM_ICON_SOURCES,
+).flatMap((path) => [path, `${path}.gts`]);
 
 // Repo-relative paths whose files are hashed, each a directory walked
 // recursively or a single file. A path that doesn't exist yet still
@@ -89,7 +104,15 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
-  'packages/runtime-common/serializers/names.ts',
+  // The Node indexer's row computation, the serializers it runs, and what they
+  // import beyond the above.
+  'packages/runtime-common/node-indexer',
+  'packages/runtime-common/serializers',
+  'packages/runtime-common/internal-key.ts',
+  'packages/runtime-common/paths.ts',
+  'packages/runtime-common/relationship-utils.ts',
+  'packages/runtime-common/url.ts',
+  ...INDEXER_VERSION_ICON_MODULES,
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,
 ];
@@ -101,14 +124,17 @@ export const INDEXER_VERSION_PACKAGES: readonly {
   from: string;
   names: readonly string[];
 }[] = [
-  { from: 'packages/bxl', names: ['bessel', 'jstat', 'validator'] },
+  { from: 'packages/bxl', names: ['bessel', 'jstat', 're2js', 'validator'] },
   {
     from: 'packages/runtime-common',
     names: [
       '@babel/parser',
       '@babel/traverse',
+      'awesome-phonenumber',
       'content-tag',
+      'date-fns',
       'ember-source',
+      'ethers',
       'super-fast-md5',
     ],
   },

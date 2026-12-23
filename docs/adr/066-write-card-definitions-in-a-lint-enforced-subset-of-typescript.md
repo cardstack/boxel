@@ -183,15 +183,16 @@ A `computeVia` formula MUST take one of two forms, both from the `bxl` export
 of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
 ``bxl(jq`…`)``. Either form MAY follow `bxl.with({ … })`. These rules apply:
 
-- The call's second argument MAY be `{ as: Identifier }`. Any other second
-  argument is rejecting with `bxl-options`.
+- The call's second argument MAY be `{ as: Identifier }`, naming a definition
+  that its module exports or that is the type of one of the card's fields. Any
+  other second argument is rejecting with `bxl-options`.
 - `bxl('…')`, `expression`, `expr` and other plain-string forms are rejecting
   with `bxl-string-form`. Lint SHOULD fix them automatically.
 - A `${}` in a BXL literal, or BXL built by concatenation, is rejecting with
   `bxl-interpolation`. BXL's own `\(…)` interpolation is read.
 - A helper is a BXL `def` in an exported `fx` or `jq` literal, exported under
   its `def` name; any other export name is rejecting with
-  `helper-name-mismatch`. A literal passed as a helper that holds anything but
+  `helper-name-mismatch`. A value passed as a helper that isn't a literal holding
   one `def` is rejecting with `helper-not-one-def`, and a `def` that a
   readable call can't reach because a builtin has its name is rejecting with
   `helper-shadows-builtin`.
@@ -228,7 +229,8 @@ for it. The codes have these owners:
 - **Resolver:** `non-realm-definition`, `unknown-serializer`,
   `helper-name-mismatch`, `helper-not-one-def`, `helper-shadows-builtin`,
   `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
-  the `derive` profile's codes. Lint MAY report them too.
+  the `derive` profile's codes, and `bxl-options` for an `as` that names no
+  definition it can refer to. Lint MAY report them too.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.

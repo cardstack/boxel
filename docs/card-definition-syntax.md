@@ -25,7 +25,7 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `unknown-serializer`, `bxl-syntax`, `with-key-mismatch`, `unknown-helper`, `recursive-helper` or the codes that start with `helper-` or `derive-`.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `unknown-serializer`, `bxl-syntax`, `with-key-mismatch`, `unknown-helper`, `recursive-helper` or the codes that start with `helper-` or `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
 
 ## How to read an entry
 
@@ -249,7 +249,7 @@ export class Order extends CardDef {
 
 ### `non-literal-display-name`
 
-`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName` or an `icon`.
+`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. One that extends a class with this code gets it too, even when it declares its own, because the index stores the name of every ancestor. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName` or an `icon`.
 
 **Allowed**
 
@@ -578,7 +578,7 @@ export class Line extends CardDef {
 
 ### `bxl-options`
 
-The only option a formula takes is `{ as: SomeField }`, where `SomeField` is the name of a class.
+The only option a formula takes is `{ as: SomeField }`, where `SomeField` is a field definition that its module exports, or the type of one of the card's own fields.
 
 **Allowed**
 
@@ -609,7 +609,7 @@ export class Survey extends CardDef {
 }
 ```
 
-**Fix:** remove every option but `as`. If you remove `schema`, first change each quoted field name to PascalCase, since without `schema` a quoted name is text.
+**Fix:** remove every option but `as`, and export the class that `as` names. If you remove `schema`, first change each quoted field name to PascalCase, since without `schema` a quoted name is text.
 
 ### `bxl-syntax`
 
@@ -830,11 +830,23 @@ export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
 export const discount = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
 ```
 
+```ts
+// order.gts
+import { discount } from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ discount })`discount(Price; 10)`,
+  });
+}
+```
+
 **Fix:** give the export and the `def` the same name.
 
 ### `helper-not-one-def`
 
-A helper literal holds one `def` and nothing after it.
+A helper literal holds one `def` and nothing after it. Anything else passed as a helper, such as a function or a value from an npm package, gets this code too.
 
 **Allowed**
 

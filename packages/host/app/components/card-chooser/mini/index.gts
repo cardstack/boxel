@@ -2,8 +2,11 @@ import { action } from '@ember/object';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { restartableTask, timeout } from 'ember-concurrency';
+
 import type { Filter } from '@cardstack/runtime-common';
 
+import { SEARCH_KEY_DEBOUNCE_MS } from '@cardstack/host/components/search/constants';
 import SearchPanel from '@cardstack/host/components/search/panel';
 import {
   removeCardJsonExtension,
@@ -33,10 +36,14 @@ export default class MiniCardChooser extends Component<Signature> {
     return this.args.selected ? [this.args.selected] : undefined;
   }
 
-  @action
-  private setSearchKey(value: string) {
+  // Typing waits for a pause before searching, so a burst of keystrokes runs
+  // one search instead of one per key; clearing the field applies at once.
+  private debouncedSetSearchKey = restartableTask(async (value: string) => {
+    if (value) {
+      await timeout(SEARCH_KEY_DEBOUNCE_MS);
+    }
     this.searchKey = value;
-  }
+  });
 
   @action
   private handleSelect(selection: string | NewCardArgs) {
@@ -59,7 +66,7 @@ export default class MiniCardChooser extends Component<Signature> {
       >
         <header class='mini-card-chooser__header'>
           <Bar
-            @onInput={{this.setSearchKey}}
+            @onInput={{this.debouncedSetSearchKey.perform}}
             @placeholder='Search for a card'
             @hidePickers={{true}}
           />
@@ -72,6 +79,7 @@ export default class MiniCardChooser extends Component<Signature> {
             @showHeader={{true}}
             @variant='mini'
             @selectedCards={{this.selectedCards}}
+            @isSearchPending={{this.debouncedSetSearchKey.isRunning}}
           />
         </div>
       </SearchPanel>

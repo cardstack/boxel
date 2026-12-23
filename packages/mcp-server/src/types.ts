@@ -58,7 +58,8 @@ export type RateBucket =
   | 'call'
   | 'capture'
   | 'prerender-module'
-  | 'definition-miss';
+  | 'definition-miss'
+  | 'create-workspace';
 
 // A burst of `burst` calls, then a steady `refillPerMinute`.
 export interface TokenBucket {
@@ -67,11 +68,12 @@ export interface TokenBucket {
 }
 
 // Where each tool call is recorded: `toolCall` is told of every `tools/call`
-// request once, as it is answered, with the caller the request was handled
-// for. The server knows only the caller's scopes, so whoever mounted it adds
-// who the caller is. `toolThrew` is told of a tool that threw, with what it
-// threw, which may hold content: it goes to an error tracker, never to the
-// call's record (ADR 054 §1.2). Neither changes the answer if it throws.
+// request once, after it is answered, so a caller is never kept waiting for
+// its record, with the caller the request was handled for. The server knows
+// only the caller's scopes, so whoever mounted it adds who the caller is.
+// `toolThrew` is told of a tool that threw, with what it threw, which may
+// hold content: it goes to an error tracker, never to the call's record
+// (ADR 054 §1.2). Neither changes the answer if it throws.
 export interface Telemetry<C extends McpCaller = McpCaller> {
   toolCall(record: McpToolCallRecord, caller: C): void;
   toolThrew(tool: string, error: unknown, caller: C): void;
@@ -172,6 +174,10 @@ export interface McpCallReport {
   // a writeId derived from a key is derived by hashing it. Recorded only if
   // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
   writeId?: string;
+  // The call's cards are being saved at paths the workspace chooses, so a
+  // save whose outcome isn't known can't be found at the paths it named.
+  // Never logged.
+  choosesPaths?: boolean;
   // The result was cut down to the size limit, or, with the refusal
   // `result-too-large`, refused for being over it.
   truncated?: boolean;
@@ -179,6 +185,33 @@ export interface McpCallReport {
   // The refusal code of a result that refuses the call, recorded only if it
   // is shaped like a writeId.
   refused?: string;
+  // What became of the call's write, or of the writes `boxel_check` asked
+  // about. Set as a new object each time, never changed in place, so a write
+  // still running after its call was answered can't change what was
+  // recorded of it.
+  write?: McpWriteReport;
+}
+
+// What a write did, as its call's record holds it: counts, times in
+// milliseconds, and codes, never content.
+export interface McpWriteReport {
+  // How many files the write sent: for a batch of cards, how many entries.
+  files?: number;
+  // Whether the realm saved it, refused it, or neither is known (the save
+  // threw, or ran past the call's time limit).
+  saved?: 'saved' | 'refused' | 'unknown';
+  // How long the check was given, and how long it took.
+  checkBudgetMs?: number;
+  indexWaitMs?: number;
+  // How the check went, as the answer says (`CheckResult`), and why it is
+  // `pending` where that isn't the usual reason: indexing hadn't started
+  // (`not-started`), or the check itself failed (`check-failed`).
+  checks?: string;
+  cause?: string;
+  // A write checked is still `pending` because the budget ended before its
+  // indexing did, whatever the worst of several writes' checks is. Indexing
+  // that hadn't started (`not-started`) doesn't count.
+  budgetRanOut?: boolean;
 }
 
 // A retried keyed write that returned its first attempt's result
@@ -221,8 +254,12 @@ export interface McpToolCallRecord {
   // The first 16 hex characters of the SHA-256 of the call's `requestKey`
   // argument, when it has one.
   requestKeyHash?: string;
+  // For a tool that writes, the hash of its arguments `hashInput` gives,
+  // so two calls with the same input can be found without the input.
+  inputHash?: string;
   truncated?: boolean;
   replay?: McpReplay;
+  write?: McpWriteReport;
 }
 
 export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
@@ -251,6 +288,13 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   // and the tool never runs. No other request takes one. None when not
   // given: no call is rate-limited.
   takeCall?: (caller: C) => Promise<RealmRefusal | undefined>;
+  // The hash of a call's input, for a tool not marked read-only
+  // (`readOnlyHint`): `input` is its arguments as JSON with every object's
+  // keys sorted, so the same input sent in another order hashes alike. Whoever
+  // mounts the handler keys it with a secret of its own, so the hash can't be
+  // used to test a guess at the content (ADR 054 §1.2). Recorded only when
+  // it is shaped like an id. None when not given: no input is hashed.
+  hashInput?: (caller: C, tool: string, input: string) => string;
 }
 
 // A request that calls a tool whose scope the caller doesn't hold, refused
