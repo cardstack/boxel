@@ -78,27 +78,6 @@ export const BASE_KINDS: Readonly<Record<string, Kind>> = {
   dryRunRevert: WRITE_ACCESS_ONLY,
 };
 
-// The built-in operations a target carries under their own names when its
-// type declares nothing by that name, by the target's kind, as the realm
-// dispatches them.
-export const BUILT_IN_OPERATIONS: Readonly<Record<string, readonly string[]>> =
-  {
-    'card-def': [
-      'read',
-      'readSource',
-      'create',
-      'update',
-      'delete',
-      'query',
-      'transform',
-      'appendContainsMany',
-    ],
-    'file-def': ['read', 'readSource', 'update', 'appendLine'],
-  };
-
-// The built-ins that run on a type rather than on a card.
-const TYPE_OPERATIONS: readonly string[] = ['create', 'query'];
-
 // What the tool learned about the target before sending the batch.
 interface Target {
   // The URL the batch is sent on: the workspace's, or, for a card the caller
@@ -111,9 +90,9 @@ interface Target {
   // The type a type target names, which the entry names in
   // `data.meta.adoptsFrom`.
   type?: TypeRef;
-  // The operations the target has, where its definition could be read: the
-  // declared ones by name with their base, and the target's kind.
-  definition?: { kind: string; declared: Record<string, string> };
+  // The operations the target's type declares, by name with their base,
+  // where its definition could be read.
+  definition?: { declared: Record<string, string> };
   // The kind of a file target, known from the read even with no definition.
   file?: true;
 }
@@ -202,9 +181,7 @@ export const invokeOperationTool: McpTool = {
         { realm: target.workspace, mode, body, writeId },
         caller,
       );
-      return isRealmRefusal(outcome)
-        ? withAvailable(realmAccess, caller, target, input.name, outcome)
-        : outcome;
+      return isRealmRefusal(outcome) ? withAvailable(outcome) : outcome;
     };
     if (!kind.writes) {
       // A batch that writes nothing still carries an id, which the route
@@ -354,7 +331,7 @@ async function definitionOf<C extends McpCaller>(
   if (isRealmRefusal(read) || !read.data || Array.isArray(read.data)) {
     return undefined;
   }
-  let { kind, operations } = read.data.attributes ?? {};
+  let { operations } = read.data.attributes ?? {};
   let declared: Record<string, string> = {};
   if (Array.isArray(operations)) {
     for (let operation of operations) {
@@ -364,7 +341,7 @@ async function definitionOf<C extends McpCaller>(
       }
     }
   }
-  return { kind: typeof kind === 'string' ? kind : 'card-def', declared };
+  return { declared };
 }
 
 // What the operation needs, from its base: a declared one's, or the
@@ -529,71 +506,17 @@ function isFile(target: Target, id: string): boolean {
 }
 
 // A refusal for a name the target doesn't have says which names it does,
-// among those the caller may run: the type's declared operations and the
-// built-ins its kind carries, held to what the workspace's capability check
-// allows. Where the target's operations can't be read, the refusal is passed
-// on as the realm worded it.
-async function withAvailable<C extends McpCaller>(
-  realmAccess: RealmAccess<C>,
-  caller: C,
-  target: Target,
-  name: string,
-  refusal: RealmRefusal,
-): Promise<RealmRefusal> {
-  if (refusal.reason !== 'unknown-operation') {
-    return refusal;
-  }
-  let kind = target.file ? 'file-def' : target.definition?.kind;
-  if (kind === undefined) {
-    return refusal;
-  }
-  let names = [
-    ...new Set([
-      ...Object.keys(target.definition?.declared ?? {}),
-      // A type target carries only the built-ins that need no card.
-      ...(BUILT_IN_OPERATIONS[kind] ?? []).filter(
-        (builtIn) => !target.type || TYPE_OPERATIONS.includes(builtIn),
-      ),
-    ]),
-  ].filter((candidate) => candidate !== name);
-  let available = await allowed(realmAccess, caller, target, names);
-  if (available.length === 0) {
-    return refusal;
+// among those the caller may run, where the realm listed them: the HTTP
+// route's caller is told the same list, in the refusal's `meta.available`.
+function withAvailable(refusal: RealmRefusal): RealmRefusal {
+  let { available, ...rest } = refusal;
+  if (rest.reason !== 'unknown-operation' || !available?.length) {
+    return rest;
   }
   return {
-    ...refusal,
+    ...rest,
     next: `Run one of the operations you may run on it: ${available.join(', ')}.`,
   };
-}
-
-// The names the workspace says the caller may run on the target. Advisory,
-// as `can` is: where the check is refused, every name is kept.
-async function allowed<C extends McpCaller>(
-  realmAccess: RealmAccess<C>,
-  caller: C,
-  target: Target,
-  names: string[],
-): Promise<string[]> {
-  if (names.length === 0) {
-    return names;
-  }
-  let subject = target.href ?? target.type!;
-  let answer = await realmAccess.checkCapabilities(
-    {
-      realm: target.workspace,
-      // The route answers at most 100 questions in one call.
-      checks: names
-        .slice(0, 100)
-        .map((operation) => ({ target: subject, operation })),
-    },
-    caller,
-  );
-  if (isRealmRefusal(answer)) {
-    return names;
-  }
-  return answer.checks
-    .filter(({ allowed }) => allowed)
-    .map(({ operation }) => operation);
 }
 
 function invalid(message: string): RealmRefusal {

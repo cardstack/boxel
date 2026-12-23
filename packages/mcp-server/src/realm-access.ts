@@ -65,6 +65,10 @@ export interface RealmRefusal {
   // `unknown-operation`, where one whose target isn't there is `not-found`
   // with `target-not-found`.
   reason?: string;
+  // For a batch refused with the reason `unknown-operation`: the operations
+  // the caller may run on that target, as the realm's capability check
+  // allows them. Absent where the realm listed none.
+  available?: string[];
 }
 
 export type Outcome<T> = T | RealmRefusal;

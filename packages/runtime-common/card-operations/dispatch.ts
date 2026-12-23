@@ -76,6 +76,7 @@ import {
   isWrite,
   type BaseOperation,
   type OperationDefinition,
+  type OperationError,
   type OperationResult,
   type OperationRequest,
   type OperationSourceBody,
@@ -1497,13 +1498,32 @@ async function resolveUngated(
     };
   }
   if (!isBaseOperation(name) || own(DECLARATION_ONLY, name)) {
-    throw new OperationFailure({
-      id: targetId(target),
-      status: 404,
-      code: 'unknown-operation',
-      title: 'Unknown operation',
-      detail: `there is no operation named "${name}" on ${describeTarget(target)}`,
-    });
+    throw new UnknownOperationFailure(
+      {
+        id: targetId(target),
+        status: 404,
+        code: 'unknown-operation',
+        title: 'Unknown operation',
+        detail: `there is no operation named "${name}" on ${describeTarget(target)}`,
+      },
+      target,
+      [
+        ...new Set([
+          ...Object.entries(definition?.operations ?? {})
+            .filter(
+              ([, declaredOne]) =>
+                !declaredOne.invalid && runsOn(target, declaredOne.base),
+            )
+            .map(([declaredName]) => declaredName),
+          ...(Object.keys(ALLOWED_BASE_OPERATIONS[kind]) as BaseOperation[])
+            .filter(
+              (builtIn) =>
+                !own(DECLARATION_ONLY, builtIn) && runsOn(target, builtIn),
+            )
+            .map(String),
+        ]),
+      ],
+    );
   }
   if (!carries(target, kind, name)) {
     throw notAllowed(target, name, kind, name);
@@ -2605,6 +2625,37 @@ function describeTarget(target: OperationTarget): string {
   return target.kind === 'instance'
     ? target.url
     : JSON.stringify(target.codeRef);
+}
+
+// The refusal of a name the target has no operation by. It also carries the
+// target and the names the target does have, its declared operations and the
+// built-ins its kind carries, which the operations envelope asks the
+// capability check about, so the refusal lists only those the caller may run.
+// Neither is on the wire: a name the caller may not run is not theirs to learn.
+export class UnknownOperationFailure extends OperationFailure {
+  readonly target: OperationTarget;
+  readonly candidates: readonly string[];
+
+  constructor(
+    error: OperationError,
+    target: OperationTarget,
+    candidates: readonly string[],
+  ) {
+    super(error);
+    this.target = target;
+    this.candidates = candidates;
+  }
+
+  withError(error: OperationError): UnknownOperationFailure {
+    return new UnknownOperationFailure(error, this.target, this.candidates);
+  }
+}
+
+// Whether an operation on `base` runs on this kind of target: a type is only
+// what a create mints from and a saved search runs on, and every other
+// behavior runs against a stored card or file.
+function runsOn(target: OperationTarget, base: BaseOperation): boolean {
+  return target.kind !== 'type' || base === 'create' || base === 'query';
 }
 
 function targetId(target: OperationTarget): string | undefined {

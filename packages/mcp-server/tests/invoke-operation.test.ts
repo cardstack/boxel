@@ -13,7 +13,6 @@ import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
-  type CheckCapabilitiesInput,
   type JsonApiDocument,
   type Outcome,
   type OperationsResults,
@@ -44,7 +43,6 @@ function definition(operations: { name: string; base: string }[]) {
 
 interface Seen {
   batches: RunOperationsInput[];
-  capabilities: CheckCapabilitiesInput[];
   checks: number;
   // The workspace each write's check asked about.
   checked: string[];
@@ -66,16 +64,14 @@ function access({
     writeId: input.writeId,
     realm: REALM,
   }),
-  allowed = undefined as string[] | undefined,
   cardRefused = undefined as RealmRefusal | undefined,
 }: {
   operations?: { name: string; base: string }[];
   definitionRefused?: boolean;
   cardRefused?: RealmRefusal;
   batch?: (input: RunOperationsInput) => Outcome<OperationsResults>;
-  allowed?: string[];
 } = {}): { realmAccess: RealmAccess; seen: Seen } {
-  let seen: Seen = { batches: [], capabilities: [], checks: 0, checked: [] };
+  let seen: Seen = { batches: [], checks: 0, checked: [] };
   let realmAccess = realmAccessWith({
     async readCard({ url }) {
       if (cardRefused) {
@@ -102,16 +98,6 @@ function access({
     async runOperations(input) {
       seen.batches.push(input);
       return batch(input);
-    },
-    async checkCapabilities(input) {
-      seen.capabilities.push(input);
-      return {
-        checks: (input.checks ?? []).map(({ target, operation }) => ({
-          target,
-          operation,
-          allowed: allowed === undefined || allowed.includes(operation),
-        })),
-      };
     },
     async indexingErrors({ realm, touchedBy }) {
       seen.checks++;
@@ -269,37 +255,33 @@ test('an operation on a type names the type in its payload, in the workspace giv
   });
 });
 
-test('an unknown name is refused as the realm refused it, with the operations the caller may run', async () => {
+test('an unknown name is refused as the realm refused it, with the operations the realm says the caller may run', async () => {
   let unknown: RealmRefusal = {
     refused: 'not-found',
     message: `there is no operation named "fly" on card ${CARD}`,
     reason: 'unknown-operation',
+    available: ['addNote', 'siblings', 'read', 'update'],
   };
-  let { realmAccess, seen } = access({
-    operations: [
-      { name: 'addNote', base: 'appendContainsMany' },
-      { name: 'siblings', base: 'query' },
-    ],
-    batch: () => unknown,
-    // The workspace lets the caller run two declared ones and two built-ins.
-    allowed: ['addNote', 'read', 'update', 'siblings'],
-  });
+  let { realmAccess } = access({ batch: () => unknown });
   let report: McpCallReport = {};
   let result = await call({ card: CARD, name: 'fly' }, realmAccess, report);
   assert.equal(result.isError, true);
-  let answer = result.structuredContent as Record<string, unknown>;
-  assert.equal(answer.refused, 'not-found');
-  assert.equal(answer.message, unknown.message);
-  assert.equal(
-    answer.next,
-    'Run one of the operations you may run on it: addNote, siblings, read, update.',
-  );
+  assert.deepEqual(result.structuredContent, {
+    refused: 'not-found',
+    message: unknown.message,
+    next: 'Run one of the operations you may run on it: addNote, siblings, read, update.',
+  });
   assert.equal(report.refused, 'not-found');
-  assert.equal(seen.capabilities[0].realm, REALM);
-  assert.ok(
-    seen.capabilities[0].checks!.every(({ target }) => target === CARD),
-    'asked about the card',
-  );
+
+  // The realm lists nothing for a caller who may run nothing there.
+  let { realmAccess: bare } = access({
+    batch: () => ({ ...unknown, available: undefined }),
+  });
+  let unlisted = await call({ card: CARD, name: 'fly' }, bare);
+  assert.deepEqual(unlisted.structuredContent, {
+    refused: 'not-found',
+    message: unknown.message,
+  });
 });
 
 test("a refusal that isn't for the name is passed on as it is", async () => {
@@ -308,7 +290,7 @@ test("a refusal that isn't for the name is passed on as it is", async () => {
     message: 'no card there',
     reason: 'target-not-found',
   };
-  let { realmAccess, seen } = access({
+  let { realmAccess } = access({
     operations: [{ name: 'siblings', base: 'query' }],
     batch: () => gone,
   });
@@ -318,7 +300,6 @@ test("a refusal that isn't for the name is passed on as it is", async () => {
     refused: 'not-found',
     message: 'no card there',
   });
-  assert.equal(seen.capabilities.length, 0);
 });
 
 test('a target named both ways, or neither, is invalid input, and nothing is sent', async () => {
@@ -338,25 +319,6 @@ test('a target named both ways, or neither, is invalid input, and nothing is sen
     );
     assert.equal(seen.batches.length, 0);
   }
-});
-
-test('an unknown name on a type lists only the operations that run on a type', async () => {
-  let { realmAccess } = access({
-    operations: [{ name: 'adopt', base: 'create' }],
-    batch: () => ({
-      refused: 'not-found',
-      message: 'there is no operation named "fly"',
-      reason: 'unknown-operation',
-    }),
-  });
-  let result = await call(
-    { type: PET, workspace: REALM, name: 'fly' },
-    realmAccess,
-  );
-  assert.equal(
-    (result.structuredContent as { next?: string }).next,
-    'Run one of the operations you may run on it: adopt, create, query.',
-  );
 });
 
 test("a card the caller can't read is still sent the batch, on its own URL, as a write in the workspace the realm says ran it", async () => {

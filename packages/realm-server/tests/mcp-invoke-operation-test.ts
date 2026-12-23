@@ -33,6 +33,8 @@ const WRITER = '@mcp-invoke-writer:localhost';
 // A user with no row on the realm, whom its policy lets rename pets and
 // nothing else, not even read them.
 const RENAMER = '@mcp-invoke-renamer:localhost';
+// A user who may read the realm and nothing else.
+const READER = '@mcp-invoke-reader:localhost';
 
 const MCP_URL = `${SERVER.slice(0, -1)}${MCP_RESOURCE_PATH}`;
 
@@ -135,6 +137,7 @@ module(basename(import.meta.filename), function (hooks) {
     permissions: {
       [REALM_OWNER]: ['read', 'write', 'realm-owner'],
       [WRITER]: ['read', 'write'],
+      [READER]: ['read'],
     },
     fileSystem: FILES,
     oauthProvider: testOAuthProviderConfig(),
@@ -232,6 +235,44 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(refused, 'not-found');
     assert.ok(next?.includes('rename'), next);
     assert.ok(next?.includes('update'), next);
+
+    // A user who may only read is told only what they may run.
+    let reader = await invoke(
+      assert,
+      { card: `${REALM}Pet/mango`, name: 'fly' },
+      READER,
+    );
+    assert.true(reader.isError);
+    let readerNext = reader.structuredContent?.next as string | undefined;
+    assert.ok(
+      readerNext?.includes('read'),
+      JSON.stringify(reader.structuredContent),
+    );
+    assert.notOk(readerNext?.includes('update'), readerNext);
+    assert.notOk(readerNext?.includes('rename'), readerNext);
+
+    // A user who may not read the realm is not told the card is there, so
+    // is told no names either.
+    let renamer = await invoke(
+      assert,
+      { card: `${REALM}Pet/mango`, name: 'fly' },
+      RENAMER,
+    );
+    assert.deepEqual(renamer.structuredContent, {
+      refused: 'not-found',
+      message: 'no such target (entry 0 of the batch, counting from 0)',
+    });
+
+    // On a type, only what runs on a type.
+    let onType = await invoke(assert, {
+      type: { module: `${REALM}pet`, name: 'Pet' },
+      workspace: REALM,
+      name: 'fly',
+    });
+    assert.true(onType.isError);
+    let typeNext = onType.structuredContent?.next as string | undefined;
+    assert.ok(typeNext?.includes('create'), typeNext);
+    assert.notOk(typeNext?.includes('update'), typeNext);
   });
 
   test('an operation that sends a request outside the realm is refused', async function (assert) {
