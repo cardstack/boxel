@@ -1943,7 +1943,7 @@ function call(name: string, ...args: Out[]): Out {
 }
 
 function literal(code: string): Out {
-  return { code, kind: 'value', cheap: true };
+  return { code, kind: 'value', cheap: true, nonNull: true };
 }
 
 function text(code: string): Out {

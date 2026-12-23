@@ -1267,6 +1267,19 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       { a: null, xs: [] },
     ],
   },
+  'numbers given to a parameter with a default': {
+    modules: { card: 'const plus = (n, m = 1) => n + m;' },
+    source:
+      'function () { const two = 2; return [plus(this.a, 2), plus(this.a, -2), plus(this.a, this.b ?? 2), plus(this.a, this.a > 2 ? 3 : 4), plus(this.a, two)]; }',
+    bxl: '2 as $two | [plus(.a; 2), plus(.a; -2), plus(.a; if .b == null then 2 else .b end), plus(.a; if js_lt(2; .a) then 3 else 4 end), plus(.a; $two)]',
+    helpers: {
+      plus: { from: 'card plus', bxl: 'def plus($n; $m): js_add($n; $m);' },
+    },
+    inputs: [
+      { a: 5, b: 0 },
+      { a: 1, b: null },
+    ],
+  },
   'only the helpers whose results are used': {
     modules: {
       card: `const inner = (n) => n + 1;

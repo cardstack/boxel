@@ -167,13 +167,22 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 
 ## Where a translation can still differ
 
-These come from BXL's data model, not from the translator, and row parity
-will show them if they matter:
+These come from BXL's data model, and row parity will show them if they
+matter:
 
 - **`undefined` reads as `null`.** A field the card's JSON omits is
   `undefined` to the JavaScript and `null` to BXL, so `price + tax` with `tax`
   omitted gives `price` where JavaScript gives `NaN`, and `String(x)` gives
   `"null"` where it gave `"undefined"`.
+- **So does an `undefined` the code itself makes.** The translator doesn't
+  reject either of these, since most uses, such as `b ?? a`, translate
+  correctly:
+  - An argument a helper call leaves out, for a parameter with no default.
+    With `const within = (n, max) => n >= max`, `within(this.n)` is `false` in
+    JavaScript and, for `n` of 5, `true` in BXL.
+  - The result of a helper that returns nothing on some path. If `score`
+    returns only for `'high'` and `'low'`, then for any other level
+    `score(this.level) <= 1` is `false` in JavaScript and `true` in BXL.
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.
