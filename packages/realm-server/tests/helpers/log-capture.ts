@@ -66,7 +66,7 @@ export async function logLinesDuring(
   try {
     await fn(lines);
   } finally {
-    for (let undo of restore) {
+    for (let undo of restore.reverse()) {
       undo();
     }
   }
