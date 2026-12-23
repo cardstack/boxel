@@ -259,7 +259,7 @@ export class Invoice extends CardDef {
 }
 ```
 
-**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable.
+**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable. If the code comes from a parent class, fix the parent's name.
 
 ### `non-literal-icon`
 
@@ -827,7 +827,7 @@ import { discount } from './money';
 export class Order extends CardDef {
   @field price = contains(NumberField);
   @field net = contains(NumberField, {
-    computeVia: bxl.with({ discount })`discount(Price; 10)`,
+    computeVia: bxl.with({ netOf: discount })`netOf(Price; 10)`,
   });
 }
 ```
@@ -836,7 +836,7 @@ export class Order extends CardDef {
 
 ### `helper-not-one-def`
 
-A helper literal holds one `def` and nothing after it. Anything else passed as a helper, such as a function or a value from an npm package, gets this code too.
+A helper literal holds one `def` and nothing after it. Anything else imported by name and passed as a helper, such as a function or a value from an npm package, gets this code too. A function written in the card's own module gets `with-not-literal`.
 
 **Allowed**
 
