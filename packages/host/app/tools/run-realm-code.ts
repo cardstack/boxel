@@ -195,6 +195,7 @@ import {
   type ViewOptions,
 } from '../lib/visual-capture';
 import { createWorkspace, deleteWorkspace } from '../lib/workspaces';
+import { isDefinitionSyntaxIssue } from '../utils/lint-formatting';
 import { pruneEmptyQueryParts } from '../utils/search/prune-empty-query';
 
 import LintAndFixTool from './lint-and-fix';
@@ -477,6 +478,21 @@ type WriteFile = (
   expected: string | undefined,
   options?: { lint?: boolean },
 ) => Promise<string | undefined>;
+
+// The most definition syntax issues a saved file's result names. The rest are
+// counted.
+const MAX_SYNTAX_ISSUES = 10;
+
+// What a saved file's result adds when lint found card definitions in it that
+// are outside the supported syntax.
+function syntaxIssuesNote(issues: string[] | undefined): string {
+  if (!issues?.length) {
+    return '';
+  }
+  let named = issues.slice(0, MAX_SYNTAX_ISSUES).join('; ');
+  let rest = issues.length - MAX_SYNTAX_ISSUES;
+  return ` Lint reported on its card definition syntax, which didn't stop the save: ${named}${rest > 0 ? `; and ${rest} more` : ''}`;
+}
 
 // Saves the card instances realm.cards.update changed, all or none, in one
 // request. `expected` is each file's content when the run first read it; the
@@ -5188,6 +5204,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let gateOfRun: ((realm: string) => boolean) | undefined;
     let isGated = (realm: string) =>
       (gateOfRun ??= this.featureGate(roomId))(realm);
+    // What lint says about the definition syntax of each module the run
+    // wrote, by file URL, as of the module's last write.
+    let syntaxIssues = new Map<string, string[]>();
     // A script fixed after a failure runs again in a fresh session: it made
     // no realm call the first time, so there is nothing to carry over.
     let newSession = () =>
@@ -5195,7 +5214,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
         rootURL,
         (url) => this.readSource(url),
         (url, content, expected, options) =>
-          this.writeFile(roomId, url, content, expected, options),
+          this.writeFile(roomId, url, content, expected, options, syntaxIssues),
         (updates) => this.saveCards(roomId, rootURL, updates),
         (url, bytes) => this.writeBinaryFile(roomId, url, bytes),
         (url, expected) => this.deleteFile(url, expected),
@@ -5423,7 +5442,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
               detail: withCardChanges(
                 session.binary.has(fileUrl)
                   ? 'Binary file saved.'
-                  : 'Source saved; correctness validation will run after this tool result.',
+                  : `Source saved; correctness validation will run after this tool result.${syntaxIssuesNote(syntaxIssues.get(fileUrl))}`,
                 fileCardChanges(session, fileUrl),
               ),
               diff: fileDiff(session, fileUrl),
@@ -5736,7 +5755,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
 
   // Lints a .gts/.ts file (unless `lint` is false), checks the realm still
   // holds what the script last saw, and saves it. Returns the content that
-  // was saved.
+  // was saved. A definition outside the supported syntax doesn't stop the
+  // save; `syntaxIssues` takes what lint says about it, for the result.
   private async writeFile(
     // undefined for an automation run, which has no room
     roomId: string | undefined,
@@ -5744,6 +5764,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     content: string,
     expected: string | undefined,
     options?: { lint?: boolean },
+    syntaxIssues?: Map<string, string[]>,
   ): Promise<string | undefined> {
     if (options?.lint !== false && /\.(gts|ts)$/.test(url)) {
       let lint = await new LintAndFixTool(this.toolContext).execute({
@@ -5751,9 +5772,16 @@ export default class RunRealmCodeTool extends HostBaseTool<
         fileContent: content,
         filename: new URL(url).pathname.split('/').pop() || 'input.gts',
       });
-      if (lint.lintErrors?.length) {
-        throw new Error(`Lint errors in ${url}: ${lint.lintErrors.join('; ')}`);
+      let errors = (lint.lintErrors ?? []).filter(
+        (issue) => !isDefinitionSyntaxIssue(issue),
+      );
+      if (errors.length) {
+        throw new Error(`Lint errors in ${url}: ${errors.join('; ')}`);
       }
+      syntaxIssues?.set(
+        url,
+        (lint.lintIssues ?? []).filter(isDefinitionSyntaxIssue),
+      );
       content = lint.output;
     }
     // what is left to write is what the file holds: nothing to save

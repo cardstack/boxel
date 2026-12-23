@@ -260,10 +260,9 @@ The realm server MUST accept a module write whatever forms it uses, and
 whether or not it parses. It MUST NOT run lint or the parser on the write
 path to refuse a write. A module the parser can't read takes the
 broken-module path, or routes its definitions to the browser, as §1.1 says.
-The `/mcp` write tools
-refuse a module with lint errors, and MUST NOT count this rule's among them.
-Tools such as the Boxel CLI MAY refuse to push a module locally when lint
-errors.
+The `/mcp` write tools and code mode refuse a module with lint errors, and
+MUST NOT count this rule's among them. Tools such as the Boxel CLI MAY refuse
+to push a module locally when lint errors.
 
 ### 1.12. One authoring reference changes with the subset
 

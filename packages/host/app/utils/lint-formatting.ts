@@ -27,6 +27,13 @@ export function formatLintIssue(
   return `${trimmedMessage}${ruleId}`.trim();
 }
 
+// Whether a formatted issue comes from the rule that checks card definitions
+// against the supported syntax. The realm accepts a module whatever syntax it
+// uses (ADR 066 §1.11), so these never stop a save.
+export function isDefinitionSyntaxIssue(issue: string): boolean {
+  return issue.endsWith('(@cardstack/boxel/definition-syntax)');
+}
+
 export function formatLintIssues(
   messages: LintResult['messages'] | undefined,
 ): string[] {

@@ -8,6 +8,7 @@ import {
   CATALOG_REALM_PREFIX,
   SupportedMimeType,
   type LintArgs,
+  type LintResult,
   type Realm,
 } from '@cardstack/runtime-common';
 import {
@@ -723,6 +724,76 @@ return await realm.capture('seen.json');`,
       'the file was not written',
     );
     adapter.lintStub = passThrough;
+  });
+
+  test('a definition outside the supported syntax is saved and reported, while another lint error stops the save', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let command = new RunRealmCodeTool(toolService.toolContext);
+    let read = (path: string) =>
+      cardService.getSource(new URL(`${testRealmURL}${path}`));
+    let syntaxMessage = {
+      ruleId: '@cardstack/boxel/definition-syntax',
+      message: '`computeVia` must be a BXL formula. (js-compute: the link)',
+      line: 3,
+      column: 5,
+    };
+    let write = (path: string, text: string) =>
+      command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.fs.writeText('${path}', ${JSON.stringify(text)});`,
+      });
+    let passThrough = adapter.lintStub;
+    let lintReports = (messages: LintResult['messages']) => {
+      adapter.lintStub = async ({ source }: LintArgs) => ({
+        output: source,
+        fixed: false,
+        messages,
+      });
+    };
+
+    try {
+      // a warning while the browser still indexes such a card, an error once
+      // it doesn't
+      for (let severity of [1, 2] as const) {
+        let path = `syntax-${severity}.gts`;
+        let text = `export const severity = ${severity};\n`;
+        lintReports([{ ...syntaxMessage, severity }]);
+        let result = await write(path, text);
+        assert.strictEqual(result.files[0]?.status, 'saved');
+        assert.true(
+          result.files[0]?.detail?.includes(syntaxMessage.message),
+          `the result says what lint reported at severity ${severity}`,
+        );
+        assert.strictEqual((await read(path)).content, text);
+      }
+
+      lintReports([
+        { ...syntaxMessage, severity: 2 },
+        {
+          ruleId: 'no-undef',
+          message: "'missing' is not defined.",
+          severity: 2,
+          line: 1,
+          column: 1,
+        },
+      ]);
+      await assert.rejects(
+        write('refused.gts', 'missing();\n'),
+        (error: Error) =>
+          error.message.includes('no-undef') &&
+          !error.message.includes('definition-syntax'),
+        'the refusal names only the error that stopped the save',
+      );
+      assert.strictEqual(
+        (await read('refused.gts')).status,
+        404,
+        'nothing was saved',
+      );
+    } finally {
+      adapter.lintStub = passThrough;
+    }
   });
 
   test('opens the card the script returns to show', async function (assert) {
