@@ -6,6 +6,7 @@ import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-opera
 import type { ResolverContext } from '@cardstack/runtime-common/definition-resolver/types';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
+import { lookupPlatformIconModuleIR } from '../../lib/platform-icon-modules.ts';
 
 const packages = fileURLToPath(new URL('../../..', import.meta.url));
 // Realms whose authored source is in this repository.
@@ -60,6 +61,7 @@ export function contextFor(
         ? await repoModule(identifier)
         : 'non-realm';
     },
+    lookupIconModuleIR: lookupPlatformIconModuleIR,
     lowerOperations,
   };
 }

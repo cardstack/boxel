@@ -185,6 +185,12 @@ export interface RealmProcedureHost {
   // `CrossRealmReader`): undefined for the realm's own read, which reads as
   // its owner.
   crossRealmReader(clearance: Clearance): Promise<CrossRealmReader | undefined>;
+  // How a query field of a card this realm serves to a call it cleared runs
+  // here for that caller (see `CardReader.scopeQueryField`): undefined where
+  // it runs as declared, as the realm's owner.
+  queryFieldScope(
+    clearance: Clearance,
+  ): CardReader['scopeQueryField'] | undefined;
   // Whether the run has staged a file or a removal in any realm it writes.
   runHasStagedAnywhere(run: AutomationRunCall): Promise<boolean>;
   // A card document's body as a run reads it (ADR 027 §1.3): each linked card

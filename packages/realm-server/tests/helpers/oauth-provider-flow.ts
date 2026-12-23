@@ -103,6 +103,7 @@ export async function startOAuthProviderServer(
     mode,
     loopbackNetworkCheck,
     mcpTools,
+    realmPath,
     extraFiles,
   }: {
     // Handed the realm the server mounts at its root, for a test that writes
@@ -127,6 +128,10 @@ export async function startOAuthProviderServer(
     loopbackNetworkCheck?: LoopbackNetworkCheck;
     // Tools added to the MCP server at `/mcp`.
     mcpTools?: readonly McpTool[];
+    // Where the server's realm is mounted, such as `test/`: at the server's
+    // root unless a test names a path. A server with a realm at its root
+    // creates no other realm.
+    realmPath?: string;
     // Files the realm holds beside the `simple` fixture's, by path.
     extraFiles?: Readonly<Record<string, string | Uint8Array>>;
   } = {},
@@ -143,7 +148,9 @@ export async function startOAuthProviderServer(
     virtualNetwork: createVirtualNetwork(),
     testRealmDir,
     realmsRootPath,
-    realmURL: OAUTH_TEST_SERVER_URL,
+    realmURL: realmPath
+      ? new URL(realmPath, OAUTH_TEST_SERVER_URL)
+      : OAUTH_TEST_SERVER_URL,
     dbAdapter,
     publisher,
     runner,
