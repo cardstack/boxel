@@ -63,7 +63,7 @@ module(basename(import.meta.filename), function (hooks) {
     await snapshot();
     let before = (await recording.revisions()).length;
 
-    await recording.write('mine.txt', 'one\n');
+    await recording.write('before.txt', 'mine\n');
     let first = await recording.realm.rewriteFiles([
       rewrite('a.txt', 'a, by hand\n', 'a, rewritten\n'),
       rewrite('docs/c.txt', 'c, by hand\n', 'c, rewritten\n'),
@@ -71,7 +71,7 @@ module(basename(import.meta.filename), function (hooks) {
     await recording.realm.rewriteFiles([
       rewrite('b.txt', 'b, by hand\n', 'b, rewritten\n'),
     ]);
-    await recording.write('mine.txt', 'two\n');
+    await recording.write('after.txt', 'mine\n');
 
     assert.deepEqual(first, {
       written: [
@@ -95,10 +95,10 @@ module(basename(import.meta.filename), function (hooks) {
         channel: trailers.channel,
       })),
       [
-        { changedPaths: ['mine.txt'], channel: ['api'] },
+        { changedPaths: ['before.txt'], channel: ['api'] },
         { changedPaths: ['a.txt', 'docs/c.txt'], channel: ['system'] },
         { changedPaths: ['b.txt'], channel: ['system'] },
-        { changedPaths: ['mine.txt'], channel: ['api'] },
+        { changedPaths: ['after.txt'], channel: ['api'] },
       ],
     );
   });
