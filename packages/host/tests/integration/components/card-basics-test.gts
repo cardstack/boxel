@@ -5603,6 +5603,12 @@ module('Integration | card-basics', function (hooks) {
       let input = '[data-test-field="link"] [data-test-url-input]';
       let message = '[data-test-field="link"] [data-test-pretui-field-message]';
       assert.dom(message).doesNotExist('a valid URL shows no message');
+      assert
+        .dom(input)
+        .doesNotHaveAttribute(
+          'aria-describedby',
+          'a valid URL points at no message',
+        );
 
       await fillIn(input, 'example dot com');
       assert
@@ -5613,6 +5619,13 @@ module('Integration | card-basics', function (hooks) {
         .dom(message)
         .hasText('Enter a valid URL, such as https://example.com.');
       assert.dom(input).hasAttribute('aria-invalid', 'true');
+      assert
+        .dom(input)
+        .hasAttribute(
+          'aria-describedby',
+          document.querySelector(message)!.id,
+          'the message describes the input',
+        );
       assert.strictEqual(bookmark.link, 'example dot com');
 
       await fillIn(input, 'https://example.org/a');

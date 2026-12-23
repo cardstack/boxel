@@ -171,7 +171,7 @@ export default class CredentialFieldsFrame extends Component<Signature> {
         );
       }
       .credential-fields--confirm-password {
-        --_reserved: calc(var(--boxel-sp-4xs) + var(--_control));
+        --_reserved: var(--_control);
       }
       .credential-fields-frame {
         position: absolute;

@@ -242,7 +242,6 @@ export class Field extends Component<FieldSignature> {
         .pretui-fieldw {
           display: grid;
           gap: var(--boxel-sp-3xs);
-          grid-template-rows: auto auto auto;
           align-content: start;
           justify-items: start;
         }
@@ -250,7 +249,6 @@ export class Field extends Component<FieldSignature> {
           grid-template-columns:
             var(--pretui-field-label-size, minmax(8rem, 25%))
             minmax(0, 1fr);
-          grid-template-rows: auto;
           column-gap: var(--pretui-field-column-gap, var(--boxel-sp-xs));
           justify-items: stretch;
           min-block-size: var(--boxel-form-control-height);
