@@ -718,6 +718,58 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('[data-test-host-mode-card]').hasText('Title: A B');
     });
 
+    test('a device size shows the page in a frame of that device', async function (assert) {
+      await visitOperatorMode({
+        submode: 'host',
+        trail: [`${testRealmURL}Person/1.json`],
+      });
+      assert.dom('[data-test-host-mode-card]').exists('Fill is the default');
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="phone"]',
+      );
+      assert.dom('[data-test-host-mode-card]').doesNotExist();
+      let frame = find(
+        '[data-test-device-preview="phone"] [data-test-device-preview-frame]',
+      ) as HTMLIFrameElement;
+      let src = new URL(frame.getAttribute('src')!);
+      assert.strictEqual(
+        src.origin,
+        window.location.origin,
+        'the frame loads the app on its own origin',
+      );
+      assert.strictEqual(
+        src.pathname,
+        new URL(`${testRealmURL}Person/1`).pathname,
+        "at the card's path, without .json",
+      );
+      assert.strictEqual(
+        src.searchParams.get('hostModeOrigin'),
+        new URL(testRealmURL).origin,
+        "rendered as host mode for the card's origin",
+      );
+      assert.strictEqual(frame.style.width, '390px');
+      assert.strictEqual(frame.style.height, '844px');
+      assert
+        .dom('[data-test-device-preview-caption]')
+        .includesText('Phone · 390 × 844');
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="desktop"]',
+      );
+      assert.strictEqual(
+        (find('[data-test-device-preview-frame]') as HTMLIFrameElement).style
+          .width,
+        '1440px',
+      );
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="fill"]',
+      );
+      assert.dom('[data-test-device-preview]').doesNotExist();
+      assert.dom('[data-test-host-mode-card]').hasText('Title: A B');
+    });
+
     test('entering from code mode shows the index card', async function (assert) {
       await visitOperatorMode({
         submode: 'code',

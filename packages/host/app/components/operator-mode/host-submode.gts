@@ -7,8 +7,13 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import ArrowsMaximize from '@cardstack/boxel-icons/arrows-maximize';
+import DeviceDesktop from '@cardstack/boxel-icons/device-desktop';
+import DeviceMobile from '@cardstack/boxel-icons/device-mobile';
+import DeviceTablet from '@cardstack/boxel-icons/device-tablet';
 import Globe from '@cardstack/boxel-icons/globe';
 import Refresh from '@cardstack/boxel-icons/refresh';
+import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 
 import { restartableTask } from 'ember-concurrency';
@@ -21,6 +26,10 @@ import { PublishSiteIcon } from '@cardstack/boxel-ui/icons';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 
+import DevicePreview, {
+  DEVICES,
+  type Device,
+} from '@cardstack/host/components/operator-mode/host-submode/device-preview';
 import OpenSitePopover from '@cardstack/host/components/operator-mode/host-submode/open-site-popover';
 import PublishingRealmPopover from '@cardstack/host/components/operator-mode/host-submode/publishing-realm-popover';
 import HostURLManager from '@cardstack/host/components/operator-mode/host-url-manager';
@@ -55,6 +64,21 @@ interface HostSubmodeSignature {
   Args: {};
 }
 
+// Fill draws the page across the whole pane, as before; a device draws it
+// in a frame of that device's size.
+type PreviewSize = 'fill' | Device;
+
+const PREVIEW_SIZES = [
+  { value: 'fill', label: 'Fill the pane', icon: ArrowsMaximize },
+  { value: 'phone', label: DEVICES.phone.label, icon: DeviceMobile },
+  { value: 'tablet', label: DEVICES.tablet.label, icon: DeviceTablet },
+  { value: 'desktop', label: DEVICES.desktop.label, icon: DeviceDesktop },
+];
+
+function isDevice(size: PreviewSize): size is Device {
+  return size !== 'fill';
+}
+
 export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
@@ -64,6 +88,15 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
+  @tracked private previewSize: PreviewSize = 'fill';
+
+  private setPreviewSize = (size: string) => {
+    this.previewSize = size as PreviewSize;
+  };
+
+  private get previewDevice(): Device | undefined {
+    return isDevice(this.previewSize) ? this.previewSize : undefined;
+  }
 
   @action
   openPublishRealmModal() {
@@ -402,6 +435,15 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
             />
           {{/unless}}
         </div>
+        <SegmentedControl
+          @label='Preview size'
+          @options={{PREVIEW_SIZES}}
+          @value={{this.previewSize}}
+          @onValueChange={{this.setPreviewSize}}
+          @display='icon'
+          class='preview-size'
+          data-test-preview-size
+        />
         {{#if this.showsOpenSiteButton}}
           <div
             class='open-site-button-container'
@@ -440,14 +482,22 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
       </:topBar>
       <:default as |layout|>
-        <HostModeContent
-          @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
-          @stackItemCardIds={{this.operatorModeStateService.hostModeStack}}
-          @removeCardFromStack={{this.removeCardFromStack}}
-          @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
-          @viewCard={{this.viewCard}}
-          class='host-submode-content'
-        />
+        {{#if this.previewDevice}}
+          <DevicePreview
+            @cardId={{this.operatorModeStateService.hostModePrimaryCard}}
+            @device={{this.previewDevice}}
+            class='host-submode-content'
+          />
+        {{else}}
+          <HostModeContent
+            @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
+            @stackItemCardIds={{this.operatorModeStateService.hostModeStack}}
+            @removeCardFromStack={{this.removeCardFromStack}}
+            @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
+            @viewCard={{this.viewCard}}
+            class='host-submode-content'
+          />
+        {{/if}}
       </:default>
     </SubmodeLayout>
 
@@ -548,6 +598,21 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
       .open-site-button-container {
         position: relative;
         margin-left: auto;
+      }
+
+      /* Pret UI's control on the dark bar: a dark well, the chosen
+         segment a light face. */
+      .preview-size {
+        --inset: var(--boxel-dark);
+        --card: var(--boxel-light);
+        --card-foreground: var(--boxel-dark);
+        --muted-foreground: var(--boxel-300);
+        --border: transparent;
+        --border-strong: transparent;
+        --pretui-highlight-pill: var(--boxel-light);
+        --pretui-seg-active-ink: var(--boxel-dark);
+        flex: none;
+        font-size: var(--boxel-font-size-sm);
       }
 
       .open-site-button {
