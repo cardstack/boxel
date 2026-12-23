@@ -1,7 +1,10 @@
 import { rawArrayValues } from './watched-array';
 import { isSavedInstance } from './-private';
 import {
+  fileDependencyURL,
+  instanceDependencyURL,
   isCardError,
+  isFileDef,
   matchSearchableRoutes,
   primitive,
   relativeTo,
@@ -58,11 +61,12 @@ import {
 // so concurrency never changes the output.
 export async function searchDocFromFields(
   instance: CardDef,
-  // Collects the URLs of the link targets pulled into the doc. The indexer
-  // unions these into the card's tracked dependencies: an expanded target's
-  // data lives in the search doc, so editing that target must reindex the
-  // owner — whether or not the render happened to load it (a `{ id }`-only link
-  // contributes none, since its target's data is not in the doc).
+  // Collects the URLs of the link targets pulled into the doc, in the form the
+  // index keys their rows by (see `addLinkDependency`). The indexer unions
+  // these into the card's tracked dependencies: an expanded target's data lives
+  // in the search doc, so editing that target must reindex the owner — whether
+  // or not the render happened to load it (a `{ id }`-only link contributes
+  // none, since its target's data is not in the doc).
   dependencies: Set<string> = new Set(),
   // Optional timing collector, filled in place as the walk runs (so entries
   // recorded before a mid-walk throw survive): per-field inclusive
@@ -400,6 +404,22 @@ async function searchableQueryableValue(
   return Object.fromEntries(entries);
 }
 
+// Records a link's target as a dependency in the form the index keys its row
+// by: a card's `.json` URL, a file's own URL. Invalidation matches a dependency
+// exactly, so a card recorded by its id would never invalidate this one.
+function addLinkDependency(
+  dependencies: Set<string>,
+  field: Field<BaseDefConstructor>,
+  reference: string,
+) {
+  let url = isFileDef(field.card)
+    ? fileDependencyURL(reference)
+    : instanceDependencyURL(reference);
+  if (url) {
+    dependencies.add(url);
+  }
+}
+
 // A `linksTo` value: `{ id }` when the link isn't made searchable (or is
 // broken / cannot be loaded); the expanded declared-type target when a route names
 // it. Mirrors `LinksTo.queryableValue` + the `{ id }` sentinel handling.
@@ -428,7 +448,7 @@ async function searchableLink(
   if (isLinkError(rawValue) || isLinkNotFound(rawValue)) {
     let reference = makeAbsoluteURL(rawValue.reference);
     if (matched) {
-      dependencies.add(reference);
+      addLinkDependency(dependencies, field, reference);
     }
     return { id: reference };
   }
@@ -464,7 +484,7 @@ async function searchableLink(
       getDataBucket(owner).set(field.name, result.sentinel);
       // A broken searchable target is still a dependency — see the sentinel
       // branch above.
-      dependencies.add(resolvedRef);
+      addLinkDependency(dependencies, field, resolvedRef);
       return { id: resolvedRef };
     }
     target = result.card;
@@ -472,7 +492,7 @@ async function searchableLink(
   // The expanded target's data is now in the doc, so it is a dependency of the
   // indexed card.
   if (target.id != null) {
-    dependencies.add(makeAbsoluteURL(target.id));
+    addLinkDependency(dependencies, field, makeAbsoluteURL(target.id));
   }
   return await searchableQueryableValue(
     field.card,
@@ -520,7 +540,7 @@ async function searchableLinksToMany(
           let reference = makeAbsoluteURL(item.reference);
           // A broken searchable element stays a dependency — see `searchableLink`.
           if (matched) {
-            dependencies.add(reference);
+            addLinkDependency(dependencies, field, reference);
           }
           return { id: reference };
         }
@@ -550,7 +570,7 @@ async function searchableLinksToMany(
             // writes only its own index, so plants never collide.
             rawValue[index] = result.sentinel;
             // A broken searchable element stays a dependency — see `searchableLink`.
-            dependencies.add(resolvedRef);
+            addLinkDependency(dependencies, field, resolvedRef);
             return { id: resolvedRef };
           }
           target = result.card;
@@ -558,7 +578,7 @@ async function searchableLinksToMany(
         // The expanded target's data is now in the doc, so it is a dependency
         // of the indexed card.
         if (target.id != null) {
-          dependencies.add(makeAbsoluteURL(target.id));
+          addLinkDependency(dependencies, field, makeAbsoluteURL(target.id));
         }
         let expanded = await searchableQueryableValue(
           field.card,

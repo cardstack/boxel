@@ -1435,9 +1435,10 @@ module('Integration | searchable search doc', function (hooks) {
       entry && entry.type !== 'instance-error'
         ? ((entry as IndexedInstance).deps ?? [])
         : [];
-    assert.ok(
-      deps.some((d) => d.includes('SimpleAuthor/sa1')),
-      'the searchable-expanded target is recorded as a dependency',
+    assert.deepEqual(
+      deps.filter((d) => d.includes('SimpleAuthor/sa1')),
+      [`${testRealmURL}SimpleAuthor/sa1.json`],
+      'the searchable-expanded target is recorded once, as its row URL',
     );
   });
 
