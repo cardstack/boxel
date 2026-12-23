@@ -175,7 +175,7 @@ export const unreadReasons = [
   'bxl-interpolation',
   // bxl('…'), expression or expr
   'bxl-string-form',
-  // bxl.with argument isn't a spread-free object of import references
+  // bxl.with argument isn't a spread-free object of helper references
   'with-not-literal',
   // Field options aren't a spread-free object literal
   'options-not-literal',

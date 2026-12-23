@@ -117,7 +117,7 @@ type Templates = Map<number, string>;
 // becomes an empty static block. Line breaks are kept, so line numbers in a
 // parse error stay right too. Each expression template is added to
 // `templates`.
-function blankTemplates(source: string, templates: Templates): string {
+export function blankTemplates(source: string, templates: Templates): string {
   // content-tag's offsets come out short when the source starts with a byte
   // order mark, so it parses the source without one and the offsets are
   // moved back.
@@ -266,9 +266,19 @@ class ModuleReader {
       this.#collectClassBound(statement);
     }
     let consts = moduleConsts(program);
+    let exportedLocals = exportedLocalNames(program);
     this.#ctx = {
       platform: this.#platform,
       refOf: (node) => this.#refOf(node),
+      // `#helperLiterals` fills in source order, so it holds only the helpers
+      // above the class being read. One below it isn't initialized yet when
+      // the browser runs the class.
+      localHelper: (node) =>
+        node.type === 'Identifier' &&
+        this.#helperLiterals.has(node.name) &&
+        exportedLocals.has(node.name)
+          ? { kind: 'local', name: node.name }
+          : undefined,
       marker: (reason, node) => this.#marker(reason, node),
       consts,
       inlineDefinition: (node, local) =>
@@ -872,6 +882,26 @@ function moduleConsts(program: t.Program): ReaderContext['consts'] {
     }
   }
   return consts;
+}
+
+// The top-level bindings the module exports, wherever the export is written.
+function exportedLocalNames(program: t.Program): Set<string> {
+  let names = new Set<string>();
+  for (let node of program.body) {
+    if (node.type === 'ExportNamedDeclaration' && !node.source) {
+      if (node.declaration?.type === 'VariableDeclaration') {
+        for (let { id } of node.declaration.declarations) {
+          bindingNames(id).forEach((name) => names.add(name));
+        }
+      }
+      for (let specifier of node.specifiers) {
+        if (specifier.type === 'ExportSpecifier') {
+          names.add(specifier.local.name);
+        }
+      }
+    }
+  }
+  return names;
 }
 
 // The names the module declares at its top level, exported or not.
