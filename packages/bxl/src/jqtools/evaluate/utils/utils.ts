@@ -1,6 +1,16 @@
 import { JqEvaluateError } from '../../errors.ts';
 import { cannotIndexError, cannotSliceError } from '../evaluateErrors.ts';
 import { compare } from '../compare.ts';
+import type { RegexMatch } from './regex.ts';
+import {
+  chargeAllocation,
+  chargeJsonEncoding,
+  chargeSort,
+  chargeWork,
+  sizeOfNumberArray,
+  sizeOfString,
+  sizeOfValue,
+} from '../runtimeState.ts';
 
 export type EvaluateInput<T = any> = IterableIterator<T> | T[];
 export type EvaluateOutput<T = any> = IterableIterator<T>;
@@ -141,16 +151,30 @@ export function isTrue(val: any): boolean {
   return val !== null && val !== false;
 }
 
+/**
+ * How many strings `str.split(separator)` returns, counted without splitting,
+ * so a caller can check the output's size before it is allocated.
+ */
+export function countSplitPieces(str: string, separator: string): number {
+  if (separator === '') return str.length;
+  let pieces = 1;
+  for (
+    let at = str.indexOf(separator);
+    at !== -1;
+    at = str.indexOf(separator, at + separator.length)
+  ) {
+    pieces++;
+  }
+  return pieces;
+}
+
 export function repeatString(str: string, num: number): string | null {
   if (num <= 0) {
     return null;
   }
-  let out = '';
-  for (let i = 0; i < Math.floor(num); i++) {
-    out += str;
-  }
-
-  return out;
+  const count = Math.floor(num);
+  chargeAllocation(sizeOfString(str.length * count));
+  return str.repeat(count);
 }
 
 // `..`: the value and everything inside it, each with its path, so that
@@ -180,6 +204,7 @@ export function toString(val: any): string {
       return val;
     case Type.array:
     case Type.object:
+      chargeJsonEncoding(val);
       return JSON.stringify(val);
   }
 }
@@ -191,9 +216,16 @@ export function indices<T extends string | any[]>(
   // TODO optimize
   const out: number[] = [];
   for (let i = 0; i < haystack.length; i++) {
+    // Each position tried can compare the whole needle.
+    chargeWork(needle.length);
     for (let j = 0; j < needle.length; j++) {
       if (compare(haystack[i + j], needle[j]) !== 0) break;
       if (j + 1 === needle.length) {
+        // The output can hold a number for every position: checked as it
+        // grows, so it stops before it passes the allocation limit.
+        if (out.length % 4096 === 4095) {
+          chargeAllocation(sizeOfNumberArray(out.length + 1));
+        }
         out.push(i);
       }
     }
@@ -362,7 +394,17 @@ export function deepMerge(a: any, b: any): any {
   }
 }
 
+// A copy is as large as everything the value reaches, counted once per path
+// to it, so it is charged before it is made: a value that shares its parts can
+// be cheap to hold and enormous to copy.
 export function deepClone<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    chargeAllocation(sizeOfValue(value));
+  }
+  return cloneEveryPart(value);
+}
+
+function cloneEveryPart<T>(value: T): T {
   switch (typeOf(value)) {
     case Type.null:
     case Type.boolean:
@@ -370,12 +412,12 @@ export function deepClone<T>(value: T): T {
     case Type.string:
       return value;
     case Type.array:
-      return (value as unknown as any[]).map(deepClone) as any;
+      return (value as unknown as any[]).map(cloneEveryPart) as any;
     case Type.object:
       return Object.fromEntries(
         (Object.entries(value as any) as [string, any][]).map(([k, v]) => [
           k,
-          deepClone(v),
+          cloneEveryPart(v),
         ]),
       ) as any;
   }
@@ -554,6 +596,7 @@ export function has(value: any[] | Record<string, any>, key: string | number) {
 }
 
 export function sort(values: any[]) {
+  chargeSort(values.length);
   return values.sort(compare);
 }
 
@@ -600,28 +643,26 @@ export function captureGroupNames(pattern: string): (string | null)[] {
   return names;
 }
 
-export function transformRegExpMatch(
-  match: RegExpMatchArray,
+export function jqRegexMatch(
+  str: string,
+  match: RegexMatch,
   captureNames: (string | null)[] = [],
 ): JqRegExpMatch {
-  const indices: ([number, number] | undefined)[] | undefined = (match as any)
-    .indices;
-  if (match.index === undefined || indices === undefined)
-    throw new JqEvaluateError('RegExp match item transformation error');
-  const offset = match.index;
+  const text = str.slice(match.start, match.end);
   return {
-    offset,
-    length: match[0].length,
-    string: match[0],
-    captures: match.slice(1).map((item, i) => {
+    offset: match.start,
+    length: text.length,
+    string: text,
+    captures: match.groups.map((span, i) => {
       const name = captureNames[i] ?? null;
       // An optional group that did not participate has no text and no span.
-      if (item === undefined)
+      if (span === undefined)
         return { offset: -1, length: 0, string: null, name };
+      const captured = str.slice(span[0], span[1]);
       return {
-        offset: indices[i + 1]![0],
-        length: item.length,
-        string: item,
+        offset: span[0],
+        length: captured.length,
+        string: captured,
         name,
       };
     }),
