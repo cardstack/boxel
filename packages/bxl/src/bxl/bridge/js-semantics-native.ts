@@ -138,9 +138,11 @@ function isDate(value: unknown): value is Date {
  * Array.prototype.join: null and undefined elements print as "". The result
  * is charged against the allocation limit each time its length doubles, so a
  * long separator repeated over a long array stops at the limit instead of
- * growing past what a string can hold.
+ * growing past what a string can hold. Each element is charged as work, since
+ * one builtin can convert the same array many times.
  */
 function jsJoin(values: unknown[], separator: string): string {
+  chargeWork(values.length);
   let out = '';
   let nextCharge = 64 * 1024;
   for (let index = 0; index < values.length; index++) {
@@ -411,6 +413,7 @@ function flatten(values: unknown[], depth: number, out: unknown[]): unknown[] {
 function sortKeys<T>(values: unknown[], convert: (value: unknown) => T): T[] {
   let made = 0;
   return values.map((value) => {
+    chargeWork(1);
     const key = convert(value);
     if (typeof key === 'string' && typeof value !== 'string') {
       made += sizeOfString(key.length);
@@ -451,6 +454,10 @@ const KEY_ORDERS: Record<
   'a - b': {
     convert: (key) => {
       const primitive = jsPrimitive(key, 'number');
+      if (typeof primitive === 'string') {
+        // `Number` reads a long numeral whole, at about 3ns a character.
+        chargeWork(primitive.length >> 4);
+      }
       return typeof primitive === 'bigint' ? primitive : Number(primitive);
     },
     compare: (a, b) => a - b,

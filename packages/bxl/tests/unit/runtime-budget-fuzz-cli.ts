@@ -165,7 +165,9 @@ function programCases(random: () => number): Case[] {
 // Formulas that crash or hang the process unless the evaluator charges for
 // the work or memory they take, each with its own way of taking it.
 function attackCases(): Case[] {
-  return [
+  const list = Array.from({ length: 20_000 }, (_, i) => i);
+  const sharedKey = (key: unknown) => ({ list, keys: list.map(() => [key]) });
+  const attacks: [name: string, program: string, input?: unknown][] = [
     ['backtracking regex', '.s | test("^(a+)+$")'],
     ['many large values', '[range(0; 30)] | map("x" * 40000000) | length'],
     ['split into characters', '("x" * 134000000) | split("") | length'],
@@ -241,6 +243,16 @@ function attackCases(): Case[] {
       'locale sort of combining marks',
       '("e\u0323\u0301" * 2000) as $s | [range(0;2000) as $i | $s + "\\($i)"] | js_sort(.; [.[] | [.]]; "a.localeCompare(b)") | length',
     ],
+    [
+      'sort by numbers read from one long list',
+      'js_sort(.list; .keys; "a - b") | length',
+      sharedKey(list.slice(0, 10_000)),
+    ],
+    [
+      'sort by numbers read from one long text',
+      'js_sort(.list; .keys; "a - b") | length',
+      sharedKey('1'.repeat(60_000)),
+    ],
     ['format that grows text', '.big * 30 | @base64'],
     ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
     [
@@ -267,10 +279,12 @@ function attackCases(): Case[] {
       'large values held in recursion',
       'def f: if . > 0 then ("x" * 4000000 | tojson) as $s | (. - 1 | f) + ($s | length) else 0 end; 40 | f',
     ],
-  ].map(([name, program]) => ({
+  ];
+  const text = { s: 'a'.repeat(30) + '!', big: 'x'.repeat(1_000_000) };
+  return attacks.map(([name, program, input = text]) => ({
     name: `attack: ${name}`,
     program,
-    input: { s: 'a'.repeat(30) + '!', big: 'x'.repeat(1_000_000) },
+    input,
   }));
 }
 
