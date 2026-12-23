@@ -514,10 +514,11 @@ function joinSegment(path: string, segment: string | number): string {
 
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
 // compared in order, and strings, `links.self` included, are compared as
-// spelled (`allowLoadedLinkSpellings` then allows some). A key whose value is `undefined` is absent, as it is once stored.
-// `path` locates a difference; `fieldPath` is the same path without array
-// indices, which is how the Node producer names a field, so a field inside a
-// `containsMany` element is named once for every element.
+// spelled (`allowLoadedLinkSpellings` then allows some). A key whose value is
+// `undefined` is absent, as it is once stored. `path` locates a difference;
+// `fieldPath` is the same path without array indices, which is how the Node
+// producer names a field, so a field inside a `containsMany` element is named
+// once for every element.
 function diffJSON(
   column: IndexResultColumn,
   path: string,
