@@ -105,6 +105,7 @@ import {
 import { JqEvaluateError } from '../../jqtools/errors.ts';
 import {
   chargeAllocation,
+  chargeCaseMapping,
   chargeWork,
   sizeOfString,
   sizeOfStringArray,
@@ -210,14 +211,14 @@ const METHODS: Record<
     // How to convert the arguments when the value is an array. Without it, an
     // array doesn't have the method.
     arrayArgs?: ((value: unknown, array: unknown[]) => unknown)[];
-    // The estimated size of what the method builds from a string, for a method
-    // whose result can be much larger than the string and its arguments.
-    size?: (text: string, ...converted: any[]) => number;
+    // Charges for what the method builds from a string, before it runs, when
+    // the result can be larger than the string and its arguments.
+    charge?: (text: string, ...converted: any[]) => void;
   }
 > = {
   js_trim: { method: 'trim' },
-  js_upper: { method: 'toUpperCase' },
-  js_lower: { method: 'toLowerCase' },
+  js_upper: { method: 'toUpperCase', charge: chargeCaseMapping },
+  js_lower: { method: 'toLowerCase', charge: chargeCaseMapping },
   js_slice: {
     method: 'slice',
     args: [jsNumber, jsNumber],
@@ -233,13 +234,15 @@ const METHODS: Record<
     method: 'split',
     args: [jsString, jsNumber],
     required: 1,
-    size: (text, separator: string, limit?: number) =>
-      sizeOfStringArray(
-        Math.min(
-          countSplitPieces(text, separator),
-          limit === undefined ? Infinity : limit >>> 0,
+    charge: (text, separator: string, limit?: number) =>
+      chargeAllocation(
+        sizeOfStringArray(
+          Math.min(
+            countSplitPieces(text, separator),
+            limit === undefined ? Infinity : limit >>> 0,
+          ),
+          text.length,
         ),
-        text.length,
       ),
   },
   js_includes: {
@@ -262,15 +265,18 @@ const METHODS: Record<
     method: 'padStart',
     args: [jsNumber, jsString],
     required: 1,
-    size: (text, length: number, fill?: string) =>
-      sizeOfString(length > text.length && fill !== '' ? length : text.length),
+    charge: (text, length: number, fill?: string) => {
+      if (length > text.length && fill !== '') {
+        chargeAllocation(sizeOfString(length));
+      }
+    },
   },
   js_replace: {
     method: 'replace',
     args: [jsString, jsString],
     required: 2,
-    size: (text, search: string, replacement: string) =>
-      sizeOfString(replacedLength(text, search, replacement)),
+    charge: (text, search: string, replacement: string) =>
+      chargeAllocation(sizeOfString(replacedLength(text, search, replacement))),
   },
 };
 
@@ -322,7 +328,7 @@ function methodFilters(): Record<string, BareNativeFilter> {
   const filters: Record<string, BareNativeFilter> = {};
   for (const [
     name,
-    { method, args = [], required = 0, arrayArgs, size },
+    { method, args = [], required = 0, arrayArgs, charge },
   ] of Object.entries(METHODS)) {
     for (let count = required; count <= args.length; count++) {
       filters[`${name}/${count + 1}`] = function* (_input, value, ...given) {
@@ -333,7 +339,7 @@ function methodFilters(): Record<string, BareNativeFilter> {
         let converted: unknown[];
         if (typeof value === 'string') {
           converted = given.map((arg, i) => args[i](arg));
-          if (size) chargeAllocation(size(value, ...converted));
+          charge?.(value, ...converted);
         } else if (arrayArgs && Array.isArray(value)) {
           chargeWork(value.length);
           converted = given.map((arg, i) => arrayArgs[i](arg, value));

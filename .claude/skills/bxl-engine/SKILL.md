@@ -118,6 +118,9 @@ their defaults:
   the check runs. `chargeCreated` checks values the evaluator produced, by
   `sizeOfValue`, which counts a part shared twice as two parts, so a value
   built by doubling a reference is charged at the size `tojson` would see.
+- **Charge case mapping.** A builtin that calls `toUpperCase` or
+  `toLowerCase` on an argument calls `chargeCaseMapping` first: on text that
+  isn't ASCII either one is slow and can make the text longer.
 - **Charge loops inside one builtin.** A builtin that loops over its input,
   or over a count its arguments give, calls `chargeWork` so it spends the
   step budget in proportion: deep comparison, `indices`, the Excel
