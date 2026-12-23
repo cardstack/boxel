@@ -14896,7 +14896,10 @@ export class Realm {
       compileStart = performance.now();
       // The module's exported classes are tagged with its canonical
       // identifier, without the executable extension.
-      ({ code: transpiled, importSpecifiers } = await this.#moduleCompiler(
+      // Called without a receiver, so a compile error's stack names the
+      // compiler (`at transpileModule`) rather than `Realm.transpileModule`.
+      let compile = this.#moduleCompiler;
+      ({ code: transpiled, importSpecifiers } = await compile(
         source,
         debugFilename,
         {
