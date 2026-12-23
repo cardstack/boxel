@@ -941,3 +941,29 @@ test('a value import only re-exported as a type is a type use', async () => {
   assert.deepEqual(kind(`export { Pill };`), ['value']);
   assert.deepEqual(kind(`export { Pill as P };`), ['value']);
 });
+
+test("a .gts content-tag can't split still shows its boxel-ui imports, value imports as runtime ones, and its knobs", () => {
+  let source = `import Component from '@glimmer/component'; import { Pill } from '@cardstack/boxel-ui/components';
+import {
+  Button, // don't remove
+  type BoxelButtonKind,
+} from "@cardstack/boxel-ui/components"
+import { cssVar } from '@cardstack/boxel-ui/helpers';
+export const x = <template><Pill /><style scoped>.a { --boxel-pill-gap: 1px }</style></template`;
+  let usage = analyzeModule(source, 'broken.gts', inventory, 'source');
+  assert.equal(usage.parseFailed, true);
+  assert.equal(usage.importsOnly, true);
+  assert.deepEqual(
+    Object.fromEntries([...usage.exports].map(([k, v]) => [k, [...v]])),
+    {
+      'components#Pill': ['value'],
+      'components#Button': ['value'],
+      'components#BoxelButtonKind': ['type'],
+      'helpers#cssVar': ['value'],
+    },
+  );
+  assert.deepEqual(
+    Object.fromEntries([...usage.knobs].map(([k, v]) => [k, [...v]])),
+    { '--boxel-pill-gap': ['set'] },
+  );
+});

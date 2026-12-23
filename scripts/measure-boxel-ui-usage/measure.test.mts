@@ -299,3 +299,155 @@ test('a file and its cached copy count what either shows', async () => {
     server.close();
   }
 });
+
+function coverageOf(report: { coverage: string[][] }) {
+  return Object.fromEntries(
+    report.coverage.map(([label, ...counts]) => [label, counts.join(' ')]),
+  );
+}
+
+test('a cached module whose file is gone from a fully walked realm counts as likely stale', async () => {
+  let root = join(dir, 'efs-stale');
+  write(join(root, 'realms', 'example-user', 'one', 'card.gts'), button);
+  // the second realm has a directory the file browser won't list, so a
+  // missing file there may just be unread
+  write(join(root, 'realms', 'example-user', 'two', 'card.gts'), button);
+  write(
+    join(root, 'realms', 'example-user', 'two', 'site', 'index.html'),
+    '<html></html>',
+  );
+  let server = await fileBrowser(root);
+  try {
+    let { port } = server.address() as { port: number };
+    let cache = stream('cache-stale', [
+      [
+        'https://r.test/example-user/one/',
+        'https://r.test/example-user/one/renamed.gts',
+        pill,
+      ],
+      [
+        'https://r.test/example-user/two/',
+        'https://r.test/example-user/two/site/pill.gts',
+        pill,
+      ],
+    ]);
+    let registryRows = [
+      registry[0],
+      ['https://r.test/example-user/two/', 'source', 'example-user/two'],
+    ];
+    let args = [
+      '--fs-url',
+      `http://127.0.0.1:${port}`,
+      '--registry',
+      stream('registry-stale', registryRows),
+      '--cache',
+      cache,
+    ];
+    let result = await measureAsync(['--json', ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    let report = JSON.parse(result.stdout);
+    assert.deepEqual(report.user.export, {
+      'components#Button': { runtime: { modules: 2, realms: 2 } },
+      'components#Pill': {
+        runtime: { modules: 2, staleModules: 1, realms: 2 },
+      },
+    });
+    assert.deepEqual(report.user.knob, {
+      '--boxel-pill-gap': { set: { modules: 2, staleModules: 1, realms: 2 } },
+    });
+    let coverage = coverageOf(report);
+    assert.equal(
+      coverage['boxel-ui-touching modules only in the cache'],
+      '2 0 0',
+    );
+    assert.equal(
+      coverage['…whose file is gone from a fully walked realm (likely stale)'],
+      '1 0 0',
+    );
+
+    // the cache stream is read once, so the Markdown run gets a fresh one
+    args[args.indexOf(cache)] = stream('cache-stale-md', [
+      [
+        'https://r.test/example-user/one/',
+        'https://r.test/example-user/one/renamed.gts',
+        pill,
+      ],
+    ]);
+    let markdown = await measureAsync(args);
+    assert.equal(markdown.status, 0, markdown.stderr);
+    assert.match(markdown.stdout, /`components#Pill` \| 1 \(1\), 1 stale \|/);
+    assert.match(markdown.stdout, /`components#Button` §? \| 2 \(2\) \|/);
+  } finally {
+    server.close();
+  }
+});
+
+test("a file content-tag can't split counts its cached module, or else its boxel-ui imports", async () => {
+  let root = join(dir, 'efs-unsplittable');
+  let broken = (name: string) =>
+    `import { ${name} } from '@cardstack/boxel-ui/components';\nexport const x = <template><${name} /></template`;
+  write(
+    join(root, 'realms', 'example-user', 'one', 'cached.gts'),
+    broken('Button'),
+  );
+  write(
+    join(root, 'realms', 'example-user', 'one', 'uncached.gts'),
+    broken('Pill'),
+  );
+  write(
+    join(root, 'realms', 'example-user', 'one', 'cached-without.gts'),
+    broken('Tooltip'),
+  );
+  let server = await fileBrowser(root);
+  try {
+    let { port } = server.address() as { port: number };
+    let result = await measureAsync([
+      '--json',
+      '--fs-url',
+      `http://127.0.0.1:${port}`,
+      '--registry',
+      stream('registry-unsplittable', registry.slice(0, 1)),
+      '--cache',
+      stream('cache-unsplittable', [
+        [
+          'https://r.test/example-user/one/',
+          'https://r.test/example-user/one/cached.gts',
+          // what the realm server compiled before the file was broken
+          `import { BoxelInput } from '@cardstack/boxel-ui/components';\nexport const i = BoxelInput;`,
+        ],
+        [
+          'https://r.test/example-user/one/',
+          'https://r.test/example-user/one/cached-without.gts',
+          // a cached copy that shows no boxel-ui use leaves the file's own
+          // reading standing
+          `export const nothing = 1;`,
+        ],
+      ]),
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    let report = JSON.parse(result.stdout);
+    assert.deepEqual(report.user.export, {
+      'components#BoxelInput': { runtime: { modules: 1, realms: 1 } },
+      'components#Pill': { runtime: { modules: 1, realms: 1 } },
+      'components#Tooltip': { runtime: { modules: 1, realms: 1 } },
+    });
+    let coverage = coverageOf(report);
+    assert.equal(coverage['modules that failed to parse'], '3 0 0');
+    assert.equal(
+      coverage[
+        "…files content-tag couldn't split, read from their cached module"
+      ],
+      '1 0 0',
+    );
+    assert.equal(
+      coverage[
+        "…files content-tag couldn't split, read from their boxel-ui imports and knobs"
+      ],
+      '2 0 0',
+    );
+    assert.equal(coverage['modules using boxel-ui'], '3 0 0');
+    assert.equal(coverage['modules in both'], '0 0 0');
+  } finally {
+    server.close();
+  }
+});

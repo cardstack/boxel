@@ -44,6 +44,9 @@ export interface ModuleUsage {
   // or `compiled` when only the wire format was there to read)
   args: Map<string, Set<string>>;
   parseFailed: boolean;
+  // content-tag couldn't split the file, so only its boxel-ui import
+  // statements and its knobs were read
+  importsOnly: boolean;
 }
 
 const PREFIXES = [
@@ -67,6 +70,18 @@ export function boxelUiPath(specifier: string): string | undefined {
     }
   }
   return undefined;
+}
+
+// The `import`/`export … from` statements in a source that name boxel-ui,
+// for a file content-tag can't split into its JS and templates. Comments go
+// first, so a quote inside one can't hide a statement.
+const BOXEL_UI_IMPORT =
+  /(?<=^|;)[ \t]*(?:import|export)\b[^;'"`]*?(['"])(?:https:\/\/packages\/)?@cardstack\/boxel-ui(?:\/[^'"]*)?\1[ \t]*;?/gm;
+
+export function boxelUiImportStatements(source: string): string {
+  return [...stripJS(source).matchAll(BOXEL_UI_IMPORT)]
+    .map(([s]) => s.trim())
+    .join('\n');
 }
 
 export function exportKey(
@@ -103,6 +118,7 @@ export function emptyUsage(): ModuleUsage {
     contentHash: '',
     args: new Map(),
     parseFailed: false,
+    importsOnly: false,
   };
 }
 
@@ -118,6 +134,7 @@ export function mergeUsage(
     paths: new Set([...file.paths, ...cached.paths]),
     contentHash: file.contentHash || cached.contentHash,
     parseFailed: file.parseFailed,
+    importsOnly: file.importsOnly,
   };
   for (let field of ['exports', 'knobs', 'knobValues', 'args'] as const) {
     for (let usage of [file, cached]) {
@@ -728,6 +745,9 @@ export function analyzeModule(
       ({ js, jsOnly, templates } = splitModule(text, filename));
     } catch {
       usage.parseFailed = true;
+      usage.importsOnly = true;
+      // the whole text still shows its knobs
+      js = boxelUiImportStatements(text);
     }
   } else {
     templates = compiledTemplateSources(text);
@@ -750,15 +770,12 @@ export function analyzeModule(
   // value imports, classified once the templates are parsed
   let valueImports: { key: string; local: string }[] = [];
 
-  let source: ts.SourceFile | undefined;
-  if (!usage.parseFailed) {
-    source = parseJS(js, filename);
-    if (
-      (source as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics
-        ?.length
-    ) {
-      usage.parseFailed = true;
-    }
+  let source: ts.SourceFile | undefined = parseJS(js, filename);
+  if (
+    (source as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics
+      ?.length
+  ) {
+    usage.parseFailed = true;
   }
 
   if (source) {
@@ -937,7 +954,11 @@ export function analyzeModule(
     add(
       usage.exports,
       key,
-      mode === 'source' && source && onlyTypeUses(source, local, asts)
+      // with only the import statements read, the uses can't be told apart
+      mode === 'source' &&
+        source &&
+        !usage.importsOnly &&
+        onlyTypeUses(source, local, asts)
         ? 'type'
         : 'value',
     );

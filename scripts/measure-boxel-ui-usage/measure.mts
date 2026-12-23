@@ -57,6 +57,17 @@ type Group = (typeof GROUPS)[number];
 
 const SOURCE_FILE = /\.(gts|gjs|ts|js|css)$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+// Whether a walk reads this realm-relative path: the walk skips dot
+// directories and node_modules, and reads only source files.
+function walkReads(path: string) {
+  let segments = path.split('/');
+  return (
+    SOURCE_FILE.test(path) &&
+    !segments.some((s) => s.startsWith('.') || s === 'node_modules')
+  );
+}
+
 // label -> rows read from that stream
 const streamRows = new Map<string, number>();
 
@@ -94,6 +105,9 @@ function progress(message: string) {
 
 interface Tally {
   modules: number;
+  // modules read only from a cache row whose file is gone from a fully
+  // walked realm, most likely deleted or renamed
+  stale: number;
   realms: Set<number>;
   files?: Set<string>;
 }
@@ -110,6 +124,7 @@ function count(
   variant: string,
   realm: number,
   file: string | undefined,
+  stale = false,
 ) {
   let byCategory = tallies.get(group)!;
   let byKey = byCategory.get(category) ?? new Map();
@@ -118,10 +133,14 @@ function count(
   byKey.set(key, byVariant);
   let tally: Tally = byVariant.get(variant) ?? {
     modules: 0,
+    stale: 0,
     realms: new Set(),
   };
   byVariant.set(variant, tally);
   tally.modules++;
+  if (stale) {
+    tally.stale++;
+  }
   tally.realms.add(realm);
   if (group === 'catalog' && options['catalog-files'] && file) {
     (tally.files ??= new Set()).add(file);
@@ -182,18 +201,21 @@ function countModule(
   realm: number,
   file: string,
   usage: ModuleUsage,
+  stale: boolean,
 ) {
+  let add = (category: string, key: string, variant: string) =>
+    count(group, category, key, variant, realm, file, stale);
   for (let path of usage.paths) {
-    count(group, 'path', path || '(package root)', 'modules', realm, file);
+    add('path', path || '(package root)', 'modules');
   }
   for (let [key, kinds] of usage.exports) {
     let runtime = [...kinds].some((k) => RUNTIME_KINDS.has(k));
-    count(group, 'export', key, runtime ? 'runtime' : 'type-only', realm, file);
+    add('export', key, runtime ? 'runtime' : 'type-only');
   }
   let folders = new Set<string>();
   for (let [knob, uses] of usage.knobs) {
     for (let use of uses) {
-      count(group, 'knob', knob, use, realm, file);
+      add('knob', knob, use);
     }
     if (uses.has('set')) {
       for (let folder of inventory.knobs.get(knob) ?? []) {
@@ -202,7 +224,7 @@ function countModule(
     }
   }
   for (let folder of folders) {
-    count(group, 'component', folder, 'set', realm, file);
+    add('component', folder, 'set');
     let setting = [...usage.knobValues]
       .filter(([knob]) => inventory.knobs.get(knob)?.includes(folder))
       .map(([knob, values]) => `${knob}: ${[...values].sort().join(' | ')}`)
@@ -211,9 +233,9 @@ function countModule(
     addCopy(group, folder, realm, usage.contentHash, setting);
   }
   for (let [arg, values] of usage.args) {
-    count(group, 'arg', arg, 'any', realm, file);
+    add('arg', arg, 'any');
     for (let value of values) {
-      count(group, 'arg', arg, value, realm, file);
+      add('arg', arg, value);
     }
   }
 }
@@ -251,6 +273,9 @@ interface Realm {
   walked: boolean;
   // directories the file browser wouldn't list
   unlistable: number;
+  // a directory or file the walk couldn't read, or a file it skipped or
+  // couldn't analyze, so a module missing from `files` may still be there
+  incomplete: boolean;
 }
 
 let realms: Realm[] = [];
@@ -285,6 +310,7 @@ function addRealm(group: Group, url?: string, diskPath?: string): Realm {
     cached: new Map(),
     walked: false,
     unlistable: 0,
+    incomplete: false,
   };
   realms.push(realm);
   if (url) {
@@ -411,6 +437,7 @@ async function walkRemote(
     ),
   );
   if (listing === undefined) {
+    realm.incomplete = true;
     return;
   }
   // The file browser serves a directory's index.html in place of its
@@ -421,6 +448,7 @@ async function walkRemote(
     entries = (JSON.parse(listing) as Listing[] | null) ?? [];
   } catch {
     realm.unlistable++;
+    realm.incomplete = true;
     return;
   }
   realm.walked = true;
@@ -440,6 +468,7 @@ async function walkRemote(
     }
     if (entry.size > MAX_FILE_BYTES) {
       stats.skippedLarge++;
+      realm.incomplete = true;
       continue;
     }
     work.push(
@@ -448,6 +477,7 @@ async function walkRemote(
           `${fsUrl}/${encodePath(`${realm.diskPath}${path}`)}`,
         );
         if (text === undefined) {
+          realm.incomplete = true;
           return;
         }
         try {
@@ -455,6 +485,7 @@ async function walkRemote(
         } catch (error) {
           noteError(error);
           stats.analyzeErrors++;
+          realm.incomplete = true;
         }
       }),
     );
@@ -487,6 +518,7 @@ function walkLocal(
       try {
         if (statSync(full).size > MAX_FILE_BYTES) {
           stats.skippedLarge++;
+          realm.incomplete = true;
           continue;
         }
         realm.files.set(
@@ -496,6 +528,7 @@ function walkLocal(
       } catch (error) {
         noteError(error);
         stats.analyzeErrors++;
+        realm.incomplete = true;
       }
     }
   }
@@ -505,7 +538,11 @@ function walkLocal(
 // Report
 
 function cell(t: Tally | undefined) {
-  return t && t.modules > 0 ? `${t.modules} (${t.realms.size})` : '–';
+  if (!t || t.modules === 0) {
+    return '–';
+  }
+  let base = `${t.modules} (${t.realms.size})`;
+  return t.stale ? `${base}, ${t.stale} stale` : base;
 }
 
 function realmCount(
@@ -589,7 +626,7 @@ function report(inventory: Inventory, coverage: string[][]): string {
   let withFiles = options['catalog-files'];
   out.push('# boxel-ui usage in realm code', '');
   out.push(
-    'Each cell is `modules (realms)`. User realms include the submissions realm; catalog is catalog and legacy-catalog. A module counts what its file or its cached compiled form shows; the compiled form has no type-only imports.',
+    "Each cell is `modules (realms)`. User realms include the submissions realm; catalog is catalog and legacy-catalog. A module counts what its file or its cached compiled form shows; the compiled form has no type-only imports. `, n stale` says how many of a cell's modules come only from a cached module whose file is gone from a realm the walk read in full: most likely deleted or renamed, so a count made only of those is likely stale. A file content-tag can't split counts its cached module, most likely compiled from an earlier version of it, when that shows boxel-ui use; otherwise it counts its boxel-ui import statements, each value import as a runtime one since its uses can't be read, and its knobs.",
     '',
   );
   out.push('## Coverage', '', table(['', ...GROUPS], coverage), '');
@@ -919,6 +956,7 @@ function jsonReport(inventory: Inventory, coverage: string[][]) {
         for (let [variant, t] of variants) {
           byVariant[variant] = {
             modules: t.modules,
+            ...(t.stale ? { staleModules: t.stale } : {}),
             realms: t.realms.size,
             ...(t.files ? { files: [...t.files].sort() } : {}),
           };
@@ -1169,6 +1207,7 @@ async function main() {
               .catch((error) => {
                 noteError(error);
                 stats.walkErrors++;
+                realm.incomplete = true;
               })
               .then(() => {
                 done++;
@@ -1195,10 +1234,13 @@ async function main() {
       '…directories',
       'modules read from files',
       'boxel-ui-touching modules only in the cache',
+      '…whose file is gone from a fully walked realm (likely stale)',
       'modules in both',
       '…whose file shows uses its cached module lacks',
       '…whose cached module shows uses its file lacks',
       'modules that failed to parse',
+      "…files content-tag couldn't split, read from their cached module",
+      "…files content-tag couldn't split, read from their boxel-ui imports and knobs",
       'modules using boxel-ui',
       'realms using boxel-ui',
     ].map((label) => [label, { user: 0, published: 0, catalog: 0 }]),
@@ -1223,6 +1265,7 @@ async function main() {
       bump('…directories', realm.group, realm.unlistable);
     }
     let modules = new Map<string, ModuleUsage>(realm.files);
+    let stalePaths = new Set<string>();
     let cacheOnly = 0;
     for (let [path, usage] of realm.cached) {
       let file = realm.files.get(path);
@@ -1230,8 +1273,22 @@ async function main() {
         modules.set(path, usage);
         if (usesBoxelUi(usage)) {
           cacheOnly++;
+          if (realm.walked && !realm.incomplete && walkReads(path)) {
+            stalePaths.add(path);
+          }
         }
-      } else if (usesBoxelUi(file) || usesBoxelUi(usage)) {
+      } else if (file.importsOnly && usesBoxelUi(usage)) {
+        // most likely compiled from an earlier version of the file, which
+        // content-tag could split
+        modules.set(path, { ...usage, parseFailed: true, importsOnly: true });
+        bump(
+          "…files content-tag couldn't split, read from their cached module",
+          realm.group,
+        );
+      } else if (
+        !file.importsOnly &&
+        (usesBoxelUi(file) || usesBoxelUi(usage))
+      ) {
         bump('modules in both', realm.group);
         modules.set(path, mergeUsage(file, usage));
         let inFile = comparableUses(file);
@@ -1246,6 +1303,24 @@ async function main() {
     }
     bump('modules read from files', realm.group, realm.files.size);
     bump('boxel-ui-touching modules only in the cache', realm.group, cacheOnly);
+    bump(
+      '…whose file is gone from a fully walked realm (likely stale)',
+      realm.group,
+      stalePaths.size,
+    );
+    for (let [path, file] of realm.files) {
+      let cached = realm.cached.get(path);
+      if (
+        file.importsOnly &&
+        !(cached && usesBoxelUi(cached)) &&
+        usesBoxelUi(file)
+      ) {
+        bump(
+          "…files content-tag couldn't split, read from their boxel-ui imports and knobs",
+          realm.group,
+        );
+      }
+    }
     let usingRealm = false;
     for (let [path, usage] of modules) {
       if (usage.parseFailed) {
@@ -1256,7 +1331,14 @@ async function main() {
       }
       usingRealm = true;
       bump('modules using boxel-ui', realm.group);
-      countModule(inventory, realm.group, realm.id, path, usage);
+      countModule(
+        inventory,
+        realm.group,
+        realm.id,
+        path,
+        usage,
+        stalePaths.has(path),
+      );
     }
     if (usingRealm) {
       bump('realms using boxel-ui', realm.group);
