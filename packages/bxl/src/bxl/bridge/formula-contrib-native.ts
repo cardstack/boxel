@@ -20,8 +20,17 @@ import {
 } from '../../formulajs/criteria.ts';
 import { EXCEL_ERROR, throwExcelError } from '../../formulajs/errors.ts';
 import { isoWeekNumber } from '../../formulajs/isoWeek.ts';
-import { excelWildcardSearch } from '../../formulajs/wildcard.ts';
+import {
+  excelWildcardMatchesWhole,
+  excelWildcardSearch,
+} from '../../formulajs/wildcard.ts';
 import { compare } from '../../jqtools/evaluate/compare.ts';
+import {
+  chargeAllocation,
+  chargeWork,
+  sizeOfString,
+} from '../../jqtools/evaluate/runtimeState.ts';
+import { compileRegex, regexTest } from '../../jqtools/evaluate/utils/regex.ts';
 import type {
   BareNativeFilter,
   FilterArgument,
@@ -765,7 +774,9 @@ function romanValue(numberLike: unknown) {
     roman = (key[Number(digits.pop()) + index * 10] ?? '') + roman;
   }
 
-  return `${'M'.repeat(Number(digits.join('')))}${roman}`;
+  const thousands = Number(digits.join(''));
+  chargeAllocation(sizeOfString(thousands));
+  return `${'M'.repeat(thousands)}${roman}`;
 }
 
 function properValue(textLike: unknown) {
@@ -955,17 +966,7 @@ function matchValue(
       }
     } else if (matchType === 0) {
       if (typeof lookupValue === 'string' && typeof entry === 'string') {
-        const escaped = lookupValue
-          .toLowerCase()
-          .replace(/\?/g, '.')
-          .replace(/\*/g, '.*')
-          .replace(/~/g, '\\')
-          .replace(/\+/g, '\\+')
-          .replace(/\(/g, '\\(')
-          .replace(/\)/g, '\\)')
-          .replace(/\[/g, '\\[')
-          .replace(/\]/g, '\\]');
-        if (new RegExp(`^${escaped}$`).test(entry.toLowerCase())) {
+        if (excelWildcardMatchesWhole(lookupValue, entry)) {
           return idx + 1;
         }
       } else if (entry === lookupValue) {
@@ -1300,7 +1301,7 @@ function sqlLikeValue(valueLike: unknown, patternLike: unknown): boolean {
     }
   }
   regex += '$';
-  return new RegExp(regex, 's').test(value);
+  return regexTest(compileRegex(regex, 's'), value);
 }
 
 function betweenValue(value: unknown, lower: unknown, upper: unknown): boolean {
@@ -1683,7 +1684,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
       text.slice(parseExcelNumber(startNum) - 1 + parseExcelNumber(length));
   },
   *'REPT/2'(_input, text, count) {
-    yield new Array(parseExcelNumber(count) + 1).join(parseExcelString(text));
+    const str = parseExcelString(text);
+    const times = parseExcelNumber(count);
+    if (Number.isFinite(times) && times > 0) {
+      chargeAllocation(sizeOfString(str.length * Math.floor(times)));
+    }
+    yield new Array(times + 1).join(str);
   },
   *'RIGHT/1'(_input, value) {
     const text = parseExcelString(value);
@@ -1990,7 +1996,9 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
       return;
     }
     let result = 1;
-    for (let i = 2; i <= n; i++) result *= i;
+    // Every factor is positive, so once the product reaches Infinity it stays
+    // there: stopping keeps FACT(1e15) from looping 1e15 times.
+    for (let i = 2; i <= n && result !== Infinity; i++) result *= i;
     yield result;
   },
   *'FACTDOUBLE/1'(_input, value) {
@@ -2001,7 +2009,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
       return;
     }
     let result = 1;
-    for (let i = n; i > 1; i -= 2) result *= i;
+    for (let i = n; i > 1 && result !== Infinity; i -= 2) result *= i;
     yield result;
   },
   *'COMBIN/2'(_input, n, k) {
@@ -2009,7 +2017,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     const kk = Math.floor(parseExcelNumber(k));
     if (nn < 0 || kk < 0 || kk > nn) throwExcelError(EXCEL_ERROR.num);
     let result = 1;
-    for (let i = 0; i < kk; i++) result = (result * (nn - i)) / (i + 1);
+    // Each factor is positive, so an Infinity stays Infinity and ends the
+    // loop; until then each iteration is charged, since `k` can be huge.
+    for (let i = 0; i < kk && result !== Infinity; i++) {
+      chargeWork(1);
+      result = (result * (nn - i)) / (i + 1);
+    }
     yield Math.round(result);
   },
   *'COMBINA/2'(_input, n, k) {
@@ -2019,7 +2032,13 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     // COMBINA(n, k) = COMBIN(n + k - 1, k)
     const total = nn + kk - 1;
     let result = 1;
-    for (let i = 0; i < kk; i++) result = (result * (total - i)) / (i + 1);
+    // With n > 0 every factor is positive, so an Infinity stays Infinity and
+    // ends the loop. With n = 0 the last factor is zero, so the loop has to
+    // run to it; each iteration is charged, since `k` can be huge.
+    for (let i = 0; i < kk && (nn === 0 || result !== Infinity); i++) {
+      chargeWork(1);
+      result = (result * (total - i)) / (i + 1);
+    }
     yield Math.round(result);
   },
   *'PERMUT/2'(_input, n, k) {
@@ -2027,7 +2046,10 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     const kk = Math.floor(parseExcelNumber(k));
     if (nn < 0 || kk < 0 || kk > nn) throwExcelError(EXCEL_ERROR.num);
     let result = 1;
-    for (let i = 0; i < kk; i++) result *= nn - i;
+    for (let i = 0; i < kk && result !== Infinity; i++) {
+      chargeWork(1);
+      result *= nn - i;
+    }
     yield result;
   },
   *'RAND/0'() {

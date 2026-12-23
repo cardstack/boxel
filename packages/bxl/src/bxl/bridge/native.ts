@@ -51,6 +51,9 @@ export interface NativeDialectRun {
   debugMessages: string[];
   stderr: string[];
   haltedExitCode?: number;
+  // How much the JavaScript heap grew during the evaluation, where the host
+  // exposes its heap.
+  heapGrowth?: number;
 }
 
 export interface PreparedNativeRunOptions {
@@ -223,6 +226,7 @@ function runParsedNativeProgram(
       debugMessages: runtime.diagnostics.debugMessages,
       stderr: runtime.diagnostics.stderr,
       haltedExitCode: runtime.diagnostics.haltedExitCode,
+      heapGrowth: runtime.diagnostics.heapGrowth,
     };
   } catch (error) {
     throw wrapPhaseError('evaluate', error);

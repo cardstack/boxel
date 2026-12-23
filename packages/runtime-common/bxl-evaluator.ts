@@ -24,7 +24,8 @@ import {
 // stable: telemetry and the card's error row carry them.
 // - `bxl-time-budget`: the card's evaluation computed for longer than the
 //   budget allows. Time spent waiting on the linked-card reader doesn't count.
-// - `bxl-memory-budget`: the evaluation's thread used more than its heap limit.
+// - `bxl-memory-budget`: the evaluation grew the heap past its limit, by BXL's
+//   own `maxHeapGrowth` or, in a pool, the evaluating thread's heap limit.
 export type BxlOverBudgetReason = 'bxl-time-budget' | 'bxl-memory-budget';
 
 export interface BxlCardEvaluationRequest {
@@ -83,10 +84,11 @@ export interface InlineBxlEvaluatorOptions {
   libraries?: BuiltinLibraryName[];
 }
 
-// Evaluates on the caller's thread. Nothing can stop synchronous code on the
-// thread running it, so its only budget is BXL's own runtime limits: it
-// answers `bxl-time-budget` when one formula run outlasts BXL's `maxMillis`,
-// and never `bxl-memory-budget`.
+// Evaluates on the caller's thread, under BXL's own runtime limits, which
+// meter time, regular expressions and allocation from inside the evaluator
+// (ADR 064 §1.4). It answers `bxl-time-budget` when one formula run outlasts
+// BXL's `maxMillis`, and `bxl-memory-budget` when one grows the heap past
+// `maxHeapGrowth`.
 export function createInlineBxlEvaluator(
   options: InlineBxlEvaluatorOptions = {},
 ): BxlEvaluator {
@@ -110,12 +112,14 @@ export function createInlineBxlEvaluator(
             let values = await evaluateCardFields(pass, card, fields);
             return { status: 'evaluated', fields: values, timings: timings() };
           } catch (e) {
-            if (!isBxlClockLimit(e)) {
+            let limit = bxlBudgetLimit(e);
+            if (!limit) {
               throw e;
             }
             return {
               status: 'over-budget',
-              reason: 'bxl-time-budget',
+              reason:
+                limit === 'maxMillis' ? 'bxl-time-budget' : 'bxl-memory-budget',
               message: e instanceof Error ? e.message : String(e),
               timings: timings(),
             };
@@ -143,18 +147,24 @@ export async function evaluateCardFields(
   return values;
 }
 
-// Whether a pass rejected because one formula run outlasted BXL's `maxMillis`
-// limit, which applies to every run by default. The pass rejects instead of
-// keeping a `null`, and wraps the limit error, so it's looked for down the
-// `cause` chain. `@cardstack/bxl` doesn't export the error class, so it's
-// recognized by its name.
-export function isBxlClockLimit(error: unknown): boolean {
+// Which of BXL's budget limits rejected a pass: `maxMillis`, when one formula
+// run outlasted its time, or `maxHeapGrowth`, when one grew the heap past its
+// limit. Both apply to every run by default and depend on the host as well as
+// the formula, so the pass rejects instead of keeping a `null`, and wraps the
+// limit error, so it's looked for down the `cause` chain. `@cardstack/bxl`
+// doesn't export the error class, so it's recognized by its name.
+export function bxlBudgetLimit(
+  error: unknown,
+): 'maxMillis' | 'maxHeapGrowth' | undefined {
   let current = error as { name?: unknown; limit?: unknown; cause?: unknown };
   while (current && typeof current === 'object') {
-    if (current.name === 'RuntimeLimitError' && current.limit === 'maxMillis') {
-      return true;
+    if (
+      current.name === 'RuntimeLimitError' &&
+      (current.limit === 'maxMillis' || current.limit === 'maxHeapGrowth')
+    ) {
+      return current.limit;
     }
     current = current.cause as typeof current;
   }
-  return false;
+  return undefined;
 }

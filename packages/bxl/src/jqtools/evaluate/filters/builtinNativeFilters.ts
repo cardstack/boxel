@@ -2,6 +2,7 @@ import {
   assertNumber,
   assertString,
   captureGroupNames,
+  countSplitPieces,
   createItem,
   delPaths,
   has,
@@ -13,7 +14,7 @@ import {
   range,
   sort,
   toString,
-  transformRegExpMatch,
+  jqRegexMatch,
   Type,
   typeOf,
 } from '../utils/utils.ts';
@@ -31,6 +32,7 @@ import {
   JqValueError,
 } from '../../errors.ts';
 import { getPath } from '../utils/getPath.ts';
+import { compileRegex, regexMatches, regexTest } from '../utils/regex.ts';
 import { setPath } from '../utils/setPath.ts';
 import { applyNamedFormat } from '../applyFormat.ts';
 import {
@@ -41,10 +43,14 @@ import {
   strptime as strptimeValue,
 } from '../dateTime.ts';
 import {
+  chargeAllocation,
+  chargeCreated,
   checkRuntimeBudget,
   emitDebugMessage,
   emitStderrChunk,
   halt,
+  sizeOfNumberArray,
+  sizeOfStringArray,
   snapshotForDiagnostics,
 } from '../runtimeState.ts';
 
@@ -651,24 +657,28 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
     ) {
       const str = assertString(input);
       // jq accepts a repeated flag, and `gsub/3` adds `g` to the caller's
-      // flags, so drop repeats that the RegExp constructor would refuse.
-      const r = new RegExp(regex, [...new Set(`${flags ?? ''}d`)].join(''));
+      // flags.
+      const compiled = compileRegex(
+        assertString(regex),
+        [...new Set(flags ?? '')].join(''),
+      );
+      if (returnOnlyBoolean && !compiled.global) {
+        yield regexTest(compiled, str);
+        return;
+      }
       const names = captureGroupNames(regex);
-
-      if (flags && flags.includes('g')) {
-        const m = Array.from(str.matchAll(r));
+      const matches = [];
+      for (const match of regexMatches(compiled, str)) {
         if (returnOnlyBoolean) {
-          yield m.length !== 0;
-        } else {
-          yield m.map((match) => transformRegExpMatch(match, names));
+          yield true;
+          return;
         }
-      } else {
-        const m = str.match(r);
-        if (returnOnlyBoolean) {
-          yield !!m;
-        } else if (m) {
-          yield [transformRegExpMatch(m, names)];
-        }
+        matches.push(chargeCreated(jqRegexMatch(str, match, names)));
+      }
+      if (returnOnlyBoolean) {
+        yield false;
+      } else if (compiled.global || matches.length > 0) {
+        yield matches;
       }
     },
     *'_max_by_impl/1'(input: any[], ref: any[][]) {
@@ -825,7 +835,10 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield applyUnaryMath(input, (value) => 2 ** value);
     },
     *'explode/0'(input: unknown) {
-      yield Array.from(assertString(input)).map((char) => char.codePointAt(0)!);
+      const str = assertString(input);
+      // One number per character: many times the string's own size.
+      chargeAllocation(sizeOfNumberArray(str.length));
+      yield Array.from(str).map((char) => char.codePointAt(0)!);
     },
     *'expm1/0'(input: unknown) {
       yield Math.expm1(assertNumber(input));
@@ -1241,7 +1254,13 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield [...(input as unknown[])].sort(compare);
     },
     *'split/1'(input, split) {
-      yield assertString(input).split(assertString(split));
+      const str = assertString(input);
+      const separator = assertString(split);
+      // Up to one string per character, so the size is checked first.
+      chargeAllocation(
+        sizeOfStringArray(countSplitPieces(str, separator), str.length),
+      );
+      yield str.split(separator);
     },
     *'sqrt/0'(input: unknown) {
       yield applyUnaryMath(input, Math.sqrt);

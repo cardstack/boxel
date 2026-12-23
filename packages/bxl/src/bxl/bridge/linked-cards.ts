@@ -175,7 +175,8 @@ export interface LinkedEvaluationPass {
    * that data is what every later call sees, whatever `card.fields` says.
    *
    * Rejects when the reader rejects, or when a runtime limit that says
-   * nothing about the formula (an aborted `signal`, `maxMillis`) stops a run.
+   * nothing about the formula (an aborted `signal`, `maxMillis`,
+   * `maxHeapGrowth`) stops a run.
    */
   evaluateField(
     card: LinkedCard,
@@ -269,7 +270,9 @@ function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
   for (let current = error; current; ) {
     if (
       current instanceof RuntimeLimitError &&
-      (current.limit === 'signal' || current.limit === 'maxMillis')
+      (current.limit === 'signal' ||
+        current.limit === 'maxMillis' ||
+        current.limit === 'maxHeapGrowth')
     ) {
       return current;
     }
