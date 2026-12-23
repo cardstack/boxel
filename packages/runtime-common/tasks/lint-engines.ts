@@ -153,6 +153,18 @@ async function initESLint(): Promise<any> {
         'no-empty-static-block': 'off',
         'no-new-native-nonconstructor': 'off',
         'no-unused-private-class-members': 'off',
+        // eslint:recommended rules host's own source is held to and realm
+        // content isn't. Neither marks a defect in a card, and neither has an
+        // autofix, so an error would fail a submission of a card that works.
+        // `no-unassigned-vars` stays on: reading a variable nothing assigns
+        // is always a bug.
+        //
+        // A value assigned and then overwritten unread is dead code, not a
+        // wrong result.
+        'no-useless-assignment': 'off',
+        // Card code reports a failure by its message; a rethrow without the
+        // caught error as `cause` loses only the original stack.
+        'preserve-caught-error': 'off',
         // Realm-submission autofixes host's ESLint config omits (host source
         // authors its own imports; realm content gets them injected).
         '@cardstack/boxel/missing-card-api-import': [

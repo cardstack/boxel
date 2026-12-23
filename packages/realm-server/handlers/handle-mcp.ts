@@ -32,6 +32,7 @@ import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
 import type {
   Docs,
+  Downloads,
   Limits,
   McpHandlerOptions,
   McpTool,
@@ -73,6 +74,7 @@ export function mcpHandler({
   limits,
   takeCall,
   realmAccess,
+  downloads,
   docs,
   realmSecretSeed,
 }: {
@@ -86,6 +88,8 @@ export function mcpHandler({
   limits: Limits;
   takeCall: McpHandlerOptions<RealmServerMcpCaller>['takeCall'];
   realmAccess: RealmAccess<RealmServerMcpCaller>;
+  // How a tool fetches a file the model names by URL (`lib/mcp-downloads.ts`).
+  downloads?: Downloads;
   // What `boxel_docs` serves (`lib/mcp-docs.ts`).
   docs: Docs;
   // Keys the hash a write's input is logged as (`mcpInputHasher`).
@@ -93,6 +97,7 @@ export function mcpHandler({
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
+    ...(downloads ? { downloads } : {}),
     outcomes: {},
     limits,
     takeCall,

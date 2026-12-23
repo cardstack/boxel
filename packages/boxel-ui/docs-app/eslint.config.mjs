@@ -4,7 +4,6 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 
 import {
   DATA_TEST_SELECTORS,
-  ESLINT_10_RECOMMENDED_OFF,
   QUNIT_DOM_RECOMMENDED,
   TYPE_IMPORT_RULES,
   boxel,
@@ -41,7 +40,6 @@ export default defineConfig([
     '**/.*/',
   ]),
   js.configs.recommended,
-  ESLINT_10_RECOMMENDED_OFF,
   ...ts.configs.recommended,
   prettierRecommended,
   withoutFiles(ember.configs.base),

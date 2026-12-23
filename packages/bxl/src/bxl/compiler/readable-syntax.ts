@@ -125,6 +125,9 @@ export class ReadableSyntaxError extends Error {
   }
 }
 
+/** A `def` that calls can't reach, because a builtin has its name. */
+export class ShadowedHelperError extends ReadableSyntaxError {}
+
 const FORMULA_FUNCTIONS = new Set([
   'ABS',
   'ACCRINT',
@@ -431,6 +434,7 @@ const LOWERCASE_BXL_HELPERS = new Set([
   'js_div',
   'js_floor',
   'js_index',
+  'js_join',
   'js_le',
   'js_lt',
   'js_max',
@@ -2634,7 +2638,7 @@ class Compiler {
       // Calls to a variadic builtin pack their arguments into one array
       // (`sum(a; b)` becomes `SUM([a, b])`), so they would reach the builtin
       // instead of a helper defined with separate parameters.
-      throw new ReadableSyntaxError(
+      throw new ShadowedHelperError(
         `def ${nameToken.value} with ${params.length} parameters would be shadowed by the builtin ${name}, whose calls pack their arguments into one array. Rename the helper.`,
       );
     }
@@ -2713,7 +2717,7 @@ class Compiler {
   ): PathCompileResult | null {
     const start = this.index;
     const first = this.tokens[this.index];
-    let out = '';
+    let out: string;
     let changed = false;
     const warnings: ReadableSyntaxWarning[] = [];
     let valueScope: ReadableSchema | undefined;
@@ -2764,7 +2768,6 @@ class Compiler {
           Boolean(fallbackKey);
       }
     } else if (first?.type === 'op' && first.value === '?.') {
-      out = '.';
       this.index++;
       const label = this.readLabelToken(dotScope);
       if (!label) {
@@ -2860,7 +2863,6 @@ class Compiler {
           out = `[${out}[]`;
           materialized = true;
           changed = true;
-          pendingImplicitArray = false;
         }
         this.index++;
         const label = this.readLabelToken(valueScope);

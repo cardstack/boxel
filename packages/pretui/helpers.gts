@@ -74,12 +74,28 @@ interface ElementSignature<T extends keyof HTMLElementTagNameMap> {
   Element: HTMLElementTagNameMap[T];
 }
 
+// One component per tag. A new component on each call would make a template
+// that re-runs the helper tear down its element and draw a new one, even for
+// the same tag, so an input being typed into would lose its focus.
+const elements = new Map<
+  string,
+  ComponentLike<ElementSignature<keyof HTMLElementTagNameMap>>
+>();
+
 /** A component whose root is `tagName` (`div` when none is given), for a
  * template that picks its element from an argument. */
 export function element<T extends keyof HTMLElementTagNameMap>(
   tagName: T | undefined,
 ): ComponentLike<ElementSignature<T>> {
-  return class DynamicElement extends EmberComponent<ElementSignature<T>> {
-    tagName = (tagName ?? ('div' as T)) as string;
-  };
+  let tag = (tagName ?? 'div') as string;
+  let found = elements.get(tag);
+  if (!found) {
+    found = class DynamicElement extends EmberComponent<
+      ElementSignature<keyof HTMLElementTagNameMap>
+    > {
+      tagName = tag;
+    };
+    elements.set(tag, found);
+  }
+  return found as ComponentLike<ElementSignature<T>>;
 }

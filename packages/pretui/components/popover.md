@@ -34,12 +34,12 @@ Missing versus the field: no arrow, no `skidding`, no `collisionPadding` (the gu
 
 Governing pattern: APG **Dialog (Non-Modal)**.
 
-Present: `role="dialog"` on the panel, `aria-label` from `@label` (defaulting to the unhelpful literal `'Popover'`), `tabindex="-1"` so the panel is programmatically focusable, Escape closing while focus is inside the panel or on the trigger, and an `aria-label="Close"` backdrop that is `tabindex="-1"` so it never appears in tab order.
+Present: `role="dialog"` on the panel, `aria-label` from `@label` (defaulting to the unhelpful literal `'Popover'`), `tabindex="-1"` so the panel is programmatically focusable, Escape closing from anywhere while it is open, focus moving into the panel when the trigger opens it (to the first control the keyboard can reach, or the panel itself when it has none) and back to the trigger when Escape, the backdrop or the yielded `close` dismisses it, and an `aria-label="Close"` backdrop that is `tabindex="-1"` so it never appears in tab order.
 
 Gaps, plainly:
 
-- **Focus is never moved into the panel on open, and never restored to the trigger on close.** APG's non-modal dialog pattern expects both. In practice a keyboard user opens the Popover and then has to Tab forward through it, and after closing, focus is wherever it was.
-- **Escape only works if focus is already inside the panel** — the `keydown` handler is on the panel, not on the wrapper. Open the Popover by clicking the trigger, leave focus on the trigger, press Escape: nothing happens. This is a real bug, not a design choice.
+- **Focus moves in only when the yielded `toggle` opens the panel.** A panel opened by a controlled `@open` alone, or rendered open with `@defaultOpen`, leaves focus where it is, so a caller that opens it from somewhere else moves focus itself.
+- **A parent that closes it through `@open` moves focus itself.** Only Escape, the backdrop and the yielded `close` return focus to the trigger; when the parent removes the panel while focus is inside it, focus falls to the page.
 - **The trigger is not wired.** `aria-haspopup="dialog"`, `aria-expanded` and `aria-controls` are the caller's responsibility; the yielded `open` flag is the raw material but nothing applies it.
 - **`@label` defaults to `'Popover'`**, which is worse than no label in a page with several. Always pass one.
 - No focus containment, correctly — it is non-modal, and Tab should be able to leave.

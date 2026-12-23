@@ -76,6 +76,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
   let { telemetry, limits } = options;
   let context: Omit<ToolContext<C>, 'deadline'> = {
     realmAccess: options.realmAccess,
+    ...(options.downloads ? { downloads: options.downloads } : {}),
     limits,
     docs: options.docs,
   };
