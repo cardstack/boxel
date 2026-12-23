@@ -847,9 +847,9 @@ const translates: Record<string, Translates> = {
   },
   'tests for a number, which convert it or do not': {
     source: `function(this: Reading) {
-      return [Number.isFinite(this.v), isFinite(this.v), Number.isNaN(this.v), isNaN(this.v ?? 'x'), isNaN(Number(this.v)), Math.trunc(this.v)];
+      return [Number.isFinite(this.v), isFinite(this.v), Number.isNaN(this.v), isNaN(this.v ?? 'x'), isNaN(Number(this.v ?? 'x')), Math.trunc(this.v)];
     }`,
-    bxl: '[js_number_is_finite(.v), js_is_finite(.v), js_number_is_nan(.v), js_is_nan(if .v == null then "x" else .v end), js_is_nan(js_number(.v)), js_trunc(.v)]',
+    bxl: '[js_number_is_finite(.v), js_is_finite(.v), js_number_is_nan(.v), js_is_nan(if .v == null then "x" else .v end), js_is_nan(js_number(if .v == null then "x" else .v end)), js_trunc(.v)]',
     inputs: [
       { v: 1.9 },
       { v: -1.9 },
@@ -875,13 +875,14 @@ const translates: Record<string, Translates> = {
   },
   'parseFloat, called and as a callback': {
     source: `function(this: Reading) {
-      return [parseFloat(this.v), Number.parseFloat(this.v), (this.list ?? []).map(parseFloat)];
+      return [parseFloat(this.v), Number.parseFloat(this.v), Number.isNaN(parseFloat(this.v)), (this.list ?? []).map(parseFloat)];
     }`,
-    bxl: '[js_parse_float(.v), js_parse_float(.v), [(if .list == null then [] else .list end)[] as $item | js_parse_float($item)]]',
+    bxl: '[js_parse_float(.v), js_parse_float(.v), js_number_is_nan(js_parse_float(.v)), [(if .list == null then [] else .list end)[] as $item | js_parse_float($item)]]',
     inputs: [
       { v: ' 12.5kg', list: ['1e3x', '.5', '-', 7, null, [3, 4]] },
       { v: '$5', list: null },
       { v: null, list: [] },
+      { list: [] },
     ],
   },
   'a stored date read as a number and in UTC': {
@@ -936,16 +937,18 @@ const translates: Record<string, Translates> = {
   },
   'minutes between two dates, with a guard for an invalid one': {
     source: `function(this: Shift) {
-      const from = new Date(this.from).getTime();
-      const to = new Date(this.to);
+      const from = new Date(this.from ?? '').getTime();
+      const to = new Date(this.to ?? '');
       if (isNaN(from) || isNaN(to.getTime()) || isNaN(to)) return 'invalid';
       return Math.round((to.getTime() - from) / 60000);
     }`,
-    bxl: '(js_get_time(js_date(.from))) as $from | (js_date(.to)) as $to | if ((js_is_nan($from) or js_is_nan(js_get_time($to))) or js_is_nan($to)) then "invalid" else js_round(js_div(js_sub(js_get_time($to); $from); 60000)) end',
+    bxl: '(js_get_time(js_date(if .from == null then "" else .from end))) as $from | (js_date(if .to == null then "" else .to end)) as $to | if ((js_is_nan($from) or js_is_nan(js_get_time($to))) or js_is_nan($to)) then "invalid" else js_round(js_div(js_sub(js_get_time($to); $from); 60000)) end',
     inputs: [
       { from: '2026-12-21T09:00Z', to: '2026-12-21T17:45Z' },
       { from: '2026-12-21', to: 'later' },
       { from: new Date(NaN), to: '2026-12-21' },
+      { to: '2026-12-21' },
+      { from: '2026-12-21', to: null },
     ],
   },
   'a guard on the time of a field that is a date already': {
@@ -2114,7 +2117,7 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
   },
   "values that read the host's time zone or locale": {
     source:
-      "function() { return [this.d.getMonth(), this.d?.toLocaleDateString('en-US'), this.n.toLocaleString(), this.n.toLocaleString(this.locale), this.n.toLocaleString('en-US', OPTIONS), new Date(this.year, 0, 1)]; }",
+      "function() { return [this.d.getMonth(), this.d?.toLocaleDateString('en-US'), this.n.toLocaleString(), this.n.toLocaleString(this.locale), this.n.toLocaleString('en-US', OPTIONS), new Date(this.year, 0, 1), new Date(this.d).toLocaleString('en-US')]; }",
     reasons: [
       ['reads-zone-or-locale', 'this.d.getMonth()'],
       ['reads-zone-or-locale', "this.d?.toLocaleDateString('en-US')"],
@@ -2123,6 +2126,7 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['reads-zone-or-locale', "this.n.toLocaleString('en-US', OPTIONS)"],
       ['free-variable', 'OPTIONS'],
       ['reads-zone-or-locale', 'new Date(this.year, 0, 1)'],
+      ['reads-zone-or-locale', "new Date(this.d).toLocaleString('en-US')"],
     ],
   },
   'the clock, through a date and as a number': {
@@ -2140,6 +2144,20 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       reasons: [
         ['nullable-argument', 'this.n'],
         ['nullable-argument', 'this.d?.getTime()'],
+      ],
+    },
+  'a NaN test of a number or a date converted from a value that may be undefined':
+    {
+      source:
+        'function() { const d = new Date(this.at); return [isNaN(d), isNaN(d.getTime()), isNaN(Number(this.v)), Number.isNaN(this.v * 2), Number.isNaN(this.ok ? Date.UTC(this.y) : 1), isNaN(Number((this.v - 1).toFixed(2))), isNaN(Number(`${-this.v}`)), Number.isNaN(this.v), isNaN(Number(this.a < this.b))]; }',
+      reasons: [
+        ['nullable-argument', 'd'],
+        ['nullable-argument', 'd.getTime()'],
+        ['nullable-argument', 'Number(this.v)'],
+        ['nullable-argument', 'this.v * 2'],
+        ['nullable-argument', 'this.ok ? Date.UTC(this.y) : 1'],
+        ['nullable-argument', 'Number((this.v - 1).toFixed(2))'],
+        ['nullable-argument', 'Number(`${-this.v}`)'],
       ],
     },
   'a number test given nothing, and one passed by a name with a dot': {

@@ -25,7 +25,7 @@ export const TRANSLATOR_REASONS = {
   'helper-name-conflict':
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
-    'A parameter with a default, of a helper or of a method such as `slice`, or the parameter of `isNaN`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+    'A parameter with a default, of a helper or of a method such as `slice`, or the parameter of `isNaN` or `Number.isNaN`, is given a value that may be `null` or `undefined`, or for the last two is converted from one, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
   'parameter-default': 'The default of a helper parameter is not a literal.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.hypot`, `parseInt` or `JSON`.',

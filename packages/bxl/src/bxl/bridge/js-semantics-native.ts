@@ -200,10 +200,11 @@ function jsNumber(value: unknown): number {
 
 // The date strings ECMAScript defines whose instant doesn't depend on the
 // host's time zone: a date alone, which is midnight UTC, and a date and time
-// with `Z` or an offset. Each part has a fixed or capped length, so a match
+// with `Z` or an offset. ECMAScript has no year `-000000`, which engines read
+// by rules of their own. Each part has a fixed or capped length, so a match
 // takes constant time however long the text is.
 const ZONED_DATE =
-  /^(?:\d{4}|[+-]\d{6})(?:-\d\d){0,2}(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d))?$/;
+  /^(?!-0{6})(?:\d{4}|[+-]\d{6})(?:-\d\d){0,2}(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d))?$/;
 
 /**
  * `new Date(value)`. Text in any other form than `ZONED_DATE`'s is read in the

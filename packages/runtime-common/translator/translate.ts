@@ -197,12 +197,16 @@ class TooLarge extends Error {}
 // it is always a string, so a template literal can use it without
 // `js_string`. `cheap` is true for a path, a variable or a literal, which can
 // be repeated rather than bound. `nonNull` is true for a value of another
-// kind that is never `null`, such as a list the body builds.
+// kind that is never `null`, such as a list the body builds. `kind` is `date`
+// when it is always a date. `hidesUndefined` is true when a value that may be
+// `undefined` was converted to make it, which can give JavaScript `NaN` or an
+// invalid date where BXL, converting `null`, has a number or 1970.
 interface Out {
   code: string;
-  kind: 'bool' | 'string' | 'value';
+  kind: 'bool' | 'string' | 'date' | 'value';
   cheap: boolean;
   nonNull?: boolean;
+  hidesUndefined?: boolean;
   chain?: Chain;
 }
 
@@ -288,15 +292,27 @@ const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
 
 // The number functions with a js-semantics builtin, by the name they are
 // called by. `isNaN` is true for `undefined` and false for `null`, so what it
-// is given can't be either; the rest give a value ADR 069 §1.4 allows.
+// is given can't be either, nor be converted from either. `Number.isNaN`
+// converts nothing, so only the second applies to it. The rest give a value
+// ADR 069 §1.4 allows.
 const GLOBAL_FUNCTIONS = new Map<
   string,
-  { builtin: string; kind: Out['kind']; defaulted?: boolean }
+  { builtin: string; kind: Out['kind']; rejects?: (out: Out) => boolean }
 >([
-  ['isNaN', { builtin: 'js_is_nan', kind: 'bool', defaulted: true }],
+  [
+    'isNaN',
+    {
+      builtin: 'js_is_nan',
+      kind: 'bool',
+      rejects: (out) => !isNonNull(out) || hidesUndefined(out),
+    },
+  ],
   ['isFinite', { builtin: 'js_is_finite', kind: 'bool' }],
   ['parseFloat', { builtin: 'js_parse_float', kind: 'value' }],
-  ['Number.isNaN', { builtin: 'js_number_is_nan', kind: 'bool' }],
+  [
+    'Number.isNaN',
+    { builtin: 'js_number_is_nan', kind: 'bool', rejects: hidesUndefined },
+  ],
   ['Number.isFinite', { builtin: 'js_number_is_finite', kind: 'bool' }],
   ['Number.parseFloat', { builtin: 'js_parse_float', kind: 'value' }],
 ]);
@@ -1050,6 +1066,8 @@ class Translator {
           kind: sharedKind(consequent, alternate),
           cheap: false,
           nonNull: isNonNull(consequent) && isNonNull(alternate),
+          hidesUndefined:
+            hidesUndefined(consequent) || hidesUndefined(alternate),
         };
       }
       case 'ArrayExpression':
@@ -1159,7 +1177,10 @@ class Translator {
         return this.reject(node, 'reads-clock');
       }
       if (args.length === 1 && args[0].type !== 'SpreadElement') {
-        return call('js_date', this.expression(args[0], scope));
+        return {
+          ...call('js_date', this.expression(args[0], scope)),
+          kind: 'date',
+        };
       }
       if (args.every((arg) => arg.type !== 'SpreadElement')) {
         // A year, a month and so on, in the host's time zone.
@@ -1183,7 +1204,7 @@ class Translator {
       return undefined;
     }
     let { out, rejected } = this.argument(args[0], scope);
-    if (fn.defaulted && !isNonNull(out) && !rejected) {
+    if (fn.rejects?.(out) && !rejected) {
       this.reject(args[0], 'nullable-argument');
     }
     this.within(scope, ...args.slice(1));
@@ -1298,8 +1319,14 @@ class Translator {
           return rejectCall('reads-clock');
         }
         if (object.name === 'Date' && method === 'UTC' && args.length > 0) {
-          let parts = leading(7).map((part) => part.code);
-          return call('js_date_utc', list(`[${parts.join(', ')}]`));
+          let parts = leading(7);
+          return {
+            ...call(
+              'js_date_utc',
+              list(`[${parts.map((part) => part.code).join(', ')}]`),
+            ),
+            hidesUndefined: parts.some(convertsUndefined),
+          };
         }
         return (
           this.globalFunction(`${object.name}.${method}`, args, scope) ??
@@ -1405,17 +1432,23 @@ class Translator {
 
   // A template literal is a jq string with an interpolation for each value.
   private template(node: t.TemplateLiteral, scope: Scope): Out {
+    let hides = false;
     let parts = node.quasis.map((quasi, index) => {
       let chunk = stringLiteral(quasi.value.cooked ?? '').slice(1, -1);
       if (index === node.expressions.length) {
         return chunk;
       }
       let value = this.expression(node.expressions[index], scope);
+      hides ||= hidesUndefined(value);
       let code =
         value.kind === 'string' ? value.code : `js_string(${value.code})`;
       return `${chunk}\\(${code})`;
     });
-    return { ...text(`"${parts.join('')}"`), cheap: parts.length === 1 };
+    return {
+      ...text(`"${parts.join('')}"`),
+      cheap: parts.length === 1,
+      hidesUndefined: hides,
+    };
   }
 
   // A method in `VALUE_METHODS`. Each builtin gives `null` for `null`, so an
@@ -1428,6 +1461,9 @@ class Translator {
     scope: Scope,
   ): Out {
     let receiver = this.expression(object, scope);
+    if (builtin === 'js_to_locale_string' && receiver.kind === 'date') {
+      return this.reject(node, 'reads-zone-or-locale');
+    }
     let given = args.slice(0, max);
     while (
       given.length > min &&
@@ -1460,6 +1496,7 @@ class Translator {
       ...call(builtin, receiver, ...outs),
       kind: nonNull && (kind === 'string' || kind === 'bool') ? kind : 'value',
       nonNull,
+      hidesUndefined: hidesUndefined(receiver) || outs.some(convertsUndefined),
     };
   }
 
@@ -1913,6 +1950,7 @@ class Translator {
       cheap: false,
       // `??` and `||` never give a `null` left operand.
       nonNull: isNonNull(right) && (node.operator !== '&&' || isNonNull(left)),
+      hidesUndefined: hidesUndefined(left) || hidesUndefined(right),
     };
   }
 
@@ -1968,6 +2006,7 @@ class Translator {
       kind: value?.kind ?? 'value',
       cheap: true,
       nonNull: value?.nonNull,
+      hidesUndefined: value?.hidesUndefined,
     };
   }
 
@@ -2184,7 +2223,24 @@ function call(name: string, ...args: Out[]): Out {
     // boolean. An index that isn't there gives `null`, and `.length` and the
     // methods in `VALUE_METHODS` may, so their callers say when they can't.
     nonNull: name.startsWith('js_') && name !== 'js_index',
+    hidesUndefined: args.some(
+      NAN_FOR_NULL.has(name) ? hidesUndefined : convertsUndefined,
+    ),
   };
+}
+
+// The conversions that never give a number for `null`: `parseFloat(null)` is
+// `NaN`, and `String(null)` is text no number starts with.
+const NAN_FOR_NULL = new Set(['js_parse_float', 'js_string']);
+
+// A boolean is never `NaN`, whatever it was worked out from.
+function hidesUndefined(out: Out): boolean {
+  return out.kind !== 'bool' && out.hidesUndefined === true;
+}
+
+// Whether converting `out` to a number or a date hides an `undefined`.
+function convertsUndefined(out: Out): boolean {
+  return !isNonNull(out) || hidesUndefined(out);
 }
 
 function literal(code: string): Out {
