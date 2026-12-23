@@ -13,7 +13,8 @@ export const MCP_INSTRUCTIONS =
   'the other Boxel skills, and with query finds passages. ' +
   'Each write is saved when its call returns; check it, fix what the ' +
   'check names with exact current text, and check again. The skills show ' +
-  'scripts that loop; here, put every change to one file in one call; ' +
+  'scripts that loop; here, create many files in one call, put every ' +
+  'change to one file in one call; ' +
   'never resend a saved write.';
 
 // The most characters the instructions may hold.

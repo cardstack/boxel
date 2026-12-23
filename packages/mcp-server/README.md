@@ -100,6 +100,32 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+- `boxel_create_files` (`boxel:write`): up to 20 new files in one workspace,
+  sent as one `atomicWrite` batch of `add`s through the write core. `.gts`,
+  `.ts`, `.js` and `.gjs` files go through `boxel_edit_file`'s lint step
+  (`src/lint-step.ts`) at once, within one deadline: errors autofix can't fix
+  in any file refuse the call as one `lint-errors` naming them all, with
+  nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
+  a caller the realm won't lint for `lint-unavailable-for-access`. Each file
+  is written as autofix left it. Files
+  autofix changed come back in `fixed`, with their content where it fits the
+  size limit, and otherwise as paths, cut to the limit with `fixedCount`
+  where even those don't fit. A path that holds other content is refused
+  `already-exists`, pointing to `boxel_edit_file`, so a retry is safe.
+- `boxel_upload_file` (`boxel:write`): stores one file at a path, from
+  base64 (up to 2 MiB), a public https URL (up to 10 MiB, or the realm's
+  limit for the file's kind where that is lower) or a file the user attached
+  in ChatGPT (`_meta['openai/fileParams']`), through the write core with
+  `writeBinary`. It replaces a file already at the path, so it is annotated
+  destructive, and the same bytes to the same path leave the same state, so a
+  retry is safe. A URL is downloaded through the `downloads` the handler is
+  built with (`Downloads`, `src/types.ts`), and only by the write itself, when
+  the realm reads the body (`WriteBinaryInput.open`), so a caller who may not
+  write the file causes no fetch; with none, a URL is refused
+  `not-implemented`. A web page is refused for a path that isn't `.html` or
+  `.htm`. The realm server's downloads go through its outbound client, with
+  no credential, on its `mcp-upload` size path, stream into the write, and
+  are held to 8 at once per process.
 - `boxel_edit_file` (`boxel:write`): exact-text edits to one file
   (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
   order, all or none, each `oldText` matching exactly once. It reads the file

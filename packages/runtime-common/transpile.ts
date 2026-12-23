@@ -50,17 +50,33 @@ const compiler = {
   },
 };
 
-// The version of what `transpileJS` makes from a given source. Compiled modules
-// are cached, and served with validators, by their source alone, so a change
-// that makes the same source compile differently must bump this, or output
-// from before the change outlives it. Version 2 tags exported classes with
-// their identity; version 3 tags the definitions a module marks with
-// `markDefinition`, in place of the results of a fixed list of factories;
-// version 4 keys the tag by `Symbol.for('cardstack-ident')`.
+// The version of what the realm stores and serves with a compiled module.
+// Compiled modules are cached, and served with validators, by their source
+// alone, so a change that makes the same source give a different result must
+// bump this, or results from before the change outlive it. Version 2 tags
+// exported classes with their identity; version 3 tags the definitions a
+// module marks with `markDefinition`, in place of the results of a fixed list
+// of factories; version 4 keys the tag by `Symbol.for('cardstack-ident')`.
 //
-// This covers the code in this package. A change to an installed package that
-// `transpileJS` runs is covered by `TRANSPILER_PACKAGES` below instead.
+// The realm server names the code `transpileJS` runs in the module validator
+// (see `TRANSPILER_SOURCE_FILES` and `TRANSPILER_PACKAGES` below), so a change
+// to that code needs no bump. A bump is still needed for a change to what the
+// realm builds around the compiled text: the headers and dependency keys it
+// stores with it (see `Realm#compileModule`). The realm server keeps
+// `module_transpile_cache` across a full reindex, so a missed bump is not
+// cleared by one.
 export const TRANSPILE_VERSION = 4;
+
+// The files in this package whose code decides what `transpileJS` makes from a
+// given source: this file and every file it loads, directly or not. The realm
+// server hashes their contents into its transpiler identity, as it does the
+// packages below. A realm-server test checks that the list is complete.
+export const TRANSPILER_SOURCE_FILES = [
+  'content-tag-loader.ts',
+  'export-identity-plugin.ts',
+  'loader-plugin.ts',
+  'transpile.ts',
+] as const;
 
 // The installed packages whose code decides what `transpileJS` makes from a
 // given source. The realm server derives a transpiler identity from what is

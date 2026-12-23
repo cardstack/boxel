@@ -24,7 +24,7 @@ module(
         .hasText("Couldn't switch accounts", 'the title is the heading');
       assert
         .dom('[data-test-account-switch-failed]')
-        .containsText("haven't been signed out");
+        .containsText("You're still signed in");
       assert
         .dom('[data-test-account-switch-back-home]')
         .hasText('Back to home');

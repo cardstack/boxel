@@ -11,9 +11,12 @@ import { test } from 'node:test';
 
 import type { McpCaller } from '../src/types.ts';
 import {
+  BodyRefused,
+  isRealmRefusal,
   realmAccessWith,
   type JsonApiDocument,
   type JsonApiResource,
+  type Outcome,
   type RealmAccess,
   type DeleteInput,
   type Done,
@@ -150,10 +153,16 @@ function memoryRealmAccess(
       return { ...file, content, version };
     },
     async writeSource({ url, content }, caller) {
-      return memoryWrite(store, files, url, caller, content);
+      return await memoryWrite(store, files, url, caller, content);
     },
-    async writeBinary({ url, bytes }, caller) {
-      return memoryWrite(store, files, url, caller, bytes);
+    async writeBinary(input, caller) {
+      return await memoryWrite(
+        store,
+        files,
+        input.url,
+        caller,
+        'bytes' in input ? input.bytes : input.open,
+      );
     },
     async deleteCard(input, caller) {
       return memoryDelete(store, files, input, caller, 'card');
@@ -560,17 +569,48 @@ function writableWorkspace(
 
 // A file write, as the reference holds one: refused as `writableWorkspace`
 // refuses it, and otherwise the file's bytes are replaced, or the file
-// created, and its version is the reference's read version.
-function memoryWrite(
+// created, and its version is the reference's read version. A body to open
+// is opened only once the write is admitted, and read whole; its refusal, at
+// opening or partway through, is the write's, and stores nothing.
+async function memoryWrite(
   store: Map<string, Stored[]>,
   files: Files,
   url: string,
   caller: MemoryCaller,
-  content: string | Uint8Array,
-): WriteResult | RealmRefusal {
+  body:
+    | string
+    | Uint8Array
+    | (() => Promise<Outcome<ReadableStream<Uint8Array>>>),
+): Promise<WriteResult | RealmRefusal> {
   let found = writableWorkspace(store, files, url, caller);
   if ('refused' in found) {
     return found;
+  }
+  let content: string | Uint8Array;
+  if (typeof body === 'function') {
+    let opened = await body();
+    if (isRealmRefusal(opened)) {
+      return opened;
+    }
+    try {
+      let chunks: Uint8Array[] = [];
+      let reader = opened.getReader();
+      for (
+        let read = await reader.read();
+        !read.done;
+        read = await reader.read()
+      ) {
+        chunks.push(read.value);
+      }
+      content = new Uint8Array(Buffer.concat(chunks));
+    } catch (error) {
+      if (error instanceof BodyRefused) {
+        return error.refusal;
+      }
+      throw error;
+    }
+  } else {
+    content = body;
   }
   found.files.set(found.path, content);
   return {
