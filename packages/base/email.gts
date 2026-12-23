@@ -76,7 +76,7 @@ export default class EmailField extends StringField {
         }
         a {
           min-width: 0;
-          overflow-wrap: anywhere;
+          overflow-wrap: break-word;
         }
         a:hover {
           text-decoration: underline;
