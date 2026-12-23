@@ -101,7 +101,7 @@ export const INDEXER_VERSION_PACKAGES: readonly {
   from: string;
   names: readonly string[];
 }[] = [
-  { from: 'packages/bxl', names: ['bessel', 'jstat', 'validator'] },
+  { from: 'packages/bxl', names: ['bessel', 'jstat', 're2js', 'validator'] },
   {
     from: 'packages/runtime-common',
     names: [
