@@ -4,6 +4,7 @@ import { scheduleOnce } from '@ember/runloop';
 
 import ArchiveIcon from '@cardstack/boxel-icons/archive';
 import CopyIcon from '@cardstack/boxel-icons/copy';
+import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Dialog } from '@cardstack/pretui/components/dialog';
 import { not } from '@cardstack/pretui/helpers';
@@ -120,7 +121,7 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
             </div>
           </div>
 
-          <div class='delete-modal__warning warning'>
+          <div class='delete-modal__warning'>
             <WarningIcon
               class='delete-modal__warning-icon'
               width='20'
@@ -154,13 +155,9 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
           </div>
 
           {{#if @error}}
-            <div
-              class='delete-modal__warning error'
-              role='alert'
-              data-test-delete-error
-            >
-              {{@error}}
-            </div>
+            <Alert @tone='danger'>
+              <span data-test-delete-error>{{@error}}</span>
+            </Alert>
           {{/if}}
         </div>
       </:default>
@@ -203,7 +200,7 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-sm);
-        background: var(--boxel-light-100);
+        background-color: var(--boxel-light-100);
         border-radius: var(--boxel-border-radius-lg);
         padding: var(--boxel-sp-sm);
       }
@@ -235,24 +232,14 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
       }
       .delete-modal__warning {
         display: flex;
-        flex-direction: column;
-        gap: var(--boxel-sp-xs);
+        align-items: flex-start;
+        gap: var(--boxel-sp-sm);
         padding: var(--boxel-sp-sm);
         border-radius: var(--boxel-border-radius-lg);
         font-size: var(--boxel-font-size-sm);
         line-height: var(--boxel-line-height-sm);
-      }
-      .delete-modal__warning.warning {
-        flex-direction: row;
-        align-items: flex-start;
-        gap: var(--boxel-sp-sm);
         background-color: var(--boxel-warning-200);
         color: var(--boxel-dark);
-      }
-      .delete-modal__warning.error {
-        border: 1px solid var(--boxel-error-200);
-        background-color: rgb(from var(--boxel-error-200) r g b / 8%);
-        color: var(--destructive-ink);
       }
       .delete-modal__warning-body {
         min-width: 0;
@@ -279,7 +266,7 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
       }
       .delete-modal__realms-list {
         margin: 0;
-        padding-left: var(--boxel-sp-lg);
+        padding-inline-start: var(--boxel-sp-lg);
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
@@ -324,8 +311,8 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
         <div class='archive-modal__header'>
           <ArchiveIcon
             class='archive-modal__icon'
-            width='40'
-            height='40'
+            width='20'
+            height='20'
             aria-hidden='true'
           />
           <h2 class='archive-modal__title'>Archive Workspace</h2>
@@ -365,7 +352,9 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
           </div>
 
           {{#if @error}}
-            <p class='archive-modal__error' role='alert'>{{@error}}</p>
+            <Alert @tone='danger'>
+              <span data-test-archive-error>{{@error}}</span>
+            </Alert>
           {{/if}}
         </div>
       </:default>
@@ -406,23 +395,20 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
       .archive-modal__header {
         display: flex;
         align-items: center;
-        gap: var(--boxel-sp-sm);
+        gap: var(--boxel-sp-xs);
       }
       .archive-modal__icon {
-        color: var(--boxel-dark);
         flex-shrink: 0;
       }
       .archive-modal__title {
-        font-size: 1.625rem;
-        font-weight: 700;
-        color: var(--boxel-dark);
         margin: 0;
+        font: inherit;
       }
       .archive-modal__workspace-card {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-sm);
-        background: var(--boxel-light-100);
+        background-color: var(--boxel-light-100);
         border-radius: var(--boxel-border-radius-lg);
         padding: var(--boxel-sp);
         min-height: 5.125rem;
@@ -470,7 +456,7 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
         overflow-wrap: break-word;
       }
       .archive-modal__info-box {
-        background: var(--boxel-light-100);
+        background-color: var(--boxel-light-100);
         border-radius: var(--boxel-border-radius-lg);
         padding: var(--boxel-sp-lg);
         display: flex;
@@ -482,12 +468,6 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
         font-size: var(--boxel-font-size-sm);
         font-weight: 400;
         color: var(--boxel-dark);
-      }
-      .archive-modal__error {
-        color: var(--destructive-ink);
-        font-size: var(--boxel-font-size-sm);
-        font-weight: 600;
-        margin: 0;
       }
       .archive-modal__footer {
         display: flex;
@@ -540,8 +520,8 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
         <div class='duplicate-modal__header'>
           <CopyIcon
             class='duplicate-modal__icon'
-            width='40'
-            height='40'
+            width='20'
+            height='20'
             aria-hidden='true'
           />
           <h2 class='duplicate-modal__title'>Duplicate Workspace</h2>
@@ -570,11 +550,9 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
           </div>
 
           {{#if @error}}
-            <p
-              class='duplicate-modal__error'
-              role='alert'
-              data-test-duplicate-error
-            >{{@error}}</p>
+            <Alert @tone='danger'>
+              <span data-test-duplicate-error>{{@error}}</span>
+            </Alert>
           {{/if}}
         </div>
       </:default>
@@ -617,23 +595,20 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
       .duplicate-modal__header {
         display: flex;
         align-items: center;
-        gap: var(--boxel-sp-sm);
+        gap: var(--boxel-sp-xs);
       }
       .duplicate-modal__icon {
-        color: var(--boxel-dark);
         flex-shrink: 0;
       }
       .duplicate-modal__title {
-        font-size: 1.625rem;
-        font-weight: 700;
-        color: var(--boxel-dark);
         margin: 0;
+        font: inherit;
       }
       .duplicate-modal__workspace-card {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-sm);
-        background: var(--boxel-light-100);
+        background-color: var(--boxel-light-100);
         border-radius: var(--boxel-border-radius-lg);
         padding: var(--boxel-sp);
         min-height: 5.125rem;
@@ -675,7 +650,7 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
         overflow-wrap: break-word;
       }
       .duplicate-modal__info-box {
-        background: var(--boxel-light-100);
+        background-color: var(--boxel-light-100);
         border-radius: var(--boxel-border-radius-lg);
         padding: var(--boxel-sp-lg);
         display: flex;
@@ -687,12 +662,6 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
         font-size: var(--boxel-font-size-sm);
         font-weight: 400;
         color: var(--boxel-dark);
-      }
-      .duplicate-modal__error {
-        color: var(--destructive-ink);
-        font-size: var(--boxel-font-size-sm);
-        font-weight: 600;
-        margin: 0;
       }
       .duplicate-modal__actions {
         min-width: 0;
