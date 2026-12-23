@@ -371,6 +371,19 @@ module('Integration | password reset', function (hooks) {
       }
     });
 
+    test('correcting the new password clears the error of a confirmation it now matches', async function (assert) {
+      await render(<template><ResetPassword @link={{LINK}} /></template>);
+      await fillIn('[data-test-password-field]', 'something-else');
+      await fillIn('[data-test-confirm-password-field]', NEW_PASSWORD);
+      await leaveField(
+        '[data-test-confirm-password-field]',
+        '[data-test-password-field]',
+      );
+      assert.dom(error('confirm-password')).hasText('Passwords do not match');
+      await fillIn('[data-test-password-field]', NEW_PASSWORD);
+      assert.dom(error('confirm-password')).doesNotExist();
+    });
+
     test('checks the new password before it is sent', async function (assert) {
       await render(<template><ResetPassword @link={{LINK}} /></template>);
       await fillIn('[data-test-password-field]', 'short');

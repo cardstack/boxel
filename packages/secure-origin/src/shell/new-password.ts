@@ -3,8 +3,8 @@ import { trackedObject } from '@ember/reactive/collections';
 import { newPasswordError } from '../security/password-rules.js';
 
 // A new password and its confirmation, as the app's registration and
-// password reset forms ask for them: each checked when it loses focus, and
-// its error cleared as it is typed into.
+// password reset forms ask for them: each checked when focus moves on to
+// another field, and its error cleared as it is typed into.
 
 export function confirmError(
   password: string,
@@ -51,6 +51,8 @@ export class NewPassword {
     }
     this.state.password = value;
     this.state.passwordError = undefined;
+    // It compared the confirmation with the password this one replaces.
+    this.state.confirmError = undefined;
   };
 
   setConfirm = (value: string) => {

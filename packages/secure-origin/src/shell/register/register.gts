@@ -1,6 +1,7 @@
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
 import { trackedObject } from '@ember/reactive/collections';
+import { renderSettled } from '@ember/renderer';
 import Component from '@glimmer/component';
 
 import AuthButton from '../../components/auth-button.gts';
@@ -70,6 +71,14 @@ interface Signature {
     // Where "Login with an existing account" goes.
     signInURL: string;
   };
+}
+
+function nameError(name: string): string | undefined {
+  return name.trim() ? undefined : 'Your name is missing';
+}
+
+function emailError(email: string): string | undefined {
+  return email.trim() ? undefined : 'Email address is missing';
 }
 
 export default class Register extends Component<Signature> {
@@ -162,9 +171,7 @@ export default class Register extends Component<Signature> {
       return;
     }
     this.setName((event.target as HTMLInputElement).value);
-    if (!this.state.name) {
-      this.state.nameError = 'Your name is missing';
-    }
+    this.state.nameError = nameError(this.state.name);
   };
 
   private setEmail = (value: string) => {
@@ -180,9 +187,9 @@ export default class Register extends Component<Signature> {
       return;
     }
     this.setEmail((event.target as HTMLInputElement).value);
-    if (!this.state.email) {
-      this.state.emailError = 'Email address is missing';
-    }
+    // An error the server gave stands.
+    this.state.emailError =
+      emailError(this.state.email) ?? this.state.emailError;
   };
 
   private setUsername = (value: string) => {
@@ -251,10 +258,8 @@ export default class Register extends Component<Signature> {
     this.setUsername(username);
     this.password.setPassword(password);
     this.password.setConfirm(form.value('confirm-password'));
-    this.state.nameError = name.trim() ? undefined : 'Your name is missing';
-    this.state.emailError = email.trim()
-      ? undefined
-      : 'Email address is missing';
+    this.state.nameError = nameError(name);
+    this.state.emailError = emailError(email);
     this.state.usernameError = usernameError(username);
     this.password.validate();
     let [invalid] =
@@ -275,10 +280,12 @@ export default class Register extends Component<Signature> {
     // checked: check it now, before a validation email goes out for it. If the
     // check itself fails, the server still refuses a taken username.
     if (!this.state.usernameAvailable) {
+      let check = this.availabilityCheck + 1;
       await this.checkUsername();
-      if (form.changed()) {
+      if (form.changed() || check !== this.availabilityCheck) {
         // A field was changed during the check, and what was submitted is no
-        // longer what the form shows.
+        // longer what the form shows. Or the username was changed and put
+        // back, which discarded the check's answer.
         this.state.registering = false;
         return;
       }
@@ -299,7 +306,14 @@ export default class Register extends Component<Signature> {
       },
       { onAwaitingEmail: () => (this.state.page = 'awaiting-email') },
     );
-    this.show(await this.registration.start());
+    let outcome = await this.registration.start();
+    this.show(outcome);
+    if (outcome.step === 'form' && outcome.field) {
+      // Not through `form`: after the wait for the email, the page draws the
+      // form anew.
+      await renderSettled();
+      document.getElementsByName(outcome.field)[0]?.focus();
+    }
   };
 
   private resendValidation = async () => {

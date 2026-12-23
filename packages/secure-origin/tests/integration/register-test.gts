@@ -372,6 +372,37 @@ module('Integration | register', function (hooks) {
     assert.dom(error('name')).doesNotExist();
   });
 
+  test('a name or email of only spaces is missing when its field is left', async function (assert) {
+    openServer(servers);
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    for (let [name, message] of [
+      ['name', 'Your name is missing'],
+      ['email', 'Email address is missing'],
+    ] as const) {
+      await fillIn(`[data-test-${name}-field]`, '   ');
+      await leaveField(
+        `[data-test-${name}-field]`,
+        '[data-test-password-field]',
+      );
+      assert.dom(error(name)).hasText(message);
+    }
+  });
+
+  test('correcting the password clears the error of a confirmation it now matches', async function (assert) {
+    openServer(servers);
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    await fillIn('[data-test-password-field]', 'different1');
+    await fillIn('[data-test-confirm-password-field]', PASSWORD);
+    await leaveField(
+      '[data-test-confirm-password-field]',
+      '[data-test-password-field]',
+    );
+    assert.dom(error('confirm-password')).hasText('Passwords do not match');
+    await fillIn('[data-test-password-field]', PASSWORD);
+    assert.dom(error('confirm-password')).doesNotExist();
+    assert.dom('[data-test-passwords-match]').exists();
+  });
+
   test('an empty form names each missing field under it and moves to the first', async function (assert) {
     openServer(servers);
     await render(<template><Register @signInURL='sign-in' /></template>);
@@ -592,6 +623,25 @@ module('Integration | register', function (hooks) {
       );
     });
 
+    test('a username changed and put back stops the form, and the next submit checks it', async function (assert) {
+      for (let value of ['takenx', 'taken']) {
+        username.value = value;
+        username.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      answer({
+        status: 400,
+        body: { errcode: 'M_USER_IN_USE', error: 'User ID already taken.' },
+      });
+      await settled();
+      assert.strictEqual(emails(), 0, 'no validation email goes out');
+      assert.dom('[data-test-register-btn]').isEnabled();
+
+      await click('[data-test-register-btn]');
+      assert.strictEqual(checks(), 2, 'the username is checked again');
+      assert.dom(error('username')).hasText('Username is already taken');
+      assert.strictEqual(emails(), 0, 'still no validation email');
+    });
+
     // As an autofill changes them: no event reports the new value.
     for (let [name, selector, value] of [
       ['email', '[data-test-email-field]', 'corrected@example.com'],
@@ -636,6 +686,8 @@ module('Integration | register', function (hooks) {
     await waitFor(error('username'));
     assert.dom(error('username')).hasText('Username is already taken');
     assert.dom('[data-test-register-form]').exists();
+    await settled();
+    assert.dom('[data-test-username-field] input').isFocused();
 
     // The server's answer stands: the next submit checks the username again.
     servers.matrix('GET register/available', () => ({
@@ -651,6 +703,26 @@ module('Integration | register', function (hooks) {
     );
   });
 
+  test('a username taken during the wait for the email is focused in the form drawn anew', async function (assert) {
+    openServer(servers);
+    servers.matrix('POST register', ({ auth }) =>
+      auth
+        ? {
+            status: 400,
+            body: { errcode: 'M_USER_IN_USE', error: 'User ID already taken.' },
+          }
+        : interactiveAuth([], OPEN_FLOWS),
+    );
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    let first = find('[data-test-register-form]');
+    await fillRegistration();
+    await click('[data-test-register-btn]');
+    await waitFor(error('username'));
+    await settled();
+    assert.notStrictEqual(find('[data-test-register-form]'), first);
+    assert.dom('[data-test-username-field] input').isFocused();
+  });
+
   test('an email address another account holds is refused on its field', async function (assert) {
     openServer(servers);
     servers.matrix('POST register/email/requestToken', () => ({
@@ -664,6 +736,8 @@ module('Integration | register', function (hooks) {
     assert
       .dom(error('email'))
       .hasText('Email address is already attached to a Boxel account');
+    await settled();
+    assert.dom('[data-test-email-field]').isFocused();
     await leaveField(
       '[data-test-email-field]',
       '[data-test-username-field] input',
