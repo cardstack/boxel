@@ -330,7 +330,8 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     // The sessions each visit of a job got, when every visit takes `visitMs`
-    // and answers `error`, if given. A job starts at most one visit ahead.
+    // and answers `error`, if given, and how many times the job released its
+    // hold on the prerender server. A job starts at most one visit ahead.
     async function sessionsOfEachVisit(
       runJob: (
         args: TaskArgs,
@@ -348,8 +349,9 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ) => Promise<unknown>,
       { visitMs, error }: { visitMs: number; error?: SerializedError },
-    ): Promise<string[]> {
+    ): Promise<{ used: string[]; releases: number }> {
       let mints = 0;
+      let releases = 0;
       let used: string[] = [];
       let elapsed = 0;
       Date.now = () => realNow() + elapsed;
@@ -400,7 +402,9 @@ module(basename(import.meta.filename), function (hooks) {
               },
             } as unknown as RenderVisitResponse;
           },
-          async releaseBatch() {},
+          async releaseBatch() {
+            releases++;
+          },
         } as unknown as Prerenderer,
         definitionLookup: {} as DefinitionLookup,
         virtualNetwork: new VirtualNetwork(),
@@ -428,7 +432,7 @@ module(basename(import.meta.filename), function (hooks) {
           laneFamily: null,
         },
       });
-      return used;
+      return { used, releases };
     }
 
     const jobs: Record<string, Parameters<typeof sessionsOfEachVisit>[0]> = {
@@ -470,7 +474,7 @@ module(basename(import.meta.filename), function (hooks) {
           await sessionsOfEachVisit(runJob, {
             visitMs: RENDER_SESSION_RENEWAL_MS,
           }),
-          ['sessions-1', 'sessions-2'],
+          { used: ['sessions-1', 'sessions-2'], releases: 1 },
         );
       });
 
@@ -483,7 +487,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
         assert.deepEqual(
           await sessionsOfEachVisit(runJob, { visitMs: 0, error: refusal }),
-          ['sessions-1', 'sessions-2'],
+          { used: ['sessions-1', 'sessions-2'], releases: 1 },
         );
       });
 
@@ -496,7 +500,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
         assert.deepEqual(
           await sessionsOfEachVisit(runJob, { visitMs: 0, error: refusal }),
-          ['sessions-1', 'sessions-1'],
+          { used: ['sessions-1', 'sessions-1'], releases: 1 },
         );
       });
     }
