@@ -91,10 +91,16 @@ export const netOf = fx\`def netOf(amount; pct): amount - amount * pct / 100;\`;
   'fields.gts': `
 import { FieldDef, field, contains } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
-import { rateLabel } from './rate-label';
 export class Price extends FieldDef {
   @field amount = contains(NumberField);
 }
+`,
+  // A subtype that only a card's file names.
+  'taxed-price.gts': `
+import { field, contains } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { Price } from './fields';
+import { rateLabel } from './rate-label';
 export class TaxedPrice extends Price {
   @field rate = contains(NumberField);
   label = rateLabel;
@@ -105,6 +111,7 @@ export class TaxedPrice extends Price {
 export { Price } from './fields';
 export { netOf } from './money';
 `,
+  'order-icon.gts': `export const OrderIcon = <template><svg viewBox="0 0 1 1"><path d="M0 0h1v1z" /></svg></template>;`,
   'document.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 export class Document extends CardDef {
@@ -118,8 +125,12 @@ import { bxl, jq } from '@cardstack/bxl';
 import { Document } from './document';
 import { Person } from './person';
 import { Price, netOf } from './index';
+import { FileDef } from '@cardstack/base/file-api';
+import { OrderIcon } from './order-icon';
 import { Badge } from './badge';
 export class Order extends Document {
+  static icon = OrderIcon;
+  @field receipt = linksTo(() => FileDef, { searchable: true });
   @field subtotal = contains(NumberField);
   @field price = contains(Price);
   @field total = contains(NumberField, { computeVia: bxl.with({ netOf })\`netOf(Subtotal; 10)\` });
@@ -171,7 +182,7 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     'Order',
     { price: { amount: 1, rate: 2 } },
     { customer: '../people/eve' },
-    { price: { adoptsFrom: { module: '../fields', name: 'TaxedPrice' } } },
+    { price: { adoptsFrom: { module: '../taxed-price', name: 'TaxedPrice' } } },
   ),
   'orders/dangling.json': card(
     '../order',
@@ -184,6 +195,12 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     'Order',
     {},
     { 'watchers.0': '../people/ann', 'watchers.1': '../people/none' },
+  ),
+  'orders/filed.json': card(
+    '../order',
+    'Order',
+    {},
+    { receipt: '../files/receipt.txt' },
   ),
   'orders/unread.json': card(
     '../order',
@@ -200,7 +217,10 @@ const READS: Record<string, string[]> = {
   'orders/subtypes.json': ['people/eve'],
   'orders/dangling.json': ['people/none', 'people/gone'],
   'orders/watched.json': ['people/ann', 'people/none'],
+  'orders/filed.json': ['files/receipt.txt'],
 };
+
+const FILES: Record<string, string> = { 'files/receipt.txt': 'paid' };
 
 function graphOf(modules: Record<string, string>): ModuleGraph {
   return new ModuleGraph({
@@ -231,20 +251,30 @@ function sourceOf(
 }
 
 const readsOf = (file: string): LinkedRead[] =>
-  (READS[file] ?? []).map((id) => ({
-    id: REALM + id,
-    kind: 'card',
-    resource: CARDS[`${id}.json`]?.data,
-  }));
+  (READS[file] ?? []).map((id) =>
+    id.startsWith('files/')
+      ? { kind: 'file', id: REALM + id }
+      : {
+          kind: 'card',
+          id: REALM + id,
+          resource: CARDS[`${id}.json`]?.data,
+        },
+  );
 
 // The dependencies of a card of one type, with the realm's own URL left off.
 async function depsOf(
   modules: Record<string, string>,
   adoptsFrom: CodeRef,
   reads: LinkedRead[] = [],
+  stored: Partial<LooseCardResource> = {},
 ) {
+  let resource = {
+    type: 'card',
+    ...stored,
+    meta: { adoptsFrom, ...stored.meta },
+  } as LooseCardResource;
   let { deps, renderEdgeModules } = await computeCardDeps(
-    sourceOf('card', { data: { type: 'card', meta: { adoptsFrom } } }, modules),
+    sourceOf('card', { data: resource }, modules),
     reads,
     graphOf(modules),
   );
@@ -415,6 +445,7 @@ export class A extends CardDef {
         // The card itself, read back through a cycle of links.
         read('card.json', CARDS['people/ann.json'].data),
         { id: `${REALM}photo.png`, kind: 'file' },
+        { id: `${REALM}none.csv`, kind: 'file', broken: true },
       ],
     );
     assert.deepEqual(deps, [
@@ -422,16 +453,122 @@ export class A extends CardDef {
       SEARCHABLE,
       './city',
       './employee',
+      './none.csv',
       './people/eve.json',
       './people/none.json',
       './person',
       './photo.png',
       './v1.5.json',
     ]);
+    assert.deepEqual(
+      renderEdge.filter((module) => module.startsWith('@cardstack/base/')),
+      [CARD_API, '@cardstack/base/png-image-def'],
+      'the render edge has the type of a file that exists',
+    );
     assert.true(
       renderEdge.includes('./badge'),
       'what the template of a linked card’s type imports is in the render edge',
     );
+  });
+
+  test('a card that can’t be built depends on the module at fault', async function (assert) {
+    let cardOf = (imports: string, body: string) => `
+import { CardDef, field, contains, containsMany, linksTo, StringField } from '@cardstack/base/card-api';
+${imports}
+export class A extends ${body}
+`;
+    let cases: [string, Record<string, string>, string[]][] = [
+      ['no module of its own', {}, ['./a']],
+      [
+        'no parent',
+        { 'a.gts': cardOf(`import { P } from './p';`, 'P {}') },
+        ['./a', './p'],
+      ],
+      [
+        'a field type that does not parse',
+        {
+          'a.gts': cardOf(
+            `import { F } from './f';`,
+            'CardDef { @field f = contains(F); }',
+          ),
+          'f.gts': 'export class {',
+        },
+        ['./a', './f'],
+      ],
+      [
+        'no icon',
+        {
+          'a.gts': cardOf(
+            `import { Icon } from './icon';`,
+            'CardDef { static icon = Icon; }',
+          ),
+        },
+        ['./a', './icon'],
+      ],
+    ];
+    for (let [why, modules, expected] of cases) {
+      let { deps } = await depsOf(modules, ref('./a', 'A'));
+      assert.deepEqual(
+        deps.filter((dep) => dep.startsWith('./')),
+        expected,
+        why,
+      );
+    }
+
+    // The value of `tags` stops the read before it gets to `f`, whose type
+    // only the file names.
+    let modules = {
+      'a.gts': cardOf(
+        `import { F } from './f';`,
+        'CardDef { @field tags = containsMany(StringField); @field f = contains(F); }',
+      ),
+      'f.gts': `import { FieldDef } from '@cardstack/base/card-api'; export class F extends FieldDef {}`,
+      'g.gts': `import { F } from './f'; export class G extends F {}`,
+    };
+    let stored = {
+      attributes: { tags: 'not a list', f: {} },
+      meta: { fields: { f: { adoptsFrom: ref('./g', 'G') } } },
+    } as unknown as LooseCardResource;
+    let { deps } = await depsOf(modules, ref('./a', 'A'), [], stored);
+    assert.deepEqual(
+      deps.filter((dep) => dep.startsWith('./')),
+      ['./a', './f', './g'],
+      'a stored value that does not fit',
+    );
+
+    let linked = await depsOf(MODULES, ref('./person', 'Person'), [
+      {
+        kind: 'card',
+        id: `${REALM}linked`,
+        resource: card('./gone', 'Gone').data,
+      },
+    ]);
+    assert.true(
+      ['./gone', './linked.json'].every((dep) => linked.deps.includes(dep)),
+      'a linked card whose type does not exist',
+    );
+  });
+
+  test('a module lookup that fails is tried again', async function (assert) {
+    let context = contextFor(REALM, MODULES);
+    let failures = 1;
+    let graph = new ModuleGraph({
+      ...context,
+      iconsURL: ICONS_URL,
+      async lookupModuleIR(identifier) {
+        if (identifier === `${REALM}city` && failures-- > 0) {
+          throw new Error('no answer');
+        }
+        return await context.lookupModuleIR(identifier);
+      },
+    });
+    let person = [ref(`${REALM}person`, 'Person')];
+    await assert.rejects(graph.schemaModules(person), /no answer/);
+    assert.deepEqual([...(await graph.schemaModules(person))].sort(), [
+      CARD_API,
+      `${REALM}city`,
+      `${REALM}person`,
+    ]);
   });
 
   test('a module’s IR lists every module its compiled code imports', async function (assert) {
@@ -483,6 +620,7 @@ export class Runner {
       permissions: { '*': ['read'] },
       fileSystem: {
         ...MODULES,
+        ...FILES,
         ...(CARDS as Record<string, any>),
       },
       onRealmSetup(args) {
@@ -503,7 +641,7 @@ export class Runner {
         error_doc: { message?: string } | null;
       }[];
       let graph = graphOf(MODULES);
-      let isModule = (dep: string) => !dep.endsWith('.json');
+      let isModule = (dep: string) => !/\.(json|txt)$/.test(dep);
       for (let file of Object.keys(CARDS)) {
         let row = rows.find(({ url }) => url === REALM + file);
         if (!row || row.error_doc) {
@@ -541,11 +679,23 @@ export class Runner {
                     sourceOf(other.replace(/\.json$/, ''), CARDS[other]),
                   ),
               ],
+              Object.keys(FILES).map((name) => REALM + name),
               graph,
             ),
             isModule,
             isSchemaModule: (dep) =>
-              ['person', 'city', 'order', 'document', 'index', 'money']
+              [
+                'person',
+                'employee',
+                'city',
+                'order',
+                'order-icon',
+                'document',
+                'index',
+                'fields',
+                'taxed-price',
+                'money',
+              ]
                 .map((name) => REALM + name)
                 .includes(dep),
           },

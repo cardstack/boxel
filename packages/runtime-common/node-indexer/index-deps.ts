@@ -9,13 +9,18 @@ import {
 } from '../definition-resolver/class-graph.ts';
 import type { ResolverContext } from '../definition-resolver/types.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
+import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import { TEMPLATE_EXPRESSION_MODULES } from '../module-ir/loads.ts';
 import type { ClassIR, ModuleIR, Ref } from '../module-ir/types.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
-import type { LooseCardResource } from '../resource-types.ts';
+import type { CardFields, LooseCardResource, Meta } from '../resource-types.ts';
 import { isBundledModule } from './bundled-modules.ts';
-import { readStoredFields, type CardContext } from './stored-fields.ts';
+import {
+  absoluteRef,
+  readStoredFields,
+  type CardContext,
+} from './stored-fields.ts';
 
 export interface ModuleGraphContext extends Pick<
   ResolverContext,
@@ -31,15 +36,17 @@ export interface CardSource extends CardContext {
 }
 
 // A link target that a formula or a searchable route read.
-export interface LinkedRead {
-  // The target's canonical identifier, as `CardContext.id` is, or a linked
-  // file's own.
-  id: string;
-  kind: 'card' | 'file';
-  // What the target's file holds. Absent for a linked file, and for a card
-  // that couldn't be read: the link is broken.
-  resource?: LooseCardResource;
-}
+export type LinkedRead =
+  | {
+      kind: 'card';
+      // The target's canonical identifier, as `CardContext.id` is.
+      id: string;
+      // What the target's file holds. Absent when it couldn't be read: the
+      // link is broken.
+      resource?: LooseCardResource;
+    }
+  // `broken` when there is no such file.
+  | { kind: 'file'; id: string; broken?: true };
 
 export interface CardDeps {
   // The index edge: a change to any of these re-indexes the card. Modules have
@@ -56,39 +63,64 @@ const SEARCHABLE_MODULE = '@cardstack/base/searchable';
 
 // Computes what a card's row depends on, given every link target the row's
 // values were read from. A target of a query field is never among them.
+//
+// A card whose definition can't be built, or whose stored values don't fit it,
+// has dependencies too: its error row is indexed again when one changes. The
+// same goes for a linked card. This throws only when a module can't be looked
+// up.
 export async function computeCardDeps(
   card: CardSource,
   reads: readonly LinkedRead[],
   graph: ModuleGraph,
 ): Promise<CardDeps> {
   let sources = [card];
+  let files: string[] = [];
   let targets = new Set<string>();
-  for (let { id, kind, resource } of reads) {
-    let target = id.replace(/\.json$/, '');
-    if (kind === 'file') {
-      targets.add(id);
-    } else if (target !== card.id) {
+  for (let read of reads) {
+    if (read.kind === 'file') {
+      targets.add(read.id);
+      if (!read.broken) {
+        files.push(read.id);
+      }
+      continue;
+    }
+    let target = read.id.replace(/\.json$/, '');
+    if (target !== card.id) {
       targets.add(`${target}.json`);
-      if (resource) {
-        sources.push({ ...card, id: rri(target), resource });
+      if (read.resource) {
+        sources.push({ ...card, id: rri(target), resource: read.resource });
       }
     }
   }
   let schema = await schemaModulesOf(sources, graph);
   return {
     deps: [...new Set([...schema, SEARCHABLE_MODULE, ...targets])].sort(),
-    renderEdgeModules: [...(await graph.importedModules(schema))].sort(),
+    renderEdgeModules: [
+      ...(await graph.importedModules([...schema, ...fileTypeModules(files)])),
+    ].sort(),
   };
 }
 
-// Every module that the types of the given cards import, directly or not. For
-// a card and all the cards it links to, read or not, this is the
+// Every module that the types of the given cards and files import, directly or
+// not. For a card and everything it links to, read or not, this is the
 // `staticImportGraph` that `compareIndexResults` takes.
 export async function staticImportGraph(
   cards: readonly CardSource[],
+  // Identifiers of files that exist.
+  files: readonly string[],
   graph: ModuleGraph,
 ): Promise<Set<string>> {
-  return await graph.importedModules(await schemaModulesOf(cards, graph));
+  return await graph.importedModules([
+    ...(await schemaModulesOf(cards, graph)),
+    ...fileTypeModules(files),
+  ]);
+}
+
+// The modules of the types that files get from their extensions. A template
+// renders a linked file by its own type, but the card's row is read by the
+// field's, so these are in the render edge only.
+function fileTypeModules(files: readonly string[]): string[] {
+  return files.map((id) => canonical(resolveFileDefCodeRef(rri(id)).module));
 }
 
 async function schemaModulesOf(
@@ -104,14 +136,41 @@ async function schemaModulesOf(
 // what the card depends on.
 async function typesUsedBy(card: CardSource): Promise<CodeRef[]> {
   let refs: CodeRef[] = [];
-  await readStoredFields(card.resource, {
-    ...card,
-    async lookupDefinition(ref) {
-      refs.push(ref);
-      return await card.lookupDefinition(ref);
-    },
-  });
-  return refs;
+  try {
+    await readStoredFields(card.resource, {
+      ...card,
+      async lookupDefinition(ref) {
+        refs.push(ref);
+        return await card.lookupDefinition(ref);
+      },
+    });
+    return refs;
+  } catch {
+    // The read stopped part way. The types it didn't get to are still in the
+    // file, and those of the declared fields are reached from the card's own.
+    return typesNamedIn(card.resource.meta, card.id);
+  }
+}
+
+// Every type that a card's `meta` names, whether or not the card has a field
+// for it.
+function typesNamedIn(
+  { adoptsFrom, fields }: Partial<Meta>,
+  cardId: RealmResourceIdentifier,
+): CodeRef[] {
+  let refs: CodeRef[] = [];
+  if (adoptsFrom) {
+    try {
+      refs.push(absoluteRef(adoptsFrom, cardId));
+    } catch {
+      // It names a package, which no realm serves.
+    }
+  }
+  let nested: CardFields[string][] = Object.values(fields ?? {});
+  return [
+    ...refs,
+    ...nested.flat().flatMap((meta) => typesNamedIn(meta, cardId)),
+  ];
 }
 
 // Follows modules to the ones they depend on, through their IRs, and so
@@ -119,7 +178,8 @@ async function typesUsedBy(card: CardSource): Promise<CodeRef[]> {
 // module the host bundles, and at one no realm serves.
 //
 // It keeps what it finds, so the cards of one type share the work of their
-// modules. It must not outlive the versions of the modules it read.
+// modules, but not a lookup that failed. It must not outlive the versions of
+// the modules it read.
 export class ModuleGraph {
   #context: ModuleGraphContext;
   #modules = new Map<string, Promise<{ id: string; ir?: ModuleIR }>>();
@@ -131,9 +191,9 @@ export class ModuleGraph {
   }
 
   // The modules that decide what the given types are: those that declare or
-  // re-export each class it extends, the type of each field, and each helper a
-  // formula names, and the same for each of those types. A linked type counts
-  // as a field's type does. A module that doesn't exist is one too, since
+  // re-export each class it extends, its icon, the type of each field, and each
+  // helper a formula names, and the same for each of those types. A linked type
+  // counts as a field's type does. A module that doesn't exist is one too, since
   // creating it changes the type.
   async schemaModules(refs: Iterable<CodeRef>): Promise<Set<string>> {
     let schemas = [...refs].map((ref) => {
@@ -141,13 +201,10 @@ export class ModuleGraph {
       while ('type' in ref) {
         ref = ref.card;
       }
-      let key = `${canonical(ref.module)} ${ref.name}`;
-      let schema = this.#schemas.get(key);
-      if (!schema) {
-        schema = this.#schemaOf(ref);
-        this.#schemas.set(key, schema);
-      }
-      return schema;
+      let { module, name } = ref;
+      return remember(this.#schemas, `${canonical(module)} ${name}`, () =>
+        this.#schemaOf({ module, name }),
+      );
     });
     return new Set((await Promise.all(schemas)).flatMap((s) => [...s]));
   }
@@ -208,12 +265,9 @@ export class ModuleGraph {
   }
 
   #importsOf(identifier: string): Promise<string[]> {
-    let imports = this.#imports.get(identifier);
-    if (!imports) {
-      imports = this.#readImports(identifier);
-      this.#imports.set(identifier, imports);
-    }
-    return imports;
+    return remember(this.#imports, identifier, () =>
+      this.#readImports(identifier),
+    );
   }
 
   async #readImports(identifier: string): Promise<string[]> {
@@ -236,12 +290,7 @@ export class ModuleGraph {
   // follow.
   #module(identifier: string): Promise<{ id: string; ir?: ModuleIR }> {
     let id = canonical(identifier);
-    let module = this.#modules.get(id);
-    if (!module) {
-      module = this.#readModule(id);
-      this.#modules.set(id, module);
-    }
-    return module;
+    return remember(this.#modules, id, () => this.#readModule(id));
   }
 
   async #readModule(id: RealmResourceIdentifier) {
@@ -257,10 +306,26 @@ export class ModuleGraph {
   }
 }
 
+// What `make` gives for a key, made once unless it rejects.
+function remember<T>(
+  made: Map<string, Promise<T>>,
+  key: string,
+  make: () => Promise<T>,
+): Promise<T> {
+  let value = made.get(key);
+  if (!value) {
+    value = make();
+    made.set(key, value);
+    value.catch(() => made.delete(key));
+  }
+  return value;
+}
+
 // Every reference that decides what a class is.
-function referencesOf({ extends: parent, fields }: ClassIR): Ref[] {
+function referencesOf({ extends: parent, icon, fields }: ClassIR): Ref[] {
   return [
     parent,
+    ...(icon && 'kind' in icon ? [icon] : []),
     ...fields.flatMap(({ type, options: { computeVia } }) => [
       type,
       ...(computeVia && 'with' in computeVia

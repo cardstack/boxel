@@ -55,7 +55,6 @@ export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
   'packages/runtime-common/card-operations/capability-wire.ts',
   'packages/runtime-common/card-operations/destination-covers.ts',
   'packages/runtime-common/card-operations/telemetry.ts',
-  'packages/runtime-common/constants.ts',
   'packages/runtime-common/definition-not-ready.ts',
   'packages/runtime-common/error.ts',
   'packages/runtime-common/export-identity-plugin.ts',
@@ -110,6 +109,8 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // import beyond the above.
   'packages/runtime-common/node-indexer',
   'packages/runtime-common/serializers',
+  'packages/runtime-common/constants.ts',
+  'packages/runtime-common/file-def-code-ref.ts',
   'packages/runtime-common/host-package-names.ts',
   'packages/runtime-common/internal-key.ts',
   'packages/runtime-common/paths.ts',
