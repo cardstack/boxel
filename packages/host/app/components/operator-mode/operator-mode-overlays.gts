@@ -12,12 +12,7 @@ import { velcro } from 'ember-velcro';
 import { TrackedSet } from 'tracked-built-ins';
 
 import type { BoxelDropdownAPI } from '@cardstack/boxel-ui/components';
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
-
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
@@ -47,6 +42,7 @@ import {
   AdornCheckmarkEmpty,
   AdornCheckmarkSelected,
 } from '@cardstack/host/components/adorn/adorn-select-checkmark';
+import ContextButton from '@cardstack/host/components/context-button';
 
 import SetWorkspacePinTool from '@cardstack/host/tools/set-workspace-pin';
 import { copyOpenableURLToClipboard } from '@cardstack/host/utils/clipboard';
@@ -207,7 +203,7 @@ export default class OperatorModeOverlays extends Overlays {
                     AdornCheckmarkSelected
                     AdornCheckmarkEmpty
                   }}
-                  @label='select card'
+                  @label='Select card'
                   type='button'
                   class='overlay-select-button'
                   {{! @glint-ignore (glint thinks toggleSelect is not in this scope but it actually is - we check for it in the condition above) }}
@@ -242,16 +238,18 @@ export default class OperatorModeOverlays extends Overlays {
          keep its hover handlers live. The flag shape, colors, and compact
          variant all live in the AdornLabel primitive — this class only
          carries the consumer's placement concerns. */
+      .overlay-type-label,
+      .overlay-select-button {
+        /* the teal ring cannot be seen on the teal label and stroke, and the
+           label and the card's corner clip a ring drawn outside the button */
+        --ring: var(--boxel-dark);
+        --host-outline-offset: -2px;
+      }
       .overlay-type-label {
         position: absolute;
         pointer-events: auto;
         z-index: 1;
       }
-      /* The "..." menu trigger and the selection toggle are now shared
-         ContextButtons (extra-small size, ghost variant). The menu icon
-         inherits the teal label's highlight-foreground color and the
-         hover/active background comes from the ghost variant, so the
-         rules below only carry the consumer's placement concerns. */
       .overlay-select-button {
         position: absolute;
         bottom: 0.25rem;

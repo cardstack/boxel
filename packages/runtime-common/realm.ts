@@ -5290,6 +5290,10 @@ export class Realm {
   #virtualNetwork: VirtualNetwork;
   #canonicalPaths: RealmPaths;
   #moduleEtagVariant: string;
+  // Whether `#moduleEtagVariant` names the installed transpiler packages. When
+  // it does, a shared-cache row compiled by other packages can't match a
+  // request, so a bulk clear leaves the shared cache alone.
+  #moduleEtagNamesTranspiler: boolean;
   #realmFor: ((url: URL) => Promise<ServedRealm | undefined>) | undefined;
   #callApi: CallApiSender | undefined;
   #policyWriteAuditor: PolicyWriteAuditor | undefined;
@@ -5626,6 +5630,7 @@ export class Realm {
     this.#moduleEtagVariant = transpilerIdentity
       ? `${MODULE_ETAG_VARIANT}-${transpilerIdentity}-${canonicalName}`
       : `${MODULE_ETAG_VARIANT}-${canonicalName}`;
+    this.#moduleEtagNamesTranspiler = Boolean(transpilerIdentity);
     this.#realmSecretSeed = secretSeed;
     this.#dbAdapter = dbAdapter;
     this.#adapter = adapter;
@@ -6697,7 +6702,7 @@ export class Realm {
     // — so a throw or hang in clearRealmDefinitions left the transpile-
     // cache rows live and the broadcasts unsent, and clients kept being
     // served pre-reindex bytes. Reorder so the synchronous, no-upstream-
-    // dependency work (L1 wipe, fire-and-forget L2 tombstone, broadcasts)
+    // dependency work (L1 wipe, any L2 tombstone, broadcasts)
     // happens first, and the awaited clearRealmDefinitions runs last
     // where its rejection or stall can no longer block the rest. The
     // broadcast helpers are fire-and-forget by design (the adapter call
@@ -7396,7 +7401,7 @@ export class Realm {
 
   __testOnlyClearCaches() {
     this.#dropAllSourceCacheEntries();
-    this.#dropAllTranspiledModuleCacheEntries();
+    this.#dropAllTranspiledModuleCacheEntries({ includingSharedCache: true });
     // Reset the transpile counter so each test reasons about its own
     // delta. Production never reads this counter — only the CS-11029
     // dedup tests do (CS-11029).
@@ -7572,15 +7577,30 @@ export class Realm {
   // just-cleared map (CS-11028). The per-path map is cleared because the
   // generations it held are no longer reachable — the global counter is
   // what catches in-flight snapshots after a wipe.
-  #dropAllTranspiledModuleCacheEntries(): void {
+  //
+  // The shared cache (`module_transpile_cache`) is emptied only when this
+  // realm's module validator doesn't name the transpiler packages, or when
+  // the caller asks for it. A shared row is served only when its validator
+  // matches the one built from the file as it now stands, and that validator
+  // names the transpiler packages, so a row compiled from an earlier version
+  // of the file or by other packages is compiled over like a miss. Keeping
+  // the rows spares every replica from compiling each module again after a
+  // from-scratch index or a deploy. Without the packages in the validator, a
+  // row an earlier installation compiled would match after an upgrade, so
+  // the rows go.
+  #dropAllTranspiledModuleCacheEntries(
+    opts: { includingSharedCache?: boolean } = {},
+  ): void {
     this.#transpiledModuleCache.clear();
     this.#transpiledModuleCacheGenerations.clear();
     this.#transpiledModuleCacheGlobalGeneration += 1;
     // CS-11029: same reason as #dropTranspiledModuleEntry — post-wipe
     // callers must not join a stale transpile.
     this.#inFlightTranspiles.clear();
-    // CS-11030: fire-and-forget bulk DELETE for the realm's L2 rows.
-    void this.#deleteAllTranspileCacheRows();
+    if (opts.includingSharedCache || !this.#moduleEtagNamesTranspiler) {
+      // CS-11030: fire-and-forget bulk DELETE for the realm's L2 rows.
+      void this.#deleteAllTranspileCacheRows();
+    }
   }
 
   #bumpTranspiledModuleCacheGeneration(path: LocalPath): void {

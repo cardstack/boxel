@@ -5,10 +5,12 @@ import type Owner from '@ember/owner';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
-import { BoxelButton, Modal } from '@cardstack/boxel-ui/components';
+import { BoxelButton } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import type { PolicyShareAuditEntry } from '@cardstack/runtime-common';
+
+import Modal from '@cardstack/host/components/modal';
 
 import type PolicyAuditConfirmationService from '@cardstack/host/services/policy-audit-confirmation';
 

@@ -1055,7 +1055,7 @@ export function getReader(
         );
       }
       if (!response!.ok) {
-        let responseText = '';
+        let responseText: string;
         try {
           responseText = await response!.text();
         } catch {

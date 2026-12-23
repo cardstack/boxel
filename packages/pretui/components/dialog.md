@@ -29,11 +29,12 @@ Entry/exit motion is pure CSS via `@starting-style`, so open state is encoded in
 
 ## Accessibility
 
-Governing pattern: APG **Dialog (Modal)**. What the platform supplies via `showModal()`: `role="dialog"` + `aria-modal` semantics, focus trap, Escape, background inertness, top-layer stacking. What Pretui supplies: `aria-label` from `@label`.
+Governing pattern: APG **Dialog (Modal)**. What the platform supplies via `showModal()`: `role="dialog"` + `aria-modal` semantics, focus trap, Escape, background inertness, top-layer stacking. What Pretui supplies: the accessible name, from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
 Honest gaps:
 
-- **`@label` is the only labelling route.** If you render a heading into `<:title>` there is no `aria-labelledby` wiring it to the dialog — you must _also_ pass `@label`, duplicating the string. Radix enforces a `Title` and warns when it is missing; Pretui does not warn.
+- **Name with `@label`, not an `aria-label` attribute**: with a `<:title>`, the title's `aria-labelledby` outranks the attribute.
+- **A dialog with neither `@label` nor `<:title>` is unnamed.** Radix enforces a `Title` and warns when it is missing; Pretui does not warn.
 - **No description wiring** (`aria-describedby`) for the body.
 - **No initial-focus control.** The browser focuses the first focusable descendant. There is no `@initialFocus` equivalent to Spectrum's autofocus handling, so a destructive confirm dialog will focus whatever comes first in DOM order, not necessarily "Cancel".
 - **Focus return on close** is the browser's default (back to the invoker) and is generally correct, but it is not asserted by the component — if the trigger unmounts while the dialog is open, focus is lost to `<body>`.

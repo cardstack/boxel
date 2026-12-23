@@ -87,6 +87,9 @@ export const createWorkspaceDescriptor = {
   level: 'write',
   target: 'caller',
   posture: { callers: 'user' },
+  // Through `/mcp`, each create also takes a token from the connection's
+  // `create-workspace` bucket. The route's adapter takes no bucket.
+  limits: { bucket: 'create-workspace' },
 } as const satisfies ServerDescriptor<'user'>;
 
 // What the procedure reads and writes: what `createRealm` makes a realm with,

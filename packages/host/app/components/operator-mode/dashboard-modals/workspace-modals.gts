@@ -8,12 +8,12 @@ import { Button } from '@cardstack/pretui/components/button';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 import pluralize from 'pluralize';
 
-import { RealmIcon } from '@cardstack/boxel-ui/components';
 import { Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import { modalFocusTrapOptions } from '@cardstack/host/lib/modal-focus-trap';
 import type { EnhancedRealmInfo } from '@cardstack/host/services/realm';
 

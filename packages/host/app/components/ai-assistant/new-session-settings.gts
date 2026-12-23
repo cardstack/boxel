@@ -2,7 +2,9 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import Component from '@glimmer/component';
 
-import { Button, ContextButton } from '@cardstack/boxel-ui/components';
+import { Button } from '@cardstack/boxel-ui/components';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 interface Signature {
   Args: {
@@ -49,7 +51,7 @@ export default class NewSessionSettings extends Component<Signature> {
           @icon='close'
           @variant='ghost'
           @size='small'
-          @label='close new session options'
+          @label='Close new session options'
           class='new-session-settings-close-button'
           data-test-new-session-settings-close-button
           {{on 'click' @onClose}}
