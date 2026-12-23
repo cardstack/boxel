@@ -8,6 +8,7 @@ scope:
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/realm.ts
   - packages/bxl/src/index.ts
+  - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
   - packages/bxl/README.md
   - docs/card-definition-syntax.md
@@ -189,7 +190,11 @@ of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
   `bxl-interpolation`. BXL's own `\(…)` interpolation is read.
 - A helper is a BXL `def` in an exported `fx` or `jq` literal, exported under
   its `def` name; any other export name is rejecting with
-  `helper-name-mismatch`.
+  `helper-name-mismatch`. A literal passed as a helper that holds anything but
+  one `def` is rejecting with `helper-not-one-def`, and a `def` that a
+  readable call can't reach because a builtin has its name is rejecting with
+  `helper-shadows-builtin`.
+- A formula or helper that isn't valid BXL is rejecting with `bxl-syntax`.
 - The `bxl.with` argument MUST be an object literal with no spread whose
   values are named-import bindings or `ns.name` on a namespace import, or it
   is rejecting with `with-not-literal`. Each key MUST equal its helper's
@@ -198,7 +203,9 @@ of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
   Any other name is rejecting with `unknown-helper`. Inside a formula,
   `ns.name` is a field path, never a helper.
 - The helper call graph MUST be acyclic. A helper that calls itself, directly
-  or through others, is rejecting with `recursive-helper`.
+  or through others, is rejecting with `recursive-helper`. A `def` written
+  inside a formula or helper that recurses is rejecting with the `derive`
+  profile's code.
 - Every formula and every helper it reaches MUST pass BXL's `derive` profile.
   A failure is rejecting with the profile's own code.
 
@@ -217,9 +224,9 @@ for it. The codes have these owners:
   them, and narrows `serializer-override` to the four hooks in §1.6, so a
   realm `[primitive]` is read (ADR 065 §1.2).
 - **Resolver:** `non-realm-definition`, `unknown-serializer`,
-  `helper-name-mismatch`, `with-key-mismatch`, `unknown-helper`,
-  `recursive-helper` and the `derive` profile's codes. Lint MAY report them
-  too.
+  `helper-name-mismatch`, `helper-not-one-def`, `helper-shadows-builtin`,
+  `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
+  the `derive` profile's codes. Lint MAY report them too.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.

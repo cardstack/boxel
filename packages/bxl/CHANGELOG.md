@@ -12,6 +12,12 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`analyzeBxlFormula`.** Takes a formula's source and mode (`tag`, `fx` or
+  `jq`), its `with` helpers' sources and the labels it compiles with, and returns
+  the dotted field paths it reads, directly or through its helpers'
+  parameters, the helpers it reaches, and its violations with stable codes,
+  without running anything.
+
 - **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
   or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
   `bxl` tag or `bxl(fx/jq, { as })` call with those helpers in scope:
