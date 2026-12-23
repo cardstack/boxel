@@ -12,7 +12,11 @@ import {
   baseRealmRRI,
   PREFIX_REALM_PREFIXES,
 } from '../realm-prefixes.ts';
-import type { ResolutionError, ResolverContext } from './types.ts';
+import type {
+  PlatformIconSpecifier,
+  ResolutionError,
+  ResolverContext,
+} from './types.ts';
 
 const CARD_API = `${baseRealmRRI}card-api`;
 
@@ -51,7 +55,7 @@ export interface Lineage {
 
 export class ResolutionFailure extends Error {
   error: ResolutionError;
-  constructor(module: RealmResourceIdentifier, message: string) {
+  constructor(module: ResolutionError['module'], message: string) {
     super(message);
     this.error = { module, message };
   }
@@ -93,6 +97,10 @@ const PLATFORM_ICON_MODULE =
 // through their index.
 const IMPORTABLE_ICON_MODULE =
   /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons)$/;
+
+function isPlatformIcon(module: string): module is PlatformIconSpecifier {
+  return PLATFORM_ICON_MODULE.test(module);
+}
 
 // Where a name is declared: in the module whose IR this is, under `local`.
 type Declaration =
@@ -144,10 +152,15 @@ export class ClassGraph {
     from: ModuleIR,
     forIcon: boolean,
   ): Promise<ModuleIR | undefined> {
-    let identifier = realmModule(specifier, from);
+    let identifier: ResolutionError['module'] | undefined = realmModule(
+      specifier,
+      from,
+    );
     if (identifier === undefined && forIcon) {
-      let icon = canonical(specifier);
-      identifier = IMPORTABLE_ICON_MODULE.test(icon) ? icon : undefined;
+      let icon = trimExecutableExtension(specifier);
+      if (isPlatformIcon(icon) && IMPORTABLE_ICON_MODULE.test(icon)) {
+        identifier = icon;
+      }
     }
     if (identifier === undefined) {
       return undefined;
@@ -156,12 +169,12 @@ export class ClassGraph {
   }
 
   async #module(
-    identifier: RealmResourceIdentifier,
+    identifier: ResolutionError['module'],
     why: string,
   ): Promise<ModuleIR | undefined> {
     let pending = this.#modules.get(identifier);
     if (!pending) {
-      pending = PLATFORM_ICON_MODULE.test(identifier)
+      pending = isPlatformIcon(identifier)
         ? this.#context.lookupIconModuleIR(identifier)
         : this.#context.lookupModuleIR(identifier);
       this.#modules.set(identifier, pending);
@@ -211,13 +224,11 @@ export class ClassGraph {
     }
     let name = exportNamedBy(icon);
     let found = await this.#findDeclaration(source, name, true);
-    if (!found && PLATFORM_ICON_MODULE.test(moduleOf(source))) {
+    let module = moduleOf(source);
+    if (!found && isPlatformIcon(module)) {
       // The host's packages throw for a name they don't export. A realm's
       // module gives undefined.
-      throw new ResolutionFailure(
-        moduleOf(source),
-        `${moduleOf(source)} does not export ${name}`,
-      );
+      throw new ResolutionFailure(module, `${module} does not export ${name}`);
     }
     return found?.kind === 'declared' ? found.ir.icons[found.local] : undefined;
   }

@@ -16,6 +16,7 @@ import {
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import type {
+  PlatformIconSpecifier,
   RejectReason,
   ResolvedDefinition,
   ResolverContext,
@@ -973,14 +974,14 @@ export const Plain = enumField(StringField, { options: [] });
 export class Bare extends CardDef {}
 `,
       };
-      let markupOf = async (specifier: string) => {
-        let ir = (await lookupPlatformIconModuleIR(rri(specifier))) as ModuleIR;
+      let markupOf = async (specifier: PlatformIconSpecifier) => {
+        let ir = (await lookupPlatformIconModuleIR(specifier)) as ModuleIR;
         return Object.values(ir.icons)[0];
       };
       let own = `<svg viewBox='0 0 1 1'><path d='M0 0h1' /></svg>`;
       let dot = `<svg viewBox='0 0 2 2'><circle r='1' /></svg>`;
       let square = `<svg viewBox='0 0 4 4'><rect width='4' height='4' /></svg>`;
-      let boxelIcons = '@cardstack/boxel-icons/';
+      let boxelIcons = '@cardstack/boxel-icons/' as const;
       let module = `${REALM}cards`;
       let expected: Record<string, [svg: string, from: unknown]> = {
         Local: [own, { module, name: 'Local' }],

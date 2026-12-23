@@ -65,9 +65,18 @@ export type RejectCode = UnreadReason | (typeof resolverReasons)[number];
 // or doesn't exist, or doesn't export the name asked of it.
 export interface ResolutionError {
   message: string;
-  // The module at fault, without its extension.
-  module: RealmResourceIdentifier;
+  // The module at fault, without its extension. It is a platform icon's when
+  // that icon doesn't exist or doesn't export the name asked of it.
+  module: RealmResourceIdentifier | PlatformIconSpecifier;
 }
+
+// One of the platform's icon modules, or the index that re-exports
+// `boxel-ui`'s, without an extension. It is a package specifier, not a realm
+// identifier: no realm serves it, so a VirtualNetwork can't resolve it.
+export type PlatformIconSpecifier =
+  | `@cardstack/boxel-icons/${string}`
+  | '@cardstack/boxel-ui/icons'
+  | `@cardstack/boxel-ui/icons/${string}`;
 
 // Every export of a module that is a definition, by its exported name. An
 // export that isn't one, such as a component or a function, has no entry.
@@ -94,12 +103,10 @@ export interface ResolverContext {
   lookupModuleIR(
     identifier: RealmResourceIdentifier,
   ): Promise<ModuleIR | 'missing' | 'non-realm'>;
-  // The IR of one of the platform's icon modules, which no realm serves: an
-  // icon of `@cardstack/boxel-icons/` or `@cardstack/boxel-ui/icons/`, or the
-  // `@cardstack/boxel-ui/icons` index. The identifier is in that form, without
-  // an extension, and the IR's `moduleURL` must be too, but for its extension.
+  // The IR of one of the platform's icon modules. The IR's `moduleURL` must be
+  // the specifier with the extension of the module's source.
   lookupIconModuleIR(
-    identifier: RealmResourceIdentifier,
+    specifier: PlatformIconSpecifier,
   ): Promise<ModuleIR | 'missing'>;
   // `lowerOperationDeclarations` from `card-operations`. It is passed in
   // because it reaches most of runtime-common, which `indexer_version`
