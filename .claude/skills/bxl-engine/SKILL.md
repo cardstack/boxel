@@ -815,12 +815,12 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
 `js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
-`js_min/2` and `js_index/2`. They reproduce JavaScript's `Boolean(v)`,
-`String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other arithmetic
-operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max` and
-`min`, and `v[n]` on a string, array or object, coercions included, for the
-translator that turns JavaScript `computeVia` bodies into BXL: a translation
-must give the value the JavaScript did, and BXL's own rules differ in
+`js_min/2`, `js_index/2` and `js_join/2`. They reproduce JavaScript's
+`Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
+arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
+and `min`, `v[n]` on a string, array or object, and an array's
+`join(separator)`, coercions included, for the translator that turns
+JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
 prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
 rounds `-2.5` to `-3` where `Math.round` gives `-2`, `null * 2` fails where
@@ -842,11 +842,12 @@ to call them.
   resolves them, and they are classified `boundedScalar`, so `derive` allows
   them explicitly rather than by the unclassified default.
 - Each yields exactly once, so all of them are in
-  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body stays on the
-  compiled scalar path.
-- `js_string` walks arrays element by element instead of calling `String()`
-  on them, so its Date refusal reaches a Date nested in an array.
-  `String([date])` would quietly give the host-zone string, and a coverage
+  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body of nothing but
+  paths and calls to them stays on the compiled scalar path. An `if`, a
+  template literal or a list method sends the body to the streaming evaluator.
+- `js_string` and `js_join` walk arrays element by element instead of calling
+  `String()` or `join` on them, so the Date refusal reaches a Date nested in
+  an array. `String([date])` would quietly give the host-zone string, and a coverage
   case pins the refusal.
 - `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
   dispatch as helpers and take `,` or `;` between arguments. Without that
@@ -899,6 +900,13 @@ translation can still differ from the JavaScript. Its tests
 (`runtime-common/tests/computed-translator-test.ts`) run each fixture body as
 JavaScript for the expected value, so a fixture can't ratify a wrong
 translation.
+
+Every translated read of a card field is a path from `.`, so `.` has to stay
+the card. A list callback therefore binds its item with
+`.items[] as $item | …` rather than piping into it. `reduce` is the one form
+where jq replaces `.`, with the accumulator, so inside its body a card field
+reads through `$card`, bound before the `reduce`. A new form that changes `.`
+needs the same treatment, or its card reads silently read something else.
 
 ## Key files
 
