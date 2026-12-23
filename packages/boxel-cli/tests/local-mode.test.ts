@@ -10,6 +10,11 @@ const IMPORT_TIME_FIXTURE_DIR = resolve(
   'fixtures',
   'local-mode-import-time',
 );
+const RELATIVE_IMPORTS_FIXTURE_DIR = resolve(
+  import.meta.dirname,
+  'fixtures',
+  'local-mode-relative-imports',
+);
 
 // Where `resolveHostDistDir` looks, in its order of preference. Local mode
 // runs the host's compiled test bundle in a real browser, so without one there
@@ -91,6 +96,29 @@ describe.skipIf(!dist)('local-mode `boxel test`', () => {
       expect(result.status).toBe('passed');
       expect(result.passedCount).toBe(1);
       expect(result.testFiles).toEqual(['sample.test.gts']);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // Pret UI's own CI runs `boxel test` on packages/pretui, so the workspace can
+  // hold a module at the same path as one the host bundles. The fixture does:
+  // its relative import has to load the workspace's file, while base keeps the
+  // Pret UI that ships with the CLI. Otherwise that CI would test the Pret UI
+  // in the CLI it installs, not the change under test.
+  it(
+    "loads a workspace's relative imports from its source, not the bundled Pret UI",
+    async () => {
+      let result = await runTestsLocally({
+        workspaceDir: RELATIVE_IMPORTS_FIXTURE_DIR,
+      });
+
+      expect(
+        result.failures.map((f) => `${f.module} > ${f.testName}: ${f.message}`),
+      ).toEqual([]);
+      expect(result.errorMessage).toBeUndefined();
+      expect(result.status).toBe('passed');
+      expect(result.passedCount).toBe(2);
+      expect(result.testFiles).toEqual(['components/icon-button.test.gts']);
     },
     RUN_TIMEOUT_MS,
   );
