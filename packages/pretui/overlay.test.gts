@@ -171,6 +171,15 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
       await triggerEvent(panel, 'pointerdown');
       await click(panel);
       assert.strictEqual(sink.calls, 1, `${panel} closes on a backdrop click`);
+
+      q(text)!.addEventListener('pointerdown', (e) => e.stopPropagation());
+      await triggerEvent(text, 'pointerdown');
+      await triggerEvent(panel, 'click');
+      assert.strictEqual(
+        sink.calls,
+        1,
+        `${panel} sees a press whose propagation its content stops`,
+      );
     }
   });
 

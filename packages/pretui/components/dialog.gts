@@ -118,6 +118,7 @@ export class Dialog extends Component<DialogSignature> {
           padding: var(--space-6, 19px);
         }
         .pretui-dialog-title {
+          overflow-wrap: break-word;
           font-size: var(--text-heading, 19px);
           font-weight: var(--weight-heading, 700);
           letter-spacing: var(--track-heading, -0.02em);

@@ -9,9 +9,9 @@
 // @starting-style (Motion Rule: encodes open state; reduced-motion gets the
 // end state).
 //
-// Pretui — overlay plumbing shared by Popup, Dialog, Drawer and Popover:
-// placement aliases, the measuring anchor modifier, the open-arg aliases and
-// the native <dialog> modal behaviour. Not a component.
+// Pretui — overlay plumbing shared by Popup, Dialog, Drawer,
+// CommandPalette, and Popover: placement aliases, the measuring anchor modifier,
+// the open-arg aliases, and the native <dialog> modal behavior. Not a component.
 import { modifier } from 'ember-modifier';
 import { emit, firstDefined } from '../pretui-primitives';
 
@@ -404,7 +404,7 @@ export const modalBehavior = modifier(
   },
 );
 
-/** The args every modal layer (Dialog, Drawer) takes for opening and closing. */
+/** The args a modal layer takes for opening and closing. */
 export type ModalArgs = OpenArgs & {
   onClose?: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -412,7 +412,7 @@ export type ModalArgs = OpenArgs & {
 };
 
 /**
- * The open state and dismissal Dialog and Drawer share, handed to
+ * The open state and dismissal every modal layer shares, handed to
  * `modalBehavior` as its listeners. Escape and a backdrop click both ask the
  * caller to close through `@onClose` and `@onOpenChange(false)`, or do nothing
  * when `@dismissible` is false; the platform never closes the element itself.
