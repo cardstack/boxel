@@ -687,6 +687,7 @@ export default class ResultSection extends Component<Signature> {
                       class={{cn
                         'realm-name'
                         realm-name--compact=@isCompact
+                        realm-name--multi-select=@multiSelect
                         boxel-ellipsize=@isCompact
                       }}
                       data-test-realm-name
@@ -744,6 +745,7 @@ export default class ResultSection extends Component<Signature> {
                         class={{cn
                           'realm-name'
                           realm-name--compact=@isCompact
+                          realm-name--multi-select=@multiSelect
                           boxel-ellipsize=@isCompact
                         }}
                         data-test-realm-name
@@ -913,8 +915,8 @@ export default class ResultSection extends Component<Signature> {
         align-items: self-end;
       }
       /* A selected tile's checkmark hangs below the tile's bottom-right corner,
-         so a long caption wraps before reaching it. */
-      .realm-name:not(.realm-name--compact) {
+         so a long caption wraps before reaching it. Only multi-select shows it. */
+      .realm-name--multi-select:not(.realm-name--compact) {
         padding-inline-end: var(--boxel-sp);
       }
       .realm-name--compact {
