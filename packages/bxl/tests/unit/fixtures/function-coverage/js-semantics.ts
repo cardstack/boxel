@@ -312,15 +312,44 @@ export const jsSemanticsCases: CoverageCase[] = [
       }),
     ),
   ),
-  ...['constructor', '0', 1.5, -1].map(
-    (index): CoverageCase => ({
-      covers: 'js_index/2',
-      // Only a non-negative integer indexes, so no key reaches a prototype.
-      source: 'js_index(.value; .index)',
-      input: { value: { constructor: 'own', '0': 'zero' }, index },
-      throws: /js_index takes a non-negative integer index/,
-    }),
+  ...[
+    { constructor: 'own', '0': 'zero', '1.5': 'half', true: 'yes', null: 'no' },
+    ['first', 'second'],
+    'Sample',
+  ].flatMap((value) =>
+    ['constructor', '0', '00', 'length', '', 0, -0, 1.5, -1, NaN, true, null]
+      .concat([10n, ['0'], [], {}] as any[])
+      // The keys only a prototype holds are below.
+      .filter(
+        (key) => key !== 'constructor' || Object.hasOwn(Object(value), key),
+      )
+      .map(
+        (key): CoverageCase => ({
+          covers: 'js_index/2',
+          source: 'js_index(.value; .key)',
+          input: { value, key },
+          expected: (value as any)[key as any] ?? null,
+        }),
+      ),
   ),
+  ...['toString', 'constructor', '__proto__'].flatMap((key) =>
+    [{}, [], 'Sample', 5].map(
+      (value): CoverageCase => ({
+        covers: 'js_index/2',
+        // Only a property of the value's own is read, where JavaScript goes
+        // on to its prototype.
+        source: 'js_index(.value; .key)',
+        input: { value, key },
+        expected: null,
+      }),
+    ),
+  ),
+  {
+    covers: 'js_index/2',
+    source: 'js_index(.value; .key)',
+    input: { value: {}, key: date },
+    throws: /host time zone/,
+  },
   ...[
     [],
     ['a'],

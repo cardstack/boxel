@@ -969,7 +969,7 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_min/2`, `js_index/2` and `js_join/2`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, and an array's
+and `min`, `v[key]` on a string, array or object, and an array's
 `join(separator)`, coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`

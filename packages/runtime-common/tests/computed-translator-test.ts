@@ -1305,6 +1305,185 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
   },
 };
 
+// Constants at the top level of a module, and lookup tables. `helpers` is as
+// in the fixtures above, and left out when the body reaches none.
+const translatesConstants: Record<
+  string,
+  Omit<TranslatesHelpers, 'helpers'> & Partial<TranslatesHelpers>
+> = {
+  'a lookup with a fallback': {
+    modules: {
+      card: "const LABELS: Record<string, string> = { open: 'Open', 'in-review': 'In review', constructor: 'Own' };",
+    },
+    source: "function () { return LABELS[this.status] ?? 'Unknown'; }",
+    bxl: '{"open": "Open", "in-review": "In review", "constructor": "Own"} as $LABELS | ((js_index($LABELS; .status)) as $value | if $value == null then "Unknown" else $value end)',
+    inputs: [
+      { status: 'open' },
+      { status: 'in-review' },
+      { status: 'constructor' },
+      { status: 'gone' },
+      { status: '' },
+      { status: null },
+      { status: 0 },
+    ],
+  },
+  'number, boolean and list keys': {
+    modules: {
+      card: "const NAMES = { 1: 'one', 0.5: 'half', '-1': 'minus', true: 'yes', false: 'no', 'a,b': 'both' };",
+    },
+    source: 'function () { return NAMES[this.key]; }',
+    bxl: '{"1": "one", "0.5": "half", "-1": "minus", "true": "yes", "false": "no", "a,b": "both"} as $NAMES | js_index($NAMES; .key)',
+    inputs: [1, 1.0, 0.5, -1, 2, true, false, '1', '01', ['a', 'b'], [1]].map(
+      (key) => ({ key }),
+    ),
+  },
+  'a computed index into a list, and its length': {
+    modules: { card: "const MONTHS = ['Jan', 'Feb', 'Mar'] as const;" },
+    source:
+      'function () { return [MONTHS[this.month - 1], MONTHS[this.key], MONTHS[1], MONTHS[9], MONTHS.length]; }',
+    bxl: '["Jan", "Feb", "Mar"] as $MONTHS | [js_index($MONTHS; js_sub(.month; 1)), js_index($MONTHS; .key), "Feb", null, 3]',
+    inputs: [
+      { month: 1, key: '2' },
+      { month: 3, key: 'length' },
+      { month: 0, key: '02' },
+      { month: 1.5, key: -0 },
+      { month: 4, key: null },
+    ],
+  },
+  'a table of objects, one of lists and a lookup in a lookup': {
+    modules: {
+      card: `const TYPES = { bank: { label: 'Bank', tags: ['a', 'b'] }, cash: { label: null } };
+        const RATES = { eu: { low: 1, high: -2.5 }, us: 'none' };`,
+    },
+    source:
+      'function () { return [TYPES[this.type]?.label, TYPES[this.type]?.tags?.[this.i], RATES[this.zone]?.[this.band], RATES[this.zone]?.low]; }',
+    bxl: '{"bank": {"label": "Bank", "tags": ["a", "b"]}, "cash": {"label": null}} as $TYPES | {"eu": {"low": 1, "high": -2.5}, "us": "none"} as $RATES | [(js_index($TYPES; .type)).label, js_index((js_index($TYPES; .type)).tags; .i), js_index(js_index($RATES; .zone); .band), js_index(js_index($RATES; .zone); "low")]',
+    inputs: [
+      { type: 'bank', i: 1, zone: 'eu', band: 'high' },
+      { type: 'cash', i: 0, zone: 'us', band: 0 },
+      { type: 'gone', i: 0, zone: 'gone', band: 'low' },
+    ],
+  },
+  'names destructured from a table and from a lookup': {
+    modules: { card: "const T = { a: { n: 1 }, b: 'x' };" },
+    source:
+      'function () { const { b, gone } = T; const { n } = T[this.k]; return [b, gone, n]; }',
+    bxl: '{"a": {"n": 1}, "b": "x"} as $T | $T.b as $b | $T.gone as $gone | (js_index($T; .k)) as $value | (js_index($value; "n")) as $n | [$b, $gone, $n]',
+    inputs: [{ k: 'a' }, { k: 'b' }],
+  },
+  "a key that JavaScript doesn't evaluate, which would fail": {
+    modules: { card: "const T = { a: { x1: 'one' } };" },
+    source: "function () { return T[this.k]?.['x' + this.n] ?? 'none'; }",
+    bxl: '{"a": {"x1": "one"}} as $T | ((((js_index($T; .k)) as $table | if $table == null then null else js_index($table; js_add("x"; .n)) end)) as $value | if $value == null then "none" else $value end)',
+    inputs: [
+      { k: 'a', n: 1 },
+      // `js_add` refuses to join a date to a string.
+      { k: 'gone', n: new Date(0) },
+    ],
+  },
+  'literals where they are read, by name and by a constant key': {
+    modules: {
+      card: `let RATE = 0.2; const FIELD = 'total'; const URL = 'https://example.com/"q"';
+        const LIMITS = { max: -1, on: false, none: null, rate: { eu: 5 }, total: 7 };`,
+    },
+    source:
+      'function () { return [this[FIELD] * RATE, `${URL}/${this.id}`, LIMITS.max, LIMITS.on, LIMITS.none, LIMITS.gone, LIMITS.rate.eu, LIMITS[FIELD]]; }',
+    bxl: '[js_mul(.total; 0.2), "https://example.com/\\"q\\"/\\(js_string(.id))", -1, false, null, null, 5, 7]',
+    inputs: [{ total: 10, id: 'x' }],
+  },
+  'constants on one side of an equality and in a switch': {
+    modules: {
+      card: "const DONE = 'done'; const STATES = { open: 'open', held: 'held' };",
+    },
+    source: `function () {
+      if (this.a === DONE) return 1;
+      switch (this.a) { case STATES.open: return 2; case STATES.held: return 3; }
+      return this.a !== DONE;
+    }`,
+    bxl: 'if (.a == "done") then 1 else if .a == "open" then 2 else if .a == "held" then 3 else (.a != "done") end end end',
+    inputs: [
+      { a: 'done' },
+      { a: 'open' },
+      { a: 'held' },
+      { a: 'x' },
+      { a: null },
+    ],
+  },
+  'list methods on a constant list': {
+    modules: {
+      card: "const ROLES = [{ id: 1, name: 'Admin' }, { id: 2, name: 'Guest' }];",
+    },
+    source:
+      "function () { return ROLES.filter((r) => r.id > this.n).map((r) => r.name).join('/'); }",
+    bxl: '[{"id": 1, "name": "Admin"}, {"id": 2, "name": "Guest"}] as $ROLES | js_join([[$ROLES[] as $r | if js_lt(.n; $r.id) then $r else empty end][] as $r_2 | $r_2.name]; "/")',
+    inputs: [{ n: 0 }, { n: 1 }, { n: 5 }],
+  },
+  'imported constants, through a namespace, a re-export and a default': {
+    modules: {
+      card: "import { LABELS as names, MAX } from './index'; import * as c from './constants'; import table from './table';",
+      index: "export * from './constants';",
+      constants:
+        "export const LABELS = { a: 'A' }; export const MAX = 9; export const KINDS = { b: 'B' };",
+      table: "export default { x: 'X' };",
+    },
+    source:
+      'function () { return [names[this.k], this.n > MAX, c.KINDS[this.k], c.KINDS.b, c.MAX, table[this.k]]; }',
+    bxl: '{"a": "A"} as $names | {"b": "B"} as $KINDS | {"x": "X"} as $table | [js_index($names; .k), js_lt(9; .n), js_index($KINDS; .k), "B", 9, js_index($table; .k)]',
+    inputs: [
+      { k: 'a', n: 10 },
+      { k: 'b', n: 9 },
+      { k: 'x', n: null },
+    ],
+  },
+  "a helper's own constants, and one as a parameter's default": {
+    modules: {
+      card: "import { tagOf } from './labels'; const LABELS = 'mine';",
+      labels: `import { UNIT } from './units';
+        const LABELS = { a: 'A' };
+        export const tagOf = (key, unit = UNIT) => (LABELS[key] ?? key) + unit;`,
+      units: "export const UNIT = 'km';",
+    },
+    source: 'function () { return tagOf(this.k) + LABELS; }',
+    bxl: 'js_add(tagOf(.k; "km"); "mine")',
+    helpers: {
+      tagOf: {
+        from: 'labels tagOf',
+        bxl: 'def tagOf($key; $unit): {"a": "A"} as $LABELS | js_add(((js_index($LABELS; $key)) as $value | if $value == null then $key else $value end); $unit);',
+      },
+    },
+    inputs: [{ k: 'a' }, { k: 'b' }],
+  },
+  'a table read inside a reduce, a callback and a local name': {
+    modules: { card: 'const POINTS = { a: 1, b: 2 };' },
+    source:
+      'function () { const points = POINTS; return this.xs.reduce((sum, x) => sum + (points[x] ?? this.other), 0); }',
+    bxl: '{"a": 1, "b": 2} as $POINTS | $POINTS as $points | if .xs == null then null else (. as $card | reduce .xs[] as $x (0; . as $sum | js_add($sum; ((js_index($points; $x)) as $value | if $value == null then $card.other else $value end)))) end',
+    inputs: [{ xs: ['a', 'b', 'c'], other: 10 }],
+  },
+  'a lookup table the body declares': {
+    modules: { card: '' },
+    source:
+      "function () { const colors = { hot: 'red', cold: 'blue' }; const days = ['Mon', 'Tue']; return (colors[this.t] || 'grey') + days[this.d]; }",
+    bxl: '({"hot": "red", "cold": "blue"}) as $colors | ["Mon", "Tue"] as $days | js_add(((js_index($colors; .t)) as $value | if js_truthy($value) then $value else "grey" end); js_index($days; .d))',
+    inputs: [
+      { t: 'hot', d: 0 },
+      { t: 'gone', d: 1 },
+    ],
+  },
+  'tables that code copies, or reads, without changing them': {
+    modules: {
+      card: `export const ORDER = ['b', 'a']; const BASE = { a: 1 };
+        const sorted = [...ORDER].sort(); const keys = Object.keys(BASE).sort();
+        const mapped = ORDER.map((o) => o).reverse(); const merged = Object.assign({}, BASE);
+        const copy = { ...BASE }; copy.b = 2; let n = BASE.a; n += 1;
+        function show(BASE) { BASE.a = 2; } show({}); class Other { ORDER = []; clear() { this.ORDER.pop(); } }`,
+    },
+    source: 'function () { return [ORDER[this.i], BASE[this.k]]; }',
+    bxl: '["b", "a"] as $ORDER | {"a": 1} as $BASE | [js_index($ORDER; .i), js_index($BASE; .k)]',
+    inputs: [{ i: 0, k: 'a' }],
+  },
+};
+
 const rejectsHelpers: Record<
   string,
   { modules: Modules; source: string; reasons: string[][] }
@@ -1312,7 +1491,7 @@ const rejectsHelpers: Record<
   "a helper it can't express, with the helper's reasons once": {
     modules: {
       card: "import { slug } from './text'; const twice = (s) => slug(s) + slug(s);",
-      text: 'export function slug(s) { return s.trim() + TAIL; } const TAIL = 1;',
+      text: 'export function slug(s) { return s.trim() + TAIL; } const TAIL = tail();',
     },
     source:
       'function () { return this.a.length + twice(this.b) + slug(this.c) + Date.now(); }',
@@ -1385,7 +1564,7 @@ const rejectsHelpers: Record<
   },
   "names of JavaScript globals that are the module's own": {
     modules: {
-      card: "import { Number } from 'numbers'; const Math = { round: (n) => 0 }; const NaN = 1; const show = (n) => Math.round(n);",
+      card: "import { Number } from 'numbers'; const Math = { round: (n) => 0 }; const NaN = nan(); const show = (n) => Math.round(n);",
     },
     source:
       'function () { return [Math.round(this.a), Number(this.a), this.xs.map(Number), NaN, show(this.a)]; }',
@@ -1430,6 +1609,76 @@ const rejectsHelpers: Record<
       ['helper-call', 'pick(n)', 'card outer'],
     ],
   },
+  "constants that aren't literals": {
+    modules: {
+      card: `const A = Object.freeze({ a: 1 }); const B = 60 * 60; const C = { a: B }; const D = { ...C };
+        const E = [1, , 2]; const F = { ['a']: 1 }; const G = { __proto__: null }; const H = { get a() { return 1; } };
+        let I = 1; I = 2; const J = { a() {} }; const [K] = [1]; let L;`,
+    },
+    source: 'function () { return [A, B, C, D, E, F, G, H, I, J, K, L]; }',
+    reasons: 'ABCDEFGHIJKL'.split('').map((name) => ['free-variable', name]),
+  },
+  'inherited names, and a key a lookup cannot tell from null': {
+    modules: {
+      card: "const T = { a: 1 }; const L = [1]; const S = 'x'; const N = { null: 'none' }; const NONE = null;",
+    },
+    source:
+      "function () { return [T.toString, L.map, S.at, N[this.k], N[this.k ?? ''], this.a === NONE, this[NONE], this.o[this.k], (this.c ? T : N)[this.k]]; }",
+    reasons: [
+      ['builtin-property', 'toString'],
+      ['builtin-property', 'map'],
+      ['builtin-property', 'at'],
+      ['computed-member', 'this.k'],
+      ['strict-nullish-equality', 'this.a === NONE'],
+      ['this-escape', 'this[NONE]'],
+      ['computed-member', 'this.k'],
+      ['computed-member', 'this.k'],
+    ],
+  },
+  'inherited names of a value a lookup gives': {
+    modules: {
+      card: "const T = { a: { n: 1 }, b: 'x' };",
+    },
+    source:
+      'function () { const { at, n } = T[this.k]; return [T[this.k]?.toString, T[this.k].at, T[this.k]?.n, at, n]; }',
+    reasons: [
+      ['builtin-property', 'at'],
+      ['builtin-property', 'toString'],
+      ['builtin-property', 'at'],
+    ],
+  },
+  'names that hide a constant': {
+    modules: {
+      card: "import { get } from './table'; const T = { a: 1 }; const read = (T) => T[0] + get(1);",
+      table: 'const T = { a: 1 }; export const get = (k, T = T) => k;',
+    },
+    source:
+      'function () { const own = (T) => 1; { const x = T; const T = this.t; } return this.ts.map((T) => T[this.k]) + read(this.t); }',
+    reasons: [
+      ['callback', '(T) => 1'],
+      ['free-variable', 'T'],
+      ['computed-member', 'this.k'],
+      ['parameter-default', 'T = T', 'table get'],
+    ],
+  },
+  'a table that a module it is imported through changes': {
+    modules: {
+      card: "import { A } from './a'; import * as b from './b'; import { C } from './c'; b.B.x = 1;",
+      a: 'export const A = { a: 1 }; A.b = 2;',
+      b: 'export const B = { a: 1 };',
+      c: "import { C } from './d'; C.push(1); export { C };",
+      d: 'export const C = [1];',
+    },
+    source: 'function () { return [A[this.k], b.B[this.k], C[this.k]]; }',
+    reasons: [
+      ['free-variable', 'A'],
+      ['computed-member', 'this.k'],
+      ['free-variable', 'b'],
+      ['computed-member', 'this.k'],
+      ['free-variable', 'C'],
+      ['computed-member', 'this.k'],
+    ],
+  },
   'names that hide a namespace import': {
     modules: {
       card: "import * as text from './text'; const show = (text) => text.fmt(1);",
@@ -1446,9 +1695,12 @@ const rejectsHelpers: Record<
 
 const tests: SharedTests<{}> = {};
 
-for (let [name, fixture] of Object.entries(translatesHelpers)) {
+for (let [name, fixture] of Object.entries({
+  ...translatesHelpers,
+  ...translatesConstants,
+})) {
   tests[`translates ${name}`] = async (assert) => {
-    let { modules, source, helpers } = fixture;
+    let { modules, source, helpers = {} } = fixture;
     let result = await translateIn(modules, source);
     if (result.status !== 'translated') {
       assert.deepEqual(
@@ -1495,6 +1747,73 @@ for (let [name, { modules, source, reasons }] of Object.entries(
     );
   };
 }
+
+// Each of these changes `T`, through whatever names lead to it, so a formula
+// that holds its first value would be wrong.
+tests['rejects a table that code in its module changes'] = async (assert) => {
+  for (let change of [
+    'T.a = 1;',
+    'T.list[0].n++;',
+    'delete T.a;',
+    '(T as any).a ||= 1;',
+    '[T.a] = [1];',
+    '({ x: T.a, ...T.b } = {});',
+    'for (T.a of [1]) {}',
+    'T.list.push(1);',
+    "T?.list['sort']();",
+    'Object.assign(T, { b: 1 });',
+    "Reflect.set(T.list, 0, 'x');",
+    'const alias = T; alias.a = 1;',
+    'let later; later = T.list; later.pop();',
+    'const { list } = T; list.reverse();',
+    'const [first] = T.list; first.n = 1;',
+    'const held = { t: [T] }; held.t[0].a = 1;',
+    'const copy = { ...T }; copy.list.pop();',
+    'const either = maybe ? {} : T; either.a = 1;',
+    '(maybe || T).a = 1;',
+    'for (const item of T.list) { item.n = 1; }',
+    'T.list.forEach((item) => { item.n = 1; });',
+    'T.list.filter(Boolean)[0].n = 1;',
+    'T.list.find((item) => item.n).n = 1;',
+    'Object.values(T).forEach((v) => v.push(1));',
+    'Object.entries(T).forEach(([key, v]) => { v.n = 1; });',
+    'const set = (to, key) => { to[key] = 1; }; set(T, "a");',
+    'function mark(item) { item.n = 1; } T.list.map(mark);',
+    'const get = () => { return T; }; get().a = 1;',
+    '[1].map(() => T)[0].a = 1;',
+    'class Other { static reset() { T.a = 1; } }',
+    'let node = T; while (node) { node = node.next; } node.a = 1;',
+  ]) {
+    let modules = {
+      card: `const T = { a: 0, list: [{ n: 0 }] }; const U = { a: 0 }; ${change}`,
+    };
+    let source = 'function () { return [T[this.k], U[this.k]]; }';
+    assert.deepEqual(
+      describeReasons(await translateIn(modules, source), source, modules),
+      [
+        ['free-variable', 'T'],
+        ['computed-member', 'this.k'],
+      ],
+      change,
+    );
+  }
+};
+
+// JavaScript finds `Object.prototype.toString`, a function, which no field
+// can hold.
+tests['an inherited name is a key a table lacks'] = async (assert) => {
+  let result = await translateIn(
+    { card: "const T = { a: 'A' };" },
+    "function () { return T[this.k] ?? 'none'; }",
+  );
+  for (let k of ['toString', 'hasOwnProperty', '__proto__', 'constructor']) {
+    assert.strictEqual(
+      result.status === 'translated' && runWithHelpers(result, { k }),
+      'none',
+      k,
+    );
+  }
+};
 
 tests[
   'one translator gives each body of a realm the same answer in any order'

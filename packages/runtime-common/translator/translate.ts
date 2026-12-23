@@ -3,21 +3,24 @@ import type * as t from '@babel/types';
 
 import { getBabelOptions } from '../babel-options.ts';
 import type { Span } from '../module-ir/types.ts';
+import { literalValue, type ConstantValue } from './constants.ts';
 import type { TranslatorReasonCode } from './reasons.ts';
 
 // Translates a JavaScript `computeVia` body into a BXL formula that gives the
 // value the JavaScript did. It is deterministic and runs no code: an AST
 // pattern matcher over the forms the computed-fields survey found most often
 // (field picks, `??`, `&&` and `||`, ternaries, `if` chains and `switch`
-// over literals, local constants, arithmetic and comparisons, string
-// building, and list `map`, `filter`, `reduce` and `join`). Anything else is
-// rejected with a reason code from `reasons.ts`, every reason the body holds,
-// so the backlog sees all of what stands between a body and BXL.
+// over literals, local and module constants, lookup tables, arithmetic and
+// comparisons, string building, and list `map`, `filter`, `reduce` and
+// `join`). Anything else is rejected with a reason code from `reasons.ts`,
+// every reason the body holds, so the backlog sees all of what stands between
+// a body and BXL.
 //
 // This file translates one function at a time. A call to a function the
 // author wrote at the top of a module becomes a call to a BXL helper when
 // `helpers.ts` can find that function; it also joins the helpers a body
-// reaches to the body.
+// reaches to the body. A module constant becomes its value: a literal where
+// it is read, and a list or object bound once at the start of the formula.
 //
 // The output is plain jq (`bxl(jq`…`)`), so a field name never resolves
 // against a label. JavaScript's coercions come from the js-semantics helpers
@@ -26,7 +29,7 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
 // `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
 // `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
-// `js_index` for a numeric index, and `js_join` for `join`.
+// `js_index` for a numeric or computed key, and `js_join` for `join`.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -84,6 +87,12 @@ export interface EnclosingModule {
   // The function an expression names, or undefined when it isn't one the
   // translator can read.
   findHelper(callee: t.Node): HelperFunction | undefined;
+  // The value of the constant an expression names, or undefined when it isn't
+  // one, or may change. With `helper`, the name is one in the helper's module.
+  findConstant(
+    node: t.Node,
+    helper?: HelperFunction,
+  ): ConstantValue | undefined;
   // Whether the module declares or imports a name, which hides a JavaScript
   // global of that name.
   binds(name: string): boolean;
@@ -118,6 +127,7 @@ const MAX_SOURCE_LENGTH = 50_000;
 export function translateComputeVia(source: string): ComputeViaTranslation {
   let { code, reasons } = translateBody(source, {
     findHelper: () => undefined,
+    findConstant: () => undefined,
     binds: () => false,
   });
   return reasons.length > 0
@@ -200,6 +210,9 @@ interface Out {
   cheap: boolean;
   nonNull?: boolean;
   chain?: Chain;
+  // The values this can be, besides `null`, when it is read from a constant,
+  // so that a computed key can only reach what the constant holds.
+  among?: ConstantValue[];
 }
 
 // The parts of a list method's result, kept so the next method in the chain
@@ -337,6 +350,10 @@ class Translator {
   private thisIsCard = true;
   // The helper being translated, whose parameter defaults its calls fill in.
   private helperNode: HelperNode | undefined;
+  // The variable of each constant list or object the code reads, and the
+  // bindings that give them their values, which go before the code.
+  private constants = new Map<ConstantValue, Out>();
+  private constantBindings: string[] = [];
   // Set inside a `reduce` body, where jq's `.` is the accumulator: the
   // variable that holds the card, named once a field is read through it.
   private card: { variable?: Out } | undefined;
@@ -471,22 +488,26 @@ class Translator {
       fn.type === 'FunctionExpression' && fn.id
         ? new Map(this.moduleScope).set(fn.id.name, UNINITIALIZED)
         : this.moduleScope;
+    let code: string;
     if (fn.body.type !== 'BlockStatement') {
-      return this.expression(fn.body, scope).code;
+      code = this.expression(fn.body, scope).code;
+    } else {
+      this.topLevel = new Set(fn.body.body);
+      code = this.statements(
+        fn.body.body,
+        0,
+        this.enterBlock(fn.body.body, scope),
+        () => 'null',
+      );
     }
-    this.topLevel = new Set(fn.body.body);
-    return this.statements(
-      fn.body.body,
-      0,
-      this.enterBlock(fn.body.body, scope),
-      () => 'null',
-    );
+    return checked(bound(this.constantBindings, code));
   }
 
   // A helper's parameters are `$` parameters, which hold a value, so each
   // argument is evaluated once, where the call is, as JavaScript does. Its
   // body never reads jq's `.`: that is whatever the caller's is.
-  translateHelper({ name, node }: HelperFunction): string {
+  translateHelper(helper: HelperFunction): string {
+    let { name, node } = helper;
     this.thisIsCard = false;
     this.helperNode = node;
     let params = parameters(node);
@@ -494,7 +515,8 @@ class Translator {
       if (
         param.type === 'AssignmentPattern' &&
         param.left.type === 'Identifier' &&
-        !isEqualityLiteral(param.right, this.moduleScope)
+        !isEqualityLiteral(param.right, this.moduleScope) &&
+        !isPrimitive(this.defaultConstant(helper, param.right))
       ) {
         this.reject(param, 'parameter-default');
       }
@@ -509,7 +531,23 @@ class Translator {
     let head = values.length
       ? `${name}(${values.map((value) => value.code).join('; ')})`
       : name;
-    return checked(`def ${head}: ${body};`);
+    return checked(`def ${head}: ${bound(this.constantBindings, body)};`);
+  }
+
+  // The constant a parameter's default names in the helper's module, unless
+  // it names another parameter.
+  private defaultConstant(
+    helper: HelperFunction,
+    node: t.Node,
+  ): ConstantValue | undefined {
+    let name = unwrap(node);
+    let root = name.type === 'MemberExpression' ? name.object : name;
+    let names = parameters(helper.node).flatMap((param) =>
+      this.patternNames(param),
+    );
+    return root.type === 'Identifier' && !names.includes(root.name)
+      ? this.module.findConstant(name, helper)
+      : undefined;
   }
 
   // The scope at the start of a block: its `let` and `const` names are
@@ -707,8 +745,11 @@ class Translator {
           // Redeclaring a `var` without a value leaves its value alone.
           continue;
         }
+        // Nothing changes a lookup table the body declares: the code that
+        // would is a reason of its own.
         let init = declarator.init
-          ? this.expression(declarator.init, inner)
+          ? (tableOf(declarator.init) ??
+            this.expression(declarator.init, inner))
           : NULL;
         let variable = this.variable(id.name, init);
         bindings.push(`${term(init)} as ${variable.code}`);
@@ -775,7 +816,7 @@ class Translator {
         this.reject(property, base ? 'builtin-property' : 'this-escape');
         continue;
       }
-      let value = base ? memberOf(base, key) : this.field(key);
+      let value = base ? this.property(base, key, property) : this.field(key);
       bindings.push(`${term(value)} as ${variable.code}`);
     }
     return bindings;
@@ -865,11 +906,11 @@ class Translator {
         continue;
       }
       let matches = group.tests.map((test) => {
-        if (isNullish(test!, switchScope)) {
+        if (this.isNullish(test!, switchScope)) {
           this.reject(test!, 'strict-nullish-equality');
           return 'false';
         }
-        if (!isEqualityLiteral(test!, switchScope)) {
+        if (!this.isEqualityLiteral(test!, switchScope)) {
           this.reject(test!, 'equality-without-literal');
           return 'false';
         }
@@ -937,7 +978,7 @@ class Translator {
           nonNull: isNonNull(consequent) && isNonNull(alternate),
         };
       }
-      case 'ArrayExpression':
+      case 'ArrayExpression': {
         if (
           node.elements.some(
             (element) => !element || element.type === 'SpreadElement',
@@ -946,11 +987,15 @@ class Translator {
           this.within(scope, ...node.elements);
           return this.reject(node, 'array-literal');
         }
-        return list(
-          `[${node.elements
-            .map((element) => this.expression(element!, scope).code)
-            .join(', ')}]`,
+        let items = node.elements.map(
+          (element) => this.expression(element!, scope).code,
         );
+        let value = literalValue(node);
+        return {
+          ...list(`[${items.join(', ')}]`),
+          among: value === undefined ? undefined : [value],
+        };
+      }
       case 'ObjectExpression':
         for (let property of node.properties) {
           if (property.type === 'ObjectProperty') {
@@ -981,6 +1026,10 @@ class Translator {
   }
 
   private identifier(node: t.Identifier, scope: Scope): Out {
+    let constant = this.constant(node, scope);
+    if (constant !== undefined) {
+      return this.constantOut(constant, node.name);
+    }
     let bound = scope.get(node.name);
     if (bound === UNINITIALIZED || bound === MODULE_BINDING) {
       return this.reject(node, 'free-variable');
@@ -1007,7 +1056,11 @@ class Translator {
     scope: Scope,
   ): Out {
     let object = unwrap(node.object);
-    let key = propertyKey(node);
+    let key = this.key(node, scope);
+    let constant = this.constant(node, scope);
+    if (constant !== undefined) {
+      return this.constantOut(constant, typeof key === 'string' ? key : 'item');
+    }
     if (object.type === 'ThisExpression') {
       if (
         !this.thisIsCard ||
@@ -1019,14 +1072,145 @@ class Translator {
       return this.field(key);
     }
     if (key === undefined) {
-      this.within(scope, object, node.property);
-      return this.reject(node.property, 'computed-member');
+      return this.lookup(node, scope);
     }
-    if (typeof key === 'string' && BUILTIN_PROPERTIES.has(key)) {
+    let table = this.constant(object, scope);
+    if (
+      (typeof key === 'string' && BUILTIN_PROPERTIES.has(key)) ||
+      (table !== undefined && inherits(table, key))
+    ) {
       this.within(scope, object);
       return this.reject(node.property, 'builtin-property');
     }
-    return memberOf(this.expression(object, scope), key);
+    if (table !== undefined) {
+      return NULL;
+    }
+    return this.property(this.expression(object, scope), key, node.property);
+  }
+
+  // The property of a value that `node` names.
+  private property(value: Out, key: string | number, node: t.Node): Out {
+    if (!value.among) {
+      return memberOf(value, key);
+    }
+    if (value.among.some((held) => inherits(held, key))) {
+      return this.reject(node, 'builtin-property');
+    }
+    // jq reads a named property only of an object.
+    let out = value.among.every(isPlainObject)
+      ? memberOf(value, key)
+      : call('js_index', value, keyOut(key));
+    return { ...out, among: propertiesOf(value.among, key) };
+  }
+
+  // A property read by a computed key. Only a constant's are read: a key into
+  // a card's value could name a method, or a field the resolver can't check.
+  private lookup(
+    node: t.MemberExpression | t.OptionalMemberExpression,
+    scope: Scope,
+  ): Out {
+    let table = this.expression(node.object, scope);
+    let key = this.argument(node.property, scope);
+    if (
+      !table.among ||
+      // JavaScript looks up "null" for `null` and "undefined" for
+      // `undefined`, and BXL holds both as `null`.
+      (!isNonNull(key.out) &&
+        !key.rejected &&
+        ['null', 'undefined'].some(
+          (name) => propertiesOf(table.among!, name).length > 0,
+        ))
+    ) {
+      return this.reject(node.property, 'computed-member');
+    }
+    let among = propertiesOf(table.among);
+    if (isNonNull(table) || key.out.cheap) {
+      return { ...call('js_index', table, key.out), among };
+    }
+    // `?.` doesn't evaluate a key it has no use for, which may fail.
+    let value = this.variable('table');
+    let read = call('js_index', value, key.out).code;
+    return {
+      code: `(${term(table)} as ${value.code} | if ${value.code} == null then null else ${read} end)`,
+      kind: 'value',
+      cheap: false,
+      among,
+    };
+  }
+
+  // The key a member expression reads: one written out, or a constant.
+  private key(
+    node: t.MemberExpression | t.OptionalMemberExpression,
+    scope: Scope,
+  ): string | number | undefined {
+    let key = propertyKey(node);
+    if (key !== undefined || !node.computed) {
+      return key;
+    }
+    let constant = this.constant(node.property, scope);
+    return typeof constant === 'string' ||
+      (Number.isInteger(constant) && (constant as number) >= 0)
+      ? (constant as string | number)
+      : undefined;
+  }
+
+  // The value of a module constant, or of a property it holds, that `node`
+  // reads, or undefined for any other expression.
+  private constant(node: t.Node, scope: Scope): ConstantValue | undefined {
+    node = unwrap(node);
+    let isModuleName = (name: t.Node) =>
+      name.type === 'Identifier' &&
+      (!scope.has(name.name) || scope.get(name.name) === MODULE_BINDING);
+    if (node.type === 'Identifier') {
+      return isModuleName(node) ? this.module.findConstant(node) : undefined;
+    }
+    if (
+      node.type !== 'MemberExpression' &&
+      node.type !== 'OptionalMemberExpression'
+    ) {
+      return undefined;
+    }
+    if (isModuleName(node.object)) {
+      // One a namespace import holds.
+      let member = this.module.findConstant(node);
+      if (member !== undefined) {
+        return member;
+      }
+    }
+    let object = this.constant(node.object, scope);
+    if (object === undefined || object === null) {
+      return undefined;
+    }
+    let key = this.key(node, scope);
+    return key === undefined ? undefined : propertiesOf([object], key)[0];
+  }
+
+  // A constant's value. A list or object is a variable bound at the start of
+  // the code, named for what it is read as.
+  private constantOut(value: ConstantValue, name: string): Out {
+    if (isPrimitive(value)) {
+      return { ...primitive(value), among: [value] };
+    }
+    if (this.discarding) {
+      return { ...NULL, nonNull: true, among: [value] };
+    }
+    let out = this.constants.get(value);
+    if (!out) {
+      out = { ...this.variable(name), nonNull: true, among: [value] };
+      this.constants.set(value, out);
+      this.constantBindings.push(`${jqLiteral(value)} as ${out.code}`);
+    }
+    return out;
+  }
+
+  private isEqualityLiteral(node: t.Node, scope: Scope): boolean {
+    return (
+      isEqualityLiteral(node, scope) || isPrimitive(this.constant(node, scope))
+    );
+  }
+
+  private isNullish(node: t.Node, scope: Scope): boolean {
+    return isNullish(node, scope) || this.constant(node, scope) === null;
   }
 
   private call(
@@ -1104,7 +1288,12 @@ class Translator {
       if (object.type === 'ThisExpression') {
         return rejectCall('helper-call');
       }
-      if (object.type === 'Identifier' && !scope.has(object.name)) {
+      let isConstant = this.constant(object, scope) !== undefined;
+      if (
+        object.type === 'Identifier' &&
+        !scope.has(object.name) &&
+        !isConstant
+      ) {
         if (object.name === 'Math') {
           if (method === 'random') {
             return rejectCall('reads-random');
@@ -1139,7 +1328,8 @@ class Translator {
       }
       if (
         object.type === 'Identifier' &&
-        scope.get(object.name) === MODULE_BINDING
+        scope.get(object.name) === MODULE_BINDING &&
+        !isConstant
       ) {
         return rejectCall('helper-call');
       }
@@ -1197,13 +1387,15 @@ class Translator {
     });
     let values = parameters(helper.node).map((param, index) => {
       let arg = args[index];
-      // A default that isn't a literal is a reason of the helper's own.
-      let fallback =
-        param.type === 'AssignmentPattern' &&
-        !isNullish(param.right, this.moduleScope) &&
-        isEqualityLiteral(param.right, this.moduleScope)
-          ? this.expression(param.right, this.moduleScope)
+      // A default that isn't a literal is a reason of the helper's own, and
+      // one of `null` is what BXL reads for no argument.
+      let value =
+        param.type === 'AssignmentPattern'
+          ? (literalValue(param.right) ??
+            this.defaultConstant(helper, param.right))
           : undefined;
+      let fallback =
+        isPrimitive(value) && value !== null ? primitive(value) : undefined;
       if (!arg) {
         return fallback ?? NULL;
       }
@@ -1225,6 +1417,10 @@ class Translator {
       let chunk = stringLiteral(quasi.value.cooked ?? '').slice(1, -1);
       if (index === node.expressions.length) {
         return chunk;
+      }
+      let constant = this.constant(node.expressions[index], scope);
+      if (typeof constant === 'string') {
+        return chunk + stringLiteral(constant).slice(1, -1);
       }
       let value = this.expression(node.expressions[index], scope);
       let code =
@@ -1605,12 +1801,15 @@ class Translator {
         // JavaScript compares by identity. `null` and `undefined` are the
         // exception: JavaScript tells an omitted field from a stored `null`,
         // and BXL holds both as `null`.
-        if (isNullish(node.left, scope) || isNullish(node.right, scope)) {
+        if (
+          this.isNullish(node.left, scope) ||
+          this.isNullish(node.right, scope)
+        ) {
           return rejectBinary('strict-nullish-equality');
         }
         if (
-          !isEqualityLiteral(node.left, scope) &&
-          !isEqualityLiteral(node.right, scope)
+          !this.isEqualityLiteral(node.left, scope) &&
+          !this.isEqualityLiteral(node.right, scope)
         ) {
           return rejectBinary('equality-without-literal');
         }
@@ -1626,9 +1825,9 @@ class Translator {
       case '!=': {
         // Loose equality with `null` or `undefined` is true for exactly
         // those two, and BXL holds both as `null`.
-        let other = isNullish(node.left, scope)
+        let other = this.isNullish(node.left, scope)
           ? node.right
-          : isNullish(node.right, scope)
+          : this.isNullish(node.right, scope)
             ? node.left
             : undefined;
         if (!other) {
@@ -1739,6 +1938,7 @@ class Translator {
       kind: value?.kind ?? 'value',
       cheap: true,
       nonNull: value?.nonNull,
+      among: value?.among,
     };
   }
 
@@ -1803,7 +2003,7 @@ function propertyKey(
 // gives one of its characters.
 function memberOf(base: Out | undefined, key: string | number): Out {
   if (typeof key === 'number') {
-    return call('js_index', base ?? literal('.'), literal(String(key)));
+    return call('js_index', base ?? literal('.'), keyOut(key));
   }
   let suffix =
     IDENTIFIER.test(key) && !JQ_LITERALS.has(key)
@@ -1816,6 +2016,12 @@ function memberOf(base: Out | undefined, key: string | number): Out {
     return { code: `${base.code}${suffix}`, kind: 'value', cheap: true };
   }
   return { code: `(${base.code})${suffix}`, kind: 'value', cheap: false };
+}
+
+function keyOut(key: string | number): Out {
+  return typeof key === 'number'
+    ? literal(String(key))
+    : text(stringLiteral(key));
 }
 
 function isConsoleCall(
@@ -1925,6 +2131,74 @@ function alwaysReturns(body: t.Statement[]): boolean {
         return false;
     }
   });
+}
+
+// An object of literals, which a body may declare as a lookup table.
+function tableOf(node: t.Node): Out | undefined {
+  let value = literalValue(node);
+  return value !== undefined && isPlainObject(value)
+    ? { ...list(jqLiteral(value)), among: [value] }
+    : undefined;
+}
+
+function isPrimitive(
+  value: ConstantValue | undefined,
+): value is string | number | boolean | null {
+  return value !== undefined && (value === null || typeof value !== 'object');
+}
+
+function isPlainObject(value: ConstantValue): boolean {
+  return !isPrimitive(value) && !Array.isArray(value);
+}
+
+// What `values` hold at `key`, or at any key, themselves rather than through
+// a prototype.
+function propertiesOf(
+  values: ConstantValue[],
+  key?: string | number,
+): ConstantValue[] {
+  return values
+    .filter((value) => value !== null)
+    .flatMap((value) => {
+      let held = Object(value);
+      return key === undefined
+        ? Object.getOwnPropertyNames(held).map((name) => held[name])
+        : Object.hasOwn(held, key)
+          ? [held[key]]
+          : [];
+    });
+}
+
+// Whether JavaScript finds `key`, such as `toString`, on the prototype of
+// `value` rather than on `value` itself.
+function inherits(value: ConstantValue, key: string | number): boolean {
+  return (
+    value !== null && key in Object(value) && !Object.hasOwn(Object(value), key)
+  );
+}
+
+function primitive(value: string | number | boolean | null): Out {
+  switch (typeof value) {
+    case 'string':
+      return text(stringLiteral(value));
+    case 'number':
+      return literal(numberLiteral(value));
+    case 'boolean':
+      return { code: String(value), kind: 'bool', cheap: true };
+    default:
+      return NULL;
+  }
+}
+
+function jqLiteral(value: ConstantValue): string {
+  if (isPrimitive(value)) {
+    return primitive(value).code;
+  }
+  return Array.isArray(value)
+    ? `[${value.map(jqLiteral).join(', ')}]`
+    : `{${Object.entries(value)
+        .map(([key, item]) => `${stringLiteral(key)}: ${jqLiteral(item)}`)
+        .join(', ')}}`;
 }
 
 function condition(out: Out): string {

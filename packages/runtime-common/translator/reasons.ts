@@ -14,9 +14,9 @@ export const TRANSLATOR_REASONS = {
   'this-escape':
     'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
-    'A property is read with a computed key other than a string or a non-negative integer literal.',
+    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, or the key may be `null` and the table has a 'null' or 'undefined' key.",
   'builtin-property':
-    'A JavaScript builtin property such as `length` is read from a value.',
+    'A JavaScript builtin property such as `length` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
     'A method is called on a value, such as `toFixed`, `trim` or `find`.',
   'helper-call':
@@ -26,11 +26,12 @@ export const TRANSLATOR_REASONS = {
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
     'A helper parameter with a default is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
-  'parameter-default': 'The default of a helper parameter is not a literal.',
+  'parameter-default':
+    'The default of a helper parameter is neither a literal nor a constant that holds one.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
-    'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
+    'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table the module changes or an import from a package, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
@@ -41,7 +42,7 @@ export const TRANSLATOR_REASONS = {
   'loose-equality':
     '`==` or `!=` compares with something other than `null` or `undefined`.',
   'equality-without-literal':
-    '`===`, `!==` or a `switch` case compares two values neither of which is a literal.',
+    '`===`, `!==` or a `switch` case compares two values neither of which is a literal or a constant that holds one.',
   'strict-nullish-equality':
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
