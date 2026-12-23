@@ -151,7 +151,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
   });
 
-  test('the preview names links a visitor sees only inside a card, and rules it can not judge', async function (assert) {
+  test('the preview names linked cards left out for visitors, and rules it can not judge', async function (assert) {
     let { preview } = fake.visitorAccessOptions.linked!;
     preview.refusedLinks = [
       { from: `${testRealmURL}Person/1`, to: `${testRealmURL}Drafts/1` },
@@ -165,7 +165,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .containsText('Person/1 → Drafts/1');
     assert
       .dom('[data-test-visitor-access-refused-links]')
-      .containsText('Visitors see these linked cards inside the card');
+      .containsText('Visitors may not read these linked cards');
     assert
       .dom('[data-test-visitor-access-unjudged]')
       .containsText('Other rules in this workspace’s policy may also let');

@@ -6,9 +6,10 @@
 // user and grant only by pseudonym.
 //
 // A line holds no token, no card or file content, and no tool argument but
-// a request key's hash: the record holds none, and the caller is named only
-// as above (ADR 054).
+// a request key's hash and a write's input hash (`mcpInputHasher`): the
+// record holds none, and the caller is named only as above (ADR 054).
 
+import { createHmac } from 'node:crypto';
 import * as Sentry from '@sentry/node';
 import { logger } from '@cardstack/runtime-common';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
@@ -68,12 +69,38 @@ export const mcpTelemetry: Telemetry<RealmServerMcpCaller> = {
 };
 
 // The plain sentence a person reads, e.g. `tool call: boxel_read_card ok,
-// client boxel-cli, 12ms`.
+// client boxel-cli, 12ms`, and for a write that was checked, `, check
+// pending after 5001ms (budget ran out)`.
 function message(event: McpToolCallEvent): string {
   let outcome = event.refusal
     ? `${event.outcome} (${event.refusal})`
     : event.outcome;
-  return `tool call: ${event.tool ?? 'an unknown tool'} ${outcome}, client ${event.client}, ${event.latencyMs}ms`;
+  let check =
+    event.write?.checks !== undefined
+      ? `, check ${event.write.checks} after ${event.write.indexWaitMs}ms${event.write.budgetRanOut ? ' (budget ran out)' : ''}`
+      : '';
+  return `tool call: ${event.tool ?? 'an unknown tool'} ${outcome}, client ${event.client}, ${event.latencyMs}ms${check}`;
+}
+
+// The hash of a write's input (`McpHandlerOptions.hashInput`): an HMAC keyed
+// from the realm server's secret seed, over the grant, the tool and the
+// input, as 16 hex characters. Every replica computes the same one, so an
+// input sent twice on one connection has one hash on the channel whichever
+// replica answered each call; only the server can compute it, so a reader
+// of the logs can't test a guess at the content against it; and the same
+// input from two connections hashes apart, so the channel doesn't show that
+// two users wrote the same thing (ADR 054 §1.2).
+export function mcpInputHasher(
+  realmSecretSeed: string,
+): (caller: RealmServerMcpCaller, tool: string, input: string) => string {
+  let key = createHmac('sha256', realmSecretSeed)
+    .update('boxel:mcp input hash')
+    .digest();
+  return ({ oauthCaller }, tool, input) =>
+    createHmac('sha256', key)
+      .update(JSON.stringify([oauthCaller.grantId, tool, input]))
+      .digest('hex')
+      .slice(0, 16);
 }
 
 // A call through `/mcp` its connection's rate bucket refused, or whose

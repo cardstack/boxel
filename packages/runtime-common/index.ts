@@ -7,6 +7,7 @@ import type {
 } from './resource-types.ts';
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
+import { internalKeyOf } from './internal-key.ts';
 import type { RenderRouteOptions } from './render-route-options.ts';
 import type { Definition } from './definitions.ts';
 import type { QueueClaim } from './jobs/queue-claim.ts';
@@ -1628,6 +1629,12 @@ export type CardSourceVisitArgs = {
   // milliseconds since the epoch. `Reader#readFile` parses the same header into
   // seconds, so a caller holding a `FileRef` multiplies by 1000.
   lastModified: number;
+  // The stored source of cards the render links to, keyed by the URL each
+  // card's id resolves to (no `.json`), which the render builds them from rather than reading them
+  // itself. Only the visitor's render carries these: it reads with no
+  // session, and such a visitor may be granted a linked card's `read`
+  // without its stored bytes.
+  linked?: Record<string, string>;
 };
 
 // Above this length a visit does not carry the card's source, and its render
@@ -2187,6 +2194,7 @@ export * from './session-token.ts';
 export * from './matrix-client.ts';
 export * from './anonymous-access.ts';
 export * from './anonymous-rate-limiter.ts';
+export * from './publicly-readable-prerender.ts';
 export * from './rate-limit-store.ts';
 export * from './queue.ts';
 export * from './host-shell-generation.ts';
@@ -2317,7 +2325,6 @@ export {
   isJsonContentType,
 } from './supported-mime-type.ts';
 export {
-  isUrlLike,
   VirtualNetwork,
   type ResponseWithNodeStream,
 } from './virtual-network.ts';
@@ -2813,20 +2820,12 @@ export function internalKeyFor(
   relativeTo: RealmResourceIdentifier | URL | undefined,
   virtualNetwork: VirtualNetwork,
 ): string {
-  if (!('type' in ref)) {
-    let resolved = virtualNetwork.resolveURL(ref.module, relativeTo).href;
-    let module: string = trimExecutableExtension(rri(resolved));
+  return internalKeyOf(ref, (module) => {
+    let resolved = virtualNetwork.resolveURL(module, relativeTo).href;
     // Use the prefix form (e.g. @cardstack/catalog/foo) as the canonical
     // internal key when a registered prefix mapping matches
-    module = virtualNetwork.unresolveURL(module);
-    return `${module}/${ref.name}`;
-  }
-  switch (ref.type) {
-    case 'ancestorOf':
-      return `${internalKeyFor(ref.card, relativeTo, virtualNetwork)}/ancestor`;
-    case 'fieldOf':
-      return `${internalKeyFor(ref.card, relativeTo, virtualNetwork)}/fields/${ref.field}`;
-  }
+    return virtualNetwork.unresolveURL(trimExecutableExtension(rri(resolved)));
+  });
 }
 
 export function codeRefFromInternalKey(
