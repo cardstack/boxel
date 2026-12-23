@@ -1250,7 +1250,8 @@ export async function sendCell(
       .filter(
         (line) =>
           !(line.channel === 'realm:requests' && line.level === 'debug') &&
-          !isPolicyRevalidation(line),
+          !isPolicyRevalidation(line) &&
+          !isLintAdmission(line),
       )
       .map((line) =>
         normalize(`${line.level} ${line.channel}: ${line.message}`).replace(
@@ -1276,6 +1277,22 @@ function isPolicyRevalidation(line: { channel: string; message: string }) {
   try {
     let event = JSON.parse(line.message);
     return event?.kind === 'policy-compile' && event?.outcome === 'revalidated';
+  } catch {
+    return false;
+  }
+}
+
+// The lint route's admission record (`emitLintAdmission`) fetches its logger
+// the first time it is logged, and fetching a logger resets its level from the
+// log definitions, undoing the capture's `info`. Whether the record shows in a
+// cell then depends on whether an earlier test in the same process logged one,
+// not on the request, so it isn't recorded.
+function isLintAdmission(line: { channel: string; message: string }) {
+  if (line.channel !== 'boxel:operations') {
+    return false;
+  }
+  try {
+    return JSON.parse(line.message)?.kind === 'lint-admission';
   } catch {
     return false;
   }
