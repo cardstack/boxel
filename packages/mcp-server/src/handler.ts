@@ -172,17 +172,25 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
           error,
         );
       });
+      // The record, and the input hash with it, is built after the response
+      // is handed back, so the caller isn't kept waiting for a log line.
       if (call) {
-        record(telemetry, caller, started, answered, {
-          ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
-          ...observedOutcome(observed),
-          ...(observed.resultBytes !== undefined
-            ? { resultBytes: observed.resultBytes }
-            : {}),
-          ...reported(observed.report),
-          ...keyed,
-          ...inputHash(options.hashInput, caller, served, call.args),
-        });
+        let { args } = call;
+        setImmediate(() =>
+          record(telemetry, caller, started, answered, {
+            ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
+            ...observedOutcome(observed),
+            ...(observed.resultBytes !== undefined
+              ? { resultBytes: observed.resultBytes }
+              : {}),
+            ...reported(observed.report),
+            ...keyed,
+            // A call refused before it reached the tool sent no input to it.
+            ...(observed.outcome === 'invalid-request'
+              ? {}
+              : inputHash(options.hashInput, caller, served, args)),
+          }),
+        );
       }
     }
   };
@@ -461,7 +469,10 @@ function inputHash<C extends McpCaller>(
     return {};
   }
   // The whole input is written out and hashed, an upload's base64 content
-  // included: a few milliseconds for the largest body `/mcp` takes.
+  // included. Its cost follows the body's shape more than its size: about
+  // 20 ms for a 4 MB upload, but up to about 300 ms for a 4 MB body made of
+  // hundreds of thousands of small keys. It runs after the response is
+  // handed back, though it still holds the event loop that long.
   try {
     let hash = hashInput(
       caller,

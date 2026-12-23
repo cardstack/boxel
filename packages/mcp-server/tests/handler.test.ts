@@ -69,13 +69,26 @@ const TEST_TOOLS = [
 
 const NO_TELEMETRY: Telemetry = { toolCall() {}, toolThrew() {} };
 
+// The handler records a call after it answers, so its answers here come once
+// the record is made.
+function handlerOf(
+  options: Parameters<typeof createMcpHandler>[0],
+): McpHandler {
+  let handler = createMcpHandler(options);
+  return async (request, caller) => {
+    let result = await handler(request, caller);
+    await new Promise((resolve) => setImmediate(resolve));
+    return result;
+  };
+}
+
 function buildHandler(
   tools?: McpTool[],
   telemetry: Telemetry = NO_TELEMETRY,
   scopeIncludes?: Record<string, string[]>,
   limits: Limits = DEFAULT_LIMITS,
 ): McpHandler {
-  return createMcpHandler({
+  return handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits,
@@ -205,7 +218,7 @@ test('a tool is handed the realm access the handler was built with', async () =>
       return { content: [{ type: 'text', text: 'ok' }] };
     },
   };
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess,
     outcomes: {},
     limits: DEFAULT_LIMITS,
@@ -956,7 +969,7 @@ test("a tool that may write has its input recorded only as the mounting server's
     content: [{ type: 'text', text: 'read' }],
   }));
   reader.definition.annotations = { readOnlyHint: true };
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits: DEFAULT_LIMITS,
@@ -979,17 +992,32 @@ test("a tool that may write has its input recorded only as the mounting server's
   await call('test_writes', { content: { a: 'secret', b: 1 }, path: 'a.gts' });
   await call('test_writes', { path: 'a.gts', content: { a: 'other', b: 1 } });
   await call('test_reads', { path: 'a.gts' });
+  // A notification is refused before it reaches the tool.
+  await handler(
+    post({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'test_writes', arguments: { path: 'a.gts' } },
+    }),
+    WRITER,
+  );
   let canonical = '{"content":{"a":"secret","b":1},"path":"a.gts"}';
   assert.deepEqual(hashed.slice(0, 2), [
     { tool: 'test_writes', input: canonical },
     { tool: 'test_writes', input: canonical },
   ]);
-  assert.equal(hashed.length, 3, 'a read-only tool is not hashed');
+  assert.equal(
+    hashed.length,
+    3,
+    'a read-only tool, or a refused call, is not hashed',
+  );
   let hashes = calls.map(({ record }) => record.inputHash);
   assert.equal(hashes[0], sha256Prefix(`key:${canonical}`));
   assert.equal(hashes[1], hashes[0], 'the same input in another key order');
   assert.notEqual(hashes[2], hashes[0], 'another input');
   assert.equal(hashes[3], undefined, 'a read-only tool');
+  assert.equal(calls[4]!.record.outcome, 'invalid-request');
+  assert.equal(hashes[4], undefined, 'a call that never reached the tool');
   assert.ok(!JSON.stringify(calls).includes('secret'));
 });
 
@@ -1252,7 +1280,7 @@ function rateLimited(
   telemetry: Telemetry = NO_TELEMETRY,
 ) {
   let runs = 0;
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits: DEFAULT_LIMITS,

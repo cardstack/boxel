@@ -67,11 +67,12 @@ export interface TokenBucket {
 }
 
 // Where each tool call is recorded: `toolCall` is told of every `tools/call`
-// request once, as it is answered, with the caller the request was handled
-// for. The server knows only the caller's scopes, so whoever mounted it adds
-// who the caller is. `toolThrew` is told of a tool that threw, with what it
-// threw, which may hold content: it goes to an error tracker, never to the
-// call's record (ADR 054 §1.2). Neither changes the answer if it throws.
+// request once, after it is answered, so a caller is never kept waiting for
+// its record, with the caller the request was handled for. The server knows
+// only the caller's scopes, so whoever mounted it adds who the caller is.
+// `toolThrew` is told of a tool that threw, with what it threw, which may
+// hold content: it goes to an error tracker, never to the call's record
+// (ADR 054 §1.2). Neither changes the answer if it throws.
 export interface Telemetry<C extends McpCaller = McpCaller> {
   toolCall(record: McpToolCallRecord, caller: C): void;
   toolThrew(tool: string, error: unknown, caller: C): void;

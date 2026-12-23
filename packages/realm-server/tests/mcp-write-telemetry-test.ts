@@ -16,6 +16,7 @@ import {
   closeServer,
   setupDB,
   setupTestDatabaseTemplate,
+  waitUntil,
 } from './helpers/index.ts';
 import {
   OAUTH_TEST_MCP,
@@ -173,7 +174,7 @@ module(basename(import.meta.filename), function (hooks) {
     let repeated = { path: 'notes.md', content };
     let answers: ToolAnswer[] = [];
     let telemetry = await telemetryDuring(
-      async () => {
+      async (lines) => {
         // A write, sent again on the same connection, then on another one.
         answers.push(await writeFile(first.client, repeated));
         answers.push(await writeFile(first.client, repeated));
@@ -193,6 +194,12 @@ module(basename(import.meta.filename), function (hooks) {
             content,
             holdCheck: true,
           }),
+        );
+        // A call's line is logged after its answer is sent.
+        await waitUntil(
+          async () =>
+            lines.filter(({ channel }) => channel === MCP_CHANNEL).length >= 5,
+          { timeout: 5000, interval: 10 },
         );
       },
       { channels: [MCP_CHANNEL] },
