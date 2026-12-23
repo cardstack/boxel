@@ -12,8 +12,10 @@
 // event with no tool call is a revision of its own, since nothing says which
 // call it belongs to. An event with an intent (a revert, a scan or a realm
 // deletion) is always a revision of its own. So is an event on the `system`
-// channel, so that reverting the revision before a platform rewrite undoes
-// that rewrite and nothing else.
+// channel, so that a platform rewrite shares its revision with no one's
+// writes. Reverting the realm to the revision before a rewrite then undoes
+// exactly that rewrite, as long as nothing was written after it: a revert
+// restores a path to a revision, later changes included.
 //
 // Time closes a group at its deadline: the quiet period after its latest
 // write or the maximum age after its earliest, whichever comes first. A push

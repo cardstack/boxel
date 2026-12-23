@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import sinon from 'sinon';
 import { basename, join } from 'path';
 import { readFile } from 'fs/promises';
 import type { Test, SuperTest } from 'supertest';
@@ -12,7 +13,7 @@ import {
   systemInitiatedPriority,
   type Realm,
 } from '@cardstack/runtime-common';
-import type { PgAdapter } from '@cardstack/postgres';
+import { PgQueuePublisher, type PgAdapter } from '@cardstack/postgres';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import {
   realmSecretSeed,
@@ -412,6 +413,67 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             .map((m) => (m.content as any).clientRequestId),
           [marker],
           'the marker is the only event',
+        );
+      });
+
+      test('sending a rewrite again queues the index pass the first attempt failed to, and only then', async function (assert) {
+        await testRealm.indexing();
+        let since = await lastJob();
+        let body = rewriteBody([
+          rewriteOf(
+            'person-1.json',
+            instance,
+            instance.replace('Mango', 'Van Gogh'),
+          ),
+        ]);
+
+        let publish = sinon
+          .stub(PgQueuePublisher.prototype, 'publish')
+          .rejects(new Error('the queue is unavailable'));
+        try {
+          let failed = await signedPost(serverRequest, body);
+          assert.strictEqual(failed.status, 500, failed.text);
+        } finally {
+          publish.restore();
+        }
+        assert.true(
+          (await stored('person-1.json')).includes('Van Gogh'),
+          'the file landed',
+        );
+        assert.deepEqual(
+          await jobsSince(since, 'incremental-index'),
+          [],
+          'with no pass to index it',
+        );
+
+        let again = await signedPost(serverRequest, body);
+        assert.deepEqual(again.body, {
+          kind: 'rewritten',
+          written: [],
+          alreadyApplied: ['person-1.json'],
+          conflicts: [],
+        });
+        await testRealm.indexing();
+        let passes = await jobsSince(since, 'incremental-index');
+        assert.deepEqual(
+          passes.map(({ priority, initiated_by }) => ({
+            priority,
+            initiated_by,
+          })),
+          [
+            {
+              priority: systemInitiatedPriority,
+              initiated_by: ['boxel-system'],
+            },
+          ],
+        );
+
+        await signedPost(serverRequest, body);
+        await testRealm.indexing();
+        assert.strictEqual(
+          (await jobsSince(since, 'incremental-index')).length,
+          1,
+          'an indexed file is not indexed again',
         );
       });
 

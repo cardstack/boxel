@@ -7879,16 +7879,22 @@ export class Realm {
   // given: no card is serialized again.
   //
   // It returns once the files are durable and their index pass is queued. The
-  // pass runs at the system tier in `boxel-system`'s own lanes, so it neither
-  // coalesces with a person's pass nor holds one up, and neither the write nor
-  // the pass announces anything to subscribers. A rewritten module must
-  // compute what it computed before: until the pass lands, writes read the
-  // values its dependents were indexed with (see
+  // pass runs at the system tier in `boxel-system`'s own lanes, so it never
+  // coalesces with a person's pass and is claimed after them. Once running, it
+  // counts against the realm's cap on concurrent writer lanes as any pass
+  // does, for the whole fan-out when it changed a module. A rewritten module
+  // must compute what it computed before: until the pass lands, writes read
+  // the values its dependents were indexed with (see
   // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
+  //
+  // Neither the write nor the pass announces anything to subscribers, so a
+  // browser with a rewritten file open keeps the copy it has, and saving that
+  // copy replaces the rewrite.
   //
   // Sending the same rewrite again is safe. One that failed partway leaves the
   // files it reached in place, recorded as a `partial` revision and indexed,
-  // and a second attempt writes the rest.
+  // and a second attempt writes the rest. One whose files landed but whose
+  // index pass was never queued gets the pass from the second attempt.
   //
   // It admits nobody itself and checks no seal: the realm server's Clear does
   // both, for the one procedure that calls it (`rewriteRealmFiles`). A rewrite
@@ -7896,7 +7902,7 @@ export class Realm {
   // is written.
   async rewriteFiles(files: RealmFileRewrite[]): Promise<RealmRewriteResult> {
     this.#assertRewritable(files);
-    return await this.#withFileWriteLocksAfterDrain(
+    let result = await this.#withFileWriteLocksAfterDrain(
       files.map(({ path }) => path),
       () => false,
       async (releaseLocks) => {
@@ -7939,6 +7945,41 @@ export class Realm {
         };
       },
     );
+    await this.#indexRewritesLeftUnindexed(
+      files.filter(({ path }) => result.alreadyApplied.includes(path)),
+    );
+    return result;
+  }
+
+  // Queues a pass over the files a rewrite found already applied that the
+  // index doesn't describe: an earlier attempt can have stored them and then
+  // failed to queue their pass. When that pass is only still pending, this one
+  // coalesces with it.
+  async #indexRewritesLeftUnindexed(files: RealmFileRewrite[]): Promise<void> {
+    let unindexed: URL[] = [];
+    for (let { path, content } of files) {
+      let url = this.paths.fileURL(path);
+      if (!(await this.#indexDescribesFile(url, computeContentHash(content)))) {
+        unindexed.push(url);
+      }
+    }
+    if (unindexed.length === 0) {
+      return;
+    }
+    let { settled } = await this.enqueueIndexUpdateAndCollectInvalidations(
+      asUpdates(unindexed),
+      {
+        broadcastRealmEvents: false,
+        initiatedBy: SYSTEM_AUTHOR,
+        requestActor: null,
+        indexPriority: systemInitiatedIndexPriority(this.url),
+      },
+    );
+    settled.catch((err: unknown) => {
+      this.#log.error(
+        `indexing the files an earlier rewrite of ${this.url} left unindexed did not settle: ${stringifyErrorForLog(err)}`,
+      );
+    });
   }
 
   // Refuses a rewrite no attempt could make, before it takes a lock: checked
