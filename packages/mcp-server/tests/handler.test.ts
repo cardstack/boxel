@@ -40,6 +40,7 @@ import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
 import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
 import { CREATE_WORKSPACE_TOOL_NAME } from '../src/tools/create-workspace.ts';
+import { CREATE_FILES_TOOL_NAME } from '../src/tools/create-files.ts';
 import { UPLOAD_FILE_TOOL_NAME } from '../src/tools/upload-file.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
@@ -190,6 +191,7 @@ test("tools/list lists the server's own tools", async () => {
     FETCH_TOOL_NAME,
     CHECK_TOOL_NAME,
     CREATE_WORKSPACE_TOOL_NAME,
+    CREATE_FILES_TOOL_NAME,
     UPLOAD_FILE_TOOL_NAME,
     EDIT_FILE_TOOL_NAME,
   ]);
