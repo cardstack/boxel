@@ -1847,7 +1847,10 @@ module('Integration | card-basics', function (hooks) {
 
       let driver = new DriverCard();
       await renderCard(loader, driver, 'edit');
-      triggerEvent('[data-test-base64-field]', 'change', {
+      assert
+        .dom('[data-test-field="base64"] [data-test-base64-empty]')
+        .exists('an empty image shows an empty state');
+      triggerEvent('[data-test-base64-field] input[type="file"]', 'change', {
         files: [base64ToBlob(mango, 'image/png')],
       });
       await waitFor('[data-test-actual-img]');
@@ -1859,7 +1862,17 @@ module('Integration | card-basics', function (hooks) {
         .dom('[data-test-actual-img]')
         .hasAttribute('alt', 'picture of mango');
 
-      await click(getRadioQuerySelector('size', 'contain'));
+      await click(
+        '[data-test-image-size="size"] [data-test-pretui-select-trigger]',
+      );
+      let contain = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((option) => option.textContent?.trim() === 'Contain');
+      assert.ok(contain, 'the size picker lists Contain');
+      await click(contain!);
+      assert.strictEqual(driver.image.size, 'contain', 'the size is stored');
       assert.dom('[data-test-height-warning]').exists('height warning exists');
       await fillIn('[data-test-field="height"] input', '200');
       assert
@@ -1889,6 +1902,17 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom('[data-test-contain-cover-img]')
         .hasAttribute('aria-label', 'picture of mango');
+
+      await renderCard(loader, driver, 'edit');
+      await click('[data-test-base64-remove]');
+      assert.notOk(driver.image.base64, 'removing the image clears it');
+      assert
+        .dom('[data-test-field="base64"] [data-test-base64-empty]')
+        .exists('the empty state returns');
+      assert.dom('[data-test-base64-remove]').doesNotExist();
+      assert
+        .dom('[data-test-base64-field] button')
+        .isFocused('focus moves to the upload button');
     });
 
     test('render card typeDisplayName', async function (assert) {

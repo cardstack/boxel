@@ -99,6 +99,8 @@ export const BUNDLED_BASE_MODULES: Record<
     import('@cardstack/base/components/time-slots'),
   'components/timeline': () => import('@cardstack/base/components/timeline'),
   'components/tooltip': () => import('@cardstack/base/components/tooltip'),
+  'components/value-swatch': () =>
+    import('@cardstack/base/components/value-swatch'),
   'computed-turn-memo': () => import('@cardstack/base/computed-turn-memo'),
   'contains-many-component': () =>
     import('@cardstack/base/contains-many-component'),

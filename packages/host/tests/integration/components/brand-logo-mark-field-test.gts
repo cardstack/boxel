@@ -110,6 +110,9 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
     assert
       .dom('[data-test-field="primaryMark1"] [data-test-mark-select-image]')
       .hasText('Select Image', 'Select Image button reappears after clearing');
+    assert
+      .dom('[data-test-field="primaryMark1"] [data-test-mark-url-input]')
+      .isFocused('focus moves to the input');
   });
 
   // --- upload button ---
