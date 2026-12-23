@@ -447,6 +447,10 @@ class Toggle {
   @tracked open = true;
 }
 
+class ValueSource {
+  @tracked value: Record<string, unknown> = {};
+}
+
 /** A getter that returns a fresh, equal `{}` each time `tick` changes. */
 class FreshValue {
   @tracked tick = 0;
@@ -875,6 +879,67 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(seed.value, '12', 'the box keeps the text');
     await blurSeed();
     assert.strictEqual(state.lastJson, '12', 'and it goes out on blur');
+  });
+
+  test('a paste box that comes back after read-only starts empty, and saves what is typed next', async function (assert) {
+    const state = new Harness();
+    const readonly = new Toggle();
+    readonly.open = false;
+    await render(
+      <template><JsonEditor @readonly={{readonly.open}} @onChange={{state.onChange}} /></template>,
+    );
+    const seed = () => document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    await fillIn('[data-test-pretui-json-seed]', '12');
+    readonly.open = true;
+    await settled();
+    readonly.open = false;
+    await settled();
+    assert.strictEqual(seed().value, '', 'the box is empty');
+    await focus('[data-test-pretui-json-seed]');
+    await blurSeed();
+    assert.strictEqual(state.lastJson, undefined, 'and leaving it emits nothing');
+    await fillIn('[data-test-pretui-json-seed]', '7');
+    await blurSeed();
+    assert.strictEqual(state.lastJson, '7', 'a new value typed there goes out');
+  });
+
+  test('a paste box that comes back after read-only drops the old error', async function (assert) {
+    const state = new Harness();
+    const readonly = new Toggle();
+    readonly.open = false;
+    await render(
+      <template><JsonEditor @readonly={{readonly.open}} @onIssue={{state.onIssue}} /></template>,
+    );
+    await fillIn('[data-test-pretui-json-seed]', '{"x":');
+    await blurSeed();
+    const seed = () => document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed().getAttribute('aria-invalid'), 'true', 'the error shows first');
+    const parsed = parseJson('{"x":');
+    const message = parsed.ok ? '' : (parsed.diagnostics[0]?.message ?? '');
+    readonly.open = true;
+    await settled();
+    readonly.open = false;
+    await settled();
+    assert.strictEqual(seed().value, '', 'the box is empty');
+    assert.strictEqual(seed().getAttribute('aria-invalid'), null, 'with no error');
+    const text = document.querySelector('[data-test-pretui-json-editor]')?.textContent ?? '';
+    assert.true(message !== '' && !text.includes(message), 'and no stale message');
+    await focus('[data-test-pretui-json-seed]');
+    await blurSeed();
+    assert.strictEqual(state.issues, 1, 'leaving it reports nothing new');
+  });
+
+  test('a paste box that comes back after @value loads a document starts empty', async function (assert) {
+    const state = new Harness();
+    const source = new ValueSource();
+    await render(<template><JsonEditor @value={{source.value}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '12');
+    source.value = { a: 1 };
+    await settled();
+    source.value = {};
+    await settled();
+    const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed.value, '', 'the box is empty');
   });
 
   test('closing the editor with a number in the paste box neither throws nor emits', async function (assert) {

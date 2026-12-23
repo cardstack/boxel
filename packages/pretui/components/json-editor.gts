@@ -185,16 +185,13 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * `undefined` before they type. An empty string is a deleted draft, which
    * the textarea's own undo can bring back. */
   @tracked private draft: string | undefined = undefined;
-  /** The `@json` the draft was typed over. Not tracked: it is set with the
-   * draft, and `typed` compares it with the arg it reads. */
-  private draftOver: { json: string | undefined } | undefined;
+  /** The `@json` the draft was typed over, or `undefined` once the draft has
+   * ended. */
+  @tracked private draftOver: { json: string | undefined } | undefined;
   /** The draft counts only for the `@json` it was typed over. */
   private get typed(): string | undefined {
-    // Read first, always: `draftOver` isn't tracked, so `draft` is what
-    // re-runs this once the reader types.
-    const draft = this.draft;
     const over = this.draftOver;
-    return over !== undefined && over.json === this.args.json ? draft : undefined;
+    return over !== undefined && over.json === this.args.json ? this.draft : undefined;
   }
   /** The box going away ends the draft for good, so a later blank document
    * starts empty even under the same `@json`. A `@value` with content ends it
