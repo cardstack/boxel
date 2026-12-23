@@ -506,16 +506,17 @@ export class RecordingRealm {
     __testOnlyAdvanceClock(this.historian!, ms);
   }
 
-  // The realm's events, in the order the journal is read.
+  // The realm's events, in the order the journal is read. They are ordered
+  // by the `xid8` column, not its text, which sorts 1000 before 999.
   async events(): Promise<JournalEvent[]> {
     let rows = await query(this.db, [
-      'SELECT seq, xid::text AS xid FROM realm_change_events WHERE realm_id =',
+      'SELECT seq, xid::text AS xid_text FROM realm_change_events WHERE realm_id =',
       param(this.realmId),
       '::uuid ORDER BY xid, seq',
     ]);
     return rows.map((row) => ({
       seq: Number(row.seq),
-      xid: String(row.xid),
+      xid: String(row.xid_text),
     }));
   }
 
