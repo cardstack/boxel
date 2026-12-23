@@ -137,6 +137,16 @@ export class Order extends Document {
   'refs.gts': `
 export { default as CodeRefField } from '@cardstack/base/code-ref';
 `,
+  // Two private ancestors, one shared with another card.
+  'report.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+class Sheet extends CardDef {}
+class Paper extends Sheet {}
+export class Memo extends Paper {}
+export class Report extends Paper {
+  static displayName = 'Quarterly Report';
+}
+`,
   'unnamed.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 class Inner extends CardDef {
@@ -293,6 +303,8 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     price: 'five',
     lines: [7],
   }),
+  'reports/memo.json': card('../report', 'Memo'),
+  'reports/report.json': card('../report', 'Report'),
   'named/outer.json': card('../unnamed', 'Outer', { word: 'w' }),
   'named/default.json': card('../unnamed', 'default', { word: 'w' }),
 };
