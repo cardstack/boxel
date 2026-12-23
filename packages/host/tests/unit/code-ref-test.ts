@@ -4,7 +4,11 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import type { Loader, LooseCardResource } from '@cardstack/runtime-common';
+import type {
+  CodeRef,
+  Loader,
+  LooseCardResource,
+} from '@cardstack/runtime-common';
 import { loadCardDef, rri, visitModuleDeps } from '@cardstack/runtime-common';
 import {
   getAncestor,
@@ -23,6 +27,7 @@ import {
   withCachedRealmSetup,
 } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import { renderComponent } from '../helpers/render-component';
 import { setupRenderingTest } from '../helpers/setup';
 
 import type * as CardAPI from '@cardstack/base/card-api';
@@ -51,12 +56,24 @@ module('code-ref', function (hooks) {
             @field firstName = contains(StringField);
           }
         `,
-          'report.ts': `
-          import { CardDef } from '@cardstack/base/card-api';
-          class Sheet extends CardDef {}
-          class Paper extends Sheet {}
+          'report.gts': `
+          import { CardDef, Component } from '@cardstack/base/card-api';
+          class Sheet extends CardDef {
+            static embedded = class extends Component<typeof this> {
+              <template><p data-test-template>Sheet</p></template>
+            };
+          }
+          class Paper extends Sheet {
+            static embedded = class extends Component<typeof this> {
+              <template><p data-test-template>Paper</p></template>
+            };
+          }
           export class Memo extends Paper {}
-          export class Report extends Paper {}
+          export class Report extends Paper {
+            static embedded = class extends Component<typeof this> {
+              <template><p data-test-template>Report</p></template>
+            };
+          }
         `,
           'code-ref-test.ts': `
           import { contains, field, Component, CardDef } from '@cardstack/base/card-api';
@@ -140,6 +157,28 @@ module('code-ref', function (hooks) {
     assert.deepEqual(refs(), expected as any, 'nothing has reached them');
     getAncestor(Memo);
     assert.deepEqual(refs(), expected as any, 'reached through another card');
+  });
+
+  test("renders a card with an ancestor's template when its module does not export the ancestor", async function (assert) {
+    let { Report } = await loader.import<
+      Record<string, typeof CardAPI.CardDef>
+    >(testRRI('report'));
+    let api = await loader.import<typeof CardAPI>('@cardstack/base/card-api');
+    let report: CodeRef = { module: testRRI('report'), name: 'Report' };
+    let paper: CodeRef = { type: 'ancestorOf', card: report };
+    let sheet: CodeRef = { type: 'ancestorOf', card: paper };
+    let card = new Report();
+    for (let [componentCodeRef, template] of [
+      [report, 'Report'],
+      [paper, 'Paper'],
+      [sheet, 'Sheet'],
+    ] as const) {
+      await renderComponent(
+        api.getComponent(card, undefined, { componentCodeRef }),
+        'embedded',
+      );
+      assert.dom('[data-test-template]').hasText(template);
+    }
   });
 
   test('can visit module URLs of different types of modules', async function (assert) {
