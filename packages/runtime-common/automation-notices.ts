@@ -39,6 +39,7 @@
 // directly. `forViewer` says whether the viewer is one of them; the console
 // and the badges count only those.
 
+import { fullestAutomationFolder } from './automation-files.ts';
 import {
   readAutomationFailures,
   type AutomationPauseReason,
@@ -62,7 +63,8 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import type { RealmResourceIdentifier } from './realm-identifiers.ts';
+import { ri, type RealmResourceIdentifier } from './realm-identifiers.ts';
+import type { VirtualNetwork } from './virtual-network.ts';
 
 // The key approval refusals a notice names, with the operation refused. A
 // run refused `waiting-for-key-approval` was only enqueued before the wait
@@ -174,6 +176,16 @@ export interface AutomationNotice {
   // `read-realm-archived` or `read-realm-deleted` notice, as the pause
   // recorded them.
   realms?: string[];
+  // The folder holding the most files the runs created, for a `too-many-files`
+  // notice, as the folder is now. `realm` is set when the folder is in another
+  // realm than the automation.
+  folder?: { path: string; files: number; realm?: string };
+}
+
+interface NoticeReader {
+  viewer: string;
+  virtualNetwork: VirtualNetwork;
+  credentialNotices?: CredentialNotices;
 }
 
 // The notice for each automation in `rows` that has one, as `viewer`, a direct
@@ -183,10 +195,7 @@ export interface AutomationNotice {
 export async function automationNotices(
   dbAdapter: DBAdapter,
   rows: AutomationRow[],
-  {
-    viewer,
-    credentialNotices,
-  }: { viewer: string; credentialNotices?: CredentialNotices },
+  { viewer, virtualNetwork, credentialNotices }: NoticeReader,
 ): Promise<Map<RealmResourceIdentifier, AutomationNotice>> {
   let notices = new Map<RealmResourceIdentifier, AutomationNotice>();
   if (rows.length === 0) {
@@ -204,6 +213,7 @@ export async function automationNotices(
   for (let row of rows) {
     let notice = await noticeFor(dbAdapter, querier, row, latest, {
       viewer,
+      virtualNetwork,
       credentialNotices,
     });
     if (notice) {
@@ -232,10 +242,7 @@ async function noticeFor(
   querier: Querier,
   row: AutomationRow,
   latest: Map<string, LatestRun>,
-  {
-    viewer,
-    credentialNotices,
-  }: { viewer: string; credentialNotices?: CredentialNotices },
+  { viewer, virtualNetwork, credentialNotices }: NoticeReader,
 ): Promise<AutomationNotice | undefined> {
   let last = latest.get(row.automationId);
   let credential = async () =>
@@ -290,6 +297,24 @@ async function noticeFor(
           ...paused(reason, 'direct-writers', true),
           realms: pausedRealms(row),
         };
+      case 'too-many-files': {
+        let folder = await fullestAutomationFolder(querier, row.automationId);
+        return {
+          ...paused(reason, 'payer', forPayer),
+          ...(folder
+            ? {
+                folder: {
+                  path: folder.path,
+                  files: folder.files,
+                  ...(ri(virtualNetwork.unresolveURL(folder.realmURL)) ===
+                  row.realm
+                    ? {}
+                    : { realm: folder.realmURL }),
+                },
+              }
+            : {}),
+        };
+      }
       default:
         return paused(reason, 'payer', forPayer);
     }

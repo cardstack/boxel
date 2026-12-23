@@ -3389,6 +3389,41 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('file traffic a person hasn’t been charged for yet holds their credits, whoever’s automation it was', async function (assert) {
+      await fund(OWNER, 1_000);
+      let countTraffic = async (payer: string, credits: number) =>
+        await query(dbAdapter, [
+          'INSERT INTO automation_file_traffic_days (automation_id, day, payer, by_hand, realm, read_bytes, written_bytes, credits) VALUES (',
+          param(automationId(DAILY)),
+          ", '2026-11-14',",
+          param(payer),
+          ', true,',
+          param(ri(realm.url)),
+          ', 0, 0,',
+          param(credits),
+          ')',
+        ]);
+      await countTraffic(OWNER, 1);
+      let calls: RunCommandArgs[] = [];
+      let short = await newRun(SPENDING);
+      let result = await attempt(short, { calls, checks: spending() });
+      await assertRefused(assert, short, result, calls, 'insufficient-credits');
+
+      // The charge for it draws the credits it held, and someone else's
+      // traffic holds nothing of this person's.
+      await countTraffic(WRITER, 400);
+      await fund(OWNER, 1);
+      await charge(OWNER, 1, Math.floor(Date.now() / 1000), {
+        kind: 'file_traffic',
+        realm: ri(realm.url),
+        automationId: automationId(DAILY),
+        day: '2026-11-14',
+        pricingVersion: 'test',
+      });
+      result = await attempt(await newRun(SPENDING), { checks: spending() });
+      assert.strictEqual(result.state, 'complete');
+    });
+
     test('a payer’s short balance puts the automation into waiting for credits, and it continues at its next due run once the balance recovers', async function (assert) {
       await switchOn(SPENDING);
       await fund(OWNER, 500);
