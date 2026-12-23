@@ -625,6 +625,68 @@ test('a write whose answer names no card still names the card it ran on as saved
   assert.equal(answer.next, 'Saved and checked.');
 });
 
+test('a revert names the files it changed, and one that changed nothing says so', async () => {
+  let reverted = {
+    history: {
+      kind: 'reverted',
+      changes: [
+        { path: 'Pet/mango.json', action: 'update' },
+        { path: 'Pet/kiwi.json', action: 'delete' },
+      ],
+    },
+  };
+  let { realmAccess } = access({
+    batch: (input) => ({
+      'atomic:results': [reverted],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let answer = (
+    await call(
+      { card: CARD, name: 'revertHistory', payload: { revision: 'abc' } },
+      realmAccess,
+    )
+  ).structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, [{ path: 'Pet/mango.json' }]);
+  assert.deepEqual(answer.deleted, ['Pet/kiwi.json']);
+  assert.deepEqual(answer.result, reverted);
+
+  for (let kind of ['revision-not-found', 'history-unavailable']) {
+    let unchanged = access({
+      batch: (input) => ({
+        'atomic:results': [{ history: { kind } }],
+        writeId: input.writeId,
+        realm: REALM,
+      }),
+    });
+    answer = (
+      await call(
+        { card: CARD, name: 'revertHistory', payload: { revision: 'abc' } },
+        unchanged.realmAccess,
+      )
+    ).structuredContent as Record<string, unknown>;
+    assert.deepEqual(answer.saved, [], kind);
+    assert.equal(answer.deleted, undefined, kind);
+    assert.match(answer.next as string, /^Nothing was reverted/, kind);
+  }
+});
+
+test('a create on a card whose answer names no card does not name the card it ran on', async () => {
+  let { realmAccess } = access({
+    operations: [{ name: 'addSibling', base: 'create' }],
+    batch: (input) => ({
+      'atomic:results': [{ data: { count: 1 } }],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let answer = (await call({ card: CARD, name: 'addSibling' }, realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, []);
+  assert.match(answer.next as string, /^Saved, .*Search the workspace/);
+});
+
 test('a create on a type whose answer names no card says it saved, and how to find it', async () => {
   let { realmAccess } = access({
     operations: [{ name: 'adopt', base: 'create' }],

@@ -217,8 +217,13 @@ export const invokeOperationTool: McpTool = {
     if (refused) {
       return refusedResult(refused, report);
     }
-    return writeThrough(context, caller, report, target, kind, (writeId) =>
-      send('write', writeId),
+    return writeThrough(
+      context,
+      caller,
+      report,
+      target,
+      input.name,
+      (writeId) => send('write', writeId),
     );
   },
   // An operation that writes may have landed; one that hadn't been sent
@@ -383,10 +388,13 @@ async function definitionOf<C extends McpCaller>(
 // couldn't be read, or names nothing by that name), it is sent as a write, so
 // the realm judges it at write and the answer says what may have been saved.
 function kindOf(target: Target, name: string): Kind {
-  let base = target.definition
-    ? (target.definition.declared[name] ?? name)
-    : name;
-  return BASE_KINDS[base] ?? UNKNOWN;
+  return BASE_KINDS[baseOf(target, name)] ?? UNKNOWN;
+}
+
+// A declared operation's base, or the name itself: a built-in's, or one the
+// definition couldn't say.
+function baseOf(target: Target, name: string): string {
+  return target.definition ? (target.definition.declared[name] ?? name) : name;
 }
 
 // A saved search, a declared `query`, which the realm never runs in a batch.
@@ -513,7 +521,7 @@ function writeThrough<C extends McpCaller>(
   caller: C,
   report: Parameters<McpTool['call']>[2],
   target: Target,
-  kind: Kind,
+  name: string,
   send: (writeId: string) => Promise<OperationsResults | RealmRefusal>,
 ): Promise<CallToolResult> {
   return saveThenCheck(context, caller, report, {
@@ -525,7 +533,7 @@ function writeThrough<C extends McpCaller>(
       if (isRealmRefusal(answered)) {
         return answered;
       }
-      return writeAnswerOf(answered, target, kind !== UNKNOWN);
+      return writeAnswerOf(answered, target, baseOf(target, name));
     },
   });
 }
@@ -535,18 +543,23 @@ function writeThrough<C extends McpCaller>(
 const MAY_HAVE_SAVED_NEXT =
   "The realm's answer doesn't say what this saved, so it may have saved. Read the target before running it again.";
 
-// The same, for a create on a type that answered no card.
+// The same, for a create that answered no card.
 const NAMED_NOTHING_NEXT =
   "Saved, but the realm's answer doesn't name the card. Search the workspace for it before running this again.";
+
+// What the model is told after a revert that changed nothing.
+const NOTHING_REVERTED_NEXT =
+  'Nothing was reverted; `result.history` says why.';
 
 function writeAnswerOf(
   { 'atomic:results': results, realm: workspace }: OperationsResults,
   target: Target,
-  // Whether the operation's base is known to write. One that isn't was sent
-  // as a write only to be safe, so a card it answers with is counted as
-  // saved only where the answer is the realm's receipt of a save.
-  writes: boolean,
+  // The operation's base. One not known to write was sent as a write only to
+  // be safe, so a card it answers with is counted as saved only where the
+  // answer is the realm's receipt of a save.
+  base: string,
 ): SaveAnswer {
+  let writes = BASE_KINDS[base]?.writes === true;
   let pathOf = (url: string) =>
     url.startsWith(workspace) ? url.slice(workspace.length) : url;
   // A write answers a file by the id the realm serves it at: a card's
@@ -557,9 +570,33 @@ function writeAnswerOf(
   let saved: SavedFile[] = [];
   let deleted: string[] = [];
   let others: unknown[] = [];
+  // A history operation answers `history`, never a card: a revert names the
+  // files it changed, each by its path in the workspace, and one that
+  // changed nothing says why in its `kind`.
+  let history: Record<string, unknown> | undefined;
   let visit = (result: unknown) => {
     if (Array.isArray(result)) {
       result.forEach(visit);
+      return;
+    }
+    let answered = (result as { history?: unknown } | null)?.history;
+    if (answered && typeof answered === 'object') {
+      history = answered as Record<string, unknown>;
+      let changes = history.kind === 'reverted' ? history.changes : undefined;
+      for (let change of Array.isArray(changes) ? changes : []) {
+        let { path, action } = (change ?? {}) as {
+          path?: unknown;
+          action?: unknown;
+        };
+        if (typeof path === 'string') {
+          if (action === 'delete') {
+            deleted.push(path);
+          } else {
+            saved.push({ path });
+          }
+        }
+      }
+      others.push(result);
       return;
     }
     let data = (result as { data?: unknown } | null)?.data as
@@ -589,11 +626,15 @@ function writeAnswerOf(
   };
   results.forEach(visit);
   // An answer can name nothing it wrote, such as an `output` that projects
-  // no id, or a revert, which answers the history. A base known to write
-  // wrote its target all the same; anything else may or may not have saved.
+  // no id. A base known to write wrote the card it ran on all the same,
+  // except a create, which wrote a card its answer didn't name, and a
+  // history operation, whose answer says what it changed. Anything else may
+  // or may not have saved.
   let named = saved.length > 0 || deleted.length > 0;
   let next: string | undefined;
-  if (!named && writes && target.href) {
+  if (!named && history) {
+    next = NOTHING_REVERTED_NEXT;
+  } else if (!named && writes && base !== 'create' && target.href) {
     saved.push({ path: fileOf(target.href) });
   } else if (!named) {
     next = writes ? NAMED_NOTHING_NEXT : MAY_HAVE_SAVED_NEXT;
