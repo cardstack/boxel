@@ -49,7 +49,7 @@ Concrete gaps against the pattern:
 
 ## Theming
 
-`--pretui-selected` / `--primary` (selected day), `--hover` (hover fill), `--primary` over `--card` (in-range fill) with `--primary-ink` (in-range ink), `--foreground` (day ink), `--ink-3` (the dimmed `data-outside` days), `--muted-foreground` (weekday labels and nav arrows), `--border`, `--card`, `--radius`, `--text-ui-md`, `--text-ui-sm`.
+`--pretui-selected` / `--primary` (selected day), `--hover` (hover fill), `--primary` over `--card` (in-range fill) with `--primary-ink` (in-range ink), `--foreground` (day ink), `--ink-3` (the dimmed `data-outside` days), `--muted-foreground` (nav arrows), inherited `color` (weekday labels, so they read on whatever surface holds the calendar: `--popover-foreground` inside a Popover), `--border`, `--card`, `--radius`, `--text-ui-md`, `--text-ui-sm`.
 
 Every day state is a `data-*` attribute, so a stylesheet can dress `today`, `in-range`, `range-start` and `range-end` independently — including giving the range endpoints asymmetric radii, which is what makes a range read as one continuous band.
 
