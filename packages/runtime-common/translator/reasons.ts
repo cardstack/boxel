@@ -12,7 +12,7 @@ export const TRANSLATOR_REASONS = {
   'has-parameters':
     'The function declares parameters; a computeVia receives none.',
   'this-escape':
-    'The body uses `this` other than to read a field: alone, passed along, through `this.constructor` for anything but its `displayName`, or in a function whose `this` is not the card.',
+    'The body uses `this` other than to read a field or, directly, `this.constructor.displayName`: alone, passed along, through any other use of `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
     'A property is read with a computed key other than a string or a non-negative integer literal.',
   'builtin-property':
