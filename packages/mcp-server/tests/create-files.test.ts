@@ -1,0 +1,403 @@
+// `boxel_create_files` with a fake `RealmAccess`: the code files linted and
+// autofixed before one `add` batch, a lint error or a slow lint refusing the
+// whole call with nothing sent, a path that holds a file refused with what to
+// use instead, and the files autofix changed answered as saved.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
+import {
+  realmAccessWith,
+  type AtomicWriteInput,
+  type LintInput,
+  type LintReport,
+  type Outcome,
+  type RealmAccess,
+} from '../src/realm-access.ts';
+import type { Limits, McpCallReport, McpCaller } from '../src/types.ts';
+import { ANSWER_MARGIN_MS } from '../src/write-core.ts';
+import {
+  EXISTING_PATH_NEXT,
+  FIXED_UNSHOWN_NEXT,
+  MAX_CREATED_FILES,
+  createFilesTool,
+} from '../src/tools/create-files.ts';
+
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
+const NOTES = 'https://boxel.example/u/notes/';
+
+const PERSON_GTS = `import { CardDef } from '@cardstack/base/card-api';\nexport class Person extends CardDef {}\n`;
+
+function clean(input: LintInput): LintReport {
+  return { output: input.source, fixed: false, messages: [] };
+}
+
+async function create(
+  files: unknown,
+  {
+    lint = async (input: LintInput): Promise<Outcome<LintReport>> =>
+      clean(input),
+    atomicWrite,
+    limits = DEFAULT_LIMITS,
+    workspace = NOTES,
+    deadline = Infinity,
+  }: {
+    lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
+    atomicWrite?: RealmAccess['atomicWrite'];
+    limits?: Limits;
+    workspace?: unknown;
+    deadline?: number;
+  } = {},
+) {
+  let linted: LintInput[] = [];
+  let sent: AtomicWriteInput[] = [];
+  let report: McpCallReport = {};
+  let result = await createFilesTool.call(
+    { workspace, files },
+    WRITER,
+    report,
+    {
+      realmAccess: realmAccessWith({
+        async lint(input) {
+          linted.push(input);
+          return lint(input);
+        },
+        async atomicWrite(input, caller) {
+          sent.push(input);
+          return atomicWrite
+            ? atomicWrite(input, caller)
+            : {
+                'atomic:results': input.operations.map(({ href }) => ({
+                  data: { id: href },
+                })),
+              };
+        },
+        async indexingErrors(input) {
+          return {
+            data: [],
+            meta: { write: { touchedBy: input.touchedBy, outcome: 'clean' } },
+          };
+        },
+      }),
+      limits,
+      docs: NO_DOCS,
+      deadline,
+    },
+  );
+  return {
+    result,
+    answer: result.structuredContent as Record<string, any>,
+    linted,
+    sent,
+    report,
+  };
+}
+
+test('is listed for boxel:write only, and annotated as a write that never destroys', () => {
+  assert.equal(createFilesTool.scope, 'boxel:write');
+  assert.deepEqual(createFilesTool.definition.annotations, {
+    title: 'Create files',
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  });
+  let description = createFilesTool.definition.description ?? '';
+  assert.match(description, /never one call per file/);
+  assert.match(description, /Safe to retry/);
+  assert.match(description, /`boxel_edit_file`/);
+});
+
+test('creates a definition and two cards in one add batch, linting only the code file', async () => {
+  let { answer, linted, sent, report } = await create([
+    { path: 'person.gts', content: PERSON_GTS },
+    { path: 'Person/ada.json', content: '{"data":{}}' },
+    { path: 'Person/grace.json', content: '{"data":{}}' },
+  ]);
+  assert.deepEqual(
+    linted.map(({ realm, filename }) => ({ realm, filename })),
+    [{ realm: NOTES, filename: 'person.gts' }],
+  );
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.realm, NOTES);
+  assert.equal(sent[0]!.writeId, report.writeId);
+  assert.deepEqual(sent[0]!.operations, [
+    {
+      op: 'add',
+      href: `${NOTES}person.gts`,
+      data: { type: 'source', attributes: { content: PERSON_GTS } },
+    },
+    {
+      op: 'add',
+      href: `${NOTES}Person/ada.json`,
+      data: { type: 'source', attributes: { content: '{"data":{}}' } },
+    },
+    {
+      op: 'add',
+      href: `${NOTES}Person/grace.json`,
+      data: { type: 'source', attributes: { content: '{"data":{}}' } },
+    },
+  ]);
+  assert.deepEqual(answer.saved, [
+    { path: 'person.gts' },
+    { path: 'Person/ada.json' },
+    { path: 'Person/grace.json' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+  assert.equal(answer.writeId, report.writeId);
+  assert.equal(answer.fixed, undefined);
+});
+
+test('saves what autofix left, and answers the files it changed as saved', async () => {
+  let fixedText = `${PERSON_GTS.replace(/'/g, '"')}`;
+  let { answer, sent } = await create(
+    [
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'helper.ts', content: 'export const a = 1;\n' },
+    ],
+    {
+      lint: async (input) =>
+        input.filename === 'person.gts'
+          ? { output: fixedText, fixed: true, messages: [] }
+          : clean(input),
+    },
+  );
+  assert.deepEqual(
+    sent[0]!.operations.map(({ data }) => data?.attributes?.content),
+    [fixedText, 'export const a = 1;\n'],
+  );
+  assert.deepEqual(answer.fixed, [{ path: 'person.gts', content: fixedText }]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test("an error autofix can't repair in one file refuses the whole call, and nothing is sent", async () => {
+  let { result, answer, sent } = await create(
+    [
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'pet.gts', content: 'export class Pet {' },
+      { path: 'Person/ada.json', content: '{}' },
+    ],
+    {
+      lint: async (input) =>
+        input.filename === 'pet.gts'
+          ? {
+              output: input.source,
+              fixed: false,
+              messages: [
+                {
+                  ruleId: null,
+                  severity: 2,
+                  message: "Parsing error: '}' expected.",
+                  line: 1,
+                  column: 19,
+                },
+                {
+                  ruleId: 'no-unused-vars',
+                  severity: 1,
+                  message: "'Pet' is defined but never used.",
+                  line: 1,
+                  column: 14,
+                },
+              ],
+            }
+          : clean(input),
+    },
+  );
+  assert.equal(result.isError, true);
+  assert.equal(answer.refused, 'lint-errors');
+  assert.match(answer.message, /^Nothing was saved: .* in pet\.gts\.$/);
+  assert.deepEqual(answer.errors, [
+    {
+      path: 'pet.gts',
+      line: 1,
+      column: 19,
+      message: "Parsing error: '}' expected.",
+      source: 'export class Pet {',
+    },
+  ]);
+  assert.equal(sent.length, 0);
+});
+
+test('warnings alone refuse nothing', async () => {
+  let { answer, sent } = await create(
+    [{ path: 'person.gts', content: PERSON_GTS }],
+    {
+      lint: async (input) => ({
+        output: input.source,
+        fixed: false,
+        messages: [
+          {
+            ruleId: 'x',
+            severity: 1,
+            message: 'a warning',
+            line: 1,
+            column: 1,
+          },
+        ],
+      }),
+    },
+  );
+  assert.equal(sent.length, 1);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a lint the realm refuses refuses the call, naming the file, and nothing is sent', async () => {
+  let { answer, sent } = await create(
+    [{ path: 'person.gts', content: PERSON_GTS }],
+    {
+      lint: async () => ({ refused: 'forbidden', message: 'you may not lint' }),
+    },
+  );
+  assert.equal(answer.refused, 'lint-unavailable-for-access');
+  assert.match(answer.message, /^person\.gts wasn't saved/);
+  assert.equal(sent.length, 0);
+});
+
+test('lints that run past the deadline refuse the write, saying to wait before a retry', async () => {
+  let { answer, sent } = await create(
+    [
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'pet.gts', content: PERSON_GTS },
+      { path: 'notes.md', content: '# Notes' },
+    ],
+    {
+      deadline: Date.now() + ANSWER_MARGIN_MS + 20,
+      lint: () => new Promise(() => {}),
+    },
+  );
+  assert.equal(answer.refused, 'lint-unavailable');
+  assert.equal(
+    answer.next,
+    'Nothing was saved. Wait a minute, then call the tool again.',
+  );
+  assert.equal(sent.length, 0);
+});
+
+test("a lint that finishes after the call's deadline sends nothing", async () => {
+  let deadline = Date.now() + 20;
+  let { answer, sent } = await create(
+    [{ path: 'person.gts', content: PERSON_GTS }],
+    {
+      deadline,
+      lint: async (input) => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return clean(input);
+      },
+    },
+  );
+  assert.equal(answer.refused, 'lint-unavailable');
+  assert.equal(sent.length, 0);
+});
+
+test('a blank code file is written without a lint, which would refuse it', async () => {
+  let { answer, linted, sent } = await create([
+    { path: 'empty.ts', content: '  \n' },
+  ]);
+  assert.equal(linted.length, 0);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(answer.saved, [{ path: 'empty.ts' }]);
+});
+
+test('a path that holds a file is refused with what to use instead, and not checked', async () => {
+  let { result, answer } = await create(
+    [{ path: 'Person/ada.json', content: '{}' }],
+    {
+      atomicWrite: async () => ({
+        refused: 'already-exists',
+        message: 'Person/ada.json already exists',
+      }),
+    },
+  );
+  assert.equal(result.isError, true);
+  assert.deepEqual(answer, {
+    refused: 'already-exists',
+    message: 'Person/ada.json already exists',
+    next: EXISTING_PATH_NEXT,
+  });
+});
+
+test('refuses a call it would not send before linting anything', async () => {
+  let gts = { path: 'person.gts', content: PERSON_GTS };
+  let tooMany = Array.from({ length: MAX_CREATED_FILES + 1 }, (_, i) => ({
+    path: `f${i}.gts`,
+    content: PERSON_GTS,
+  }));
+  for (let [files, workspace, pattern] of [
+    [tooMany, NOTES, /from 1 to 20 files/],
+    [[], NOTES, /from 1 to 20 files/],
+    [[gts, gts], NOTES, /"person\.gts" is named more than once/],
+    [[{ path: 'a.md' }], NOTES, /`\{ path, content \}`/],
+    [[gts], 'notes', /must be the URL of a workspace/],
+  ] as const) {
+    let { answer, linted, sent } = await create(files, { workspace });
+    assert.equal(answer.refused, 'invalid-input');
+    assert.match(answer.message, pattern);
+    assert.equal(linted.length, 0);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test('refuses a path or a size the write core would refuse before linting anything', async () => {
+  for (let [file, limits, pattern] of [
+    [
+      { path: '../other/evil.gts', content: PERSON_GTS },
+      DEFAULT_LIMITS,
+      /`\.` or `\.\.` segment/,
+    ],
+    [
+      { path: '.git/hooks/x.js', content: 'x;' },
+      DEFAULT_LIMITS,
+      /not a file the connector writes/,
+    ],
+    [
+      { path: 'big.gts', content: PERSON_GTS },
+      {
+        ...DEFAULT_LIMITS,
+        writeBytes: { ...DEFAULT_LIMITS.writeBytes, file: 10 },
+      },
+      /over the workspace's limit/,
+    ],
+  ] as const) {
+    let { answer, linted, sent } = await create([file], { limits });
+    assert.equal(answer.refused, 'invalid-input');
+    assert.match(answer.message, pattern);
+    assert.equal(linted.length, 0, `${file.path} not linted`);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test("answers only the changed files' paths when their contents don't fit the size limit", async () => {
+  let big = 'x'.repeat(4_000);
+  let { answer } = await create([{ path: 'big.ts', content: 'a' }], {
+    lint: async () => ({ output: big, fixed: true, messages: [] }),
+    limits: { ...DEFAULT_LIMITS, resultBytes: 2_000 },
+  });
+  assert.deepEqual(answer.saved, [{ path: 'big.ts' }]);
+  assert.deepEqual(answer.fixed, [{ path: 'big.ts' }]);
+  assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
+});
+
+test('cuts the changed paths to the size limit rather than lose a saved write', async () => {
+  let files = Array.from({ length: 20 }, (_, i) => ({
+    path: `${'deeply/nested/'.repeat(6)}file-${String(i).padStart(2, '0')}.ts`,
+    content: 'a',
+  }));
+  let { result, answer, report } = await create(files, {
+    lint: async () => ({ output: 'b', fixed: true, messages: [] }),
+    limits: { ...DEFAULT_LIMITS, resultBytes: 2_000 },
+  });
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(result.structuredContent)) <= 2_000,
+  );
+  assert.equal(typeof answer.writeId, 'string');
+  assert.equal(answer.savedCount, 20);
+  assert.equal(answer.fixedCount, 20);
+  assert.ok(answer.fixed.length > 0 && answer.fixed.length < 20);
+  assert.deepEqual(
+    answer.fixed,
+    files.slice(0, answer.fixed.length).map(({ path }) => ({ path })),
+  );
+  assert.equal(report.truncated, true);
+});

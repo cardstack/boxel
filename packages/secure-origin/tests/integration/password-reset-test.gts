@@ -32,7 +32,7 @@ const CLI = {
 const NEW_PASSWORD = 'a-new-password-1';
 
 const error = (name: string) =>
-  `[data-test-secure-field="${name}"] [data-test-boxel-input-error-message]`;
+  `[data-test-secure-field="${name}"] [data-test-pretui-text-control-error]`;
 
 module('Integration | password reset', function (hooks) {
   setupRenderingTest(hooks);

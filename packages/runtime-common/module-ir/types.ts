@@ -18,7 +18,8 @@ export interface ModuleIR {
   classes: ClassIR[];
   // Exported BXL `def` literals.
   helpers: HelperIR[];
-  // Local name → lifted SVG markup, for template-literal icons.
+  // Local name → lifted SVG markup, for each template-literal icon a class in
+  // the module names or the module exports.
   icons: Record<string, string>;
   // Every marker, in source order, including those also referenced in place.
   unread: Unread[];
@@ -50,18 +51,29 @@ export type Ref =
 
 export interface ClassIR {
   // The binding name; 'default' for `export default class {}` and for a
-  // default export built by a call, since no binding can have that name.
+  // default export built by a call, since no binding can have that name; and
+  // `Owner.field` for an `enumField(…)` written as a field's type, which no
+  // binding can have either.
   local: string;
   form: 'class' | 'enumField';
+  // The name the class's own declaration exports it under, which is the name
+  // the compiler tags it with whatever else exports it. Absent for a class
+  // that only a separate statement exports, or none does.
+  exportedAs?: string;
   // For enumField, the Base argument. A class built by any other call
   // through `markDefinition` is recorded with a `class-factory` marker here.
+  // A class expression keeps its parent, and its `class-factory` marker is
+  // only in `unread`.
   extends: Ref | Unread;
   // enumField wrapped in markDefinition.
   marked?: true;
   // A literal static displayName, or the `non-literal-display-name` marker in
   // place of one; absent when the class inherits its name.
   displayName?: string | Unread;
-  // A local name hits `icons`; a Ref is imported and lifted by the resolver.
+  // A local name is in `icons` when it is a template-literal icon, and
+  // otherwise is left to the icon job. A Ref is an imported name, never a
+  // local one, and the resolver finds its markup in the other module's
+  // `icons`. Absent when inherited.
   icon?: { local: string } | Ref | Unread;
   // Declaration order.
   fields: FieldIR[];
@@ -83,8 +95,8 @@ export interface FieldIR {
   thunk: boolean;
   options: {
     computeVia?: FormulaIR | Unread;
-    // A single string is stored as a one-item array.
-    searchable?: true | string[];
+    // As written, so a definition holds what the tab-built one does.
+    searchable?: true | string | string[];
     // $this.<path> interpolations kept as strings.
     query?: JsonLike;
     description?: string;
@@ -150,7 +162,8 @@ export type JsonLike =
 export const unreadReasons = [
   // `extends` is a call, a class expression or any non-reference
   'non-literal-extends',
-  // A class built by a function other than enumField / markDefinition
+  // A class expression, or a class built by a function other than enumField /
+  // markDefinition
   'class-factory',
   // A @field whose initializer isn't one of the four field calls
   'field-initializer',
@@ -162,7 +175,7 @@ export const unreadReasons = [
   'bxl-interpolation',
   // bxl('…'), expression or expr
   'bxl-string-form',
-  // bxl.with argument isn't a spread-free object of import references
+  // bxl.with argument isn't a spread-free object of helper references
   'with-not-literal',
   // Field options aren't a spread-free object literal
   'options-not-literal',
