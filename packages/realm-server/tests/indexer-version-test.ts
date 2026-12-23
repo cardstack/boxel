@@ -20,6 +20,7 @@ import { dirSync } from 'tmp';
 import ts from 'typescript';
 import { Preprocessor } from 'content-tag';
 import {
+  INDEXER_VERSION_ICON_MODULES,
   INDEXER_VERSION_INPUTS,
   INDEXER_VERSION_OPERATION_LOWERING,
   INDEXER_VERSION_PACKAGES,
@@ -191,7 +192,11 @@ module(basename(import.meta.filename), function () {
     let uncoveredByLowering = new Set<string>();
     for (let input of INDEXER_VERSION_INPUTS) {
       let path = join(repoRoot, input);
-      if (!existsSync(path)) {
+      if (
+        !existsSync(path) ||
+        // Read as source, never run.
+        INDEXER_VERSION_ICON_MODULES.includes(input)
+      ) {
         continue;
       }
       let isLowering = INDEXER_VERSION_OPERATION_LOWERING.includes(input);

@@ -14,11 +14,23 @@ export interface ResolvedDefinition extends Definition {
   // a class that extends it directly. Empty for those classes themselves. A
   // class its module doesn't export is an `ancestorOf` ref.
   extends: CodeRef[];
+  // Absent when no class it adopts from declares one, which only `BaseDef`
+  // and a class that extends it directly can lack.
+  icon?: ResolvedIcon;
   // Which indexer handles the definition's cards. The resolver always says
   // `browser`.
   route: 'node' | 'browser';
   translation: Translation;
 }
+
+export type ResolvedIcon =
+  // The icon of the nearest class that declares one, this one or an ancestor,
+  // is a template that holds one static `<svg>`. `svg` is its markup as
+  // written, without `...attributes`, and `from` is the class.
+  | { kind: 'literal'; svg: string; from: CodeRef }
+  // Only a render can tell that icon's markup. `fallback` stands in for it:
+  // the next ancestor's literal icon, or `CardDef`'s when there is none.
+  | { kind: 'pending'; fallback: { svg: string; from: CodeRef } };
 
 export type Translation =
   // The source is already in the supported syntax.
@@ -82,6 +94,13 @@ export interface ResolverContext {
   lookupModuleIR(
     identifier: RealmResourceIdentifier,
   ): Promise<ModuleIR | 'missing' | 'non-realm'>;
+  // The IR of one of the platform's icon modules, which no realm serves: an
+  // icon of `@cardstack/boxel-icons/` or `@cardstack/boxel-ui/icons/`, or the
+  // `@cardstack/boxel-ui/icons` index. The identifier is in that form, without
+  // an extension, and the IR's `moduleURL` must be too, but for its extension.
+  lookupIconModuleIR(
+    identifier: RealmResourceIdentifier,
+  ): Promise<ModuleIR | 'missing'>;
   // `lowerOperationDeclarations` from `card-operations`. It is passed in
   // because it reaches most of runtime-common, which `indexer_version`
   // doesn't hash (see `INDEXER_VERSION_OPERATION_LOWERING`).

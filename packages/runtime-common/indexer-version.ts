@@ -70,6 +70,15 @@ export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
   'qs',
 ];
 
+// The platform's icon modules. The parser reads them as source, and resolved
+// definitions hold the markup found in them; nothing here runs one, so what
+// they import doesn't matter.
+export const INDEXER_VERSION_ICON_MODULES: readonly string[] = [
+  'packages/boxel-icons/src/icons',
+  'packages/boxel-ui/src/icons',
+  'packages/boxel-ui/src/icons.gts',
+];
+
 // Repo-relative paths whose files are hashed, each a directory walked
 // recursively or a single file. A path that doesn't exist yet still
 // contributes its name, so creating it changes the hash.
@@ -90,6 +99,7 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
   'packages/runtime-common/serializers/names.ts',
+  ...INDEXER_VERSION_ICON_MODULES,
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,
 ];
