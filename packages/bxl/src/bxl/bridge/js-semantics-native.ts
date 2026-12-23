@@ -103,15 +103,25 @@ import {
   wrapBareNativeFilters,
 } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
 import { JqEvaluateError } from '../../jqtools/errors.ts';
+import {
+  chargeAllocation,
+  sizeOfString,
+} from '../../jqtools/evaluate/runtimeState.ts';
 
 // By brand rather than `instanceof`, so a Date from another realm counts.
 function isDate(value: unknown): value is Date {
   return Object.prototype.toString.call(value) === '[object Date]';
 }
 
-/** Array.prototype.join: null and undefined elements print as "". */
+/**
+ * Array.prototype.join: null and undefined elements print as "". The result
+ * is charged against the allocation limit each time its length doubles, so a
+ * long separator repeated over a long array stops at the limit instead of
+ * growing past what a string can hold.
+ */
 function jsJoin(values: unknown[], separator: string): string {
   let out = '';
+  let nextCharge = 64 * 1024;
   for (let index = 0; index < values.length; index++) {
     if (index > 0) {
       out += separator;
@@ -119,6 +129,10 @@ function jsJoin(values: unknown[], separator: string): string {
     const element = values[index];
     if (element !== null && element !== undefined) {
       out += jsString(element);
+    }
+    if (out.length >= nextCharge) {
+      chargeAllocation(sizeOfString(out.length));
+      nextCharge = out.length * 2;
     }
   }
   return out;

@@ -15,6 +15,7 @@ import {
   type LinkedCardRead,
   type LinkedEvaluationPass,
   type LinkedFieldEvaluation,
+  type NativeRuntimeLimits,
 } from '@cardstack/bxl';
 import {
   evaluateCardFields,
@@ -40,6 +41,8 @@ export type BxlThreadRequest =
 
 export interface BxlThreadData {
   libraries?: BuiltinLibraryName[];
+  // Only limits that can be posted to a thread: no clock or signal.
+  runtimeLimits?: Omit<NativeRuntimeLimits, 'clock' | 'signal'>;
 }
 
 export type BxlThreadResponse =
@@ -131,7 +134,10 @@ function passFor(passId: number) {
           });
         },
       },
-      { libraries: (workerData as BxlThreadData).libraries },
+      {
+        libraries: (workerData as BxlThreadData).libraries,
+        runtimeLimits: (workerData as BxlThreadData).runtimeLimits,
+      },
     );
     passes.set(passId, pass);
   }
