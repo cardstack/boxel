@@ -453,22 +453,33 @@ the formula as written and `.bxl.helpers` holds each helper's source by key.
 `analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
 answers, without running anything, what the definition resolver needs of a
 formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
-`{ mode, source }` by key; `schema` holds the card's field labels.
+`{ mode, source }` by key. `schema` holds the field labels the formula is
+compiled with, so pass it only where `bxl()` gets it as an option. A
+`` bxl`…` `` tag compiles without one: given labels, the analysis would resolve
+a name to a field the running formula doesn't read, and miss the one it does.
 
-| Result         | What it holds                                                                                                              |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `reads`        | Every field path read, dotted, through links and lists alike. A path that only leads to a deeper one isn't listed.         |
-| `wholeReads`   | Paths read with everything inside them (`tojson`, a comparison, a computed key). `''` is the whole card.                   |
-| `elementReads` | Paths whose entries are taken without naming them (`.[]`, `map`, `+`). A list's elements, or a single value's every field. |
-| `calls`        | The keys of the helpers the formula reaches, directly or through others.                                                   |
-| `helperCalls`  | For each helper in `with`, the helpers it calls itself.                                                                    |
-| `violations`   | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+| Result          | What it holds                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `reads`         | Every field path read, dotted, through links and lists alike. A path that only leads to a deeper one isn't listed.         |
+| `wholeReads`    | Paths read with everything inside them (`tojson`, a comparison, a computed key). `''` is the whole card.                   |
+| `elementReads`  | Paths whose entries are taken without naming them (`.[]`, `map`, `+`). A list's elements, or a single value's every field. |
+| `returnedReads` | Paths whose value the formula may return, itself or inside what it builds.                                                 |
+| `calls`         | The keys of the helpers the formula reaches, directly or through others.                                                   |
+| `helperCalls`   | For each helper in `with`, the helpers it calls itself.                                                                    |
+| `violations`    | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
 
 It follows no path into another definition: `customer.name` is a path, and
 whether `customer` is a link, a list or a query field is for the caller, which
 has the types. That is also why `elementReads` is separate. A list there reads
-nothing more; any other field is read whole. A path the formula returns, tests
-or counts is only in `reads`, where `''` is the card itself.
+nothing more; any other field is read whole. A path the formula tests or counts
+is only in `reads`, where `''` is the card itself. One it returns is in
+`returnedReads` too, because whatever takes the result can read everything
+inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+
+A computed key that could be a list (`.items[.others]`) reads the value it
+indexes whole, because `access` then searches for the list by comparing
+elements in full. `.items[.n]` does too, since only the type of `n` says it is
+a number. A key known to be a number, such as `length - 1`, names one element.
 
 The codes are ADR 066 §1.8's. A cycle among the helpers in `with` is
 `recursive-helper`, where `bxl()` throws `derive-def-recursive`, which stays
@@ -505,7 +516,9 @@ evaluator can make it wrong with every existing test green:
 
 To check a change to it, evaluate formulas over an input wrapped in a proxy
 that records each property read, and compare that with the analysis. Every
-recorded path has to be a listed path, lead to one, or sit inside a whole read.
+recorded path has to be a listed path, lead to one, or sit inside a whole read,
+and each of the input's own objects in the result has to sit inside a returned
+path or a whole read.
 The function-coverage cases, with their literals moved into fields of the
 input, reach every builtin.
 

@@ -32,7 +32,11 @@ export interface BxlFormulaSource {
   source: string;
   /** Each helper the formula passes to `bxl.with`, by key. */
   with?: Record<string, HelperSource>;
-  /** The card's fields and their labels. */
+  /**
+   * The field labels the formula is compiled with. Leave it out for a formula
+   * that `bxl()` compiles without a schema, as it does every tag. Labels would
+   * then resolve names to fields the formula doesn't read.
+   */
   schema?: ReadableSchema;
 }
 
@@ -66,7 +70,12 @@ export interface BxlFormulaAnalysis extends FormulaReads {
 export function analyzeBxlFormula(
   formula: BxlFormulaSource,
 ): BxlFormulaAnalysis {
-  const nothingRead = { reads: [], wholeReads: [], elementReads: [] };
+  const nothingRead = {
+    reads: [],
+    wholeReads: [],
+    elementReads: [],
+    returnedReads: [],
+  };
   let parsed: ParsedWithHelpers;
   try {
     parsed = parseWithHelpers(formula.source, formula.with ?? {}, {
