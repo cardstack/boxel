@@ -62,6 +62,16 @@ function isMarker(value: unknown, marker: Unread): boolean {
   );
 }
 
+// A platform function given another name outside every class. A class that uses
+// that name, as in `@stored email = …`, has a member the parser can't tell from
+// ordinary code, so nothing in the module's classes says it is missing.
+function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
+  return (
+    reason === 'platform-name-not-static' &&
+    !classes.some((cls) => contains(cls.span, span))
+  );
+}
+
 // The markers in the classes of a definition's own lineage, and where that
 // lineage leaves the realm. A member a nearer class declares again is out of
 // the definition's reach, so its markers don't count.
@@ -79,7 +89,7 @@ export function lineageReasons(
     let nearer = lineage.classes.slice(0, i).map((node) => node.cls);
     for (let marker of ir.unread) {
       if (
-        !contains(cls.span, marker.span) ||
+        !(contains(cls.span, marker.span) || hidesMembers(marker, ir)) ||
         (inBaseRealm(ir) && HARMLESS_IN_BASE.has(marker.reason))
       ) {
         continue;
