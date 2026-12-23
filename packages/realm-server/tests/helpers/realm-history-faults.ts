@@ -21,6 +21,7 @@ import type { Test, SuperTest } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import { PostgresChangeJournal } from '@cardstack/postgres';
 import {
+  appendStandaloneChangeEvent,
   computeContentHash,
   param,
   query,
@@ -28,6 +29,7 @@ import {
   type ChangeJournal,
   type Querier,
   type Realm,
+  type WriteChannel,
 } from '@cardstack/runtime-common';
 import { commitBatch } from '@cardstack/runtime-common/card-operations';
 import { Historian } from '@cardstack/realm-historian/src/historian';
@@ -294,6 +296,42 @@ export class RecordingRealm {
         `deleting ${path} answered ${response.status}: ${response.text}`,
       );
     }
+  }
+
+  // Appends a `scan` event by `author`, as create-realm does for a new
+  // realm's seed files and `scripts/scan.ts` does after a deploy's rsync,
+  // which names the deploy's `source` and `commit`.
+  async scan({
+    author = WRITER,
+    channel = 'system',
+    source,
+    commit,
+  }: {
+    author?: string;
+    channel?: WriteChannel;
+    source?: string;
+    commit?: string;
+  } = {}): Promise<void> {
+    await this.db.withConnection(async (querier) => {
+      let appended = await appendStandaloneChangeEvent(
+        querier,
+        new PostgresChangeJournal(),
+        {
+          realmURL: this.realmURL.href,
+          author,
+          channel,
+          intent: {
+            kind: 'scan',
+            ...(source ? { source } : {}),
+            ...(commit ? { commit } : {}),
+          },
+          changes: [],
+        },
+      );
+      if (!appended) {
+        throw new Error('the journal took no scan event');
+      }
+    });
   }
 
   // Deletes the realm as the delete-realm handler does: its `delete-realm`
