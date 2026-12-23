@@ -111,6 +111,7 @@ import {
 import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/indexing';
 import { checkPricingAtStartup } from './lib/pricing.ts';
 import { recordCurrentPricing } from './lib/metered-charge.ts';
+import { startRecordingFileTraffic } from './lib/file-traffic.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
 import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
 import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
@@ -756,6 +757,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // a slow or failing insert never holds up the start; `recordCurrentPricing`
   // logs any failure.
   void recordCurrentPricing(dbAdapter, 'realm-server');
+  let stopRecordingFileTraffic = startRecordingFileTraffic(dbAdapter);
   // DB-backed job-scoped search cache, shared across replicas via Postgres.
   // One instance per process, shared between the request handlers (via
   // RealmServer → createRoutes) and the JobsFinishedListener so a
@@ -1211,6 +1213,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           moduleCacheCoordinator?.shutDown(),
           livenessResponder?.stop(),
           sessionSampling.stop(),
+          stopRecordingFileTraffic(),
         ]);
         // Stopped only once the responder is gone, never before: the loop is
         // still turning while the shutdown above runs, and a check arriving in

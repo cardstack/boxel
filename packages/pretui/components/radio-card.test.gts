@@ -155,6 +155,75 @@ module('Pretui | components/radio-card', function (hooks) {
     assert.true(radios().every((r) => r.disabled), 'isDisabled is accepted as the alias');
   });
 
+  test('RadioCard: a disabled option the owner selects is checked and aria-disabled until the selection moves', async function (assert) {
+    let seen = new Sink();
+    let asked = new Sink();
+    await render(<template>
+      <RadioCard @options={{PLANS}} @defaultValue='legacy' @onValueChange={{seen.take}} />
+      <RadioCard @options={{PLANS}} @value='legacy' @onValueChange={{asked.take}} />
+    </template>);
+    let [own, controlled] = all('[data-test-pretui-radio-card]').map((group) =>
+      Array.from(group.querySelectorAll('input')),
+    );
+    const state = (inputs: HTMLInputElement[]) =>
+      inputs.map((i) => [i.checked, i.disabled, i.getAttribute('aria-disabled')]);
+    const legacySelected = [
+      [false, false, null],
+      [false, false, null],
+      [true, false, 'true'],
+    ];
+    assert.deepEqual(state(own!), legacySelected, 'checked and still focusable, so a screen reader hears the selection and Tab reaches the group');
+    assert.deepEqual(state(controlled!), legacySelected);
+    assert.strictEqual(cards()[2]!.dataset['disabled'], 'false', 'the card is not stamped data-disabled, so it is not dimmed as a whole');
+
+    await click(cards()[2]!);
+    assert.strictEqual(seen.calls, 0, 'activating the unavailable selection reports nothing');
+    assert.deepEqual(state(own!), legacySelected, 'and changes nothing');
+
+    await click(cards()[1]!);
+    assert.strictEqual(seen.last, 'team', 'the reader can still pick an enabled option');
+    assert.deepEqual(
+      state(own!),
+      [
+        [false, false, null],
+        [true, false, null],
+        [false, true, null],
+      ],
+      'once the selection moves on, it is natively disabled like any other',
+    );
+
+    await click(cards()[4]!);
+    await click(cards()[5]!);
+    assert.strictEqual(asked.calls, 1, 'an owner that keeps its value is never asked for the disabled option');
+    assert.strictEqual(asked.last, 'team');
+
+    await render(<template><RadioCard @options={{PLANS}} @value='legacy' @disabled={{true}} /></template>);
+    assert.deepEqual(
+      radios().map((r) => [r.disabled, r.getAttribute('aria-disabled')]),
+      [
+        [true, null],
+        [true, null],
+        [true, null],
+      ],
+      '@disabled disables every radio natively, the selection included',
+    );
+  });
+
+  test('RadioCard: clicking the disabled selection after a form reset reports nothing', async function (assert) {
+    let sink = new Sink();
+    await render(<template>
+      <form data-test-form>
+        <RadioCard @options={{PLANS}} @value='legacy' @onValueChange={{sink.take}} />
+      </form>
+    </template>);
+    // a reset unchecks every radio, so the next click fires `change`
+    (q('[data-test-form]') as HTMLFormElement).reset();
+    assert.false(radios()[2]!.checked, 'the reset unchecked the selection');
+    await click(cards()[2]!);
+    assert.true(radios()[2]!.checked, 'the click checks it again');
+    assert.strictEqual(sink.calls, 0, 'the disabled option is never reported');
+  });
+
   test('RadioCard lands @orientation and @columns as data attributes and defaults to vertical', async function (assert) {
     await render(<template><RadioCard @options={{PLANS}} /></template>);
     assert.strictEqual(q('[data-test-pretui-radio-card]').dataset['orientation'], 'vertical');

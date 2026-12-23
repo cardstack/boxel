@@ -69,6 +69,7 @@ module(basename(import.meta.filename), function () {
         'daily-credit-grant',
         'from-scratch-index',
         'full-reindex',
+        'full-reindex-advance',
         'incremental-index',
         'lint-source',
         'media-cache-gc',
