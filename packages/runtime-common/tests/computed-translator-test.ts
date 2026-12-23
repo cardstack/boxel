@@ -27,7 +27,29 @@ interface Translates {
   source: string;
   bxl: string;
   inputs: Record<string, unknown>[];
+  // The card types to run each input as, for a body that reads its type.
+  types?: CardType[];
 }
+
+type CardType = new () => object;
+
+// What the BXL runtime needs to take a value for a card: its class, and the
+// `getFields` card-api stamps on every card.
+class Booking {
+  static displayName = 'Booking';
+}
+Object.defineProperty(Booking.prototype, Symbol.for('cardstack.getFields'), {
+  value: (card: object) =>
+    Object.fromEntries(
+      Object.keys(card).map((name) => [name, { fieldType: 'contains' }]),
+    ),
+});
+class GroupBooking extends Booking {
+  static displayName = 'Group Booking';
+}
+class UnnamedBooking extends GroupBooking {}
+
+const BOOKING_TYPES = [Booking, GroupBooking, UnnamedBooking];
 
 const translates: Record<string, Translates> = {
   'a field pick': {
@@ -701,6 +723,61 @@ const translates: Record<string, Translates> = {
       { author: null },
     ],
   },
+  "the card's type name": {
+    source: 'function() { return this.constructor.displayName; }',
+    bxl: 'cardDisplayName',
+    inputs: [{}],
+    types: BOOKING_TYPES,
+  },
+  'the type name in a fallback title': {
+    source: `function(this: Booking) {
+      return this.holder?.name ?? \`Untitled \${this.constructor.displayName}\`;
+    }`,
+    bxl: 'if .holder.name == null then "Untitled \\(cardDisplayName)" else .holder.name end',
+    inputs: [{ holder: { name: 'Sample' } }, { holder: null }],
+    types: BOOKING_TYPES,
+  },
+  'the type name through a cast, held in a constant': {
+    source: `function(this: Booking) {
+      let name = (this.constructor as typeof Booking).displayName;
+      return \`\${name} · \${this.period ?? ''}\`;
+    }`,
+    bxl: 'cardDisplayName as $name | "\\($name) · \\(js_string(if .period == null then "" else .period end))"',
+    inputs: [{ period: 'May' }, { period: null }],
+    types: BOOKING_TYPES,
+  },
+  'the type name through optional chains, casts and string keys': {
+    source: `function(this: Booking) {
+      return [
+        this.constructor?.displayName,
+        (this as any)?.constructor!.displayName,
+        (this.constructor as unknown as typeof Booking)?.['displayName'],
+        this['constructor'].displayName?.[0],
+      ];
+    }`,
+    bxl: '[cardDisplayName, cardDisplayName, cardDisplayName, js_index(cardDisplayName; 0)]',
+    inputs: [{}],
+    types: BOOKING_TYPES,
+  },
+  'the type name as an operand': {
+    source: `function(this: Booking) {
+      return this.constructor.displayName === 'Booking'
+        ? this.constructor.displayName || 'None'
+        : this.code + this.constructor.displayName;
+    }`,
+    bxl: 'if (cardDisplayName == "Booking") then if js_truthy(cardDisplayName) then cardDisplayName else "None" end else js_add(.code; cardDisplayName) end',
+    inputs: [{ code: 7 }],
+    types: BOOKING_TYPES,
+  },
+  'the type name in list callbacks, where a reduce replaces the card': {
+    source: `function(this: Booking) {
+      return this.seats.map((seat) => this.constructor.displayName + seat)
+        .reduce((text, seat) => text + seat + this.constructor.displayName, '');
+    }`,
+    bxl: 'if .seats == null then null else (. as $card | reduce [.seats[] as $seat | js_add(cardDisplayName; $seat)][] as $seat_2 (""; . as $text | js_add(js_add($text; $seat_2); ($card | cardDisplayName)))) end',
+    inputs: [{ seats: [1, 2] }, { seats: [] }],
+    types: BOOKING_TYPES,
+  },
 };
 
 // Each code is listed with a body that gives exactly that code, and the text
@@ -720,7 +797,7 @@ const rejects: Record<
     at: 'card',
   },
   'this-escape': {
-    source: 'function() { return this.constructor.displayName; }',
+    source: 'function() { return this.constructor.name; }',
     at: 'this.constructor',
   },
   'computed-member': {
@@ -875,7 +952,11 @@ const rejects: Record<
 
 // Runs the authored TypeScript body as JavaScript with `this` bound to the
 // card's fields, and a `console` that prints nothing.
-function runJavaScript(source: string, input: Record<string, unknown>) {
+function runJavaScript(
+  source: string,
+  input: Record<string, unknown>,
+  type?: CardType,
+) {
   let expression = /^\s*(async\s+)?(function|\()/.test(source)
     ? `(${source})`
     : `({ ${source} }).computeVia`;
@@ -883,15 +964,24 @@ function runJavaScript(source: string, input: Record<string, unknown>) {
     'console',
     `return ${stripTypeScriptTypes(expression)};`,
   )({ log() {} });
-  return fn.call(structuredClone(input));
+  return fn.call(cardOf(input, type));
+}
+
+function cardOf(input: Record<string, unknown>, type?: CardType): object {
+  let fields = structuredClone(input);
+  return type ? Object.assign(new type(), fields) : fields;
 }
 
 // The translation as a card would run it: the formula a `bxl(jq`…`)`
 // computeVia holds, called on the card.
-function runTranslation(source: string, input: Record<string, unknown>) {
+function runTranslation(
+  source: string,
+  input: Record<string, unknown>,
+  type?: CardType,
+) {
   let strings = Object.assign([source], { raw: [source] });
   let computeVia = bxl(jq(strings), { memoize: false });
-  return computeVia.call(structuredClone(input));
+  return computeVia.call(cardOf(input, type));
 }
 
 // BXL has no `undefined`: a body or a callback that returns nothing gives
@@ -1541,6 +1631,7 @@ tests['names a helper so that a formula can call it'] = async (assert) => {
     ['nan', ''],
     ['infinite', ''],
     ['to_entries', ''],
+    ['cardDisplayName', ''],
     ['constructor', 'n'],
   ]) {
     let modules = { card: `const ${name} = (${params}) => 'own';` };
@@ -1600,20 +1691,25 @@ for (let [name, fixture] of Object.entries(translates)) {
       return;
     }
     assert.strictEqual(result.formula.source, fixture.bxl, 'the translation');
-    for (let input of fixture.inputs) {
-      let expected = normalize(runJavaScript(fixture.source, input));
-      let actual = normalize(runTranslation(result.formula.source, input));
-      if (typeof expected === 'number' && Number.isNaN(expected)) {
-        assert.true(
-          Number.isNaN(actual),
-          `NaN, as the JavaScript gives, for ${JSON.stringify(input)}`,
+    for (let type of fixture.types ?? [undefined]) {
+      for (let input of fixture.inputs) {
+        let expected = normalize(runJavaScript(fixture.source, input, type));
+        let actual = normalize(
+          runTranslation(result.formula.source, input, type),
         );
-      } else {
-        assert.deepEqual(
-          actual,
-          expected,
-          `the JavaScript's value for ${JSON.stringify(input)}`,
-        );
+        let given = `${type?.name ?? ''}${JSON.stringify(input)}`;
+        if (typeof expected === 'number' && Number.isNaN(expected)) {
+          assert.true(
+            Number.isNaN(actual),
+            `NaN, as the JavaScript gives, for ${given}`,
+          );
+        } else {
+          assert.deepEqual(
+            actual,
+            expected,
+            `the JavaScript's value for ${given}`,
+          );
+        }
       }
     }
   };
@@ -1766,6 +1862,39 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['destructuring', 'x = 1'],
       ['destructuring', '[x]'],
     ],
+  },
+  "the card's class, other than to read its display name": {
+    source:
+      'function() { const type = this.constructor; const { displayName } = this.constructor; return [type.displayName, displayName, this.constructor.name, this.constructor[this.key], titleOf(this.constructor), titleOf(this)]; }',
+    reasons: [
+      ['this-escape', 'this.constructor'],
+      ['this-escape', 'this.constructor'],
+      ['this-escape', 'this.constructor'],
+      ['this-escape', 'this.constructor'],
+      ['computed-member', 'this.key'],
+      ['helper-call', 'titleOf(this.constructor)'],
+      ['this-escape', 'this.constructor'],
+      ['helper-call', 'titleOf(this)'],
+      ['this-escape', 'this'],
+    ],
+  },
+  "the class of a value the card holds, and a call to the class's name": {
+    source:
+      'function() { return [this.a.constructor.displayName, this.constructor.displayName()]; }',
+    reasons: [
+      ['builtin-property', 'constructor'],
+      ['method-call', 'this.constructor.displayName()'],
+      ['this-escape', 'this.constructor'],
+    ],
+  },
+  "a type name through a function callback's this, which is not the card": {
+    source:
+      'function() { return this.a.map(function () { return this.constructor.displayName; }); }',
+    reasons: [['this-escape', 'this.constructor']],
+  },
+  "a type name through an arrow function's this, which is not the card": {
+    source: '() => this.constructor.displayName',
+    reasons: [['this-escape', 'this.constructor']],
   },
   'unary plus, which refuses a bigint where Number() converts one': {
     source: 'function() { return +this.a; }',

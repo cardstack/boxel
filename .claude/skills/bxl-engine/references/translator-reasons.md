@@ -50,6 +50,13 @@ list, where the callback is written inline, is a helper, or is `Boolean`,
 parameters as a constant does, and have a block body; `reduce` needs an
 initial value. `console` calls and TypeScript type declarations are dropped.
 
+`this.constructor.displayName`, the name of the card's type, becomes
+`cardDisplayName`, which gives a subtype's own name as the JavaScript does. A
+TypeScript cast, `?.` or a string key in it changes nothing. Only the display
+name read straight from `this.constructor` translates: a class held in a
+constant, destructured or passed to a function, its `name`, and the class of a
+value the card holds don't.
+
 The output is plain jq, so a field name never resolves against a label, and
 JavaScript's coercions come from the js-semantics builtins: `js_truthy` for
 every condition, `js_add`, `js_sub`, `js_mul`, `js_div`, `js_mod` and
@@ -71,8 +78,9 @@ variables, so `.` stays the card inside `map` and `filter`:
 | `(this.a ?? []).reduce((sum, x) => sum + x.n, 0)` | `reduce (if .a == null then [] else .a end)[] as $x (0; . as $sum \| js_add($sum; $x.n))` |
 
 In a `reduce` body jq's `.` is the accumulator, so a body that reads the
-card's fields reads them through `$card`, bound before the `reduce`. A list
-that may be `null` gives `null` for the whole chain, as `?.` does.
+card's fields reads them through `$card`, bound before the `reduce`, and the
+type name is `($card | cardDisplayName)`. A list that may be `null` gives
+`null` for the whole chain, as `?.` does.
 
 ## Shared helpers
 
@@ -134,7 +142,7 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 | `not-a-function`               | isn't a function, arrow function or method, such as a reference to a function defined elsewhere                                                                                                                          | Inline the body, or make it a BXL helper                                                                                         |
 | `async-or-generator`           | is `async` or a generator, or has a callback that is                                                                                                                                                                     | None: a computed value is synchronous                                                                                            |
 | `has-parameters`               | declares parameters (a TypeScript `this:` annotation isn't one)                                                                                                                                                          | Remove them; `computeVia` receives none                                                                                          |
-| `this-escape`                  | uses `this` other than to read a field: alone, passed on, through `this.constructor`, a private name, or in a function whose `this` isn't the card: an arrow `computeVia` or a `function` callback                       | `this.constructor.displayName` is `cardDisplayName`; the rest are rewrites                                                       |
+| `this-escape`                  | uses `this` other than to read a field: alone, passed on, through `this.constructor` but for `displayName`, a private name, or in a function whose `this` isn't the card: an arrow `computeVia` or a `function` callback | A rewrite                                                                                                                        |
 | `computed-member`              | reads a key computed from anything but a string or non-negative integer literal                                                                                                                                          | A rewrite                                                                                                                        |
 | `builtin-property`             | reads a JavaScript builtin property such as `.length`                                                                                                                                                                    | A new mapping, when the backlog shows it is worth one                                                                            |
 | `method-call`                  | calls a method the translator doesn't map on a value: `toFixed`, `trim`, `slice`, `find`, or calls one with `?.()`, which asks whether the value has the method                                                          | A new mapping, when the backlog shows it is worth one                                                                            |

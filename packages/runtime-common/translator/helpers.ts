@@ -415,6 +415,7 @@ function defName(
 // The builtins without the `js_` prefix that a translation calls. A helper of
 // the same name would answer in their place.
 const TRANSLATION_BUILTINS = new Set([
+  'cardDisplayName',
   'empty',
   'infinite',
   'nan',

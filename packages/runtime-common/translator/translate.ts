@@ -26,7 +26,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
 // `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
 // `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
-// `js_index` for a numeric index, and `js_join` for `join`.
+// `js_index` for a numeric index, and `js_join` for `join`. The type name,
+// `this.constructor.displayName`, is `cardDisplayName`.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -440,6 +441,27 @@ class Translator {
     }
     this.card.variable ??= this.variable('card');
     return memberOf(this.card.variable, key);
+  }
+
+  // Whether `node` is `this.constructor`, the card's class.
+  private isCardClass(node: t.Node): boolean {
+    return (
+      this.thisIsCard &&
+      (node.type === 'MemberExpression' ||
+        node.type === 'OptionalMemberExpression') &&
+      unwrap(node.object).type === 'ThisExpression' &&
+      propertyKey(node) === 'constructor'
+    );
+  }
+
+  // The display name of the card's type. The builtin reads the card from `.`.
+  // Every definition has one, since it inherits its parent's.
+  private typeName(): Out {
+    if (!this.card) {
+      return text('cardDisplayName');
+    }
+    this.card.variable ??= this.variable('card');
+    return text(`(${this.card.variable.code} | cardDisplayName)`);
   }
 
   translateFunction(node: t.Node): string {
@@ -1017,6 +1039,9 @@ class Translator {
         return this.reject(node, 'this-escape');
       }
       return this.field(key);
+    }
+    if (key === 'displayName' && this.isCardClass(object)) {
+      return this.typeName();
     }
     if (key === undefined) {
       this.within(scope, object, node.property);
