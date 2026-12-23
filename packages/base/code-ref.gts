@@ -211,7 +211,9 @@ class EditView extends Component<typeof CodeRefField> {
         let loader = import.meta.loader;
         exports = await loader.import<Record<string, any>>(module);
       } catch (err) {
-        this.invalid(`Can't load the module ${typedModule}.`);
+        this.invalid(
+          `Can't load the module ${typedModule}. Check the path, or open the module to see its error.`,
+        );
         return;
       }
       // The loader's module throws, rather than answering undefined, for a

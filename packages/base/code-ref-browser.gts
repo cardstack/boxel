@@ -11,9 +11,12 @@ import {
   SupportedMimeType,
   isPrefixForm,
   pathSegmentsOfIdentifier,
+  ri,
+  rri,
   trimExecutableExtension,
   type DefinitionKind,
   type ResolvedCodeRef,
+  type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { Button } from '@cardstack/pretui/components/button';
 import { Dialog } from '@cardstack/pretui/components/dialog';
@@ -66,6 +69,19 @@ export function relativeReference(
   let up = from.length - shared;
   let rest = to.slice(shared).join('/');
   return up === 0 ? `./${rest}` : `${'../'.repeat(up)}${rest}`;
+}
+
+// A module's URL as the realm names it: its prefix form when the realm is
+// registered under a prefix, the URL itself otherwise.
+function canonicalIdentifier(url: string): string {
+  let virtualNetwork: VirtualNetwork | undefined;
+  try {
+    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+    virtualNetwork = import.meta.loader.getVirtualNetwork();
+  } catch {
+    return url;
+  }
+  return virtualNetwork ? virtualNetwork.unresolveURL(url) : url;
 }
 
 // Files that can hold a module.
@@ -258,6 +274,22 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
     this.exports = exports;
   };
 
+  // A click on a folder's row, outside its arrow, opens or closes it, as the
+  // arrow does: a folder can't be picked. The Tree selects on Enter and opens
+  // a folder itself, and a key press makes no click, so the keyboard doesn't
+  // reach this.
+  private toggleFolder = (event: Event) => {
+    let target = event.target as HTMLElement | null;
+    if (!target || target.closest('[data-tree-twisty]')) {
+      return;
+    }
+    let row = target.closest<HTMLElement>('[data-tree-id]');
+    let id = row?.dataset.treeId;
+    if (id && row?.dataset.branch === 'true') {
+      this.tree.toggle(id);
+    }
+  };
+
   // The card's path in the browsed realm, without its extension, or
   // undefined when the card has no id or isn't in that realm. A prefix-form id
   // names its realm by the prefix, which maps to the realm's root.
@@ -272,19 +304,22 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
         pathSegmentsOfIdentifier(cardId).join('/'),
       );
     }
-    let paths = new RealmPaths(new URL(root));
-    let url = new URL(cardId);
-    return paths.inRealm(url)
-      ? trimExecutableExtension(paths.local(url))
+    let paths = new RealmPaths(ri(root));
+    let id = rri(cardId);
+    return paths.inRealm(id)
+      ? trimExecutableExtension(paths.local(id))
       : undefined;
   }
 
+  // A pick names the module relative to the card. With no card to be
+  // relative to, it names the module the way the realm does: in prefix form
+  // for a realm registered under a prefix, as a URL otherwise.
   private pick = (name: string) => {
     let { cardPath } = this;
     let module =
       cardPath !== undefined && this.modulePath !== undefined
         ? relativeReference(cardPath, this.modulePath)
-        : this.module;
+        : this.module && canonicalIdentifier(this.module);
     if (module) {
       this.args.onPick(`${module}/${name}`);
     }
@@ -350,8 +385,18 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
               @selected={{this.selectedId}}
               @onSelect={{this.select}}
               class='tree'
+              {{on 'click' this.toggleFolder}}
               data-test-code-ref-browser-tree
-            />
+            >
+              <:label as |node|>
+                <span class='entry-row'>
+                  <span
+                    class='entry'
+                    data-test-code-ref-browser-entry={{node.id}}
+                  >{{node.label}}</span>
+                </span>
+              </:label>
+            </Tree>
             <div class='exports' data-test-code-ref-browser-exports>
               {{#if this.exportsLoading}}
                 <p class='message' role='status'>Reading the module…</p>
@@ -375,6 +420,14 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
                 >
                   {{this.exportsMessage}}
                 </p>
+                <Button
+                  @appearance='outlined'
+                  @size='s'
+                  {{on 'click' this.loadExports}}
+                  data-test-code-ref-browser-retry
+                >
+                  Try again
+                </Button>
               {{else if this.exportsLoaded}}
                 {{#if this.types.length}}
                   <ul class='types' data-test-code-ref-browser-types>
@@ -419,6 +472,7 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
     <style scoped>
       .code-ref-browser {
         --_panel-height: 20rem;
+        container-type: inline-size;
         display: grid;
         gap: var(--boxel-sp);
       }
@@ -440,6 +494,13 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: var(--boxel-sp-sm);
       }
+      /* Too narrow for two columns, as on a phone: the module's types go
+         under the tree. */
+      @container (width < 30rem) {
+        .columns {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       /* The selected row takes the card's own selected tier, and keeps the
          card's text color, as in the realm path browser. */
       .tree {
@@ -449,6 +510,19 @@ class CodeRefBrowser extends GlimmerComponent<CodeRefBrowserSignature> {
         overflow: auto;
         border: 1px solid var(--border);
         border-radius: var(--boxel-border-radius-sm);
+      }
+      /* A long name wraps, rather than being cut short. The Tree keeps a
+         label on one line, so the row sets its own wrapping, as in the realm
+         path browser. */
+      .entry-row {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        white-space: normal;
+      }
+      .entry {
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
       .exports {
         display: grid;
@@ -530,7 +604,11 @@ export class CodeRefBrowseDialog extends GlimmerComponent<CodeRefBrowseDialogSig
         {{/if}}
       </:default>
       <:footer>
-        <Button {{on 'click' @onClose}} data-test-code-ref-browse-close>
+        <Button
+          @appearance='outlined'
+          {{on 'click' @onClose}}
+          data-test-code-ref-browse-close
+        >
           Cancel
         </Button>
       </:footer>

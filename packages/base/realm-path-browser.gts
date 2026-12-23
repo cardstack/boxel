@@ -393,6 +393,18 @@ export class RealmTree {
     this.expanded = [...new Set([...this.expanded, nodeIdFor(entry)])];
   }
 
+  // Opens a directory's node, or closes it when it is open.
+  toggle(nodeId: string) {
+    if (entryFor(nodeId)?.kind !== 'directory') {
+      return;
+    }
+    this.changeExpanded(
+      this.expanded.includes(nodeId)
+        ? this.expanded.filter((id) => id !== nodeId)
+        : [...this.expanded, nodeId],
+    );
+  }
+
   // Opening a directory lists it, unless it is listed already.
   changeExpanded = (ids: string[]) => {
     let opened = ids.filter((id) => !this.expanded.includes(id));

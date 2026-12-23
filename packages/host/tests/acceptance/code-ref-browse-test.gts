@@ -99,6 +99,7 @@ module('Acceptance | code ref browser', function (hooks) {
           'pet.gts': PET_SOURCE,
           'tag.gts': TAG_SOURCE,
           'notes.txt': 'Not a module.',
+          'models/animal.gts': TAG_SOURCE,
         },
       }),
     );
@@ -166,6 +167,51 @@ module('Acceptance | code ref browser', function (hooks) {
     assert
       .dom('[data-test-code-ref-browser-no-types]')
       .containsText('exports no card or file types');
+  });
+
+  test("clicking a folder's name opens and closes it", async function (assert) {
+    await openBrowser();
+    assert
+      .dom(row('models/animal.gts'))
+      .doesNotExist('the folder starts closed');
+
+    await click(`${row('models/')} [data-test-code-ref-browser-entry]`);
+    await waitFor(row('models/animal.gts'));
+    assert
+      .dom(row('models/'))
+      .hasAttribute('aria-expanded', 'true', 'a click on its name opens it');
+
+    await click(`${row('models/')} [data-test-code-ref-browser-entry]`);
+    assert
+      .dom(row('models/animal.gts'))
+      .doesNotExist('a second click closes it');
+  });
+
+  test("a failed read of a module's types can be tried again", async function (assert) {
+    let failReads = true;
+    let failing = async (request: Request) =>
+      failReads && request.url.includes('_module-definitions')
+        ? new Response('unavailable', { status: 500 })
+        : null;
+    let network = getService('network');
+    network.virtualNetwork.mount(failing, { prepend: true });
+    try {
+      await openBrowser();
+      await click(row('pet.gts'));
+      await waitFor('[data-test-code-ref-browser-exports-failed]');
+      assert
+        .dom('[data-test-code-ref-browser-retry]')
+        .exists('a failed read offers Try again');
+
+      failReads = false;
+      await click('[data-test-code-ref-browser-retry]');
+      await waitFor('[data-test-code-ref-browser-types]');
+      assert
+        .dom('[data-test-code-ref-browser-type="Pet"]')
+        .exists('Try again reads the module again');
+    } finally {
+      network.virtualNetwork.unmount(failing);
+    }
   });
 
   test('picking a suggested type fills the field', async function (assert) {

@@ -1720,7 +1720,7 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom('[data-test-ref] [data-test-boxel-input-error-message]')
         .hasText(
-          `Can't load the module ${testModuleRealm}doesNotExist.`,
+          `Can't load the module ${testModuleRealm}doesNotExist. Check the path, or open the module to see its error.`,
           'says the module would not load',
         );
       assert.deepEqual(
