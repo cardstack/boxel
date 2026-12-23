@@ -512,10 +512,10 @@ export const jsSemanticsCases: CoverageCase[] = [
   },
   {
     covers: 'js_pad_start/2',
-    // Longer than any string JavaScript holds.
+    // Stops at the runtime limit, before the text is built.
     source: 'js_pad_start("a"; 1e10)',
     input: {},
-    ...javaScriptGives(() => 'a'.padStart(1e10)),
+    throws: /allocation runtime limit/,
   },
   {
     covers: 'js_sub/2',

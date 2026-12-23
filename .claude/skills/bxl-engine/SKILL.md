@@ -111,7 +111,8 @@ their defaults:
 
 - **Charge before allocating.** A builtin whose output can dwarf its inputs
   (`*` on strings, `split`, `explode`, `REPT`, `ROMAN`, the padded radix
-  conversions, writes past an array's end, `js_join`) calls
+  conversions, writes past an array's end, `js_join`, `js_split`,
+  `js_pad_start`, `js_replace`) calls
   `chargeAllocation` with the output's size before it builds it. Charging
   after would let one call allocate gigabytes and crash the process before
   the check runs. `chargeCreated` checks values the evaluator produced, by

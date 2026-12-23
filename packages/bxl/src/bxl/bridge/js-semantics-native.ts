@@ -105,8 +105,11 @@ import {
 import { JqEvaluateError } from '../../jqtools/errors.ts';
 import {
   chargeAllocation,
+  chargeWork,
   sizeOfString,
+  sizeOfStringArray,
 } from '../../jqtools/evaluate/runtimeState.ts';
+import { countSplitPieces } from '../../jqtools/evaluate/utils/utils.ts';
 
 // By brand rather than `instanceof`, so a Date from another realm counts.
 function isDate(value: unknown): value is Date {
@@ -207,6 +210,9 @@ const METHODS: Record<
     // How to convert the arguments when the value is an array. Without it, an
     // array doesn't have the method.
     arrayArgs?: ((value: unknown, array: unknown[]) => unknown)[];
+    // The estimated size of what the method builds from a string, for a method
+    // whose result can be much larger than the string and its arguments.
+    size?: (text: string, ...converted: any[]) => number;
   }
 > = {
   js_trim: { method: 'trim' },
@@ -223,7 +229,19 @@ const METHODS: Record<
     args: [jsNumber, jsNumber],
     required: 1,
   },
-  js_split: { method: 'split', args: [jsString, jsNumber], required: 1 },
+  js_split: {
+    method: 'split',
+    args: [jsString, jsNumber],
+    required: 1,
+    size: (text, separator: string, limit?: number) =>
+      sizeOfStringArray(
+        Math.min(
+          countSplitPieces(text, separator),
+          limit === undefined ? Infinity : limit >>> 0,
+        ),
+        text.length,
+      ),
+  },
   js_includes: {
     method: 'includes',
     args: [jsString, jsNumber],
@@ -240,9 +258,50 @@ const METHODS: Record<
     args: [jsString, jsNumber],
     required: 1,
   },
-  js_pad_start: { method: 'padStart', args: [jsNumber, jsString], required: 1 },
-  js_replace: { method: 'replace', args: [jsString, jsString], required: 2 },
+  js_pad_start: {
+    method: 'padStart',
+    args: [jsNumber, jsString],
+    required: 1,
+    size: (text, length: number, fill?: string) =>
+      sizeOfString(length > text.length && fill !== '' ? length : text.length),
+  },
+  js_replace: {
+    method: 'replace',
+    args: [jsString, jsString],
+    required: 2,
+    size: (text, search: string, replacement: string) =>
+      sizeOfString(replacedLength(text, search, replacement)),
+  },
 };
+
+/**
+ * The length of `text.replace(search, replacement)`. A replacement can hold
+ * any number of `$&`, `` $` `` and `$'`, each standing for part of `text`.
+ */
+function replacedLength(
+  text: string,
+  search: string,
+  replacement: string,
+): number {
+  const at = text.indexOf(search);
+  if (at === -1) return text.length;
+  const patterns: Record<string, number> = {
+    $: 1,
+    '&': search.length,
+    '`': at,
+    "'": text.length - at - search.length,
+  };
+  let length = text.length - search.length + replacement.length;
+  for (
+    let i = replacement.indexOf('$');
+    i !== -1;
+    i = replacement.indexOf('$', i + 2)
+  ) {
+    const inserted = patterns[replacement[i + 1]];
+    if (inserted !== undefined) length += inserted - 2;
+  }
+  return length;
+}
 
 function isObject(value: unknown): boolean {
   return value !== null && typeof value === 'object';
@@ -263,7 +322,7 @@ function methodFilters(): Record<string, BareNativeFilter> {
   const filters: Record<string, BareNativeFilter> = {};
   for (const [
     name,
-    { method, args = [], required = 0, arrayArgs },
+    { method, args = [], required = 0, arrayArgs, size },
   ] of Object.entries(METHODS)) {
     for (let count = required; count <= args.length; count++) {
       filters[`${name}/${count + 1}`] = function* (_input, value, ...given) {
@@ -274,7 +333,9 @@ function methodFilters(): Record<string, BareNativeFilter> {
         let converted: unknown[];
         if (typeof value === 'string') {
           converted = given.map((arg, i) => args[i](arg));
+          if (size) chargeAllocation(size(value, ...converted));
         } else if (arrayArgs && Array.isArray(value)) {
+          chargeWork(value.length);
           converted = given.map((arg, i) => arrayArgs[i](arg, value));
         } else {
           throw new JqEvaluateError(
