@@ -29,7 +29,7 @@ import {
 } from '../../security/session.js';
 import type { CliCallback } from '../../security/cli-handoff.js';
 import NewPasswordFields from '../new-password-fields.gts';
-import { NewPassword } from '../new-password.ts';
+import { movesToField, NewPassword } from '../new-password.ts';
 import CliHandoff from '../sign-in/cli-handoff.gts';
 import MessagePage from '../sign-in/message-page.gts';
 import SignedIn from '../sign-in/signed-in.gts';
@@ -158,15 +158,10 @@ export default class Register extends Component<Signature> {
   // manager can fill it without an input event, which would leave the tracked
   // value empty.
   private checkName = (event: Event) => {
-    this.setName((event.target as HTMLInputElement).value);
-    // The name field has focus as the page loads, so a press on a button
-    // below it blurs it too. Its error line would push that button down
-    // before the press ends, and the click would be lost: only leaving for
-    // another field shows the error. (Safari gives a button press no
-    // `relatedTarget`.)
-    if (!((event as FocusEvent).relatedTarget instanceof HTMLInputElement)) {
+    if (!movesToField(event)) {
       return;
     }
+    this.setName((event.target as HTMLInputElement).value);
     if (!this.state.name) {
       this.state.nameError = 'Your name is missing';
     }
@@ -181,6 +176,9 @@ export default class Register extends Component<Signature> {
   };
 
   private checkEmail = (event: Event) => {
+    if (!movesToField(event)) {
+      return;
+    }
     this.setEmail((event.target as HTMLInputElement).value);
     if (!this.state.email) {
       this.state.emailError = 'Email address is missing';
@@ -200,6 +198,9 @@ export default class Register extends Component<Signature> {
   };
 
   private checkUsernameOnBlur = (event: Event) => {
+    if (!movesToField(event)) {
+      return;
+    }
     this.setUsername((event.target as HTMLInputElement).value);
     // A submit under way checks the username itself, and a second check would
     // discard the answer it is waiting for.
@@ -275,8 +276,9 @@ export default class Register extends Component<Signature> {
     // check itself fails, the server still refuses a taken username.
     if (!this.state.usernameAvailable) {
       await this.checkUsername();
-      if (this.state.username !== username) {
-        // Typed over while it was checked.
+      if (form.changed()) {
+        // A field was changed during the check, and what was submitted is no
+        // longer what the form shows.
         this.state.registering = false;
         return;
       }
@@ -328,6 +330,8 @@ export default class Register extends Component<Signature> {
         this.state.page = 'form';
         if (outcome.field === 'username') {
           this.state.usernameError = outcome.error;
+          // The next submit checks it again before it asks for another email.
+          this.state.usernameAvailable = false;
         } else if (outcome.field === 'email') {
           this.state.emailError = outcome.error;
         } else {

@@ -1924,7 +1924,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 691484,
+      "bytes": 691793,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2729,7 +2729,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/new-password.ts",
-          "size": 1314
+          "size": 1702
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2764,7 +2764,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/register/register.gts",
-          "size": 10233
+          "size": 10309
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2849,7 +2849,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/submitted-form.ts",
-          "size": 271
+          "size": 363
         },
         {
           "package": "@cardstack/secure-origin",

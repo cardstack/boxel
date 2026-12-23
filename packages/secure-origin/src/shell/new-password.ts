@@ -13,6 +13,14 @@ export function confirmError(
   return confirm === password ? undefined : 'Passwords do not match';
 }
 
+// Whether focus leaves a field for another one. A check on blur runs only then:
+// a line it adds or removes would push the submit button away while it is being
+// pressed, and the click would be lost. The submit checks every field. (Safari
+// gives a button press no `relatedTarget`.)
+export function movesToField(event: Event): boolean {
+  return (event as FocusEvent).relatedTarget instanceof HTMLInputElement;
+}
+
 export class NewPassword {
   private state = trackedObject({
     password: '',
@@ -38,6 +46,9 @@ export class NewPassword {
   }
 
   setPassword = (value: string) => {
+    if (value === this.state.password) {
+      return;
+    }
     this.state.password = value;
     this.state.passwordError = undefined;
   };
@@ -47,10 +58,14 @@ export class NewPassword {
     this.state.confirmError = undefined;
   };
 
-  // On blur, read the field itself: an autofill or a password manager can fill
-  // it without an input event, which would leave the tracked value empty.
+  // On blur, read the fields themselves: an autofill or a password manager can
+  // fill them without an input event, which would leave the tracked values
+  // empty.
   checkPassword = (event?: Event) => {
     if (event) {
+      if (!movesToField(event)) {
+        return;
+      }
       this.setPassword((event.target as HTMLInputElement).value);
     }
     this.state.passwordError = newPasswordError(this.password);
@@ -58,7 +73,15 @@ export class NewPassword {
 
   checkConfirm = (event?: Event) => {
     if (event) {
-      this.setConfirm((event.target as HTMLInputElement).value);
+      if (!movesToField(event)) {
+        return;
+      }
+      let { form, value } = event.target as HTMLInputElement;
+      let password = form?.elements.namedItem('password');
+      if (password instanceof HTMLInputElement) {
+        this.setPassword(password.value);
+      }
+      this.setConfirm(value);
     }
     this.state.confirmError = confirmError(this.password, this.confirm);
   };
