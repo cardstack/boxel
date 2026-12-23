@@ -5736,6 +5736,101 @@ module(basename(import.meta.filename), function () {
             },
           },
         },
+        'fallback-photo.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+          import { on } from "@ember/modifier";
+          import { tracked } from "@glimmer/tracking";
+
+          // Shows a fallback in place of an image that fails to load.
+          export class FallbackPhoto extends CardDef {
+            static isolated = class extends Component<typeof this> {
+              @tracked failed = false;
+              src = new URL("./photo.svg", import.meta.url).href;
+              onError = () => {
+                this.failed = true;
+              };
+              <template>
+                {{#if this.failed}}
+                  <span>No photo</span>
+                {{else}}
+                  <img
+                    src={{this.src}}
+                    width="200"
+                    height="200"
+                    alt=""
+                    {{on "error" this.onError}}
+                  />
+                {{/if}}
+              </template>
+            };
+            static captures = {
+              tile: { format: "isolated", width: 200, height: 200 },
+            };
+          }
+        `,
+        'fallback-photo-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./fallback-photo'),
+                name: 'FallbackPhoto',
+              },
+            },
+          },
+        },
+        'photo-print.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+          import { on } from "@ember/modifier";
+
+          // Signals that it can't be captured when its image fails to load.
+          class Print extends Component {
+            src = new URL("./photo.svg", import.meta.url).href;
+            onError = (event) => {
+              event.target.setAttribute("data-capture-failed", "no photo");
+            };
+            <template>
+              <img
+                src={{this.src}}
+                width="200"
+                height="200"
+                alt=""
+                {{on "error" this.onError}}
+              />
+            </template>
+          }
+
+          // Only their captures show the image.
+          export class PhotoPoster extends CardDef {
+            static captures = {
+              tile: { render: Print, width: 200, height: 200 },
+            };
+          }
+          export class PhotoDocument extends CardDef {
+            static captures = {
+              tile: { render: Print, type: "pdf" },
+            };
+          }
+        `,
+        'photo-poster-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: { module: rri('./photo-print'), name: 'PhotoPoster' },
+            },
+          },
+        },
+        'photo-document-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./photo-print'),
+                name: 'PhotoDocument',
+              },
+            },
+          },
+        },
         'backdrop.gts': `
           import { CardDef, Component } from "@cardstack/base/card-api";
           import { htmlSafe } from "@ember/template";
@@ -6004,45 +6099,70 @@ module(basename(import.meta.filename), function () {
         }
       });
 
-      test('an HTML visit whose session expires before its card loads an image fails as an expired session, and captures nothing', async function (assert) {
-        // Leaves the tab holding what a job reads once for each tab, so the
-        // image is the only thing the visit is refused.
-        let warm = await visitInJob('prerender-html', 'person-1.json', 600);
-        assert.notOk(warm.response.card?.error, 'the tab is warm');
+      for (let { shows, path, cardModule, raster = true } of [
+        {
+          shows: 'an image in a format it captures',
+          path: 'photo-1.json',
+          cardModule: /\/photo(\.gts)?$/,
+        },
+        {
+          shows: 'an image it replaces when the image fails',
+          path: 'fallback-photo-1.json',
+          cardModule: /\/fallback-photo(\.gts)?$/,
+        },
+        {
+          shows: 'an image in a capture-only component',
+          path: 'photo-poster-1.json',
+          cardModule: /\/photo-print(\.gts)?$/,
+        },
+        {
+          shows: 'an image in a pdf',
+          path: 'photo-document-1.json',
+          cardModule: /\/photo-print(\.gts)?$/,
+          raster: false,
+        },
+      ]) {
+        test(`an HTML visit whose session expires before its card loads ${shows} fails as an expired session, and captures nothing`, async function (assert) {
+          // Leaves the tab holding what a job reads once for each tab, so the
+          // image is the only thing the visit is refused.
+          let warm = await visitInJob('prerender-html', 'person-1.json', 600);
+          assert.notOk(warm.response.card?.error, 'the tab is warm');
 
-        let { response } = await asSessionExpires(
-          /\/photo(\.gts)?$/,
-          (lifetimeSeconds) =>
-            visitInJob('prerender-html', 'photo-1.json', lifetimeSeconds, {
-              captures: true,
-            }),
-        );
-        let error = response.card?.error?.error;
-        assert.strictEqual(error?.status, 401);
-        assert.true(error?.sessionExpired);
-        assert.true(
-          error?.message.includes('photo.svg'),
-          `the error names the image: ${error?.message}`,
-        );
-        assert.deepEqual(
-          response.card?.captures?.entries,
-          [],
-          'the visit has no capture to store',
-        );
+          let { response } = await asSessionExpires(
+            cardModule,
+            (lifetimeSeconds) =>
+              visitInJob('prerender-html', path, lifetimeSeconds, {
+                captures: true,
+              }),
+          );
+          let error = response.card?.error?.error;
+          assert.strictEqual(error?.status, 401);
+          assert.true(error?.sessionExpired);
+          assert.true(
+            error?.message.includes('photo.svg'),
+            `the error names the image: ${error?.message}`,
+          );
+          assert.deepEqual(
+            response.card?.captures?.entries,
+            [],
+            'the visit has no capture to store',
+          );
 
-        let later = await visitInJob('prerender-html', 'photo-1.json', 600, {
-          captures: true,
+          let later = await visitInJob('prerender-html', path, 600, {
+            captures: true,
+          });
+          assert.true(later.pool.reused, 'the retry gets the same tab');
+          assert.notOk(later.response.card?.error, 'the retry succeeds');
+          let captured = later.response.card?.captures?.entries[0]?.base64;
+          assert.ok(captured, 'the retry captures the card');
+          if (raster) {
+            assert.true(
+              colorCoverage(captured!, [255, 0, 254]) > 0.9,
+              'the retry captures the image',
+            );
+          }
         });
-        assert.true(later.pool.reused, 'the retry gets the same tab');
-        assert.notOk(later.response.card?.error, 'the retry succeeds');
-        assert.true(
-          colorCoverage(
-            later.response.card!.captures!.entries[0].base64!,
-            [255, 0, 254],
-          ) > 0.9,
-          'the retry captures the image',
-        );
-      });
+      }
 
       test('a capture whose session expires before its card loads a background image fails', async function (assert) {
         let capture = (path: string, lifetimeSeconds: number) =>
@@ -6073,6 +6193,31 @@ module(basename(import.meta.filename), function () {
           colorCoverage(later.response.base64!, [255, 0, 254]) > 0.9,
           'a later capture shows the image',
         );
+      });
+
+      test('a card whose image does not finish loading is captured without it', async function (assert) {
+        let holdMs = 40_000;
+        let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
+          matcher: (url) => /\/photo\.svg$/.test(url),
+          until: Date.now() + holdMs,
+        });
+        try {
+          let startedAt = Date.now();
+          let { response } = await prerenderer.prerenderCapture({
+            realm: privateRealmURL,
+            url: `${privateRealmURL}photo-1`,
+            auth: sessionsLasting(600),
+            format: 'isolated',
+            captureSpec: { viewport: { width: 200, height: 200 } },
+          });
+          assert.strictEqual(response.status, 'ready');
+          assert.true(
+            Date.now() - startedAt < holdMs,
+            'the capture stops waiting before the image arrives',
+          );
+        } finally {
+          holdPatch.restore();
+        }
       });
 
       test('a card whose image is missing is captured without it', async function (assert) {
