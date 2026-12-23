@@ -27,7 +27,8 @@
 // latency and the result's size, and what the tool reported of the call. No
 // argument and no part of the result is recorded (ADR 054 §1.2): the record is
 // logged as it is, and a tool's arguments and results carry card and file
-// content.
+// content. A tool that may write has its input recorded only as the hash
+// `hashInput` gives, keyed by whoever mounts the handler.
 //
 // The handler reads no credentials. Whoever mounts it verifies the caller
 // first, passes in only the caller's scopes (and whatever its own telemetry
@@ -59,9 +60,11 @@ import type {
   McpScopeRefusal,
   McpTool,
   McpToolCallRecord,
+  McpWriteReport,
   Telemetry,
   ToolContext,
 } from './types.ts';
+import { CHECK_RESULTS } from './write-check.ts';
 
 export const MCP_SERVER_NAME = 'boxel';
 export const MCP_SERVER_VERSION = '0.0.0';
@@ -177,6 +180,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
             : {}),
           ...reported(observed.report),
           ...keyed,
+          ...inputHash(options.hashInput, caller, served, call.args),
         });
       }
     }
@@ -211,14 +215,51 @@ function observedOutcome(
 // it to a value of its type, and a string only when it is shaped like an id.
 function reported(
   report: McpCallReport,
-): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay'> {
+): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay' | 'write'> {
+  let write = reportedWrite(report.write);
   return {
     ...(isReportedId(report.writeId) ? { writeId: report.writeId } : {}),
     ...(typeof report.truncated === 'boolean'
       ? { truncated: report.truncated }
       : {}),
     ...(isReplay(report.replay) ? { replay: report.replay } : {}),
+    ...(write ? { write } : {}),
   };
+}
+
+// The write report's values that belong on the record: counts and times as
+// whole numbers, codes from their known lists, and flags.
+function reportedWrite(write: unknown): McpWriteReport | undefined {
+  if (typeof write !== 'object' || write === null) {
+    return undefined;
+  }
+  let {
+    files,
+    saved,
+    checkBudgetMs,
+    indexWaitMs,
+    checks,
+    cause,
+    budgetRanOut,
+  } = write as Record<string, unknown>;
+  let kept: McpWriteReport = {
+    ...(isCount(files) ? { files } : {}),
+    ...(saved === 'saved' || saved === 'refused' || saved === 'unknown'
+      ? { saved }
+      : {}),
+    ...(isCount(checkBudgetMs) ? { checkBudgetMs } : {}),
+    ...(isCount(indexWaitMs) ? { indexWaitMs } : {}),
+    ...((CHECK_RESULTS as readonly unknown[]).includes(checks)
+      ? { checks: checks as string }
+      : {}),
+    ...(cause === 'not-started' ? { cause } : {}),
+    ...(typeof budgetRanOut === 'boolean' ? { budgetRanOut } : {}),
+  };
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+function isCount(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 // An id or code as a tool reports one. Anything else a tool sets is left off
@@ -380,6 +421,7 @@ function scopeRefusal<C extends McpCaller>(
 interface ToolCall {
   name: string | undefined;
   requestKey: string | undefined;
+  args: unknown;
 }
 
 function readToolCall(message: unknown): ToolCall | undefined {
@@ -400,7 +442,52 @@ function readToolCall(message: unknown): ToolCall | undefined {
   return {
     name: typeof name === 'string' ? name : undefined,
     requestKey: typeof requestKey === 'string' ? requestKey : undefined,
+    args,
   };
+}
+
+// The hash of a call's input to a tool that may write, from whoever mounted
+// the handler, so a reader of the records finds an input sent twice without
+// the input (ADR 054 §1.2). A read is sent again as a matter of course, and
+// isn't hashed. Like `record`, a `hashInput` that throws changes nothing.
+function inputHash<C extends McpCaller>(
+  hashInput: McpHandlerOptions<C>['hashInput'],
+  caller: C,
+  tool: McpTool<C> | undefined,
+  args: unknown,
+): Pick<McpToolCallRecord, 'inputHash'> {
+  if (!hashInput || !tool || tool.definition.annotations?.readOnlyHint) {
+    return {};
+  }
+  try {
+    let hash = hashInput(
+      caller,
+      tool.definition.name,
+      JSON.stringify(sortedKeys(args ?? {})),
+    );
+    return isReportedId(hash) ? { inputHash: hash } : {};
+  } catch {
+    return {};
+  }
+}
+
+// `value` with every object's keys in order, so the same input sent with its
+// keys in another order is written alike.
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortedKeys);
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [
+          key,
+          sortedKeys((value as Record<string, unknown>)[key]),
+        ]),
+    );
+  }
+  return value;
 }
 
 function buildServer<C extends McpCaller>(

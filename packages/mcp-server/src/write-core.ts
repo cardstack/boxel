@@ -33,6 +33,7 @@ import {
 } from './paths.ts';
 import {
   CHECK_NEXT,
+  checkReport,
   checkWrites,
   type CheckResult,
   type WriteCheck,
@@ -125,14 +126,27 @@ export async function saveThenCheck<C extends McpCaller>(
   }
   let writeId = crypto.randomUUID();
   // Before the save is awaited, so a call still saving at the time limit
-  // names its write (`writeTimedOut`).
+  // names its write (`writeTimedOut`), and is recorded as not known to have
+  // saved.
   report.writeId = writeId;
+  let files = request.files.length;
+  report.write = { files, saved: 'unknown' };
   let saved: Outcome<SavedFile[]>;
   try {
     saved = await request.save(writeId, targets.urls);
   } catch {
     return toolResult(unknownSave(writeId));
   }
+  // A save the access could not complete may have committed, so it isn't
+  // recorded as refused.
+  report.write = {
+    files,
+    saved: !isRealmRefusal(saved)
+      ? 'saved'
+      : saved.refused === 'unavailable'
+        ? 'unknown'
+        : 'refused',
+  };
   if (isRealmRefusal(saved)) {
     // A save the access could not complete (`unavailable`) may have committed
     // before it failed, so the model reads before writing again, whatever
@@ -151,6 +165,7 @@ export async function saveThenCheck<C extends McpCaller>(
     ),
   );
   let checked: WriteCheck | RealmRefusal;
+  let checkStarted = performance.now();
   try {
     checked = await checkWrites(
       realmAccess,
@@ -162,6 +177,7 @@ export async function saveThenCheck<C extends McpCaller>(
     // A check that threw says nothing of the save, which landed.
     checked = { refused: 'unavailable', message: 'the check failed' };
   }
+  let indexWaitMs = Math.round(performance.now() - checkStarted);
   let check: {
     indexed: boolean;
     checks: CheckResult;
@@ -175,9 +191,20 @@ export async function saveThenCheck<C extends McpCaller>(
       checked.refused === 'forbidden' || checked.refused === 'ceiling-exceeded'
         ? { indexed: false, checks: 'unavailable', next: UNCHECKABLE_NEXT }
         : { indexed: false, checks: 'pending', next: CHECK_NEXT.pending };
+    report.write = {
+      ...report.write,
+      checkBudgetMs: budgetMs,
+      indexWaitMs,
+      checks: check.checks,
+      budgetRanOut: false,
+    };
   } else {
     let { indexed, checks, next, errors } = checked;
     check = { indexed, checks, next, ...(errors ? { errors } : {}) };
+    report.write = {
+      ...report.write,
+      ...checkReport(checked, budgetMs, indexWaitMs),
+    };
   }
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
