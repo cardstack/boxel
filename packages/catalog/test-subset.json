@@ -61,6 +61,7 @@
       "key-grant-rejection-test",
       "key-limits-test",
       "key-usage-test",
+      "mcp-create-cards-test",
       "mcp-files-and-schema-test",
       "mcp-update-cards-test",
       "oauth-connections-test",
