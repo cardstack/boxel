@@ -202,6 +202,12 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     {},
     { receipt: '../files/receipt.txt' },
   ),
+  'orders/unfiled.json': card(
+    '../order',
+    'Order',
+    {},
+    { receipt: '../files/none.txt' },
+  ),
   'orders/unread.json': card(
     '../order',
     'Order',
@@ -218,6 +224,7 @@ const READS: Record<string, string[]> = {
   'orders/dangling.json': ['people/none', 'people/gone'],
   'orders/watched.json': ['people/ann', 'people/none'],
   'orders/filed.json': ['files/receipt.txt'],
+  'orders/unfiled.json': ['files/none.txt'],
 };
 
 const FILES: Record<string, string> = { 'files/receipt.txt': 'paid' };
@@ -253,7 +260,11 @@ function sourceOf(
 const readsOf = (file: string): LinkedRead[] =>
   (READS[file] ?? []).map((id) =>
     id.startsWith('files/')
-      ? { kind: 'file', id: REALM + id }
+      ? {
+          kind: 'file',
+          id: REALM + id,
+          ...(id in FILES ? {} : { broken: true }),
+        }
       : {
           kind: 'card',
           id: REALM + id,
