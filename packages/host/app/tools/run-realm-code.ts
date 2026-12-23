@@ -195,7 +195,10 @@ import {
   type ViewOptions,
 } from '../lib/visual-capture';
 import { createWorkspace, deleteWorkspace } from '../lib/workspaces';
-import { isDefinitionSyntaxIssue } from '../utils/lint-formatting';
+import {
+  groupLintIssues,
+  isDefinitionSyntaxIssue,
+} from '../utils/lint-formatting';
 import { pruneEmptyQueryParts } from '../utils/search/prune-empty-query';
 
 import LintAndFixTool from './lint-and-fix';
@@ -479,9 +482,9 @@ type WriteFile = (
   options?: { lint?: boolean },
 ) => Promise<string | undefined>;
 
-// The most definition syntax issues named for one saved file. The rest are
-// counted.
-const MAX_SYNTAX_ISSUES = 10;
+// The most distinct definition syntax messages named for one saved file. The
+// rest are counted.
+const MAX_SYNTAX_MESSAGES = 10;
 
 // What a run's result, or its failure report, adds about a saved file when lint
 // found card definitions in it that are outside the supported syntax.
@@ -489,9 +492,10 @@ function syntaxIssuesNote(url: string, issues: string[] | undefined): string {
   if (!issues?.length) {
     return '';
   }
-  let named = issues.slice(0, MAX_SYNTAX_ISSUES).join('; ');
-  let rest = issues.length - MAX_SYNTAX_ISSUES;
-  return ` Lint reported on the card definition syntax of ${url}, which didn't stop the save: ${named}${rest > 0 ? `; and ${rest} more` : ''}`;
+  let messages = groupLintIssues(issues);
+  let named = messages.slice(0, MAX_SYNTAX_MESSAGES).join('; ');
+  let rest = messages.length - MAX_SYNTAX_MESSAGES;
+  return ` Lint reported on the card definition syntax of ${url}, which didn't stop the save: ${named}${rest > 0 ? `; and ${rest} more ${rest === 1 ? 'message' : 'messages'}` : ''}`;
 }
 
 // Saves the card instances realm.cards.update changed, all or none, in one
@@ -4528,9 +4532,6 @@ function failureReport(
     saved.length > 0
       ? `${sentence} Files already saved by this run: ${saved.join(', ')}`
       : `${sentence} No file was saved.`;
-  for (let url of saved) {
-    report += syntaxIssuesNote(url, syntaxIssues.get(url));
-  }
   if (session.deleted.size > 0) {
     report += ` Files this run created and already deleted: ${[...session.deleted].join(', ')}`;
   }
@@ -4578,6 +4579,11 @@ function failureReport(
   // a failed run saved none of them.
   if (session.pendingCardUpdates > 0) {
     report += ' The card updates it asked for were not saved.';
+  }
+  // The chat shows the user the report only up to here
+  // (`shownFailureMessage`): what follows is for the model.
+  for (let url of saved) {
+    report += syntaxIssuesNote(url, syntaxIssues.get(url));
   }
   // Research calls change nothing, but each one is a paid request, so a
   // retry should know which it already made.

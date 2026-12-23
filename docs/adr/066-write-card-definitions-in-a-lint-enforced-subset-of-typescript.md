@@ -8,6 +8,9 @@ scope:
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
+  - packages/host/app/tools/run-realm-code.ts
+  - packages/host/app/utils/lint-formatting.ts
+  - packages/mcp-server/src/lint-step.ts
   - packages/bxl/src/index.ts
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts

@@ -730,7 +730,7 @@ return await realm.capture('seen.json');`,
     let toolService = getService('tool-service');
     let cardService = getService('card-service');
     let command = new RunRealmCodeTool(toolService.toolContext);
-    let syntaxMessage = 'the form is not supported (js-compute: the link)';
+    let syntaxMessage = 'is not supported (js-compute: the link)';
     let run = (code: string) =>
       command.execute({
         realm: testRealmURL,
@@ -739,19 +739,19 @@ return await realm.capture('seen.json');`,
       });
     let read = (path: string) =>
       cardService.getSource(new URL(`${testRealmURL}${path}`));
-    // This lint reports each `rejected` in a module as a definition outside
-    // the supported syntax, and each `missing` as an undefined name.
+    // This lint reports each `rejected` or `rejected-<n>` in a module, by
+    // name, as a definition outside the supported syntax, and each `missing` as an undefined name.
     let severity: 1 | 2 = 1;
     let passThrough = adapter.lintStub;
     adapter.lintStub = async ({ source }: LintArgs): Promise<LintResult> => ({
       output: source,
       fixed: false,
       messages: [
-        ...[...source.matchAll(/rejected/g)].map(() => ({
+        ...[...source.matchAll(/rejected(?:-\d+)?/g)].map((match) => ({
           ruleId: '@cardstack/boxel/definition-syntax',
-          message: syntaxMessage,
+          message: `${match[0]} ${syntaxMessage}`,
           severity,
-          line: 1,
+          line: source.slice(0, match.index).split('\n').length,
           column: 1,
         })),
         ...[...source.matchAll(/missing/g)].map(() => ({
@@ -788,16 +788,28 @@ return await realm.capture('seen.json');`,
         "export const b = 'rejected';\n",
       );
 
+      let many = [
+        '// rejected',
+        '// allowed',
+        '// rejected',
+        ...Array.from({ length: 11 }, (_, i) => `// rejected-${i + 1}`),
+        '',
+      ].join('\n');
       result = await run(
-        `await realm.fs.writeText('many.gts', '// ' + 'rejected '.repeat(12) + '\\n');`,
+        `await realm.fs.writeText('many.gts', ${JSON.stringify(many)});`,
+      );
+      let detail = result.files[0]?.detail ?? '';
+      assert.true(
+        detail.includes(`: lines 1, 3 rejected ${syntaxMessage}`),
+        'a message reported twice is named once, with both lines',
       );
       assert.strictEqual(
-        result.files[0]?.detail?.split(syntaxMessage).length,
-        11,
-        'ten messages are named',
+        detail.split(syntaxMessage).length - 1,
+        10,
+        'ten distinct messages are named',
       );
       assert.true(
-        result.files[0]?.detail?.endsWith('; and 2 more'),
+        detail.endsWith('; and 2 more messages'),
         'the rest are counted',
       );
 
