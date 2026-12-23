@@ -341,13 +341,13 @@ export function runTests() {
           .dom('[data-test-setup-step="active"]')
           .exists('one step is marked active');
 
-        await click('[data-test-tab-label="Board"]');
+        await click('[data-test-pretui-tab="board"]');
         await waitFor('[data-test-board-empty]');
         assert
           .dom('[data-test-board-empty]')
           .containsText('No board yet', 'board empty state is shown');
 
-        await click('[data-test-tab-label="Artifacts"]');
+        await click('[data-test-pretui-tab="artifacts"]');
         await waitFor('[data-test-artifacts-empty]');
         assert
           .dom('[data-test-artifacts-empty]')

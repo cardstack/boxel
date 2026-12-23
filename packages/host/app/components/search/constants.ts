@@ -5,10 +5,7 @@ import {
 
 import { baseRRI, type Sort } from '@cardstack/runtime-common';
 
-export interface ViewOption {
-  id: string;
-  icon: typeof GridViewIcon;
-}
+import type { SegmentOption } from '@cardstack/pretui/components/segmented-control';
 
 export interface SortOption {
   displayName: string;
@@ -19,9 +16,9 @@ export interface SortOption {
  * Host-local VIEW_OPTIONS for search sheet. Grid and strip only (no card view).
  * Aligned with cards-grid-layout but host cannot statically import from base.
  */
-export const VIEW_OPTIONS: ViewOption[] = [
-  { id: 'grid', icon: GridViewIcon },
-  { id: 'strip', icon: StripViewIcon },
+export const VIEW_OPTIONS: SegmentOption[] = [
+  { value: 'grid', label: 'Grid', icon: GridViewIcon },
+  { value: 'strip', label: 'Strip', icon: StripViewIcon },
 ];
 
 // 'mini' is an internal-only view id that opt-in consumers (e.g.

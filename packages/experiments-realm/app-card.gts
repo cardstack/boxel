@@ -15,7 +15,13 @@ import {
   FieldsTypeFor,
 } from '@cardstack/base/card-api';
 import CardContainer from '@cardstack/boxel-host/components/card-container';
-import { and, bool, cn } from '@cardstack/boxel-ui/helpers';
+import {
+  and,
+  bool,
+  cn,
+  cssVar,
+  getContrastColor,
+} from '@cardstack/boxel-ui/helpers';
 import {
   type Query,
   baseRealmRRI,
@@ -26,16 +32,14 @@ import {
 import { hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
+import { guidFor } from '@ember/object/internals';
 import type Owner from '@ember/owner';
 import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { restartableTask } from 'ember-concurrency';
 
-import {
-  AddButton,
-  Tooltip,
-  TabbedHeader,
-} from '@cardstack/boxel-ui/components';
+import { AddButton, Tooltip } from '@cardstack/boxel-ui/components';
+import { Tabs, tabIdFor } from '@cardstack/pretui/components/tabs';
 
 import {
   codeRefWithAbsoluteIdentifier,
@@ -387,45 +391,114 @@ export class AppCardTemplate extends GlimmerComponent<{
 }> {
   <template>
     <section class='app-card'>
-      <TabbedHeader
-        @headerTitle={{@model.cardTitle}}
-        @tabs={{@model.tabs}}
-        @setActiveTab={{this.setActiveTab}}
-        @activeTabId={{this.activeTab.tabId}}
-        @headerBackgroundColor={{this.headerColor}}
+      <header
+        class='app-card-header'
+        style={{cssVar
+          app-card-header-background=this.headerColor
+          app-card-header-foreground=(getContrastColor this.headerColor)
+        }}
       >
-        <:headerIcon>
-          {{#if @model.headerIcon.base64}}
-            <@fields.headerIcon />
-          {{/if}}
-        </:headerIcon>
-      </TabbedHeader>
-      {{yield
-        (hash
-          activeTab=this.activeTab
-          currentRealm=this.currentRealm
-          realms=this.realms
-          setActiveTab=this.setActiveTab
-        )
-        to='component'
-      }}
+        {{#if @model.cardTitle}}
+          <div class='app-card-title-group'>
+            {{#if @model.headerIcon.base64}}
+              <@fields.headerIcon />
+            {{/if}}
+            <h1 class='app-card-title'>{{@model.cardTitle}}</h1>
+          </div>
+        {{/if}}
+        {{#if this.tabOptions.length}}
+          <Tabs
+            class='app-card-tabs'
+            @options={{this.tabOptions}}
+            @value={{this.activeTabValue}}
+            @onValueChange={{this.pickTab}}
+            @label={{@model.cardTitle}}
+            @panelId={{this.panelId}}
+            @overflow='scroll'
+          />
+        {{/if}}
+      </header>
+      <div
+        class='app-card-panel'
+        role={{if this.tabOptions.length 'tabpanel'}}
+        id={{this.panelId}}
+        aria-labelledby={{this.activeTabElementId}}
+        tabindex={{if this.tabOptions.length '0'}}
+      >
+        {{yield
+          (hash
+            activeTab=this.activeTab
+            currentRealm=this.currentRealm
+            realms=this.realms
+            setActiveTab=this.setActiveTab
+          )
+          to='component'
+        }}
+      </div>
     </section>
     <style scoped>
       .app-card {
         position: relative;
         min-height: 100%;
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto 1fr;
         background-color: var(--boxel-light);
         color: var(--boxel-dark);
         font: var(--boxel-font);
         letter-spacing: var(--boxel-lsp);
       }
+      .app-card-header {
+        --_header-foreground: var(
+          --app-card-header-foreground,
+          var(--card-foreground)
+        );
+        padding-top: var(--boxel-sp-3xs);
+        padding-inline: var(--boxel-sp-lg);
+        background-color: var(--app-card-header-background, var(--card));
+        color: var(--_header-foreground);
+      }
+      .app-card-title-group {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        padding-block: var(--boxel-sp-xs);
+      }
+      .app-card-title {
+        font-size: var(--boxel-font-size);
+        font-weight: 900;
+        letter-spacing: var(--boxel-lsp-xl);
+        text-transform: uppercase;
+      }
+      /* Tabs reads these theme tokens for its labels, underline, rail and focus
+         ring, so on the header's color they follow its contrast color */
+      .app-card-tabs {
+        --foreground: var(--_header-foreground);
+        --muted-foreground: color-mix(
+          in oklab,
+          var(--_header-foreground) 80%,
+          transparent
+        );
+        --primary-ink: var(--_header-foreground);
+        --ring: var(--_header-foreground);
+        --border: color-mix(
+          in oklab,
+          var(--_header-foreground) 20%,
+          transparent
+        );
+      }
+      /* inset, so the card's edge doesn't clip the ring */
+      .app-card-panel:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: -2px;
+      }
     </style>
   </template>
 
   @tracked activeTabId?: string;
-  @tracked tabs = this.args.model.tabs ?? [];
+  get tabs() {
+    return this.args.model.tabs ?? [];
+  }
 
   constructor(owner: Owner, args: any) {
     super(owner, args);
@@ -455,11 +528,40 @@ export class AppCardTemplate extends GlimmerComponent<{
   }
 
   get activeTab() {
-    return this.tabs.find((t) => t.tabId === this.activeTabId) ?? this.tabs[0];
+    return (
+      this.tabs.find((t) => (t.tabId ?? '') === this.activeTabId) ??
+      this.tabs[0]
+    );
+  }
+
+  get activeTabValue() {
+    return this.activeTab?.tabId ?? '';
+  }
+
+  panelId = `${guidFor(this)}-panel`;
+
+  get tabOptions() {
+    return this.tabs.map((tab) => ({
+      value: tab.tabId ?? '',
+      label: tab.displayName ?? '',
+    }));
+  }
+
+  get activeTabElementId() {
+    return this.activeTab
+      ? tabIdFor(this.panelId, this.activeTabValue)
+      : undefined;
   }
 
   @action setActiveTab(id: string) {
     this.activeTabId = id;
+  }
+
+  // Only a tab the user picks goes in the URL, which the constructor reads on
+  // the next open. Replacing the entry keeps tab picks out of Back.
+  @action pickTab(id: string) {
+    this.setActiveTab(id);
+    window.history.replaceState(window.history.state, '', `#${id}`);
   }
 }
 
