@@ -447,6 +447,15 @@ class Toggle {
   @tracked open = true;
 }
 
+/** A getter that returns a fresh, equal `{}` each time `tick` changes. */
+class FreshValue {
+  @tracked tick = 0;
+  get value(): Record<string, never> {
+    // Reads `tick`, so each change hands the editor a new object.
+    return this.tick >= 0 ? {} : {};
+  }
+}
+
 function rows(selector: string): HTMLElement[] {
   return Array.from(document.querySelectorAll(selector)) as HTMLElement[];
 }
@@ -828,6 +837,44 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     await settled();
     assert.strictEqual(seed().value, '{"other":1,}', 'a later @json that does not parse shows its own text');
     assert.strictEqual(state.lastJson, undefined, 'and nothing was emitted');
+  });
+
+  test('setting the same @json again keeps a number typed in the paste box', async function (assert) {
+    const state = new Harness();
+    state.json = '';
+    await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '12');
+    state.json = '';
+    await settled();
+    await blurSeed();
+    assert.strictEqual(state.lastJson, '12', 'the number still goes out on blur');
+  });
+
+  test('setting the same @json again keeps text that does not parse, and its error', async function (assert) {
+    const state = new Harness();
+    state.json = '';
+    await render(<template><JsonEditor @json={{state.json}} @onIssue={{state.onIssue}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '{"x":');
+    state.json = '';
+    await settled();
+    await blurSeed();
+    const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed.value, '{"x":', 'the text stays');
+    assert.strictEqual(seed.getAttribute('aria-invalid'), 'true', 'with its error');
+    assert.strictEqual(state.issues, 1, 'and it reaches @onIssue');
+  });
+
+  test('a new but equal blank @value keeps what is being typed', async function (assert) {
+    const state = new Harness();
+    const source = new FreshValue();
+    await render(<template><JsonEditor @value={{source.value}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '12');
+    source.tick = source.tick + 1;
+    await settled();
+    const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed.value, '12', 'the box keeps the text');
+    await blurSeed();
+    assert.strictEqual(state.lastJson, '12', 'and it goes out on blur');
   });
 
   test('closing the editor with a number in the paste box neither throws nor emits', async function (assert) {

@@ -185,21 +185,21 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * `undefined` before they type. An empty string is a deleted draft, which
    * the textarea's own undo can bring back. */
   @tracked private draft: string | undefined = undefined;
-  /** The `@json` and `@value` the draft was typed over. Not tracked: it is
-   * set with the draft, and `typed` compares it with the args it reads. */
-  private draftOver: { json: string | undefined; value: unknown } | undefined;
+  /** The `@json` the draft was typed over. Not tracked: it is set with the
+   * draft, and `typed` compares it with the arg it reads. */
+  private draftOver: { json: string | undefined } | undefined;
   /** The draft counts only for the `@json` it was typed over. */
   private get typed(): string | undefined {
     // Read first, always: `draftOver` isn't tracked, so `draft` is what
     // re-runs this once the reader types.
     const draft = this.draft;
     const over = this.draftOver;
-    return over !== undefined && over.json === this.args.json && over.value === this.args.value ? draft : undefined;
+    return over !== undefined && over.json === this.args.json ? draft : undefined;
   }
-  /** The box going away, or a new `@json` or `@value` under it, ends the
-   * draft for good, so a later return to the old value doesn't bring it back.
-   * The args are read so that a change to either re-runs the modifier. */
-  endDraft = modifier((_el: Element, [_json, _value]: [string | undefined, unknown]) => () => {
+  /** The box going away ends the draft for good, so a later blank document
+   * starts empty even under the same `@json`. A `@value` with content ends it
+   * this way too, since the box goes away. */
+  endDraft = modifier((_el: Element) => () => {
     this.draftOver = undefined;
   });
   /** Set on blur only — a half-typed `{` is not an error while you type. */
@@ -246,7 +246,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
 
   seedInput = (text: string): void => {
     this.draft = text;
-    this.draftOver = { json: this.args.json, value: this.args.value };
+    this.draftOver = { json: this.args.json };
     this.draftIssue = undefined;
     if (text.trim() === '') {
       return;
@@ -945,7 +945,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
             {{on 'blur' this.seedBlur}}
             {{on 'keydown' this.seedKeydown}}
             {{focusWhen this.focusSeed}}
-            {{this.endDraft @json @value}}
+            {{this.endDraft}}
             data-test-pretui-json-seed
           />
         </div>
