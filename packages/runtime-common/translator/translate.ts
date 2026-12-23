@@ -1308,7 +1308,7 @@ class Translator {
   // A method in `VALUE_METHODS`. Each builtin gives `null` for `null`, so an
   // optional chain needs no test of its own.
   private valueMethod(
-    { builtin, max, defaulted = [], gives }: ValueMethod,
+    { builtin, max, min, defaulted = [], gives }: ValueMethod,
     object: t.Node,
     args: t.Expression[],
     scope: Scope,
@@ -1316,6 +1316,7 @@ class Translator {
     let receiver = this.expression(object, scope);
     let given = args.slice(0, max);
     while (
+      given.length > min &&
       defaulted.includes(given.length - 1) &&
       isUndefined(given[given.length - 1], scope)
     ) {

@@ -1905,6 +1905,14 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['nullable-argument', 'null'],
     ],
   },
+  'split on undefined, which gives the whole string': {
+    source:
+      'function() { return [this.a.split(undefined), this.a.split(undefined, undefined)]; }',
+    reasons: [
+      ['nullable-argument', 'undefined'],
+      ['nullable-argument', 'undefined'],
+    ],
+  },
   'includes looking for null or undefined, which a list tells apart': {
     source:
       'function() { return this.a.includes(null) || this.a.includes(undefined); }',
