@@ -1035,6 +1035,7 @@ import { filterAtomicOperations } from './atomic-document.ts';
 import {
   isFilterRefersToNonexistentTypeError,
   isTransientDefinitionLookupError,
+  type DefinitionDropOptions,
   type DefinitionLookup,
   type FilterRefersToNonexistentTypeError,
   type PopulateCoordinator,
@@ -6719,7 +6720,9 @@ export class Realm {
           });
         }
         try {
-          await this.#definitionLookup.clearRealmDefinitions(this.url);
+          await this.#definitionLookup.clearRealmDefinitions(this.url, {
+            committedGeneration: generation,
+          });
         } catch (err: unknown) {
           this.#log.error(
             `clearRealmDefinitions failed after reindex of ${this.url}: ${String(err)}`,
@@ -6916,7 +6919,9 @@ export class Realm {
         // maps don't coalesce post-update callers into pre-update promises.
         await this.clearRealmIndexCachesAndBroadcast();
         await this.touchSourceRealmUpdatedAt();
-        await this.handleExecutableInvalidations(invalidatedURLs);
+        await this.handleExecutableInvalidations(invalidatedURLs, {
+          committedGeneration: meta.generation,
+        });
         for (let invalidatedURL of invalidatedURLs) {
           invalidations.add(invalidatedURL.href);
         }
@@ -7009,7 +7014,9 @@ export class Realm {
       onInvalidation: async (invalidatedURLs: URL[], meta) => {
         await this.clearRealmIndexCachesAndBroadcast();
         await this.touchSourceRealmUpdatedAt();
-        await this.handleExecutableInvalidations(invalidatedURLs);
+        await this.handleExecutableInvalidations(invalidatedURLs, {
+          committedGeneration: meta.generation,
+        });
         for (let invalidatedURL of invalidatedURLs) {
           invalidations.add(invalidatedURL.href);
         }
@@ -21204,6 +21211,7 @@ export class Realm {
 
   private async handleExecutableInvalidations(
     invalidatedURLs: URL[],
+    opts?: DefinitionDropOptions,
   ): Promise<void> {
     let definitionInvalidations: Promise<string[]>[] = [];
     let changedDependencyKeys = new Set<string>();
@@ -21213,7 +21221,7 @@ export class Realm {
         this.#dropTranspiledModuleEntry(invalidatedPath);
         changedDependencyKeys.add(moduleDependencyKey(invalidatedPath));
         definitionInvalidations.push(
-          this.#definitionLookup.invalidate(invalidatedURL.href),
+          this.#definitionLookup.invalidate(invalidatedURL.href, opts),
         );
       }
     }
@@ -30055,7 +30063,7 @@ function ceilingExceeded(
   };
 }
 
-function visibilityOf(permissions: RealmPermissions): RealmVisibility {
+export function visibilityOf(permissions: RealmPermissions): RealmVisibility {
   let usernames = Object.keys(permissions).filter(
     (username) => !username.startsWith('@realm/'),
   );
