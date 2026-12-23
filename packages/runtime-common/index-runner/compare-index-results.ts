@@ -4,6 +4,7 @@ import {
   resolveRRIReference,
   rri,
 } from '../realm-identifiers.ts';
+import { maybeRelativeReference } from '../url.ts';
 
 // How one URL's two index results compare. The shadow job and the row-parity
 // test helper share this one comparison: the browser producer's result is the
@@ -342,7 +343,10 @@ export function compareIndexResults(
 
 // Gives `loaded-link-spelling` to each link difference in the serialized
 // documents where the browser's spelling is the id of the card the Node
-// result's link leads to.
+// result's link leads to. The Node result's own spelling must be one it can
+// write: a prefix-form reference, or a reference relative to the card when both
+// are in its realm. The card's file can hold a full URL to a card in a realm
+// with a prefix, and the Node result keeps that as it is.
 function allowLoadedLinkSpellings(
   browser: ComparedCardResult,
   node: ComparedCardResult,
@@ -350,6 +354,8 @@ function allowLoadedLinkSpellings(
   differences: IndexResultDifference[],
 ) {
   let id = valueAt(node.serialized, ['data', 'id']);
+  let realmURL = valueAt(node.serialized, ['data', 'meta', 'realmURL']);
+  let realm = typeof realmURL === 'string' ? new URL(realmURL) : undefined;
   let links = ['data', 'relationships'];
   let relationships = valueAt(node.serialized, links);
   if (typeof id !== 'string' || !isPlainObject(relationships)) {
@@ -362,10 +368,15 @@ function allowLoadedLinkSpellings(
     if (typeof loaded !== 'string' || typeof stored !== 'string') {
       continue;
     }
+    let resolved = rri(resolveRRIReference(stored, rri(id)));
+    if (
+      !isPrefixForm(stored) &&
+      stored !== maybeRelativeReference(resolved, rri(id), realm)
+    ) {
+      continue;
+    }
     // Outside a realm with a prefix, only the `.json` tells the two apart.
-    let target = isPrefixForm(loaded)
-      ? unresolveURL(resolveRRIReference(stored, rri(id)))
-      : stored;
+    let target = isPrefixForm(loaded) ? unresolveURL(resolved) : stored;
     if (loaded !== target && `${loaded}.json` !== target) {
       continue;
     }

@@ -178,6 +178,7 @@ module(basename(import.meta.filename), function () {
               id,
               type: 'card',
               relationships: { 'cardInfo.theme': { links: { self } } },
+              meta: { realmURL: id.startsWith(realm) ? realm : catalog },
             },
           },
         });
@@ -199,6 +200,8 @@ module(basename(import.meta.filename), function () {
         [inPrefix, dark, `${dark}.json`],
         [inPrefix, '@cardstack/catalog/a.json', '../a.json'],
         [inURL, dark, `${catalog}themes/dark`],
+        // The spelling Node keeps for a file that holds the full URL.
+        [inPrefix, dark, `${catalog}themes/dark`],
         [inURL, '../themes/dark', '../themes/dark.json'],
       ]) {
         assert.deepEqual(
@@ -219,6 +222,10 @@ module(basename(import.meta.filename), function () {
       for (let [id, browser, node] of [
         [inPrefix, dark, '../themes/light'],
         [inPrefix, dark, './themes/dark'],
+        // The right card, spelled as the Node result never does.
+        [inPrefix, dark, './../themes/dark'],
+        [inPrefix, dark, '$REALM/themes/dark'],
+        [inURL, `${realm}themes/dark`, `${realm}themes/dark.json`],
         // The Node result never spells a link by its target's id itself.
         [inPrefix, '../themes/dark', dark],
         [inURL, '../themes/dark', `${realm}themes/dark`],
