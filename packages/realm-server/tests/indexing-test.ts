@@ -4353,10 +4353,15 @@ module(basename(import.meta.filename), function () {
           `,
         );
         await realm.write('writer-1.json', writer('Jane'));
-        // The tab holds the writer once it has indexed the first story, so the
-        // second one's search doc embeds it without loading it.
-        await realm.write('story-1.json', story);
-        await realm.write('story-2.json', story);
+        // One index pass covers both stories. Its tab holds the writer once it
+        // has indexed one of them, so the other's search doc embeds the writer
+        // without loading it.
+        await realm.writeMany(
+          new Map([
+            ['story-1.json', story],
+            ['story-2.json', story],
+          ]),
+        );
 
         let embeddedNames = async () => {
           let rows = (await testDbAdapter.execute(
