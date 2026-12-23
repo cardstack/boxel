@@ -122,6 +122,11 @@ export const legacySessionExpiry: SerializedError = {
   message: 'unable to fetch http://test-realm/test/note: Token expired',
   additionalErrors: null,
 };
+// The same for a session that was revoked.
+export const legacySessionRevocation: SerializedError = {
+  ...legacySessionExpiry,
+  message: 'unable to fetch http://test-realm/test/note: Session revoked',
+};
 // A card whose template throws.
 export const genuineError: SerializedError = {
   status: 500,
