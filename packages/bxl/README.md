@@ -458,7 +458,8 @@ analyzeBxlFormula({
 Each violation has a stable `code`, such as `unknown-helper`,
 `recursive-helper` or `derive-call-banned`. `wholeReads` and `elementReads`
 name the paths whose contents the formula reads without naming them, as
-`tojson` and `map` do.
+`tojson` and `map` do, and `returnedReads` the paths whose value it may return.
+Pass `schema` only for a formula that `bxl()` compiles with one.
 
 ### Reading the card itself
 

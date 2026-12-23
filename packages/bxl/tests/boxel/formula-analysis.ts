@@ -46,6 +46,8 @@ function helpers(...keys: (keyof typeof HELPERS)[]) {
 
 const tag = (source: string, rest: Partial<BxlFormulaSource> = {}) =>
   analyzeBxlFormula({ mode: 'tag', source, ...rest });
+const fxMode = (source: string, rest: Partial<BxlFormulaSource> = {}) =>
+  analyzeBxlFormula({ mode: 'fx', source, ...rest });
 const jqMode = (source: string, rest: Partial<BxlFormulaSource> = {}) =>
   analyzeBxlFormula({ mode: 'jq', source, ...rest });
 
@@ -82,15 +84,12 @@ const INVOICE: ReadableSchema = {
 check('the tag, fx and jq modes read the same fields', () => {
   const expected = ['price', 'quantity'];
   deepStrictEqual(tag('Price * Quantity').reads, expected);
-  deepStrictEqual(
-    analyzeBxlFormula({ mode: 'fx', source: 'Price * Quantity' }).reads,
-    expected,
-  );
+  deepStrictEqual(fxMode('Price * Quantity').reads, expected);
   deepStrictEqual(jqMode('.price * .quantity').reads, expected);
 });
 
 check('labels resolve to field names, through links and lists', () => {
-  const { reads, violations } = tag(
+  const { reads, violations } = fxMode(
     'Bill To.Name + ": " + SUM("Line Items"[].Price) + Net Amount',
     { schema: INVOICE },
   );
@@ -217,6 +216,45 @@ check('taking unnamed entries is not a whole read', () => {
   deepStrictEqual(elementReads, ['items']);
 });
 
+check('a returned value is told apart from a tested one', () => {
+  const returned = (source: string) => jqMode(source).returnedReads;
+  deepStrictEqual(returned('.policy'), ['policy']);
+  deepStrictEqual(returned('.policy != null'), []);
+  deepStrictEqual(returned('[.claims[] | select(.open)]'), ['claims']);
+  deepStrictEqual(returned('[.claims[] | select(.open)] | length'), []);
+  deepStrictEqual(returned('{who: .holder, n: (.claims | length)}'), [
+    'holder',
+  ]);
+  deepStrictEqual(returned('select(.active)'), ['']);
+});
+
+check('a range of a list leads to its elements', () => {
+  const literal = jqMode('.items[{start: 0, end: 2}] | first | .price');
+  deepStrictEqual(literal.reads, ['items', 'items.price']);
+  deepStrictEqual(literal.wholeReads, []);
+  deepStrictEqual(jqMode('.items[.page][0].price').wholeReads, [
+    'items',
+    'page',
+  ]);
+});
+
+check('a list searched for in another reads it whole', () => {
+  deepStrictEqual(jqMode('.items[.others]').wholeReads, ['items', 'others']);
+  deepStrictEqual(jqMode('.items[[{sku: "a"}]]').wholeReads, ['items']);
+});
+
+check('an element at a computed number is not a whole read', () => {
+  for (const source of [
+    '.items | last | .price',
+    '.items | .[length - 1] | .price',
+    '.items | reverse | first | .price',
+  ]) {
+    const { reads, wholeReads } = jqMode(source);
+    strictEqual(reads.includes('items.price'), true, source);
+    deepStrictEqual(wholeReads, [], source);
+  }
+});
+
 check('a field chosen by a computed name reads all of its owner', () => {
   deepStrictEqual(jqMode('.[.which]').wholeReads, ['', 'which']);
 });
@@ -267,7 +305,7 @@ check('labels resolve inside fx helpers', () => {
     source: 'def taxed(x): x * Tax;',
   } as const;
   deepStrictEqual(
-    tag('taxed(Net Amount)', { with: { taxed }, schema: INVOICE }).reads,
+    fxMode('taxed(Net Amount)', { with: { taxed }, schema: INVOICE }).reads,
     ['subtotal', 'taxPct'],
   );
 });

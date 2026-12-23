@@ -44,6 +44,13 @@ export interface FormulaReads {
    * path is read whole; only the field's type tells the two apart.
    */
   elementReads: string[];
+  /**
+   * The paths whose value the formula may return, itself or inside an object
+   * or array it builds. The formula reads no more of them than the other
+   * lists say, but whatever takes its result can read everything inside, as
+   * `{ as }` does. `.policy` returns `policy`; `.policy != null` only tests it.
+   */
+  returnedReads: string[];
 }
 
 // Limits past which the analysis stops and reports the whole card as read.
@@ -74,7 +81,7 @@ interface Value {
   paths: readonly string[];
   /** String literals. */
   strings: readonly string[];
-  /** A number, boolean or null literal. */
+  /** A number, boolean or null, written out or computed. */
   literal: boolean;
   /** A computed value that holds nothing of the card's. */
   computed: boolean;
@@ -159,10 +166,10 @@ const TESTS_INPUT = new Set([
   'cardMeta/0',
   'keys/0',
   'keys_unsorted/0',
-  'length/0',
-  'not/0',
   'type/0',
 ]);
+// The same, for those that answer with a number or a boolean.
+const MEASURES_INPUT = new Set(['length/0', 'not/0']);
 // Builtins written in jq that search text. Their definitions index what they
 // are given in ways that name no field: `index("x")` tries `.["x"]`.
 const TEXT_SEARCHES = new Set([
@@ -264,6 +271,7 @@ class ReadAnalysis {
   readonly #used = new Set<string>();
   readonly #whole = new Set<string>();
   readonly #elements = new Set<string>();
+  readonly #returned = new Set<string>();
 
   constructor(registry: ResolvedBuiltinRegistry) {
     this.#registry = registry;
@@ -272,7 +280,11 @@ class ReadAnalysis {
   run(program: ExpressionAst | undefined): FormulaReads {
     if (program) {
       try {
-        this.#use(this.#settle(program));
+        const result = this.#settle(program);
+        this.#use(result);
+        for (const path of this.#flat(result).paths) {
+          this.#returned.add(fieldPath(path));
+        }
       } catch (error) {
         if (!(error instanceof AnalysisLimitError)) {
           throw error;
@@ -300,6 +312,7 @@ class ReadAnalysis {
       ),
       wholeReads: [...this.#whole].sort(),
       elementReads: [...this.#elements].sort(),
+      returnedReads: [...this.#returned].sort(),
     };
   }
 
@@ -458,6 +471,11 @@ class ReadAnalysis {
     );
   }
 
+  /** A number, boolean or null, and nothing else. */
+  #isNumeric(value: Value): boolean {
+    return this.#isScalarLiteral(value) && value.strings.length === 0;
+  }
+
   // ── What a program does with a value ───────────────────────────────
 
   /** The program looks at the value, but not at the fields inside it. */
@@ -562,15 +580,28 @@ class ReadAnalysis {
     );
   }
 
+  /**
+   * A range of the value. Part of an array is described as the array is; part
+   * of a string is computed.
+   */
+  #part(value: Value): Value {
+    this.#use(value);
+    return value === this.#none ? value : this.#join(value, this.#computed);
+  }
+
   #lookup(value: Value, key: Value): Value {
     this.#readWhole(key);
-    if (this.#isScalarLiteral(key)) {
-      return this.#join(
-        ...key.strings.map((name) => this.#field(value, name)),
-        key.literal ? this.#element(value) : this.#none,
-      );
+    if (key.paths.length > 0 || key.computed || key.items || key.anywhere) {
+      // The key may be a list, which is searched for in the value by
+      // comparing elements in full.
+      this.#readWhole(value);
+      return this.#computed;
     }
-    return this.#join(this.#entry(value), this.#literal);
+    return this.#join(
+      ...key.strings.map((name) => this.#field(value, name)),
+      key.literal ? this.#element(value) : this.#none,
+      key.fields ? this.#part(value) : this.#none,
+    );
   }
 
   // ── Scopes ─────────────────────────────────────────────────────────
@@ -680,7 +711,7 @@ class ReadAnalysis {
         return this.#computed;
       case 'unary':
         this.#readWhole(run(node.expr));
-        return this.#computed;
+        return this.#literal;
       case 'binary':
         return this.#binary(node, env, input);
       case 'index': {
@@ -695,11 +726,7 @@ class ReadAnalysis {
             this.#readWhole(run(bound));
           }
         }
-        // Part of an array is described as the array is; part of a string
-        // is computed.
-        const value = run(node.expr);
-        this.#use(value);
-        return value === this.#none ? value : this.#join(value, this.#computed);
+        return this.#part(run(node.expr));
       }
       case 'iterator':
         return this.#entry(run(node.expr));
@@ -909,9 +936,16 @@ class ReadAnalysis {
         this.#readEntries(right);
         return this.#join(left, right, this.#computed);
       case '-':
-      case '*':
       case '/':
       case '%':
+        this.#readWhole(left);
+        this.#readWhole(right);
+        // Between arrays or strings these can give an array, but not with a
+        // number on either side.
+        return this.#isNumeric(left) || this.#isNumeric(right)
+          ? this.#literal
+          : this.#computed;
+      case '*':
         this.#readWhole(left);
         this.#readWhole(right);
         return this.#computed;
@@ -955,6 +989,17 @@ class ReadAnalysis {
           this.#readWhole(this.#eval(depth, env, input));
         }
         return this.#value({ items: this.#unnested(this.#entry(input)) });
+      case 'to_entries/0':
+        // Its definition looks each entry up by a key it computes, which
+        // would read the input whole.
+        return this.#value({
+          items: this.#value({
+            fields: new Map([
+              ['key', this.#computed],
+              ['value', this.#entry(input)],
+            ]),
+          }),
+        });
       case 'from_entries/0':
         return this.#fromEntries(this.#entry(input));
       case 'pick/1': {
@@ -1049,6 +1094,10 @@ class ReadAnalysis {
       this.#use(input);
       return this.#computed;
     }
+    if (MEASURES_INPUT.has(name)) {
+      this.#use(input);
+      return this.#literal;
+    }
     if (TESTS_ARGUMENT.has(name)) {
       this.#use(arg(0));
       return this.#computed;
@@ -1071,6 +1120,10 @@ class ReadAnalysis {
       case 'IF/3':
         this.#use(arg(0));
         return this.#join(arg(1), args[2] ? arg(2) : this.#literal);
+      case 'range/2':
+        this.#readWhole(arg(0));
+        this.#readWhole(arg(1));
+        return this.#literal;
       case 'path/1':
         // Where the values are, without reading them.
         arg(0);
