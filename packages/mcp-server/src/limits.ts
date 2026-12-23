@@ -158,7 +158,10 @@ export function boundedTextResult<K extends string>(
 // The largest count, up to `total`, that `fits`, found by halving: `fits` holds
 // for every count below one it holds for, as a shorter start of a list or a
 // text takes no more room. 0 when nothing fits.
-function longestFitting(total: number, fits: (count: number) => boolean) {
+export function longestFitting(
+  total: number,
+  fits: (count: number) => boolean,
+) {
   if (fits(total)) {
     return total;
   }

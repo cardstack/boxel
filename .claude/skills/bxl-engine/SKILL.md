@@ -968,6 +968,8 @@ to call them.
 `computeVia` body into plain jq that calls the builtins above, or rejects it
 with stable reason codes. The shadow and the codemod share it, and the
 codemod's comments and the shadow's backlog are made of its codes.
+A shared JavaScript helper a body calls becomes a BXL `def` passed with
+`bxl.with` (`translator/helpers.ts`).
 [`references/translator-reasons.md`](references/translator-reasons.md) lists
 every code, what it means and the path to translating it, and the places a
 translation can still differ from the JavaScript. Its tests
