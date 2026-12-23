@@ -19,6 +19,8 @@ Don't add one for a cosmetic change, such as spacing, color, or typography that 
 - In the file, say what changed and name a card that shows the change, so whoever checks the deploy knows where to look.
 - Reverting a change that added a request also adds a new request, under a new name. Deleting the old file alone triggers nothing, and cards indexed while the change was live keep serving it.
 
+CI Lint checks the file's name with `scripts/check-reindex-requests.mts`. It fails on a file that isn't directly in this folder or isn't named `YYYY-MM-DD-<short-slug>.md` with a lowercase slug, and on a new file whose name is already in `main`'s history, even if that file was deleted.
+
 On the next deploy, each environment queues one full reindex covering every request it hasn't seen, together with any reindex the boxel-ui checksum asks for. A request whose reindex couldn't be queued stays pending until a later deploy queues it.
 
 Removing a request file triggers nothing. Old requests can be deleted once every environment has deployed past them.
