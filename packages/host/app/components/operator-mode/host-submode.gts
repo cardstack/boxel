@@ -611,8 +611,13 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         --border-strong: transparent;
         --pretui-highlight-pill: var(--boxel-light);
         --pretui-seg-active-ink: var(--boxel-dark);
+        /* As tall as the bar's buttons. */
+        --pretui-seg-h: 2.5rem;
+        --pretui-seg-px: var(--boxel-sp-xs);
+        /* The icons are 1em of the label size: near the 22px icons of the
+           bar's buttons. */
+        --boxel-ui-label-font-size: 1.125rem;
         flex: none;
-        font-size: var(--boxel-font-size-sm);
       }
 
       .open-site-button {
