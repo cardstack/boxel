@@ -19,6 +19,7 @@ import {
 import { readAtRevisionOperation } from './read-at-revision.ts';
 import { dryRunRevertOperation } from './dry-run-revert.ts';
 import { revertHistoryOperation } from './revert-history.ts';
+import type { PolicyAuditOptions } from '../policy-share-audit.ts';
 import type { WriteContext } from '../realm-history.ts';
 import {
   hasTransforms,
@@ -357,6 +358,9 @@ export interface RunOperationOptions {
   // The context the request's writes carry, for an operation that commits
   // its own batch rather than one the envelope stages: a revert.
   writeContext?: WriteContext;
+  // The caller's policy audit, for the same operation's commit (see
+  // `CommitBatchOptions.policyAudit`).
+  policyAudit?: PolicyAuditOptions;
   // The metadata a response's headers are computed from, and no body: for a
   // `read` the four values the card+json headers rest on and no document, for
   // a `readSource` everything but the bytes. What a `HEAD`, or a conditional
@@ -2043,6 +2047,7 @@ async function runBaseOperation(
         canonical,
         opts.gated?.decision,
         opts.writeContext,
+        opts.policyAudit,
       );
     case 'explain':
       return await explainOperation(core, canonical);

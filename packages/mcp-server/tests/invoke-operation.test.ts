@@ -19,6 +19,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type RunOperationsInput,
+  type SearchEntriesInput,
 } from '../src/realm-access.ts';
 import {
   INVOKE_OPERATION_TOOL_NAME,
@@ -46,6 +47,7 @@ interface Seen {
   checks: number;
   // The workspace each write's check asked about.
   checked: string[];
+  searches: SearchEntriesInput[];
 }
 
 function access({
@@ -65,13 +67,17 @@ function access({
     realm: REALM,
   }),
   cardRefused = undefined as RealmRefusal | undefined,
+  search = (_input: SearchEntriesInput): Outcome<JsonApiDocument> => ({
+    data: [],
+  }),
 }: {
   operations?: { name: string; base: string }[];
   definitionRefused?: boolean;
   cardRefused?: RealmRefusal;
   batch?: (input: RunOperationsInput) => Outcome<OperationsResults>;
+  search?: (input: SearchEntriesInput) => Outcome<JsonApiDocument>;
 } = {}): { realmAccess: RealmAccess; seen: Seen } {
-  let seen: Seen = { batches: [], checks: 0, checked: [] };
+  let seen: Seen = { batches: [], checks: 0, checked: [], searches: [] };
   let realmAccess = realmAccessWith({
     async readCard({ url }) {
       if (cardRefused) {
@@ -98,6 +104,10 @@ function access({
     async runOperations(input) {
       seen.batches.push(input);
       return batch(input);
+    },
+    async searchEntries(input) {
+      seen.searches.push(input);
+      return search(input);
     },
     async indexingErrors({ realm, touchedBy }) {
       seen.checks++;
@@ -181,7 +191,7 @@ test('a declared operation that writes is sent as a write batch on the card, and
 test('a declared operation that reads is sent as a read batch, answered as it came back, and not checked', async () => {
   let rows = { data: [{ type: 'card', id: `${REALM}Pet/kiwi` }] };
   let { realmAccess, seen } = access({
-    operations: [{ name: 'siblings', base: 'query' }],
+    operations: [{ name: 'siblings', base: 'validate' }],
     batch: (input) => ({
       'atomic:results': [rows],
       writeId: input.writeId,
@@ -199,6 +209,58 @@ test('a declared operation that reads is sent as a read batch, answered as it ca
   assert.equal(seen.checks, 0);
   assert.equal(report.writeId, undefined, 'nothing was written');
   assert.deepEqual(result.structuredContent, { result: rows });
+});
+
+test('a saved search runs by its name through search, on the type, in the workspace, and answers its cards', async () => {
+  let kiwi = {
+    type: 'card',
+    id: `${REALM}Pet/kiwi`,
+    attributes: { nickname: 'Kiwi' },
+    meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+  };
+  let { realmAccess, seen } = access({
+    operations: [{ name: 'byNickname', base: 'query' }],
+    search: () => ({
+      data: [
+        {
+          type: 'entry',
+          id: kiwi.id,
+          relationships: { item: { data: { type: 'card', id: kiwi.id } } },
+        },
+      ],
+      included: [kiwi],
+      meta: { page: { total: 3 } },
+    }),
+  });
+  let report: McpCallReport = {};
+  let result = await call(
+    { card: CARD, name: 'byNickname', payload: { nickname: 'Kiwi' } },
+    realmAccess,
+    report,
+  );
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  assert.equal(seen.batches.length, 0, 'no batch is sent');
+  assert.deepEqual(seen.searches, [
+    {
+      query: {
+        operation: 'byNickname',
+        on: PET,
+        params: { nickname: 'Kiwi' },
+        fields: { entry: ['item'] },
+      },
+      realms: [REALM],
+    },
+  ]);
+  assert.equal(report.writeId, undefined, 'nothing was written');
+  let answer = result.structuredContent as {
+    cards: { id: string; attributes: unknown }[];
+    total: number;
+  };
+  assert.deepEqual(
+    answer.cards.map(({ id, attributes }) => ({ id, attributes })),
+    [{ id: kiwi.id, attributes: { nickname: 'Kiwi' } }],
+  );
+  assert.equal(answer.total, 3, "the search's own total");
 });
 
 test("a declaration's base decides the batch, over the built-in of the same name", async () => {
@@ -291,7 +353,7 @@ test("a refusal that isn't for the name is passed on as it is", async () => {
     reason: 'target-not-found',
   };
   let { realmAccess } = access({
-    operations: [{ name: 'siblings', base: 'query' }],
+    operations: [{ name: 'siblings', base: 'validate' }],
     batch: () => gone,
   });
   let result = await call({ card: CARD, name: 'siblings' }, realmAccess);
@@ -387,7 +449,7 @@ test('a delete lists the file it deleted, and a projected answer is passed on as
   });
   answer = (await call({ card: CARD, name: 'tally' }, projected.realmAccess))
     .structuredContent as Record<string, unknown>;
-  assert.deepEqual(answer.saved, []);
+  assert.deepEqual(answer.saved, [{ path: 'Pet/mango.json' }]);
   assert.deepEqual(answer.result, { total: 3 });
   assert.equal(answer.checks, 'ok', 'still checked as a write');
 
@@ -457,7 +519,7 @@ test("a read's rows are cut to the size limit, and the rows cut are named", asyn
     attributes: { notes: 'x'.repeat(200) },
   }));
   let { realmAccess } = access({
-    operations: [{ name: 'siblings', base: 'query' }],
+    operations: [{ name: 'siblings', base: 'validate' }],
     batch: (input) => ({
       'atomic:results': [{ data: rows, meta: { page: { total: 40 } } }],
       writeId: input.writeId,
@@ -544,7 +606,42 @@ test('an operation whose base is unknown is not answered as saving a card it onl
   assert.deepEqual(answer.result, {
     data: { type: 'card', id: CARD, attributes: { nickname: 'Mango' } },
   });
-  assert.equal(answer.next, 'Nothing was saved.');
+  assert.match(answer.next as string, /may have saved\. Read the target/);
+});
+
+test('a write whose answer names no card still names the card it ran on as saved', async () => {
+  let { realmAccess } = access({
+    operations: [{ name: 'addNote', base: 'appendContainsMany' }],
+    batch: (input) => ({
+      'atomic:results': [{ data: { count: 3 } }],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let answer = (await call({ card: CARD, name: 'addNote' }, realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, [{ path: 'Pet/mango.json' }]);
+  assert.deepEqual(answer.result, { data: { count: 3 } });
+  assert.equal(answer.next, 'Saved and checked.');
+});
+
+test('a create on a type whose answer names no card says it saved, and how to find it', async () => {
+  let { realmAccess } = access({
+    operations: [{ name: 'adopt', base: 'create' }],
+    batch: (input) => ({
+      'atomic:results': [{ data: { count: 1 } }],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let answer = (
+    await call(
+      { type: PET, workspace: REALM, name: 'adopt', payload: {} },
+      realmAccess,
+    )
+  ).structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, []);
+  assert.match(answer.next as string, /^Saved, .*Search the workspace/);
 });
 
 test("an unknown name's list leaves out operations that call an outside service", async () => {

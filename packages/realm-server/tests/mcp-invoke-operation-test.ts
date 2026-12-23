@@ -62,6 +62,12 @@ const PET_MODULE = `
       set: { nickname: 'Tagged' },
       output: bxl\`{data: {nickname: instance("nickname")}}\`,
     };
+    // A saved search, which the realm runs through search, never in a batch.
+    @operation static byNickname = {
+      base: 'query',
+      params: { nickname: StringField },
+      query: { filter: { on: () => Pet, eq: { nickname: params('nickname') } } },
+    };
   }
 `;
 
@@ -302,6 +308,33 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(typeNext?.includes('addSibling'), typeNext);
     assert.notOk(typeNext?.includes('update'), typeNext);
     assert.notOk(typeNext?.includes('query'), typeNext);
+  });
+
+  test('runs a saved search by its name, on a type or a card, and answers its cards', async function (assert) {
+    for (let target of [
+      { type: { module: `${REALM}pet`, name: 'Pet' }, workspace: REALM },
+      { card: `${REALM}Pet/mango` },
+    ]) {
+      let answer = await invoke(assert, {
+        ...target,
+        name: 'byNickname',
+        payload: { nickname: 'Pepper' },
+      });
+      let label = JSON.stringify(target);
+      assert.notOk(answer.isError, JSON.stringify(answer.structuredContent));
+      let { cards, total, writeId } = answer.structuredContent as {
+        cards: { id: string }[];
+        total: number;
+        writeId?: string;
+      };
+      assert.deepEqual(
+        cards.map(({ id }) => id),
+        [`${REALM}Pet/pepper`],
+        label,
+      );
+      assert.strictEqual(total, 1, label);
+      assert.strictEqual(writeId, undefined, `${label}: nothing written`);
+    }
   });
 
   test("the built-in update takes the card's attributes, as the tool describes it", async function (assert) {

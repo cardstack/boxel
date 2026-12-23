@@ -14,6 +14,9 @@
 // which the realm judges as it judges any. Where the card itself can't be
 // read, as a policy that grants an operation without `read` leaves it, the
 // batch is sent on the card's URL and the realm says which workspace ran it.
+// A declared `query`, a saved search, never runs in a batch, so it goes
+// through `RealmAccess.searchEntries` by its name instead, as the app runs
+// one, and answers its cards.
 //
 // An operation can append, so a retry can write twice: the tool says so and
 // is not annotated idempotent (ADR 070 §1.7). A `callApi` is refused by the
@@ -30,10 +33,11 @@ import {
   type RealmRefusal,
   type TypeRef,
 } from '../realm-access.ts';
-import { cardOf } from '../card-results.ts';
+import { cardOf, itemsOf, type ToolCard } from '../card-results.ts';
+import { searchMarksOf } from './search-cards.ts';
 import { isHttpURL } from '../paths.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
-import { longestFitting } from '../limits.ts';
+import { boundedResult, longestFitting } from '../limits.ts';
 import {
   saveThenCheck,
   writeTimedOut,
@@ -115,7 +119,7 @@ export const invokeOperationTool: McpTool = {
       'Rules:',
       "- Name the target with `card` (its URL), or, for an operation that runs on a type rather than a card (a create, a saved search), with `type` (`{ module, name }`, as a card's `type` gives it) and `workspace`.",
       "- `payload` holds a declared operation's params by name. `boxel_card_schema` lists a type's operations with their params. The built-in `update` and `create` take the card's `{ attributes, relationships }` instead, as a card's document gives them.",
-      '- An operation that only reads answers its `result`; a long list of rows is cut to fit, with `truncated` and the ids `cut`. One that writes answers what was `saved` (and `deleted`, and any other `result` it gave), how its check went (`checks`), its `writeId` and what to do `next`, as the other write tools do.',
+      '- A saved search (an operation built on `query`) answers its `cards` and `total`, as `boxel_search_cards` does. Another operation that only reads answers its `result`; a long list of rows is cut to fit, with `truncated` and the ids `cut`. One that writes answers what was `saved` (and `deleted`, and any other `result` it gave), how its check went (`checks`), its `writeId` and what to do `next`, as the other write tools do.',
       "- Refused `not-found` for a name the target doesn't have: `next` lists the operations you may run on it.",
       '- Operations that send a request to a service outside Boxel are refused `forbidden`: no tool runs them.',
       `- ${RETRY_WARNING} An operation can append, so running it twice can write twice.`,
@@ -176,6 +180,10 @@ export const invokeOperationTool: McpTool = {
     let target = await targetOf(realmAccess, caller, input);
     if (isRealmRefusal(target)) {
       return refusedResult(target, report);
+    }
+    let on = target.type ?? target.cardType;
+    if (target.definition?.declared[input.name] === 'query' && on) {
+      return await savedSearch(context, caller, report, target, on, input);
     }
     let kind = kindOf(target, input.name);
     let body = {
@@ -381,6 +389,53 @@ function kindOf(target: Target, name: string): Kind {
   return BASE_KINDS[base] ?? UNKNOWN;
 }
 
+// A saved search, a declared `query`, which the realm never runs in a batch.
+// It is run by its name through the search route, on the type that declares
+// it, in the target's workspace, as the app runs one, and answered with its
+// cards as `boxel_search_cards` answers them. The realm resolves the
+// declaration and fills it with the params; a query has no card to run on.
+async function savedSearch<C extends McpCaller>(
+  { realmAccess, limits }: ToolContext<C>,
+  caller: C,
+  report: Parameters<McpTool['call']>[2],
+  target: Target,
+  on: TypeRef,
+  input: Input,
+): Promise<CallToolResult> {
+  let outcome = await realmAccess.searchEntries(
+    {
+      query: {
+        operation: input.name,
+        on,
+        ...(input.payload ? { params: input.payload } : {}),
+        fields: { entry: ['item'] },
+      },
+      realms: [target.workspace],
+    },
+    caller,
+  );
+  if (isRealmRefusal(outcome)) {
+    return refusedResult(outcome, report);
+  }
+  let cards: ToolCard[] = itemsOf(outcome).flatMap(({ item }) => {
+    let card = item ? cardOf(item) : undefined;
+    return card ? [card] : [];
+  });
+  let meta = outcome.meta ?? {};
+  let total = (meta.page as { total?: unknown } | undefined)?.total;
+  return boundedResult<'cards', ToolCard>(
+    {
+      cards,
+      total: typeof total === 'number' ? total : cards.length,
+      ...searchMarksOf(meta),
+    },
+    'cards',
+    report,
+    limits,
+    { cutAs: (card) => card.id },
+  );
+}
+
 function entryOf(
   target: Target,
   name: string,
@@ -475,6 +530,15 @@ function writeThrough<C extends McpCaller>(
   });
 }
 
+// What the model is told after a write whose answer doesn't name what it
+// saved, where its base isn't known to write.
+const MAY_HAVE_SAVED_NEXT =
+  "The realm's answer doesn't say what this saved, so it may have saved. Read the target before running it again.";
+
+// The same, for a create on a type that answered no card.
+const NAMED_NOTHING_NEXT =
+  "Saved, but the realm's answer doesn't name the card. Search the workspace for it before running this again.";
+
 function writeAnswerOf(
   { 'atomic:results': results, realm: workspace }: OperationsResults,
   target: Target,
@@ -524,9 +588,20 @@ function writeAnswerOf(
     }
   };
   results.forEach(visit);
+  // An answer can name nothing it wrote, such as an `output` that projects
+  // no id, or a revert, which answers the history. A base known to write
+  // wrote its target all the same; anything else may or may not have saved.
+  let named = saved.length > 0 || deleted.length > 0;
+  let next: string | undefined;
+  if (!named && writes && target.href) {
+    saved.push({ path: fileOf(target.href) });
+  } else if (!named) {
+    next = writes ? NAMED_NOTHING_NEXT : MAY_HAVE_SAVED_NEXT;
+  }
   return {
     saved,
     workspace,
+    ...(next ? { next } : {}),
     more: {
       ...(deleted.length > 0 ? { deleted } : {}),
       ...(others.length > 0

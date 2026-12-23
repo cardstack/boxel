@@ -10796,7 +10796,12 @@ export class Realm {
                 ? this.#callApiAnonymous(requestContext)
                 : {}),
               ...(definition.base === 'revertHistory'
-                ? { writeContext: call.writeContext }
+                ? {
+                    writeContext: call.writeContext,
+                    ...(caller.policyAudit
+                      ? { policyAudit: caller.policyAudit }
+                      : {}),
+                  }
                 : {}),
             },
           );

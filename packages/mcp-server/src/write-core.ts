@@ -102,6 +102,8 @@ export interface WriteRequest {
 export interface SaveAnswer {
   saved: SavedFile[];
   workspace: string;
+  // What the model is told where the save can't say what it wrote.
+  next?: string;
   more?: Record<string, unknown>;
 }
 
@@ -135,9 +137,6 @@ export const UNKNOWN_NEXT =
 // read its indexing errors, as a caller a realm policy admits may not.
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
-
-// What the model is told after a write that the realm says saved nothing.
-export const NOTHING_SAVED = 'Nothing was saved.';
 
 // What the model is told when a saved write's `result` was too large to
 // answer with.
@@ -250,16 +249,12 @@ export async function saveThenCheck<C extends McpCaller>(
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
-  // A save that reports what it wrote and wrote nothing, such as an
-  // operation whose base wasn't known that answered only a result, says so
-  // rather than that something was saved.
-  if (
-    !Array.isArray(answered) &&
-    saved.length === 0 &&
-    more?.deleted === undefined &&
-    rest.checks === 'ok'
-  ) {
-    rest.next = NOTHING_SAVED;
+  // A save that can't say what it wrote, such as an operation whose answer
+  // names no card, says so: in place of the check's word where the check
+  // found nothing, and before it otherwise.
+  let saveNext = Array.isArray(answered) ? undefined : answered.next;
+  if (saveNext) {
+    rest.next = rest.checks === 'ok' ? saveNext : `${saveNext} ${rest.next}`;
   }
   let base: Record<string, unknown> & { next: string } = {
     ...more,
