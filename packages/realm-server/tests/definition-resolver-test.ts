@@ -745,6 +745,7 @@ export class Card extends CardDef {
   @field whole = contains(StringField, { computeVia: bxl(jq\`.policy | tostring\`) });
   @field entries = contains(StringField, { computeVia: bxl(jq\`[.policy[]] | length\`) });
   @field asPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: Policy }) });
+  @field wholeCopy = contains(StringField, { computeVia: bxl(jq\`.policyCopy | tostring\`) });
   @field nested = contains(Holder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: Holder }) });
   @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
   @field byRejected = contains(StringField, { computeVia: bxl(jq\`.owner.clock\`) });
@@ -752,6 +753,8 @@ export class Card extends CardDef {
   @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
 
   @field inside = contains(StringField, { computeVia: bxl(jq\`.policy.label\`) });
+  @field policyCopy = contains(Policy, { computeVia: bxl(jq\`.policy\`) });
+  @field policyCopies = containsMany(Policy, { computeVia: bxl(jq\`[.policies[]]\`) });
   @field elements = contains(StringField, { computeVia: bxl(jq\`[.policies[]] | length\`) });
   @field wholePlain = contains(StringField, { computeVia: bxl(jq\`.plain | tostring\`) });
   @field baseComputed = contains(StringField, { computeVia: bxl(jq\`.owner.cardTitle\`) });
@@ -775,6 +778,7 @@ export class Card extends CardDef {
         ['whole', 'reads-query-field', 'policy.holders'],
         ['entries', 'reads-query-field', 'policy.holders'],
         ['asPolicy', 'reads-query-field', 'policy.holders'],
+        ['wholeCopy', 'reads-query-field', 'policyCopy.holders'],
         ['nested', 'reads-query-field', 'policy.holders'],
         ['byJavaScript', 'unresolved-read', 'owner.jsCount'],
         ['byRejected', 'unresolved-read', 'owner.clock'],
@@ -792,6 +796,8 @@ export class Card extends CardDef {
       ]);
       for (let name of [
         'inside',
+        'policyCopy',
+        'policyCopies',
         'elements',
         'wholePlain',
         'baseComputed',

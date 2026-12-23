@@ -279,6 +279,10 @@ export class FormulaResolver {
       return unresolved(pathTo(base, name));
     }
     let { reads, wholeReads, elementReads, returnedReads } = read.analysis;
+    // Returning a value reads nothing inside it unless `{ as }` copies its
+    // fields into a new instance. Without `{ as }` the field holds the value
+    // itself, and the row leaves out that value's own query fields, as it does
+    // for the field the value came from.
     let extents: [Extent, string[]][] = [
       ['value', reads],
       ['whole', wholeReads],
