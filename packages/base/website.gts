@@ -44,7 +44,7 @@ export default class WebsiteField extends UrlField {
         }
         a {
           min-width: 0;
-          overflow-wrap: break-word;
+          overflow-wrap: anywhere;
         }
         a:hover {
           text-decoration: underline;
