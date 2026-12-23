@@ -280,7 +280,7 @@ class _FileResource extends Resource<Args> {
           } - ${await response.text()}`,
         );
         if (response.status === 404 && this.discardRefusedText) {
-          this.endRefusal(id);
+          this.endRefusal(id, true);
         }
         if (this.showRefusedText(id, response.status === 404)) {
           return;
@@ -356,7 +356,7 @@ class _FileResource extends Resource<Args> {
       }),
     );
     if (this.discardRefusedText) {
-      this.endRefusal(id);
+      this.endRefusal(id, false);
     }
 
     this.setSubscription(realmURL, this.onRealmInvalidation);
@@ -428,10 +428,10 @@ class _FileResource extends Resource<Args> {
     return true;
   }
 
-  private endRefusal(id: RealmResourceIdentifier) {
+  private endRefusal(id: RealmResourceIdentifier, isDeleted: boolean) {
     let url = this._url;
     this.discardRefusedText = false;
-    this.openFileSaves.discardRefusedText(id, () => {
+    this.openFileSaves.discardRefusedText(id, isDeleted, () => {
       // The edits of a deleted file left no editor to show them in.
       if (this._url === url && this.innerState.state !== 'ready') {
         this.read.perform({ force: true });

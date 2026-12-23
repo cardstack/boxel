@@ -91,16 +91,25 @@ export default class OpenFileSavesService extends Service {
   }
 
   // Ends a refusal without saving the text, and offers to bring the text back.
-  // `onRestored` runs once it is refused text again.
-  discardRefusedText(id: RealmResourceIdentifier, onRestored: () => void) {
+  // `isDeleted` says the file is gone, rather than replaced by a newer version.
+  // `onRestored` runs once the text is refused text again.
+  discardRefusedText(
+    id: RealmResourceIdentifier,
+    isDeleted: boolean,
+    onRestored: () => void,
+  ) {
     let content = this.refusedTexts.get(id);
     if (content === undefined) {
       return;
     }
     this.refusedTexts.delete(id);
+    let name = decodedLastSegmentOfIdentifier(id);
     this.actionFailures.toasts.show({
       id: restoreToastId(id),
-      title: `Boxel discarded your edits to ${decodedLastSegmentOfIdentifier(id)}`,
+      title: `Boxel discarded your edits to ${name}`,
+      message: isDeleted
+        ? `${name} no longer exists, and you chose to discard your edits.`
+        : `${name} changed after you opened the file, and you chose to load the newer version.`,
       // The toast holds the only copy of the edits, so it stays until dismissed.
       duration: 0,
       actionLabel: 'Restore edits',

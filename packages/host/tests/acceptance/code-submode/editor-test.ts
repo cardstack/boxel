@@ -1291,6 +1291,12 @@ module('Acceptance | code submode | editor tests', function (hooks) {
       await waitFor('[data-test-refused-save]');
       await click('[data-test-load-newer-version]');
       assert.strictEqual(getMonacoContent(), 'from elsewhere');
+      await waitFor('[data-test-action-failure-toaster] [role="status"]');
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .includesText(
+          'README.txt changed after you opened the file, and you chose to load the newer version.',
+        );
 
       await clickToastButton('Restore edits');
       await waitFor('[data-test-refused-save]');
@@ -1333,6 +1339,11 @@ module('Acceptance | code submode | editor tests', function (hooks) {
 
       await click('[data-test-load-newer-version]');
       await waitUntil(() => !find('[data-test-editor]'));
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .includesText(
+          'README.txt no longer exists, and you chose to discard your edits.',
+        );
       await clickToastButton('Restore edits');
       await waitFor('[data-test-refused-save]');
       assert.strictEqual(getMonacoContent(), 'my edit');
