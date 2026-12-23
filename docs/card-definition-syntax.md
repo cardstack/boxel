@@ -239,7 +239,7 @@ export class Order extends CardDef {
 
 ### `non-literal-display-name`
 
-`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName` or an `icon`.
+`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. One that extends a class with this code gets it too, even when it declares its own, because the index stores the name of every ancestor. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName` or an `icon`.
 
 **Allowed**
 

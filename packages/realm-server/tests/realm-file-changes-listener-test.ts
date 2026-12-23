@@ -18,7 +18,7 @@ function makeFakeRealm(
   url: string,
   hooks: {
     onInvalidate?: (path: string) => void;
-    onRefreshDirectory?: (path: string) => void;
+    onRefreshDirectory?: (path: string, runId?: string) => void;
     onClearAll?: () => void;
     onInvalidateInfo?: () => void;
   },
@@ -28,8 +28,8 @@ function makeFakeRealm(
     invalidateCache(path: string) {
       hooks.onInvalidate?.(path);
     },
-    async refreshDirectoryView(path: string) {
-      hooks.onRefreshDirectory?.(path);
+    async refreshDirectoryView(path: string, runId?: string) {
+      hooks.onRefreshDirectory?.(path, runId);
     },
     clearLocalSourceCaches() {
       hooks.onClearAll?.();
@@ -135,6 +135,34 @@ module(basename(import.meta.filename), function () {
         ['cards/foo.gts'],
         'the peer re-lists the directory holding the written path',
       );
+    });
+
+    test('a change that follows a notification naming its automation run is refreshed for that run, once', function (assert) {
+      const refreshed: Array<[string, string | undefined]> = [];
+      const invalidated: string[] = [];
+      const realmA = makeFakeRealm('http://x.test/a/', {
+        onInvalidate: (path) => invalidated.push(path),
+        onRefreshDirectory: (path, runId) => refreshed.push([path, runId]),
+      });
+      const listener = new RealmFileChangesListener({
+        dbAdapter: {} as unknown as PgAdapter,
+        lookupMountedRealm: (url) =>
+          url === 'http://x.test/a/' ? realmA : undefined,
+        listMountedRealms: () => [],
+      });
+      const run = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+      listener.handleNotification(`${run} http://x.test/a/:Card/1.json`);
+      assert.deepEqual(invalidated, [], 'naming a run changes nothing itself');
+      listener.handleNotification('http://x.test/a/:Card/2.json');
+      listener.handleNotification('http://x.test/a/:Card/1.json');
+      listener.handleNotification('http://x.test/a/:Card/1.json');
+
+      assert.deepEqual(refreshed, [
+        ['Card/2.json', undefined],
+        ['Card/1.json', run],
+        ['Card/1.json', undefined],
+      ]);
     });
 
     test("handleReconnect clears every mounted realm's cached files and realm info", function (assert) {

@@ -314,6 +314,21 @@ function workspaceList(realms: readonly string[]): string {
     : `${realms.slice(0, -1).join(', ')} and ${realms[realms.length - 1]}`;
 }
 
+// A sentence, after a space, naming the folder where the automation created the
+// most files, so the payer knows where to delete, or '' when the notice names
+// none.
+function fullestFolder({ folder }: AutomationNotice): string {
+  if (!folder) {
+    return '';
+  }
+  let where = folder.path
+    ? `the folder “${folder.path}”`
+    : 'the workspace’s top folder';
+  let workspace = folder.realm ? ` of ${workspaceList([folder.realm])}` : '';
+  let files = `${folder.files.toLocaleString('en-US')} ${folder.files === 1 ? 'file' : 'files'}`;
+  return ` The fullest is ${where}${workspace}, with ${files} the automation created.`;
+}
+
 // `realms` names the workspaces the runs can't read, for a pause about them.
 export function automationPausedReason(
   reason: string | null,
@@ -397,7 +412,7 @@ export function automationNoticeText(
       };
     case 'too-many-files':
       return {
-        happened: paused(notice.reason),
+        happened: `${paused(notice.reason)}${fullestFolder(notice)}`,
         fix: 'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
       };
     case 'payer-lost-access':
@@ -485,7 +500,7 @@ export function automationNoticeText(
       };
     case 'waiting-for-credits':
       return {
-        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight and unsettled batched AI hold.`,
+        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight, unsettled batched AI and uncharged file traffic hold.`,
         fix: 'Boxel checks the payer’s available credits again each minute, and the automation runs again once they cover a run. The payer can add credits.',
       };
     case 'credential-rejected':

@@ -88,7 +88,7 @@ export function moduleOf(ir: ModuleIR): RealmResourceIdentifier {
   return canonical(ir.moduleURL);
 }
 
-function canonical(identifier: string): RealmResourceIdentifier {
+export function canonical(identifier: string): RealmResourceIdentifier {
   return trimExecutableExtension(
     rri(
       identifier.startsWith(baseRealmAliasURL)
@@ -164,9 +164,12 @@ export class ClassGraph {
   #lineages = new Map<ClassIR, Promise<Lineage>>();
   #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
-  constructor(root: ModuleIR, context: ModuleLookups) {
+  // `root` is a module the caller has read already.
+  constructor(context: ModuleLookups, root?: ModuleIR) {
     this.#context = context;
-    this.#modules.set(moduleOf(root), Promise.resolve(root));
+    if (root) {
+      this.#modules.set(moduleOf(root), Promise.resolve(root));
+    }
   }
 
   // The module a specifier names, or undefined when no realm serves it. The
