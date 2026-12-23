@@ -253,7 +253,7 @@ function reportedWrite(write: unknown): McpWriteReport | undefined {
     ...((CHECK_RESULTS as readonly unknown[]).includes(checks)
       ? { checks: checks as string }
       : {}),
-    ...(cause === 'not-started' ? { cause } : {}),
+    ...(cause === 'not-started' || cause === 'check-failed' ? { cause } : {}),
     ...(typeof budgetRanOut === 'boolean' ? { budgetRanOut } : {}),
   };
   return Object.keys(kept).length > 0 ? kept : undefined;
@@ -460,6 +460,8 @@ function inputHash<C extends McpCaller>(
   if (!hashInput || !tool || tool.definition.annotations?.readOnlyHint) {
     return {};
   }
+  // The whole input is written out and hashed, an upload's base64 content
+  // included: a few milliseconds for the largest body `/mcp` takes.
   try {
     let hash = hashInput(
       caller,

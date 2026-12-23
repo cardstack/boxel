@@ -198,11 +198,13 @@ export interface McpWriteReport {
   checkBudgetMs?: number;
   indexWaitMs?: number;
   // How the check went, as the answer says (`CheckResult`), and why it is
-  // `pending` when that is because indexing hadn't started.
+  // `pending` where that isn't the usual reason: indexing hadn't started
+  // (`not-started`), or the check itself failed (`check-failed`).
   checks?: string;
   cause?: string;
-  // The check answered `pending` because its budget ended before the
-  // indexing did. Indexing that hadn't started (`not-started`) doesn't count.
+  // A write checked is still `pending` because the budget ended before its
+  // indexing did, whatever the worst of several writes' checks is. Indexing
+  // that hadn't started (`not-started`) doesn't count.
   budgetRanOut?: boolean;
 }
 

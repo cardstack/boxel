@@ -249,9 +249,11 @@ write core (`write-core.ts`), so every write tool records it alike:
   version conflict is `refusal: 'version-conflict'`.
 - `checkBudgetMs` and `indexWaitMs`: how long the check was given, and how
   long it waited for the write's indexing.
-- `checks`, and `cause: 'not-started'` when it is `pending` because no
-  indexing started.
-- `budgetRanOut`: the check is `pending` because its budget ended first.
+- `checks`, and its `cause` when it is `pending` for another reason than
+  the budget: `not-started` when no indexing started, `check-failed` when the
+  check itself failed or was refused.
+- `budgetRanOut`: a write checked is still `pending` because the budget ended
+  first.
 
 `boxel_check` records the same check fields, so its records show how a write
 left `pending` ended. A record holds only whole numbers, known codes and flags

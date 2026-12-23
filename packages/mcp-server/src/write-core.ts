@@ -206,15 +206,18 @@ export async function saveThenCheck<C extends McpCaller>(
   if (isRealmRefusal(checked)) {
     // The write is saved whatever the check's answer: a refused check is not
     // a refused write.
-    check =
-      checked.refused === 'forbidden' || checked.refused === 'ceiling-exceeded'
-        ? { indexed: false, checks: 'unavailable', next: UNCHECKABLE_NEXT }
-        : { indexed: false, checks: 'pending', next: CHECK_NEXT.pending };
+    let uncheckable =
+      checked.refused === 'forbidden' || checked.refused === 'ceiling-exceeded';
+    check = uncheckable
+      ? { indexed: false, checks: 'unavailable', next: UNCHECKABLE_NEXT }
+      : { indexed: false, checks: 'pending', next: CHECK_NEXT.pending };
+    // A check that failed is told apart from one still pending on the record.
     report.write = {
       ...report.write,
       checkBudgetMs: budgetMs,
       indexWaitMs,
       checks: check.checks,
+      ...(uncheckable ? {} : { cause: 'check-failed' }),
       budgetRanOut: false,
     };
   } else {

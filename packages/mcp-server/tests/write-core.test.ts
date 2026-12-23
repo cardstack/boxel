@@ -207,6 +207,28 @@ test("reports a refused save as refused and unchecked, and a save whose outcome 
     },
   });
   assert.deepEqual(threw.report.write, { files: 1, saved: 'unknown' });
+  let nothingWritten = await write({
+    save: async () =>
+      ({
+        nothingWritten: { refused: 'invalid-input', message: 'not a file' },
+      }) as never,
+  });
+  assert.deepEqual(nothingWritten.report.write, {
+    files: 1,
+    saved: 'refused',
+  });
+});
+
+test('a check that failed is recorded as such, not as pending on its budget', async () => {
+  let { report, answer } = await write({
+    check: () => {
+      throw new Error('the check broke');
+    },
+  });
+  assert.equal(answer.checks, 'pending');
+  assert.equal(report.write?.checks, 'pending');
+  assert.equal(report.write?.cause, 'check-failed');
+  assert.equal(report.write?.budgetRanOut, false);
 });
 
 test('each write gets a writeId of its own', async () => {

@@ -36,9 +36,9 @@ import { pseudonym } from '../lib/oauth-provider/events.ts';
 // it sent, whether it saved, how long it waited for its indexing within what
 // budget and how that check came out, whether the budget ran out, a version
 // conflict's refusal, and its input as a hash only the server can compute,
-// alike for the same input on one connection. No tool that writes is served
-// yet, so a test tool writes a source file through the write core, as each
-// write tool does.
+// alike for the same input on one connection. A test tool writes a source
+// file through the write core, as each write tool does, so a test can send a
+// version the file was never at and hold the check past its budget.
 // ============================================================================
 
 const WRITER = '@mcp-write-telemetry:localhost';
