@@ -58,7 +58,8 @@ export type RateBucket =
   | 'call'
   | 'capture'
   | 'prerender-module'
-  | 'definition-miss';
+  | 'definition-miss'
+  | 'create-workspace';
 
 // A burst of `burst` calls, then a steady `refillPerMinute`.
 export interface TokenBucket {
