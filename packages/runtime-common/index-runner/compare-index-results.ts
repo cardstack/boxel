@@ -244,8 +244,8 @@ export interface CompareIndexResultsOptions {
   // spelling can't settle it: a card in another realm is spelled without an
   // extension, as a module is.
   isModule(dep: string): boolean;
-  // The forms a link reference takes in `deps`, so a broken link's target
-  // can be found among the cards the browser loaded. Defaults to the
+  // The forms a reference to a card, given without `.json`, takes in `deps`,
+  // so a card can be found there however it is spelled. Defaults to the
   // reference and its `.json` form.
   depFormsForReference?(reference: string): string[];
   // A URL in the prefix form of the realm it is in, when that realm has one,
@@ -687,16 +687,27 @@ function hasValue(object: Record<string, unknown>, key: string): boolean {
   return Object.hasOwn(object, key) && object[key] !== undefined;
 }
 
+function defaultDepForms(reference: string): string[] {
+  return [reference, `${reference}.json`];
+}
+
 // A module in the browser's deps that the Node deps leave out is allowed
 // when it is outside the card's schema and the Node render edge holds it, or
 // when no definition the card reaches imports it. A card or file dep on one
 // side only is a mismatch, and so is a schema module, which the modules of
-// the browser's own `types` always are. One way, the Node deps need only
-// cover the browser's.
+// the browser's own `types` always are. A card is in the browser's deps with
+// `.json`, without it, or both, depending on which cards the tab had already
+// loaded, so a card dep is on a side that holds any of its forms. One way, the
+// Node deps need only cover the browser's.
 function compareDeps(
   browser: { deps: string[]; types?: string[] | null },
   node: { deps: string[] } & NodeIndexResultFacts,
-  { staticImportGraph, isModule, isSchemaModule }: CompareIndexResultsOptions,
+  {
+    staticImportGraph,
+    isModule,
+    isSchemaModule,
+    depFormsForReference = defaultDepForms,
+  }: CompareIndexResultsOptions,
   direction: 'both-ways' | 'one-way',
 ): IndexResultDifference[] {
   let differences: IndexResultDifference[] = [];
@@ -706,8 +717,14 @@ function compareDeps(
   let typeModules = new Set(
     (browser.types ?? []).map((type) => type.slice(0, type.lastIndexOf('/'))),
   );
+  let holds = (deps: Set<string>, dep: string) =>
+    deps.has(dep) ||
+    (!isModule(dep) &&
+      depFormsForReference(dep.replace(/\.json$/, '')).some(
+        (form) => deps.has(form) && !isModule(form),
+      ));
   for (let dep of [...browserSet].sort()) {
-    if (nodeDeps.has(dep)) {
+    if (holds(nodeDeps, dep)) {
       continue;
     }
     if (!isModule(dep) || isSchemaModule(dep) || typeModules.has(dep)) {
@@ -733,7 +750,7 @@ function compareDeps(
     }
   }
   for (let dep of direction === 'both-ways' ? [...nodeDeps].sort() : []) {
-    if (!browserSet.has(dep)) {
+    if (!holds(browserSet, dep)) {
       differences.push({ column: 'deps', path: '', url: dep });
     }
   }
@@ -767,9 +784,7 @@ function compareRelationshipLinks(
 function compareBrokenLinks(
   browserResult: ComparedCardResult,
   node: BrokenLinkSummary[],
-  {
-    depFormsForReference = (reference) => [reference, `${reference}.json`],
-  }: CompareIndexResultsOptions,
+  { depFormsForReference = defaultDepForms }: CompareIndexResultsOptions,
 ): IndexResultDifference[] {
   let browser = browserResult.brokenLinks;
   let browserDeps = new Set(browserResult.deps);

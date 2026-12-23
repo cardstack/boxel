@@ -400,6 +400,31 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('a card dep matches in either spelling, and a module dep only as spelled', function (assert) {
+      let [asStored, asLoaded] = [
+        cardResult({ deps: [personModule, `${otherRealmCard}.json`] }),
+        cardResult({ deps: [personModule, otherRealmCard] }),
+      ];
+      for (let [browser, node] of [
+        [asStored, asLoaded],
+        [asLoaded, asStored],
+      ]) {
+        assert.deepEqual(compare(browser, node), {
+          verdict: 'match',
+          differences: [],
+        });
+      }
+      // `person.json` is a file beside the module `person`.
+      let file = `${personModule}.json`;
+      assert.deepEqual(
+        compare(
+          cardResult({ deps: [personModule] }),
+          cardResult({ deps: [personModule, file] }),
+        ).differences,
+        [{ column: 'deps', path: '', url: file }],
+      );
+    });
+
     test('a static import graph that misses the Node render edge is refused', function (assert) {
       assert.throws(
         () =>
