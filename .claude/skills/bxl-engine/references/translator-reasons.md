@@ -257,10 +257,10 @@ matter:
   a list by identity, which BXL doesn't keep, so `js_includes` refuses a card,
   a date or another list when the list holds any. The translator can't tell
   what a value is, so it translates the body and the evaluation fails.
-- **`sort` puts a `null` where "null" goes.** JavaScript's `sort()` puts an
-  `undefined` element last and a `null` one among the text, and BXL holds both
-  as `null`. In a comparator, a missing key is `null`, which subtracts as `0`
-  where `undefined` gives `NaN`.
+- **`sort` treats an `undefined` element as `null`.** JavaScript puts one last
+  without comparing it, whether or not there is a comparator. BXL sorts it as
+  the text "null", or gives it to the comparator. A missing key is `null` too,
+  which subtracts as `0` where `undefined` gives `NaN`.
 - **`sort` works out every key.** JavaScript doesn't call a comparator for
   fewer than two elements, and reads what follows `||` only when what precedes
   it finds no difference. A key that fails on an element, such as
