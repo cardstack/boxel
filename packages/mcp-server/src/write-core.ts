@@ -23,6 +23,7 @@ import {
   type JsonApiResource,
   type Outcome,
   type RealmRefusal,
+  type StaleCard,
 } from './realm-access.ts';
 import { boundedResult, longestFitting } from './limits.ts';
 import { refusedResult, toolResult } from './tool-results.ts';
@@ -67,6 +68,8 @@ export interface SavedFile {
   path: string;
   etag?: string;
   contentVersion?: string;
+  // The path the call asked for, where the realm chose the path itself.
+  requested?: string;
 }
 
 export interface WriteRequest {
@@ -84,6 +87,10 @@ export interface WriteRequest {
   ): Promise<Outcome<SavedFile[]> | { nothingWritten: RealmRefusal }>;
   // What the tool adds to a saved write's answer, if anything.
   extra?: AnswerExtra;
+  // What the model is told when the save's outcome isn't known, in place of
+  // `UNKNOWN_NEXT`, read once the save has ended, for a tool whose save may
+  // land somewhere reading the target won't find.
+  unknownNext?(): string | undefined;
 }
 
 // Fields a tool adds to a saved write's answer, placed before the check's
@@ -146,13 +153,33 @@ export async function saveThenCheck<C extends McpCaller>(
   try {
     saved = await request.save(writeId, targets.urls);
   } catch {
-    return toolResult(unknownSave(writeId));
+    return toolResult(unknownSave(writeId, request.unknownNext?.()));
   }
   if ('nothingWritten' in saved) {
     return refusedResult(saved.nothingWritten, report);
   }
   if (isRealmRefusal(saved)) {
-    return refusedResult(refusalWithNext(saved), report);
+    let refusal = refusalWithNext(saved, {
+      unavailable: request.unknownNext?.(),
+    });
+    let refused = refusedResult(refusal, report);
+    if (!refusal.stale) {
+      return refused;
+    }
+    // A batch of many cards can find more of them stale than fit in a result,
+    // and the handler would then answer `result-too-large` in place of the
+    // refusal and what to do next. The cards that don't fit are named by URL
+    // in `cut`, to be read again like the rest.
+    let { stale, ...rest } = refused.structuredContent as Record<
+      string,
+      unknown
+    > & { stale: StaleCard[] };
+    return {
+      isError: true,
+      ...boundedResult({ ...rest, stale }, 'stale', report, limits, {
+        cutAs: (card) => card.url,
+      }),
+    };
   }
   let budgetMs = Math.max(
     0,
@@ -248,11 +275,14 @@ export function checkBeforeSending(
 // write may have landed, so it never says it failed (ADR 070 §1.5). A call
 // that ran out of time before its write was sent wrote nothing, and says so.
 // Each write tool answers it as its `timedOut`.
-export function writeTimedOut(report: McpCallReport): CallToolResult {
+export function writeTimedOut(
+  report: McpCallReport,
+  next?: string,
+): CallToolResult {
   if (!report.writeId) {
     return refusedResult(NOTHING_WRITTEN, report);
   }
-  return toolResult(unknownSave(report.writeId));
+  return toolResult(unknownSave(report.writeId, next));
 }
 
 // A refusal of a write, with what the model should do next. A save the
@@ -312,8 +342,8 @@ const NOTHING_WRITTEN: RealmRefusal = {
   next: 'Nothing was written; call the tool again.',
 };
 
-function unknownSave(writeId: string) {
-  return { saved: 'unknown', writeId, next: UNKNOWN_NEXT };
+function unknownSave(writeId: string, next = UNKNOWN_NEXT) {
+  return { saved: 'unknown', writeId, next };
 }
 
 // The workspace's URL, ending in `/`, and each file's URL in it, or the

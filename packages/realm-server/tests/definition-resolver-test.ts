@@ -3,10 +3,12 @@ const { module, test } = QUnit;
 import { basename, join } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, readFileSync, readdirSync } from 'fs';
+import { JSDOM } from 'jsdom';
 import {
   baseRealmRRI,
   rri,
   trimExecutableExtension,
+  type CodeRef,
   type Definition,
   type ErrorEntry,
   type ModuleDefinitionResult,
@@ -14,6 +16,7 @@ import {
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import type {
+  PlatformIconSpecifier,
   RejectReason,
   ResolvedDefinition,
   ResolverContext,
@@ -21,6 +24,7 @@ import type {
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
 import type { PgAdapter } from '@cardstack/postgres';
+import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
 
 const packages = fileURLToPath(new URL('../..', import.meta.url));
@@ -92,6 +96,7 @@ function contextFor(
         ? await repoModule(identifier)
         : 'non-realm';
     },
+    lookupIconModuleIR: lookupPlatformIconModuleIR,
     lowerOperations,
   };
 }
@@ -352,6 +357,66 @@ export class Bug extends Ticket {
 }
 `,
 };
+
+// Every kind of icon a card type can have, with an instance of each type, so
+// that a tab draws them.
+const ICON_FIXTURE: Record<string, string> = {
+  'icons.gts': `
+import Palette from '@cardstack/boxel-icons/palette';
+const Dot = <template>
+  <svg viewBox='0 0 2 2' ...attributes>{{! a dot }}<circle r="1" fill='currentColor' /></svg>
+</template>;
+export { Palette as Paint };
+export default Dot;
+`,
+  'icon-cards.gts': `
+${CARD_API}
+import Abacus from '@cardstack/boxel-icons/abacus';
+import { BoxelIcon } from '@cardstack/boxel-ui/icons';
+import Dot, { Paint } from './icons';
+
+const Own = <template><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' ...attributes><path d='M0 0h1' /></svg></template>;
+const size = 3;
+const Dynamic = <template><svg width={{size}}></svg></template>;
+
+export class LocalIcon extends CardDef { static icon = Own; }
+export class InheritedIcon extends LocalIcon {}
+export class RealmIcon extends CardDef { static icon = Dot; }
+export class ReExportedIcon extends CardDef { static icon = Paint; }
+export class PlatformIcon extends CardDef { static icon = Abacus; }
+export class PlatformIndexIcon extends CardDef { static icon = BoxelIcon; }
+export class DefaultIcon extends CardDef {}
+export class DynamicIcon extends LocalIcon { static icon = Dynamic; }
+`,
+  'notes.md': '# Notes',
+};
+const ICON_CARDS = [
+  'LocalIcon',
+  'InheritedIcon',
+  'RealmIcon',
+  'ReExportedIcon',
+  'PlatformIcon',
+  'PlatformIndexIcon',
+  'DefaultIcon',
+  'DynamicIcon',
+];
+
+// An icon's markup with its attributes in one order, as a browser reads it.
+function normalizeIcon(markup: string): string {
+  let { body } = new JSDOM(markup).window.document;
+  for (let element of body.querySelectorAll('*')) {
+    let attributes = [...element.attributes].sort((a, b) =>
+      a.name < b.name ? -1 : 1,
+    );
+    for (let { name } of attributes) {
+      element.removeAttribute(name);
+    }
+    for (let { name, value } of attributes) {
+      element.setAttribute(name, value);
+    }
+  }
+  return body.innerHTML.trim();
+}
 
 module(basename(import.meta.filename), function () {
   module('resolveModuleDefinitions', function () {
@@ -917,6 +982,248 @@ export { Shape as Form } from './types';
       assert.true('name' in inline.fields);
     });
 
+    test('takes the icon of the nearest class that declares one', async function (assert) {
+      let files = {
+        'icons.gts': `
+import Palette from '@cardstack/boxel-icons/palette';
+const Dot = <template><svg viewBox='0 0 2 2' ...attributes><circle r='1' /></svg></template>;
+export const Square = <template><svg viewBox='0 0 4 4'><rect width='4' height='4' /></svg></template>;
+export { Dot, Palette as Paint };
+export default Dot;
+export * from '@cardstack/boxel-ui/icons';
+`,
+        'cards.gts': `
+${CARD_API}
+import enumField from '@cardstack/base/enum';
+import Abacus from '@cardstack/boxel-icons/abacus';
+import { BoxelIcon } from '@cardstack/boxel-ui/icons';
+import Dot, { AiBw, Paint } from './icons';
+import * as icons from './icons';
+
+const Own = <template><svg viewBox='0 0 1 1' ...attributes><path d='M0 0h1' /></svg></template>;
+
+export class Local extends CardDef { static icon = Own; }
+export class Inherits extends Local {}
+class Private extends CardDef { static icon = Dot; }
+export class FromPrivate extends Private {}
+export class RealmDefault extends CardDef { static icon = Dot; }
+export class RealmNamespace extends Local { static icon = icons.Square; }
+export class ReExported extends CardDef { static icon = Paint; }
+export class ThroughStar extends CardDef { static icon = AiBw; }
+export class Platform extends CardDef { static icon = Abacus; }
+export class PlatformIndex extends CardDef { static icon = BoxelIcon; }
+export const Level = enumField(StringField, { icon: Dot, options: [] });
+export const Plain = enumField(StringField, { options: [] });
+export class Bare extends CardDef {}
+`,
+      };
+      let markupOf = async (specifier: PlatformIconSpecifier) => {
+        let ir = (await lookupPlatformIconModuleIR(specifier)) as ModuleIR;
+        return Object.values(ir.icons)[0];
+      };
+      let own = `<svg viewBox='0 0 1 1'><path d='M0 0h1' /></svg>`;
+      let dot = `<svg viewBox='0 0 2 2'><circle r='1' /></svg>`;
+      let square = `<svg viewBox='0 0 4 4'><rect width='4' height='4' /></svg>`;
+      let boxelIcons = '@cardstack/boxel-icons/' as const;
+      let module = `${REALM}cards`;
+      let expected: Record<string, [svg: string, from: unknown]> = {
+        Local: [own, { module, name: 'Local' }],
+        Inherits: [own, { module, name: 'Local' }],
+        FromPrivate: [
+          dot,
+          { type: 'ancestorOf', card: { module, name: 'FromPrivate' } },
+        ],
+        RealmDefault: [dot, { module, name: 'RealmDefault' }],
+        RealmNamespace: [square, { module, name: 'RealmNamespace' }],
+        ReExported: [
+          await markupOf(`${boxelIcons}palette`),
+          { module, name: 'ReExported' },
+        ],
+        ThroughStar: [
+          await markupOf('@cardstack/boxel-ui/icons/ai-bw'),
+          { module, name: 'ThroughStar' },
+        ],
+        Platform: [
+          await markupOf(`${boxelIcons}abacus`),
+          { module, name: 'Platform' },
+        ],
+        PlatformIndex: [
+          await markupOf('@cardstack/boxel-ui/icons/boxel-icon'),
+          { module, name: 'PlatformIndex' },
+        ],
+        Level: [dot, { module, name: 'Level' }],
+        Plain: [await markupOf(`${boxelIcons}letter-case`), stringRef],
+        Bare: [await markupOf(`${boxelIcons}captions`), cardDefRef],
+      };
+      let definitions = await resolveAll(files, 'cards.gts');
+      assert.deepEqual(
+        Object.keys(definitions).sort(),
+        Object.keys(expected).sort(),
+      );
+      for (let [name, [svg, from]] of Object.entries(expected)) {
+        let { icon } = await resolveOne(files, 'cards.gts', name);
+        assert.true(svg.startsWith('<svg'), `${name} expects markup`);
+        assert.deepEqual(
+          icon,
+          { kind: 'literal', svg, from: from as CodeRef },
+          name,
+        );
+      }
+    });
+
+    test("stands an ancestor's icon in for one that needs a render", async function (assert) {
+      let files = {
+        'cards.gts': `
+${CARD_API}
+import Remote from 'https://cdn.test/icon.js';
+import { mixin, Missing } from './mixin';
+
+const Own = <template><svg viewBox='0 0 1 1'></svg></template>;
+const Dynamic = <template><svg viewBox={{@box}}></svg></template>;
+
+export class Base extends CardDef { static icon = Own; }
+export class Rendered extends Base { static icon = Dynamic; }
+export class Twice extends Rendered { static icon = Remote; }
+export class Inherits extends Rendered {}
+export class Marker extends Base { static icon = pick(); }
+export class NotExported extends CardDef { static icon = Missing; }
+export class Mixed extends mixin(CardDef) { @field name = contains(StringField); }
+export class Root extends BaseDef { static icon = Dynamic; }
+export class NoIcon extends BaseDef {}
+`,
+        'mixin.gts': `export function mixin(Base) { return class extends Base {}; }`,
+      };
+      let base = {
+        svg: `<svg viewBox='0 0 1 1'></svg>`,
+        from: { module: rri(`${REALM}cards`), name: 'Base' },
+      };
+      let { icon: cardDefIcon } = await resolveOne(
+        { 'bare.gts': `${CARD_API}\nexport class Bare extends CardDef {}` },
+        'bare.gts',
+        'Bare',
+      );
+      if (cardDefIcon?.kind !== 'literal') {
+        throw new Error('CardDef has no literal icon');
+      }
+      let { kind: _kind, ...cardDef } = cardDefIcon;
+      for (let [name, fallback] of Object.entries({
+        Rendered: base,
+        Twice: base,
+        Inherits: base,
+        Marker: base,
+        NotExported: cardDef,
+        Mixed: cardDef,
+        Root: cardDef,
+      })) {
+        let { icon } = await resolveOne(files, 'cards.gts', name);
+        assert.deepEqual(icon, { kind: 'pending', fallback }, name);
+      }
+      let { icon } = await resolveOne(files, 'cards.gts', 'NoIcon');
+      assert.strictEqual(icon, undefined, 'BaseDef declares no icon');
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'cards.gts', 'Twice')),
+        [],
+        'an icon only a render can tell does not reject',
+      );
+    });
+
+    test("gives an error for an icon a tab can't load", async function (assert) {
+      let definitions = await resolveAll(
+        {
+          'cards.gts': `
+${CARD_API}
+import Gone from './gone';
+import NoSuchIcon from '@cardstack/boxel-icons/no-such-icon';
+import LongIcon from '@cardstack/boxel-icons/${'a'.repeat(300)}';
+import { Misspelled } from '@cardstack/boxel-ui/icons';
+export class A extends CardDef { static icon = Gone; }
+export class B extends CardDef { static icon = NoSuchIcon; }
+export class C extends CardDef { static icon = LongIcon; }
+export class D extends CardDef { static icon = Misspelled; }
+export class E extends CardDef {}
+`,
+        },
+        'cards.gts',
+      );
+      let errorModule = (name: string) => {
+        let entry = definitions[name];
+        return 'error' in entry ? entry.error.module : undefined;
+      };
+      assert.strictEqual(errorModule('A'), `${REALM}gone`);
+      assert.strictEqual(
+        errorModule('B'),
+        '@cardstack/boxel-icons/no-such-icon',
+      );
+      assert.strictEqual(
+        errorModule('C'),
+        `@cardstack/boxel-icons/${'a'.repeat(300)}`,
+      );
+      assert.strictEqual(errorModule('D'), '@cardstack/boxel-ui/icons');
+      assert.strictEqual(errorModule('E'), undefined);
+    });
+
+    test('reads no module of an icon package but the icons a realm can import', async function (assert) {
+      let files = {
+        'cards.gts': `
+${CARD_API}
+import Climbs from '@cardstack/boxel-icons/../../../secret';
+import Nested from '@cardstack/boxel-icons/nested/icon';
+import AiBw from '@cardstack/boxel-ui/icons/ai-bw';
+import { Button } from '@cardstack/boxel-ui/components';
+export class A extends CardDef { static icon = Climbs; }
+export class B extends CardDef { static icon = Nested; }
+export class C extends CardDef { static icon = AiBw; }
+export class D extends CardDef { static icon = Button; }
+`,
+      };
+      let asked = new Set<string>();
+      let context = contextFor(REALM, files);
+      let result = await resolveModuleDefinitions(
+        await parseModuleIR(`${REALM}cards.gts`, files['cards.gts']),
+        {
+          ...context,
+          lookupIconModuleIR(identifier) {
+            asked.add(identifier);
+            return context.lookupIconModuleIR(identifier);
+          },
+        },
+      );
+      let definitions = 'error' in result ? {} : result.definitions;
+      let kinds = Object.entries(definitions).map(([name, entry]) => [
+        name,
+        'definition' in entry ? entry.definition.icon?.kind : 'error',
+      ]);
+      assert.deepEqual(kinds, [
+        ['A', 'pending'],
+        ['B', 'pending'],
+        ['C', 'pending'],
+        ['D', 'pending'],
+      ]);
+      assert.deepEqual(
+        [...asked],
+        ['@cardstack/boxel-icons/captions'],
+        'only the icon of CardDef is read',
+      );
+    });
+
+    test('still rejects a parent imported from an icon module', async function (assert) {
+      let definition = await resolveOne(
+        {
+          'cards.gts': `
+${CARD_API}
+import { BoxelIcon } from '@cardstack/boxel-ui/icons';
+export class Odd extends BoxelIcon { @field name = contains(StringField); }
+`,
+        },
+        'cards.gts',
+        'Odd',
+      );
+      assert.deepEqual(
+        reasonsOf(definition).map(({ code }) => code),
+        ['non-realm-definition'],
+      );
+    });
+
     // Realm definitions are built on the base realm's, which are read with
     // the same parser. A base module that hides part of a definition from it
     // would reject every definition that reaches it.
@@ -937,7 +1244,12 @@ export { Shape as Form } from './types';
         for (let [name, entry] of Object.entries(result.definitions)) {
           count++;
           let problem =
-            'error' in entry ? entry.error : reasonsOf(entry.definition)[0];
+            'error' in entry
+              ? entry.error
+              : (reasonsOf(entry.definition)[0] ??
+                (entry.definition.icon?.kind === 'pending'
+                  ? 'an icon that needs a render'
+                  : undefined));
           if (problem) {
             problems.push({ file, name, problem });
           }
@@ -951,11 +1263,30 @@ export { Shape as Form } from './types';
   module('parity with the definitions a tab builds', function (hooks) {
     let realmURL = 'http://127.0.0.1:4462/definition-resolver/';
     let dbAdapter: PgAdapter;
+    let modules: Record<string, string> = {
+      ...FIXTURE,
+      'icons.gts': ICON_FIXTURE['icons.gts'],
+      'icon-cards.gts': ICON_FIXTURE['icon-cards.gts'],
+    };
 
     setupPermissionedRealmCached(hooks, {
       realmURL: new URL(realmURL),
       permissions: { '*': ['read'] },
-      fileSystem: FIXTURE,
+      fileSystem: {
+        ...FIXTURE,
+        ...ICON_FIXTURE,
+        ...Object.fromEntries(
+          ICON_CARDS.map((name) => [
+            `${name}/1.json`,
+            {
+              data: {
+                type: 'card',
+                meta: { adoptsFrom: { module: rri('../icon-cards'), name } },
+              },
+            },
+          ]),
+        ),
+      },
       onRealmSetup(args) {
         dbAdapter = args.dbAdapter;
       },
@@ -972,7 +1303,7 @@ export { Shape as Form } from './types';
       }[];
       assert.deepEqual(
         rows.map(({ url }) => url.slice(realmURL.length)).sort(),
-        Object.keys(FIXTURE).sort(),
+        Object.keys(modules).sort(),
         'a tab built every module',
       );
       for (let { url, definitions, error_doc } of rows) {
@@ -984,7 +1315,7 @@ export { Shape as Form } from './types';
             entry.type === 'definition' ? entry.definition : entry,
           ]),
         );
-        let resolved = await resolveFile(realmURL, FIXTURE, file);
+        let resolved = await resolveFile(realmURL, modules, file);
         if ('error' in resolved) {
           throw new Error(resolved.error.message);
         }
@@ -995,6 +1326,7 @@ export { Shape as Form } from './types';
             }
             let {
               extends: _extends,
+              icon: _icon,
               route: _route,
               translation: _translation,
               ...definition
@@ -1003,6 +1335,45 @@ export { Shape as Form } from './types';
           }),
         );
         assert.deepEqual(JSON.parse(JSON.stringify(node)), tab, file);
+      }
+    });
+
+    test('every literal icon in a fixture realm', async function (assert) {
+      let rows = (await dbAdapter.execute(
+        `SELECT DISTINCT types->>0 AS type, icon_html FROM boxel_index WHERE realm_url = $1`,
+        { bind: [realmURL] },
+      )) as unknown as { type: string; icon_html: string | null }[];
+      let kinds: Record<string, string | undefined> = {};
+      for (let { type, icon_html } of rows) {
+        let slash = type.lastIndexOf('/');
+        let module = type.slice(0, slash);
+        let name = type.slice(slash + 1);
+        let context = contextFor(realmURL, modules);
+        let resolved = await resolveModuleDefinitions(
+          (await context.lookupModuleIR(rri(module))) as ModuleIR,
+          context,
+        );
+        let entry =
+          'error' in resolved ? undefined : resolved.definitions[name];
+        if (!entry || 'error' in entry) {
+          throw new Error(`no definition for ${type}`);
+        }
+        let { icon } = entry.definition;
+        kinds[name] = icon?.kind;
+        if (icon?.kind === 'literal') {
+          assert.strictEqual(
+            normalizeIcon(icon.svg),
+            normalizeIcon(icon_html ?? ''),
+            type,
+          );
+        }
+      }
+      let { DynamicIcon, ...others } = kinds;
+      assert.strictEqual(DynamicIcon, 'pending');
+      for (let name of [...ICON_CARDS, 'GtsFileDef', 'MarkdownDef']) {
+        if (name !== 'DynamicIcon') {
+          assert.strictEqual(others[name], 'literal', name);
+        }
       }
     });
   });

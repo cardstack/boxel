@@ -52,6 +52,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type RealmRefusalCode,
+  type StaleCard,
   type SourceFile,
   type Workspace,
   type WriteResult,
@@ -633,7 +634,10 @@ export function inProcessRealmAccess(
     // OAuth caller's write that would change what a realm's policy admits is
     // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
     // `callApi`. The batch carries the connector's writeId as its client
-    // request id, the one `indexingErrors` takes as `touchedBy`.
+    // request id, the one `indexingErrors` takes as `touchedBy`. A write
+    // entry's `data.id` is answered as a URL: a realm registered under a
+    // prefix answers its ids in prefix form (`@cardstack/catalog/…`), which
+    // the connector can't place in the workspace it named by URL.
     runOperations: ({ realm, mode, body, writeId }, caller) => {
       let method = mode === 'read' ? 'QUERY' : 'POST';
       return runInRealm(
@@ -652,7 +656,12 @@ export function inProcessRealmAccess(
             }),
           }),
           answer: (results) => ({
-            'atomic:results': results['atomic:results'],
+            'atomic:results':
+              mode === 'write'
+                ? results['atomic:results'].map((result) =>
+                    withURLId(host, result),
+                  )
+                : results['atomic:results'],
             writeId,
           }),
           failure: OPERATIONS_FAILURE,
@@ -972,6 +981,30 @@ function mcpAtomicCall(url: string, writeId: string): AtomicWriteCall {
     waitForIndex: false,
     broadcastRealmEvents: true,
   };
+}
+
+// A write entry's result with its `data.id` as a URL, where the realm
+// answered it in prefix form and a prefix here resolves it.
+function withURLId(host: InProcessRealmAccessHost, result: unknown): unknown {
+  if (typeof result !== 'object' || result === null) {
+    return result;
+  }
+  let { data } = result as { data?: unknown };
+  if (typeof data !== 'object' || data === null) {
+    return result;
+  }
+  let { id } = data as { id?: unknown };
+  if (typeof id !== 'string' || !isPrefixForm(id)) {
+    return result;
+  }
+  try {
+    return {
+      ...result,
+      data: { ...data, id: host.virtualNetwork.toURL(id).href },
+    };
+  } catch {
+    return result;
+  }
 }
 
 // The realm this server serves that holds the URL `named`, with the URL as
@@ -1610,11 +1643,16 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: 'Try again in a few seconds.' };
     // A batch's refusal names the entry it refused and the card it ran
     // against, so the model can find it in a long batch, and one turned
-    // away for a limit says when to send it again.
+    // away for a limit says when to send it again. A batch that enforced its
+    // base versions names every card that moved, and the version it holds.
     case 'operations-refused': {
       let where = whereInBatch(reason.error);
       if (where) {
         answer.message = `${answer.message} (${where})`;
+      }
+      let stale = staleCardsOf(reason.error.meta?.stale);
+      if (answer.refused === 'version-conflict' && stale) {
+        answer.stale = stale;
       }
       let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
@@ -1624,6 +1662,25 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
     default:
       return answer;
   }
+}
+
+// The cards a batch that enforced its base versions found moved, from its
+// refusal's `meta.stale` (`{ entry, id, baseVersion, version }` each).
+function staleCardsOf(stale: unknown): StaleCard[] | undefined {
+  if (!Array.isArray(stale)) {
+    return undefined;
+  }
+  return stale.flatMap((each) => {
+    let { id, version } = (each ?? {}) as { id?: unknown; version?: unknown };
+    return typeof id === 'string'
+      ? [
+          {
+            url: id,
+            ...(typeof version === 'string' ? { contentVersion: version } : {}),
+          },
+        ]
+      : [];
+  });
 }
 
 function waitThenCallAgain(count: number): string {
