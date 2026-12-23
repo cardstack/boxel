@@ -1,8 +1,8 @@
 // Compiles the realm server's modules on worker threads. Babel's transform
 // runs synchronously, so compiling a large module on the main thread (a
 // bundled `.js` of a few megabytes takes about ten seconds) holds up every
-// other request the process is serving. Here the compile holds up only its
-// own request.
+// other request the process is serving (ADR 071 §1.2). Here the compile
+// holds up only its own request.
 //
 // Each thread loads its own copy of Babel and the template compiler, so the
 // pool is small. A thread starts on the first compile that finds no thread
