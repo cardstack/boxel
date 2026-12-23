@@ -9,12 +9,10 @@ import {
   ANONYMOUS_AUTOMATION_VIEW,
   ANONYMOUS_REALM_INFO,
   ANONYMOUS_BYTES_READ,
-  ANONYMOUS_CARD_DELETE,
   ANONYMOUS_SEARCH,
   ANONYMOUS_WRITE_CHECK,
   AnonymousAdmission,
   anonymousSourceOf,
-  countRefusalResponse,
   servedAnonymous,
   type AnonymousCaller,
   type AnonymousCount,
@@ -360,7 +358,6 @@ import {
   notFound,
   notIndexedYet,
   notAcceptable,
-  methodNotAllowed,
   badRequest,
   CardError,
   isCardError,
@@ -672,7 +669,6 @@ import {
 } from './realm-procedures/work-refusal.ts';
 import {
   authenticationRequiredResponse,
-  cardWriteCardError,
   connectSessionDeadResponse,
   httpResponseFor,
   operationsErrorResponse,
@@ -793,6 +789,15 @@ import {
   type WriteBody,
 } from './realm-procedures/procedures/source-write.ts';
 import {
+  deleteCard,
+  deleteCardPermissionsPath,
+  deleteFile,
+  deleteFilePermissionsPath,
+  type DeleteInput,
+  type Deleted,
+  type FileDeleted,
+} from './realm-procedures/procedures/delete.ts';
+import {
   OperationsFailure,
   runOperationsRead,
   runOperationsWrite,
@@ -842,6 +847,7 @@ import {
   PERMISSIONS_PATH,
   PERMISSIONS_PATH_HEAD,
   PERMISSIONS_PATH_READ,
+  PERMISSIONS_PATH_WRITE,
 } from './realm-procedures/permissions-path.ts';
 import {
   CAPTURE_SERVE,
@@ -988,7 +994,6 @@ import {
   POLICY_OPENS_SHARES_CODE,
   policyAuditConfirmation,
   policyAuditOptions,
-  policyAuditOptionsFor,
   type PolicyAuditOptions,
   type PolicyShareAudit,
   type PolicyWriteAuditor,
@@ -4871,11 +4876,7 @@ const RUN_RESERVED_PATH_REFUSAL: RouteDescriptor = {
 const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
   head: PERMISSIONS_PATH_HEAD,
   get: PERMISSIONS_PATH_READ,
-  write: {
-    name: 'permissions-path.write',
-    level: 'administer',
-    posture: ACL_ONLY,
-  },
+  write: PERMISSIONS_PATH_WRITE,
   other: {
     name: 'permissions-path.other',
     level: 'administer',
@@ -5323,7 +5324,9 @@ export class Realm {
   // A card write's own refusals that its batch decided, which the card routes
   // answer as a handler's throw: logged as the router logs one, after the
   // write-timing line, and timed as `failed`. A refusal the route decides
-  // before the batch (the 415 and the 405) is an answer at its status.
+  // before the batch (the 415 and the 405) is an answer at its status. A
+  // card+source removal's own refusals are marked here too, and logged the
+  // same way (see `#fileRemovalRefusal`).
   #batchRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
   #procedureHost: RealmProcedureHost;
@@ -6209,17 +6212,11 @@ export class Realm {
       .delete(
         '/|/.+(?<!.json)',
         SupportedMimeType.CardJson,
-        this.removeCard.bind(this),
-        {
-          name: 'card.delete',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            anonymous: ANONYMOUS_CARD_DELETE,
-            takesRunWrites: true,
-            stagesRunWrites: 'removal',
-          },
-        },
+        this.#serveWithPermissionsPath(
+          deleteCard,
+          deleteCardPermissionsPath,
+          this.#deleteCodec(),
+        ),
       )
       // The card+source write, its octet-stream spelling and the card+source
       // removal replace or remove stored bytes verbatim. Each is judged by the
@@ -6265,16 +6262,11 @@ export class Realm {
       .delete(
         '/.+',
         SupportedMimeType.CardSource,
-        this.removeCardSource.bind(this),
-        {
-          name: 'source.delete',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            takesRunWrites: true,
-            stagesRunWrites: 'removal',
-          },
-        },
+        this.#serveWithPermissionsPath(
+          deleteFile,
+          deleteFilePermissionsPath,
+          this.#deleteCodec(),
+        ),
       )
       .get(
         '.*/',
@@ -20187,34 +20179,23 @@ export class Realm {
     throw err;
   }
 
-  // A refusal of a card+source removal by a caller the realm ACL declined,
-  // as such a caller may be told it (see `#refusalSeenBy`): a path no grant
-  // admits them to is the not-found a path holding nothing gets, byte for
-  // byte. Anything that is not an operation's refusal is the router's to
-  // answer.
-  #sourceRemovalRefusal(
+  // A refusal of a card+source removal, as a file write's is put (see
+  // `#fileWriteRefusal`): a caller the realm ACL declined is told a path no
+  // grant admits them to is the not-found a path holding nothing gets, byte
+  // for byte. The removal's own refusals are the ones the route logged as a
+  // handler's thrown `CardError`, so they are marked for the codec to log in
+  // the same words (`#batchRefusals`).
+  #fileRemovalRefusal(
     err: unknown,
-    request: Request,
+    url: string,
     requestContext: RequestContext,
-  ): Response | Refusal {
-    if (err instanceof ArchivedRealmError) {
-      return sealRefusal(requestContext, err);
+    clearance: Clearance,
+  ): Refusal {
+    let refusal = this.#fileWriteRefusal(err, url, requestContext, clearance);
+    if (refusal.reason.code === 'file-write-refused') {
+      this.#batchRefusals.add(refusal);
     }
-    if (!isOperationFailure(err)) {
-      throw err;
-    }
-    let error = this.#refusalSeenBy(err.error, requestContext);
-    if (error.status === 404) {
-      return notFound(request, requestContext);
-    }
-    let cardError = new CardError(error.detail ?? err.message, {
-      status: error.status,
-      title: error.title,
-    });
-    if (error.meta) {
-      cardError.meta = error.meta;
-    }
-    throw cardError;
+    return refusal;
   }
 
   // The octet-stream write, for `writeBinary` (see `RealmProcedureHost`).
@@ -20850,27 +20831,43 @@ export class Realm {
     };
   }
 
-  private async removeCardSource(
-    request: Request,
+  // The card+source removal, for `deleteFile` (see `RealmProcedureHost`).
+  async #deleteFile(
     requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
+    clearance: Clearance,
+    { url, call }: DeleteInput,
+  ): Promise<FileDeleted | Refusal> {
     let run = this.#runOverlay(requestContext);
     // Source-content-type callers, by definition, don't depend on indexed
-    // state — symmetric with upsertCardSource. Return as soon as the file
-    // is gone from disk; indexing happens async and surfaces errors via
+    // state — symmetric with the card+source write. Return as soon as the
+    // file is gone from disk; indexing happens async and surfaces errors via
     // error_doc as before. Subscribers to indexing events still see the
     // broadcast once the worker settles.
-    let localName = this.paths.local(new URL(request.url));
+    let localName = this.paths.local(new URL(url));
+    let missing = () =>
+      workRefusal(
+        clearance,
+        { code: 'not-found', id: url },
+        `${localName} not found`,
+      );
+    // A file the realm is part-way through assembling is not one it serves,
+    // as route choice answers it over HTTP: removing it could land in the
+    // middle of the write that owns it. Its path resolves to nothing, so it
+    // is refused as a path holding nothing is, the policy gate's refusal
+    // included.
+    let partial = isPartialWritePath(localName);
     if (run) {
       // The path resolves among the files the run sees, with the fallbacks
       // the realm's resolution tries, in its order.
       let path: LocalPath | undefined;
-      for (let candidate of [
-        localName,
-        ...[...executableExtensions, '.json'].map(
-          (extension) => `${localName}${extension}` as LocalPath,
-        ),
-      ]) {
+      for (let candidate of partial
+        ? []
+        : [
+            localName,
+            ...[...executableExtensions, '.json'].map(
+              (extension) => `${localName}${extension}` as LocalPath,
+            ),
+          ]) {
         if (await this.#runSees(run, candidate)) {
           path = candidate;
           break;
@@ -20884,49 +20881,57 @@ export class Realm {
           run.grantedRealm !== '',
         );
         if (refusal) {
-          return this.#sourceRemovalRefusal(
+          return this.#fileRemovalRefusal(
             new OperationFailure({
               status: refusal.status,
               code: refusal.code ?? 'run-write-refused',
               title: refusal.title,
               detail: refusal.detail,
             }),
-            request,
+            url,
             requestContext,
+            clearance,
           );
         }
-        return notFound(request, requestContext, `${localName} not found`);
+        return missing();
       }
-      return await this.#runSourceRemoval(request, requestContext, run, path);
+      return await this.#runFileRemoval(
+        requestContext,
+        clearance,
+        { url, call },
+        run,
+        path,
+      );
     }
-    let handle = await this.getFileWithFallbacks(localName, [
-      ...executableExtensions,
-      '.json',
-    ]);
+    let handle = partial
+      ? undefined
+      : await this.getFileWithFallbacks(localName, [
+          ...executableExtensions,
+          '.json',
+        ]);
     let declined = this.#coarseDeclined(requestContext) !== 'none';
     if (!handle && !declined) {
-      return notFound(request, requestContext, `${localName} not found`);
+      return missing();
     }
     // An OAuth caller may not remove what decides a realm's policy (ADR 021
     // §1.6).
     if (requestContext.oauthCaller && handle) {
       let refusal = await this.#oauthPolicyChange(new Map(), [], [handle.path]);
       if (refusal) {
-        return responseWithError(
-          new CardError(
-            `An app connected with OAuth may not change ${refusal}`,
-            { status: 403, title: 'Forbidden' },
-          ),
-          requestContext,
-        );
+        return fileWriteRefused(clearance, {
+          as: 'error',
+          status: 403,
+          title: 'Forbidden',
+          detail: `An app connected with OAuth may not change ${refusal}`,
+        });
       }
     }
     let options = {
       waitForIndex: false,
       initiatingUser: requestContext.authenticatedUser ?? null,
-      history: writeContextFromHeaders(request.headers),
-      broadcastRealmEvents: !realmEventsSuppressed(request),
-      clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+      history: call.writeContext,
+      broadcastRealmEvents: !call.realmEventsSuppressed,
+      clientRequestId: call.clientRequestId,
     };
     // The removal of the file the path resolved to, as the operation it
     // amounts to: a card's document is removed as the card's `delete`, which
@@ -20944,10 +20949,9 @@ export class Realm {
         if (this.#coarseDeclined(requestContext) === 'all') {
           await loadPolicy(this.operationCore);
         }
-        throw notPermitted({ kind: 'instance', url: request.url }, 'delete');
+        throw notPermitted({ kind: 'instance', url }, 'delete');
       }
       let path = handle.path;
-      let call = writeCallOf(request);
       admission = await this.#admitVerbatimWrites(
         call,
         requestContext,
@@ -20963,7 +20967,7 @@ export class Realm {
       let override = admission.overrides.get(path);
       if (override) {
         await commitBatch(this.batchCore, [override], {
-          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+          clientRequestId: call.clientRequestId,
           actor: requestContext.authenticatedUser ?? undefined,
           history: options.history,
           waitForIndex: false,
@@ -20980,18 +20984,15 @@ export class Realm {
           await this._deleteUnlocked(path, options);
         });
       }
+      return { url: this.paths.fileURL(path).href };
     } catch (err: unknown) {
-      return this.#sourceRemovalRefusal(
+      return this.#fileRemovalRefusal(
         await admission.seenBy(err),
-        request,
+        url,
         requestContext,
+        clearance,
       );
     }
-    return createResponse({
-      body: null,
-      init: { status: 204 },
-      requestContext,
-    });
   }
 
   // An automation run's card+source removal of `path`, a file the run sees,
@@ -21001,33 +21002,31 @@ export class Realm {
   // the overlay. Otherwise the file's removal is staged, under the realm's
   // write lock on the path as a run's batch stages, after the checks a run's
   // removal meets (see `#runRemovalRefusal`).
-  async #runSourceRemoval(
-    request: Request,
+  async #runFileRemoval(
     requestContext: RequestContext,
+    clearance: Clearance,
+    { url, call }: DeleteInput,
     run: RunOverlayKey,
     path: LocalPath,
-  ): Promise<Response | Refusal> {
+  ): Promise<FileDeleted | Refusal> {
     try {
       let admission = await this.#admitVerbatimWrites(
-        writeCallOf(request),
+        call,
         requestContext,
         () => [{ path, removal: true }],
         byteRoute('source'),
       );
       // A run's removal is staged, so like a run's card write it can't be
       // made conditional (see `#runConditionalWrite`).
-      await this.#runConditionalWrite(
-        writeCallOf(request),
-        this.paths.fileURL(path),
-      )?.();
+      await this.#runConditionalWrite(call, this.paths.fileURL(path))?.();
       let override = admission.overrides.get(path);
       if (override && override.op !== 'delete') {
         await commitBatch(this.#runBatchCore(requestContext, run), [override], {
-          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+          clientRequestId: call.clientRequestId,
           actor: requestContext.authenticatedUser ?? undefined,
-          history: writeContextFromHeaders(request.headers),
+          history: call.writeContext,
           waitForIndex: false,
-          broadcastRealmEvents: !realmEventsSuppressed(request),
+          broadcastRealmEvents: !call.realmEventsSuppressed,
         });
       } else {
         let refusal = await this.#dbAdapter.withFileWriteLocks(
@@ -21037,10 +21036,10 @@ export class Realm {
             this.#stageRunFiles(requestContext, run, [{ path, removed: true }]),
         );
         if (refusal?.notRunning) {
-          return createResponse({
-            body: 'The automation run is not running',
-            init: { status: 401 },
-            requestContext,
+          return fileWriteRefused(clearance, {
+            as: 'text',
+            status: 401,
+            detail: 'The automation run is not running',
           });
         }
         if (refusal) {
@@ -21053,13 +21052,9 @@ export class Realm {
         }
       }
     } catch (err: unknown) {
-      return this.#sourceRemovalRefusal(err, request, requestContext);
+      return this.#fileRemovalRefusal(err, url, requestContext, clearance);
     }
-    return createResponse({
-      body: null,
-      init: { status: 204 },
-      requestContext,
-    });
+    return { url: this.paths.fileURL(path).href };
   }
 
   // we bother with this because typescript is picky about allowing you to use
@@ -21851,7 +21846,7 @@ export class Realm {
     let aimedAt = this.paths.local(new URL(url));
     // The gate's refusal and the batch's are answered from the one place, so a
     // card no grant admits and a card that does not exist get the same bytes
-    // (see `#cardWriteRefusal`).
+    // (see `#cardWriteRefusalValue`).
     let admission = UNADMITTED_CARD_WRITE;
     let result: BatchEntryResult;
     try {
@@ -22295,7 +22290,7 @@ export class Realm {
     let instanceURL = this.paths.fileURL(localPath).href.replace(/\.json$/, '');
     // The gate's refusal and the batch's are answered from the one place, so a
     // card no grant admits and a card that does not exist get the same bytes
-    // (see `#cardWriteRefusal`).
+    // (see `#cardWriteRefusalValue`).
     let admission = UNADMITTED_CARD_WRITE;
     try {
       // First, so a caller the realm ACL declined is told nothing about what
@@ -23663,46 +23658,12 @@ export class Realm {
   // the operations envelope puts it to them (see `#refusalSeenBy`): a card no
   // grant admits is the not-found a card that does not exist gets, byte for
   // byte.
-  #cardWriteRefusal(
-    err: unknown,
-    request: Request,
-    requestContext: RequestContext,
-    identity: { id?: string; lid?: string } = {},
-  ): Response | Refusal {
-    let answer = this.#cardWriteAnswer(err, requestContext, identity);
-    switch (answer.as) {
-      case 'seal':
-        return answer.refusal;
-      case 'not-found':
-        return notFound(request, requestContext);
-      case 'sign-in':
-        return authenticationRequiredResponse(requestContext);
-      case 'count':
-        return countRefusalResponse(requestContext, answer.error);
-      case 'bad-request':
-        return badRequest({
-          message: answer.detail,
-          requestContext,
-          ...identity,
-        });
-      case 'failure':
-        return systemError({
-          requestContext,
-          message: answer.detail,
-          status: answer.status,
-          ...(answer.meta ? { meta: answer.meta } : {}),
-          ...identity,
-        });
-      case 'refused':
-        throw cardWriteCardError(answer.error);
-    }
-  }
-
-  // The same refusal as a procedure returns it (ADR 055 §1.3), worded by the
-  // realm's one mapper with the bytes `#cardWriteRefusal` gives: a refusal of
-  // its own reason, or, for a failure (a 5xx), a `ProcedureFailure` thrown.
-  // The router logs a `CardError` a handler throws, so the card write's own
-  // refusal is logged here in the same words, where it is decided.
+  //
+  // The refusal is returned as a procedure returns it (ADR 055 §1.3), worded
+  // by the realm's one mapper: a refusal of its own reason, or, for a failure
+  // (a 5xx), a `ProcedureFailure` thrown. The router logs a `CardError` a
+  // handler throws, so the card write's own refusal is marked for its codec
+  // to log in the same words (`#batchRefusals`).
   #cardWriteRefusalValue(
     err: unknown,
     url: string,
@@ -24774,6 +24735,45 @@ export class Realm {
     };
   }
 
+  // The card+json and card+source `DELETE`s' codec (`deleteCard`,
+  // `deleteFile`): the URL and the headers the removal reads in, a 204 out.
+  // A removal's own refusal that the route answered as a handler's thrown
+  // `CardError` (`#batchRefusals`) is logged in the words the router logs
+  // one in.
+  #deleteCodec(): RealmCodec<DeleteInput, Deleted | FileDeleted> {
+    return {
+      target: (request) => ({ url: request.url }),
+      input: async (request) => ({
+        url: request.url,
+        call: writeCallOf(request),
+      }),
+      encode: (_deleted, { requestContext }) =>
+        createResponse({
+          body: null,
+          init: { status: 204 },
+          requestContext,
+        }),
+      finish: (request, ended) => {
+        let refusal = 'refusal' in ended ? ended.refusal : undefined;
+        if (!refusal || !this.#batchRefusals.has(refusal)) {
+          return;
+        }
+        let { reason } = refusal;
+        let error =
+          reason.code === 'card-write-refused' ||
+          (reason.code === 'file-write-refused' && reason.error.as === 'error')
+            ? reason.error
+            : undefined;
+        if (error) {
+          this.#router.log.warn(
+            `handler for ${request.method} ${request.url} threw CardError ` +
+              `(status ${error.status}): ${error.detail}`,
+          );
+        }
+      },
+    };
+  }
+
   // The `/_atomic` `POST`: the batch's document as the body holds it, with
   // what the batch reads of the request's headers and query, and each file it
   // wrote answered 201 as `atomic:results`. A batch that failed as it wrote is
@@ -25701,23 +25701,24 @@ export class Realm {
     return undefined;
   }
 
-  private async removeCard(
-    request: Request,
+  // The card+json removal, for `deleteCard` (see `RealmProcedureHost`).
+  async #deleteCard(
     requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
+    clearance: Clearance,
+    { url: callURL, call }: DeleteInput,
+  ): Promise<Deleted | Refusal> {
     // An automation run's `DELETE` is staged in its overlay (ADR 027 §1.2):
     // the card's removal, or the `delete` the card's type declares, such as a
     // soft delete, through the run's batch (see `#runBatchCore`). A run that
     // may only read removes nothing.
     let run = this.#runOverlay(requestContext);
-    let call = writeCallOf(request);
-    let requestedPath = this.paths.local(new URL(request.url));
-    let reqURL = request.url.replace(/\.json$/, '');
+    let requestedPath = this.paths.local(new URL(callURL));
+    let reqURL = callURL.replace(/\.json$/, '');
     // strip off query params
     let url = new URL(new URL(reqURL).pathname, reqURL);
     // The gate's refusal and the batch's are answered from the one place, so a
     // card no grant admits and a card that does not exist get the same bytes
-    // (see `#cardWriteRefusal`).
+    // (see `#cardWriteRefusalValue`).
     let admission = UNADMITTED_CARD_WRITE;
     try {
       // First, so a caller the realm ACL declined is told nothing about what
@@ -25728,6 +25729,18 @@ export class Realm {
         () => ({ kind: 'instance', url: url.href }),
         'delete',
       );
+      // A file the realm is part-way through assembling holds no card, and
+      // is not one it serves (see `#deleteFile`): it is answered as a path
+      // holding nothing, once the gate has admitted the caller.
+      if (isPartialWritePath(requestedPath)) {
+        return await admission.answer(
+          workRefusal(
+            clearance,
+            { code: 'not-found', id: callURL },
+            `${requestedPath} not found`,
+          ),
+        );
+      }
       // A run's removal is judged against the files as the run sees them,
       // its staged ones included.
       if (
@@ -25736,7 +25749,10 @@ export class Realm {
           : await this.nonJsonFileExists(requestedPath)
       ) {
         return await admission.answer(
-          unsupportedMediaType(request, requestContext),
+          cardWriteRefused(clearance, {
+            status: 415,
+            detail: `request for ${callURL} can't be fulfilled for accept header ${call.accept}`,
+          }),
         );
       }
       if (
@@ -25745,7 +25761,10 @@ export class Realm {
           : await this.openFileForMetadata(this.paths.local(url))
       ) {
         return await admission.answer(
-          methodNotAllowed(request, requestContext),
+          cardWriteRefused(clearance, {
+            status: 405,
+            detail: `${call.method} not allowed for ${callURL}`,
+          }),
         );
       }
       let staged = await admission.staged(
@@ -25771,8 +25790,8 @@ export class Realm {
           ...admission.batch,
           // So a report on this write (`_indexing-errors?touchedBy=`) finds
           // its index pass.
-          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
-          history: writeContextFromHeaders(request.headers),
+          clientRequestId: call.clientRequestId,
+          history: call.writeContext,
           // A 204 reads nothing from the index, so the removal's own pass is
           // waited for only as long as `indexWaitOptions` allows.
           ...indexWaitOptions(call, { bounded: true }),
@@ -25784,8 +25803,8 @@ export class Realm {
           // for the shares it opens.
           ...(requestContext.oauthCaller
             ? {
-                policyAudit: policyAuditOptionsFor(
-                  request,
+                policyAudit: policyAuditOptions(
+                  call.policyAuditConfirmation,
                   requestContext.authenticatedUser,
                   { oauthCaller: true },
                 ),
@@ -25795,18 +25814,32 @@ export class Realm {
         },
       );
     } catch (err: unknown) {
-      return this.#cardWriteRefusal(
-        await admission.seenBy(err),
-        request,
+      let seen = await admission.seenBy(err);
+      // The commit's own refusal of what the caller may not change, such as
+      // an OAuth caller's removal of a policy card (ADR 021 §1.6), which the
+      // route answered as a handler's thrown `CardError`. None of these
+      // carries `meta`: the one that does (the policy-share audit's) is
+      // never reached, since an OAuth caller's policy change is refused
+      // first.
+      if (seen instanceof CardError && seen.status < 500) {
+        let refused = cardWriteRefused(clearance, {
+          status: seen.status,
+          ...(seen.title !== undefined ? { title: seen.title } : {}),
+          detail: seen.message,
+          ...(seen.id ? { id: seen.id } : {}),
+        });
+        this.#batchRefusals.add(refused);
+        return refused;
+      }
+      return this.#cardWriteRefusalValue(
+        seen,
+        callURL,
         requestContext,
+        clearance,
         { id: url.href },
       );
     }
-    return createResponse({
-      body: null,
-      init: { status: 204 },
-      requestContext,
-    });
+    return {};
   }
 
   // Look up created_at for a given file path from realm_file_meta
@@ -26355,6 +26388,18 @@ export class Realm {
           this.#clearedContextOf(clearance),
           clearance,
           write,
+        ),
+      deleteCard: async (clearance, removal) =>
+        await this.#deleteCard(
+          this.#clearedContextOf(clearance),
+          clearance,
+          removal,
+        ),
+      deleteFile: async (clearance, removal) =>
+        await this.#deleteFile(
+          this.#clearedContextOf(clearance),
+          clearance,
+          removal,
         ),
       runOperations: async (clearance, batch) =>
         await this.#runOperations(

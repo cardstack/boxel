@@ -8,6 +8,7 @@ import { docsTool } from './tools/docs.ts';
 import { checkTool } from './tools/check.ts';
 import { createWorkspaceTool } from './tools/create-workspace.ts';
 import { createFilesTool } from './tools/create-files.ts';
+import { createCardsTool } from './tools/create-cards.ts';
 import { editFileTool } from './tools/edit-file.ts';
 import { listFilesTool } from './tools/list-files.ts';
 import { fetchTool } from './tools/fetch.ts';
@@ -33,6 +34,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   checkTool,
   createWorkspaceTool,
   createFilesTool,
+  createCardsTool,
   uploadFileTool,
   editFileTool,
   updateCardsTool,
