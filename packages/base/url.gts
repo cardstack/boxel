@@ -97,7 +97,7 @@ class UrlEditor extends GlimmerComponent<UrlEditorSignature> {
       <Input
         @type='url'
         @controlId={{controlId}}
-        @describedBy={{describedBy}}
+        @describedBy={{if this.error describedBy}}
         @value={{if @value @value ''}}
         @onInput={{@set}}
         @invalid={{if this.error true false}}

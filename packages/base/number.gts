@@ -233,7 +233,7 @@ export default class NumberField extends BaseNumberField {
       >
         <Input
           @controlId={{controlId}}
-          @describedBy={{describedBy}}
+          @describedBy={{if this.textInputValidator.isInvalid describedBy}}
           @value={{this.textInputValidator.asString}}
           @onInput={{this.textInputValidator.onInput}}
           @invalid={{this.textInputValidator.isInvalid}}

@@ -99,6 +99,10 @@ export default class PhoneNumberField extends FieldDef {
           flex: none;
           color: var(--muted-foreground);
         }
+        a {
+          min-width: 0;
+          overflow-wrap: break-word;
+        }
         a:hover {
           text-decoration: underline;
           color: inherit;

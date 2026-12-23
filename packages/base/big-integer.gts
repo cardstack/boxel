@@ -19,7 +19,7 @@ function validate(value: string | null): string | null {
   try {
     BigInt(value);
   } catch (error: any) {
-    return 'Not a valid big int';
+    return 'Enter a whole number, such as 42.';
   }
   return null;
 }
@@ -47,7 +47,7 @@ class Edit extends Component<typeof BigIntegerField> {
     >
       <Input
         @controlId={{controlId}}
-        @describedBy={{describedBy}}
+        @describedBy={{if this.textInputValidator.isInvalid describedBy}}
         @value={{this.textInputValidator.asString}}
         @onInput={{this.textInputValidator.onInput}}
         @invalid={{this.textInputValidator.isInvalid}}

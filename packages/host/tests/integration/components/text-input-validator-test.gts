@@ -85,7 +85,7 @@ module('Integration | text-input-validator', function (hooks) {
     );
     assert
       .dom('[data-test-field="someBigInt"] [data-test-pretui-field-message]')
-      .hasText('Not a valid big int');
+      .hasText('Enter a whole number, such as 42.');
     assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .exists();
@@ -102,7 +102,7 @@ module('Integration | text-input-validator', function (hooks) {
     );
     assert
       .dom('[data-test-field="someBigInt"] [data-test-pretui-field-message]')
-      .hasText('Not a valid big int');
+      .hasText('Enter a whole number, such as 42.');
     assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .exists();
@@ -131,7 +131,7 @@ module('Integration | text-input-validator', function (hooks) {
     );
     assert
       .dom('[data-test-field="anotherBigInt"] [data-test-pretui-field-message]')
-      .hasText('Not a valid big int');
+      .hasText('Enter a whole number, such as 42.');
     assert
       .dom('[data-test-field="anotherBigInt"] input[aria-invalid="true"]')
       .exists();

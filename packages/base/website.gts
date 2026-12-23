@@ -42,6 +42,10 @@ export default class WebsiteField extends UrlField {
         .icon {
           flex: none;
         }
+        a {
+          min-width: 0;
+          overflow-wrap: break-word;
+        }
         a:hover {
           text-decoration: underline;
           color: inherit;
