@@ -158,13 +158,16 @@ function jsonArray(values: string[]): Expression {
 // Records a sweep of `realmUrls`, or merges them into the open sweep that
 // makes the same choice about announcing, and returns the sweep's id.
 //
-// Merging appends each url the open sweep has yet to queue, in the order the
-// urls arrived, and leaves the realms it has yet to queue in place. A realm
-// the open sweep already queued is appended again: its pass may have run
-// before whatever started this sweep, such as a deploy of new code. Workers
-// claim jobs within a priority pool in arrival order, so the sweep's order is
-// the order its passes run in. `getFullReindexRealmUrls` sorts the
-// dependency-root realms to the front for that reason.
+// Merging keeps the realms the open sweep has already queued and replaces the
+// rest of its list with the incoming urls, in the order they arrived,
+// followed by any realm the open sweep had yet to queue that the incoming
+// list leaves out. A realm the open sweep already queued is queued again: its
+// pass may have run before whatever started this sweep, such as a deploy of
+// new code. Workers claim jobs within a priority pool in arrival order, so the
+// sweep's order is the order its passes run in. `getFullReindexRealmUrls`
+// sorts the dependency-root realms to the front for that reason, and putting
+// the incoming urls first keeps them there: a base realm the new deploy needs
+// reindexed runs next, not after every realm the open sweep had left.
 async function startOrMergeFullReindexSweep(
   dbAdapter: TaskArgs['dbAdapter'],
   realmUrls: string[],
@@ -186,16 +189,17 @@ async function startOrMergeFullReindexSweep(
       ])) as { id: number }[];
       return inserted.id;
     }
-    let unqueued = new Set(open.realm_urls.slice(open.next_index));
-    let appended = [...new Set(realmUrls)].filter((url) => !unqueued.has(url));
-    if (appended.length > 0) {
-      await txQuery([
-        'UPDATE full_reindex_sweeps SET realm_urls = realm_urls ||',
-        ...jsonArray(appended),
-        'WHERE id =',
-        param(open.id),
-      ]);
-    }
+    let remaining = [
+      ...new Set([...realmUrls, ...open.realm_urls.slice(open.next_index)]),
+    ];
+    await txQuery([
+      'UPDATE full_reindex_sweeps SET realm_urls = realm_urls[1:',
+      param(open.next_index),
+      '] ||',
+      ...jsonArray(remaining),
+      'WHERE id =',
+      param(open.id),
+    ]);
     return open.id;
   });
 }

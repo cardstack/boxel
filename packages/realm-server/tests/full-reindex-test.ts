@@ -410,30 +410,32 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a sweep started during another merges into it in order, and sweeps again the realms it already queued', async function (assert) {
+    test('a sweep started during another merges into it, its realms ahead of the ones the open sweep has yet to queue', async function (assert) {
       process.env.FULL_REINDEX_SWEEP_CONCURRENCY = '1';
       let [a, b, c] = await ownedRealms('a', 'b', 'c');
 
-      await buildFullReindexTask()({ realmUrls: [a, b] });
-      // A second deploy while the first sweep has reached only `a`. Its pass
-      // ran with the first deploy's code, so the second sweep needs it again.
       await buildFullReindexTask()({ realmUrls: [a, b, c] });
+      // A second deploy while the first sweep has reached only `a`. It asks
+      // for `c` first, as `getFullReindexRealmUrls` puts a dependency root
+      // such as base first, and for `a` again, whose pass ran with the first
+      // deploy's code.
+      await buildFullReindexTask()({ realmUrls: [c, a] });
 
       let sweeps = (await dbAdapter.execute(
         'select realm_urls from full_reindex_sweeps',
       )) as { realm_urls: string[] }[];
       assert.deepEqual(
         sweeps.map((sweep) => sweep.realm_urls),
-        [[a, b, a, c]],
-        "one sweep holds both, b left where it was, the second sweep's a and c after it",
+        [[a, c, a, b]],
+        "one sweep: a already queued, then the second sweep's c and a, then b, which the first sweep had yet to queue",
       );
 
-      for (let realm of [a, b, a]) {
+      for (let realm of [a, c, a]) {
         await endPass(realm);
       }
       assert.deepEqual(
         await realmsQueued(),
-        [a, b, a, c],
+        [a, c, a, b],
         'the passes are queued in the merged order',
       );
     });
