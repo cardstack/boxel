@@ -882,6 +882,34 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         });
       });
 
+      test<MyTestContext>(`a touch drag on the handle isn't taken as a pan, and the panels still scroll, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        let handle = find('[data-boxel-panel-resize-handle-id]')!;
+        assert.strictEqual(getComputedStyle(handle).touchAction, 'none');
+        for (let panel of document.querySelectorAll(
+          '[data-test-panel-index]',
+        )) {
+          assert.strictEqual(getComputedStyle(panel).touchAction, 'auto');
+        }
+
+        await moveResizePanelHandle({
+          panelIndex: 0,
+          orientation: orientationProperties.orientation,
+          moveDelta: -10,
+          pointerType: 'touch',
+        });
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['150px', '150px'],
+        });
+      });
+
       test<MyTestContext>(`a drag that pulls a collapsed panel out and back keeps the size it had before it collapsed, in ${orientationProperties.orientation} orientation`, async function (assert) {
         this.renderController.reverseCollapse = false;
         let containerSize = 300 + RESIZE_HANDLE_WIDTH;
