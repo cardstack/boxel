@@ -56,7 +56,9 @@ export { fullReindex, fullReindexAdvance };
 
 // A full reindex records the sweep and queues its first few realms, so it
 // takes milliseconds. The budget is generous anyway: a long lease delays only
-// the next job in `full-reindex-group`.
+// the next job in `full-reindex-group`, which no other job type uses. The
+// sweep's advances run in a group of their own (see
+// `FULL_REINDEX_ADVANCE_CONCURRENCY_GROUP`).
 //
 // A worker clamps any declared timeout to its own ceiling, so raising this
 // above `FROM_SCRATCH_JOB_TIMEOUT_SEC` would silently have no effect.

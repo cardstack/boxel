@@ -514,10 +514,19 @@ module(basename(import.meta.filename), function (hooks) {
         /boom/,
       );
       let jobs = (await dbAdapter.execute(
-        `select args, priority from jobs where job_type = 'full-reindex-advance'`,
-      )) as { args: { finishedJobIds: number[] }; priority: number }[];
+        `select args, priority, concurrency_group from jobs where job_type = 'full-reindex-advance'`,
+      )) as {
+        args: { finishedJobIds: number[] };
+        priority: number;
+        concurrency_group: string;
+      }[];
       assert.deepEqual(jobs, [
-        { args: { finishedJobIds: [42] }, priority: userInitiatedPriority },
+        {
+          args: { finishedJobIds: [42] },
+          priority: userInitiatedPriority,
+          // Not full-reindex-group, whose job's lease would hold the advance.
+          concurrency_group: 'full-reindex-advance',
+        },
       ]);
     });
   });

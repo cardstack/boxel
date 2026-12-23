@@ -18,8 +18,13 @@ import type { Task } from '../tasks/index.ts';
 //
 // It runs at the user-initiated tier, above the system-tier sweep it drives,
 // so it never waits behind the sweep's own passes. It takes milliseconds.
+//
+// It has a concurrency group of its own rather than `full-reindex-group`, so
+// a `full-reindex` job that holds its lease never holds the sweep's advances
+// with it. The sweep rows' `FOR UPDATE` locks already keep an advance from
+// interleaving with another advance or with a `full-reindex` job.
 export const FULL_REINDEX_ADVANCE_JOB_TYPE = 'full-reindex-advance';
-export const FULL_REINDEX_CONCURRENCY_GROUP = 'full-reindex-group';
+export const FULL_REINDEX_ADVANCE_CONCURRENCY_GROUP = 'full-reindex-advance';
 export const FULL_REINDEX_ADVANCE_JOB_TIMEOUT_SEC = 5 * 60;
 
 export interface FullReindexAdvanceArgs extends JSONTypes.Object {
@@ -95,7 +100,7 @@ export async function enqueueFullReindexAdvance(
   let args: FullReindexAdvanceArgs = { finishedJobIds };
   return await queuePublisher.publish({
     jobType: FULL_REINDEX_ADVANCE_JOB_TYPE,
-    concurrencyGroup: FULL_REINDEX_CONCURRENCY_GROUP,
+    concurrencyGroup: FULL_REINDEX_ADVANCE_CONCURRENCY_GROUP,
     timeout: FULL_REINDEX_ADVANCE_JOB_TIMEOUT_SEC,
     priority: userInitiatedPriority,
     args,
