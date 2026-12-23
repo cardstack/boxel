@@ -209,6 +209,43 @@ export const NO_USER_JS_IN_NODE_RULES = {
   ],
 };
 
+// boxel-ui components that host, base and the monorepo's realms have stopped
+// using (ADR 009 §1.4), each with its module under `components/` and its Pret
+// UI replacement. They stay in boxel-ui for user-realm cards. A family whose
+// callers have all moved adds a line here.
+const DEPRECATED_BOXEL_UI_COMPONENTS = [
+  ['TabbedHeader', 'tabbed-header', 'Pret UI Tabs and your own header markup'],
+  ['ViewSelector', 'view-selector', 'Pret UI SegmentedControl'],
+];
+
+function deprecatedComponentMessage(name, replacement) {
+  return `boxel-ui's ${name} is deprecated; use ${replacement} (ADR 009 §1.1).`;
+}
+
+// For core `no-restricted-imports`, which also rejects type imports and
+// re-exports. A block that sets the rule for the same files replaces this
+// setting, so such a block spreads these into its own options.
+export const DEPRECATED_BOXEL_UI_IMPORTS = {
+  paths: DEPRECATED_BOXEL_UI_COMPONENTS.map(([name, , replacement]) => ({
+    name: '@cardstack/boxel-ui/components',
+    importNames: [name],
+    message: deprecatedComponentMessage(name, replacement),
+  })),
+  patterns: DEPRECATED_BOXEL_UI_COMPONENTS.map(
+    ([name, module, replacement]) => ({
+      group: [
+        `@cardstack/boxel-ui/components/${module}`,
+        `@cardstack/boxel-ui/components/${module}/*`,
+      ],
+      message: deprecatedComponentMessage(name, replacement),
+    }),
+  ),
+};
+
+export const NO_DEPRECATED_BOXEL_UI_IMPORTS = {
+  'no-restricted-imports': ['error', DEPRECATED_BOXEL_UI_IMPORTS],
+};
+
 // QUnit's recommended rules for a package's test modules.
 export function qunitTests(files) {
   return {
@@ -227,13 +264,14 @@ export const NODE_GLOBALS = {
   languageOptions: { globals: globals.node },
 };
 
-// For a realm whose source ESLint checks for two things. A base-realm module is
+// For a realm whose source ESLint checks for three things. A base-realm module is
 // imported by its `@cardstack/base/` prefix, never the
-// `https://cardstack.com/base/` alias. Card definitions use the supported
-// syntax, with the severity the indexing rollout stage gives. The repository's
-// style rules stay out of a realm that has never been formatted to them. The
-// `@typescript-eslint` and `import` plugins are registered, with no rules of
-// theirs turned on, so inline disables that name their rules still resolve.
+// `https://cardstack.com/base/` alias. No deprecated boxel-ui component is
+// imported. Card definitions use the supported syntax, with the severity the
+// indexing rollout stage gives. The repository's style rules stay out of a realm
+// that has never been formatted to them. The `@typescript-eslint` and `import`
+// plugins are registered, with no rules of theirs turned on, so inline disables
+// that name their rules still resolve.
 export function baseImportsOnlyConfig({ ignores = [] } = {}) {
   return [
     // Only `.ts` and `.gts` files are realm source here.
@@ -264,6 +302,7 @@ export function baseImportsOnlyConfig({ ignores = [] } = {}) {
       files: ['**/*.ts', '**/*.gts'],
       rules: {
         '@cardstack/boxel/no-url-form-base-imports': 'error',
+        ...NO_DEPRECATED_BOXEL_UI_IMPORTS,
         ...boxel.configs.definitions.rules,
       },
     },

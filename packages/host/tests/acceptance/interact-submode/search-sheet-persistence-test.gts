@@ -42,10 +42,14 @@ module(
           .dom(`[data-test-search-result="${testRealmURL}Pet/mango"]`)
           .exists('the search found the card');
 
-        await click('[data-test-search-result-header] [aria-label="strip"]');
+        await click(
+          '[data-test-search-result-header] [data-test-pretui-segmented-option="strip"]',
+        );
         assert
-          .dom('[data-test-search-result-header] [aria-label="strip"]')
-          .hasClass('is-selected', 'strip view is active');
+          .dom(
+            '[data-test-search-result-header] [data-test-pretui-segmented-option="strip"]',
+          )
+          .isChecked('strip view is active');
 
         // Close the sheet by clicking outside it (a plain close keeps the search).
         await click('[data-test-submode-layout]');
@@ -58,8 +62,10 @@ module(
         assert.dom('[data-test-search-sheet]').hasClass('results');
         assert.dom('[data-test-search-field]').hasValue('Mango');
         assert
-          .dom('[data-test-search-result-header] [aria-label="strip"]')
-          .hasClass('is-selected', 'strip view is restored');
+          .dom(
+            '[data-test-search-result-header] [data-test-pretui-segmented-option="strip"]',
+          )
+          .isChecked('strip view is restored');
         assert
           .dom(`[data-test-search-result="${testRealmURL}Pet/mango"]`)
           .exists('the results are restored');
