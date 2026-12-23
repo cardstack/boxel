@@ -420,6 +420,65 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a realm whose owner is on another homeserver is not read', async function (assert) {
+    // The same localpart as an account on this server's homeserver.
+    await dbAdapter.execute(
+      `UPDATE realm_user_permissions SET username = '@test_realm:elsewhere.example' WHERE realm_url = $1 AND realm_owner`,
+      { bind: [zoo] },
+    );
+    let built = await nodeDefinitions.build([
+      `${clinic}patient.gts`,
+      `${zoo}animal.gts`,
+    ]);
+    assert.deepEqual(
+      built,
+      { entries: 1, errors: 0, failed: 1 },
+      'its own module is not built',
+    );
+    assert.deepEqual(
+      fetched.filter((read) => read.includes(zoo)),
+      [],
+      'nobody reads it',
+    );
+    let patient = await nodeRow(`${clinic}patient.gts`);
+    assert.strictEqual(patient?.error_doc, null);
+    assert.notOk(
+      definitionIn(patient, 'Patient')?.types.includes(`${zoo}animal/Animal`),
+      'a definition that builds on it does not have it as an ancestor',
+    );
+  });
+
+  test('modules that no realm holds make a run read the realms again at most once', async function (assert) {
+    let source = ['a', 'b', 'c']
+      .map(
+        (name) => `
+          import { ${name}Base } from "https://cdn.example/${name}";
+          export class ${name}Card extends ${name}Base {}
+        `,
+      )
+      .join('\n');
+    onFetch = async (url) =>
+      url === `${clinic}outside.gts`
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    await nodeDefinitions.build([`${clinic}address.gts`]);
+    // So that the list read above is older than the next run.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    let execute = sinon.spy(dbAdapter, 'execute');
+    let built = await nodeDefinitions.build([`${clinic}outside.gts`]);
+    assert.deepEqual(built, { entries: 1, errors: 0, failed: 0 });
+    assert.strictEqual(
+      execute
+        .getCalls()
+        .filter(({ args: [sql] }) =>
+          /FROM realm_user_permissions\s+WHERE realm_owner = true/.test(sql),
+        ).length,
+      1,
+    );
+  });
+
   test('a module belongs to the innermost realm that holds it', async function (assert) {
     await insertPermissions(dbAdapter, new URL('http://127.0.0.1:4445/'), {
       '*': ['read'],

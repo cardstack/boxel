@@ -26,6 +26,7 @@ import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
 import type { LowerOperations } from '../definition-resolver/types.ts';
 import { getMatrixUsername } from '../matrix-client.ts';
+import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { TaskArgs } from '../tasks/index.ts';
@@ -78,6 +79,7 @@ interface NodeDefinitionsArgs {
 class RealmModules {
   #args: NodeDefinitionsArgs;
   #realms: Promise<Realms> | undefined;
+  #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
 
   constructor(args: NodeDefinitionsArgs) {
@@ -100,8 +102,17 @@ class RealmModules {
     );
   }
 
+  // Called when a run of builds starts. A module that no listed realm holds
+  // makes the list be read again only when it is older than the run: a realm
+  // that existed when the run's modules were written is in a newer one.
+  startRun() {
+    this.#runStartedAt = Date.now();
+  }
+
   // The realm on this server that holds a module, with the key its entries
-  // are cached under. Undefined when no realm here does.
+  // are cached under. Undefined when no realm here does, or when its owner is
+  // on another homeserver: a worker names the user it reads as by localpart,
+  // which would name a different account on this server's.
   //
   // TODO: this assumes one realm server (ADR 004 §1.9). A module in a realm on
   // another server is taken for one that no realm holds, so a definition that
@@ -110,11 +121,12 @@ class RealmModules {
   // server can't act as the owner of a realm it doesn't serve.
   async owningRealm(moduleURL: string): Promise<OwningRealm | undefined> {
     let identifier = this.#args.virtualNetwork.unresolveURL(moduleURL);
-    return (
-      (await this.#owningRealmIn(await this.#currentRealms(), identifier)) ??
-      // The realm may have been created since the list was read.
-      (await this.#owningRealmIn(await this.#readRealms(), identifier))
-    );
+    let realms = await this.#currentRealms();
+    let realm = await this.#owningRealmIn(realms, identifier);
+    if (realm || realms.readAt > this.#runStartedAt) {
+      return realm;
+    }
+    return await this.#owningRealmIn(await this.#readRealms(), identifier);
   }
 
   async #owningRealmIn(
@@ -127,6 +139,9 @@ class RealmModules {
         return undefined;
       }
       let { realmURL, ownerUserId } = realm;
+      if (!isUserOfMatrixServer(ownerUserId, this.#args.matrixServerName)) {
+        return undefined;
+      }
       let isPublic =
         visibilityOf(
           await fetchRealmPermissions(this.#args.dbAdapter, new URL(realmURL)),
@@ -365,6 +380,7 @@ export class NodeDefinitions {
       notBefore,
     }: { beforeEach?: () => boolean; notBefore?: number } = {},
   ): Promise<NodeDefinitionsBuilt> {
+    this.#modules.startRun();
     let built: NodeDefinitionsBuilt = { entries: 0, errors: 0, failed: 0 };
     let given = new Set(moduleURLs);
     let seen = new Set(moduleURLs.map((url) => this.#modules.depFor(url)));
@@ -379,7 +395,7 @@ export class NodeDefinitions {
       try {
         let realm = await this.#modules.owningRealm(moduleURL);
         if (!realm) {
-          log.warn(`no realm with an owner holds ${moduleURL}`);
+          log.warn(`no realm this server can read holds ${moduleURL}`);
           built.failed++;
           continue;
         }

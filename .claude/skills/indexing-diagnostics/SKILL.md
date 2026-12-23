@@ -2393,7 +2393,7 @@ ORDER BY builder, entries DESC;
 
 **What removes them.** Whatever removes tab entries, with one exception:
 
-- An edit to a module deletes its rows and those of its dependents in the realm, whoever built them, when it is written and again when its index pass settles. The second time, `node` rows whose build started after that pass committed (`created_at` at or after its `realm_index_commits.committed_at`) are kept: they are what the pass's shadow job built.
+- An edit to a module deletes its rows, whoever built them, and those of its dependents in the realm, when it is written and again when its index pass settles. The second time, `node` rows whose build started after that pass committed (`created_at` at or after its `realm_index_commits.committed_at`) are kept: they are what the pass's shadow job built. Dependents are found separately for each builder, from the `deps` its own rows record, so a `node` row's `deps` never delete a `tab` row.
 - A reindex deletes the realm's rows. One the realm runs itself deletes them when it settles, with the same exception. One an operator asks for, and a publish, delete them before the index pass.
 - A realm server that starts, and the post-deployment and full-reindex handlers, delete every realm's rows. So **after a deploy there are few `node` rows** until index passes reach the modules again. `REALM_SERVER_SKIP_MODULES_CACHE_CLEAR_ON_STARTUP=true` turns off the one at startup.
 - The realm's next shadow job deletes rows of another `indexer_version` once they are a day old.
