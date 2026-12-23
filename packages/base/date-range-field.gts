@@ -143,6 +143,7 @@ class Edit extends Component<typeof DateRangeField> {
           <Button
             @tone='neutral'
             @appearance='outlined'
+            @size='l'
             class='range-trigger'
             @disabled={{not @canEdit}}
             aria-haspopup='dialog'
@@ -190,17 +191,19 @@ class Edit extends Component<typeof DateRangeField> {
       </Popover>
     </Field>
     <style scoped>
-      /* two one-month panels side by side, through Popover's own knobs */
+      /* two one-month panels side by side, through Popover's own knobs:
+         the panels, the gap between them and the popover's padding, at the
+         fixed sizes Calendar and Popover draw them. The width tracks the
+         viewport because the popover floats above the page. */
       .date-range-edit {
-        --pretui-popover-width: calc(
-          27.75rem + var(--boxel-sp) + 2 * var(--boxel-sp-sm)
-        );
-        --pretui-popover-max-width: calc(100vw - 16px);
+        --pretui-popover-width: calc(27.75rem + 0.875rem + 2 * 0.6875rem);
+        --pretui-popover-max-width: calc(100vw - 1rem);
         --pretui-popover-min-width: 0;
       }
       /* the app's full control size, beside the edit form's other inputs */
       .range-trigger {
         --pretui-button-h: var(--boxel-form-control-height);
+        --pretui-size-l: var(--boxel-font-size-sm);
       }
       .trigger-icon {
         flex-shrink: 0;

@@ -72,12 +72,10 @@ class TimeFieldEdit extends Component<typeof TimeField> {
     </Field>
 
     <style scoped>
-      /* the app's full control size, beside the edit form's other inputs.
-         TimeInput has no size knob of its own, so these set the sizes it
-         reads. */
+      /* the app's full control size, beside the edit form's other inputs */
       .time-field-edit {
-        --control-h: var(--boxel-form-control-height);
-        --text-ui-md: var(--boxel-font-size-sm);
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
       }
     </style>
   </template>

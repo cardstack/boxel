@@ -550,12 +550,15 @@ export class TimeInput extends Component<TimeInputSignature> {
           display: inline-flex;
           align-items: center;
           gap: 1px;
-          height: var(--control-h, 28px);
+          height: var(
+            --pretui-row-h,
+            var(--pretui-field-h, var(--control-h, 28px))
+          );
           padding: 0 7px;
           border-radius: var(--radius);
           background: var(--field, var(--boxel-light));
           box-shadow: 0 0 0 1px var(--input);
-          font-size: var(--text-ui-md, 12.5px);
+          font-size: var(--pretui-field-font-size, var(--text-ui-md, 12.5px));
           letter-spacing: var(--track-ui, 0.01em);
           font-variant-numeric: tabular-nums;
           color: var(--foreground);
@@ -599,7 +602,7 @@ export class TimeInput extends Component<TimeInputSignature> {
         }
         .pretui-time-seg[data-segment='dayPeriod'] {
           margin-left: 4px;
-          font-size: var(--text-ui-sm, 11.5px);
+          font-size: 0.92em;
           font-weight: 500;
         }
         .pretui-time-literal {

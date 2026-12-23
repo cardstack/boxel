@@ -228,7 +228,6 @@ class DateTimeFieldEdit extends Component<typeof DateTimeField> {
             @label={{concat this.label ' time'}}
             @hourCycle='12'
             @disabled={{not @canEdit}}
-            class='time-part'
             {{on 'focusout' this.endRetype}}
             data-test-datetime-field-time
           />
@@ -240,12 +239,6 @@ class DateTimeFieldEdit extends Component<typeof DateTimeField> {
       .datetime-field-edit {
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
-      }
-      /* TimeInput has no size knob of its own, so these set the sizes it
-         reads, on it alone */
-      .time-part {
-        --control-h: var(--boxel-form-control-height);
-        --text-ui-md: var(--boxel-font-size-sm);
       }
       .datetime-inputs {
         justify-self: stretch;
