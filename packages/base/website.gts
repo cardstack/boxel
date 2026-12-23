@@ -1,7 +1,6 @@
 import WorldWwwIcon from '@cardstack/boxel-icons/world-www';
 import UrlField from './url';
 import { Component } from './card-api';
-import { EntityDisplayWithIcon } from '@cardstack/boxel-ui/components';
 import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { markdownLink } from './markdown-helpers';
 
@@ -20,25 +19,29 @@ export default class WebsiteField extends UrlField {
 
   static atom = class Atom extends Component<typeof WebsiteField> {
     <template>
-      <EntityDisplayWithIcon>
-        <:title>
-          {{! Display only domain and path, unlike URLField's full URL representation }}
-          {{! Custom atom implementation for handling URL interactions }}
-          {{#if @model}}
-            {{#if (isValidUrl @model)}}
-              <a href={{@model}} target='_blank' rel='noopener noreferrer'>
-                {{domainWithPath @model}}
-              </a>
-            {{else}}
-              Invalid URL
-            {{/if}}
+      <span class='website-atom'>
+        <WorldWwwIcon width='20' height='20' class='icon' aria-hidden='true' />
+        {{! Display only domain and path, unlike URLField's full URL representation }}
+        {{#if @model}}
+          {{#if (isValidUrl @model)}}
+            <a href={{@model}} target='_blank' rel='noopener noreferrer'>
+              {{domainWithPath @model}}
+            </a>
+          {{else}}
+            Invalid URL
           {{/if}}
-        </:title>
-        <:icon>
-          <WorldWwwIcon />
-        </:icon>
-      </EntityDisplayWithIcon>
+        {{/if}}
+      </span>
       <style scoped>
+        .website-atom {
+          display: flex;
+          align-items: center;
+          gap: var(--boxel-sp-3xs);
+          min-width: 0;
+        }
+        .icon {
+          flex: none;
+        }
         a:hover {
           text-decoration: underline;
           color: inherit;

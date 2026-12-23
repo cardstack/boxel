@@ -1,6 +1,3 @@
-import { fn } from '@ember/helper';
-import { action } from '@ember/object';
-
 import {
   primitive,
   contains,
@@ -11,37 +8,19 @@ import {
 } from './card-api';
 import NumberField from './number';
 
-import {
-  PhoneInput,
-  EntityDisplayWithIcon,
-  Pill,
-  RadioInput,
-} from '@cardstack/boxel-ui/components';
-import {
-  markdownEscape,
-  not,
-  type NormalizePhoneFormatResult,
-} from '@cardstack/boxel-ui/helpers';
+import { Chip } from '@cardstack/pretui/components/chip';
+import { PhoneInput } from '@cardstack/pretui/components/phone-input';
+import { Select } from '@cardstack/pretui/components/select';
+import { not } from '@cardstack/pretui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import { fieldSerializer, PhoneSerializer } from '@cardstack/runtime-common';
 import { markdownLink } from './markdown-helpers';
 
 import PhoneIcon from '@cardstack/boxel-icons/phone';
+import { startCase } from 'lodash-es';
 
 import { parsePhoneNumber } from 'awesome-phonenumber';
-
-function validate(value: string | null): string | null {
-  if (!value) {
-    return null;
-  }
-
-  let normalized = PhoneSerializer.deserializeSync(value);
-  if (!normalized) {
-    return 'Enter a valid phone number';
-  }
-
-  return null;
-}
 
 function deserializeForUI(value: string | null): string | null {
   return PhoneSerializer.deserializeSync(value);
@@ -57,42 +36,36 @@ function parseForDisplay(value: string | null) {
 }
 
 class Edit extends Component<typeof PhoneNumberField> {
-  <template>
-    <PhoneInput
-      @value={{@model}}
-      @onChange={{this.handleChange}}
-      @disabled={{not @canEdit}}
-      {{ignoredByPasswordManagers}}
-    />
-  </template>
-
-  @action private handleChange(
-    value: string | null,
-    validation: NormalizePhoneFormatResult | null,
-  ) {
+  // PhoneInput reports an entry as E.164 once it is a valid number, and as
+  // typed until then. An entry that doesn't normalize isn't stored.
+  private storeEntry = (value: string) => {
     if (!value) {
       this.args.set(null);
       return;
     }
-
-    if (validation?.ok) {
-      let normalized = validation.value?.e164;
-      if (normalized && this.args.model !== normalized) {
-        this.args.set(normalized);
-      }
-      return;
-    }
-
-    let validationError = validate(value);
-    if (validationError) {
-      return;
-    }
-
     let normalized = deserializeForUI(value);
     if (normalized && this.args.model !== normalized) {
       this.args.set(normalized);
     }
-  }
+  };
+
+  <template>
+    <div class='phone-field-edit'>
+      <PhoneInput
+        @value={{if @model @model ''}}
+        @onInput={{this.storeEntry}}
+        @disabled={{not @canEdit}}
+        {{ignoredByPasswordManagers}}
+        data-test-phone-input
+      />
+    </div>
+    <style scoped>
+      .phone-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+    </style>
+  </template>
 }
 
 export default class PhoneNumberField extends FieldDef {
@@ -106,22 +79,25 @@ export default class PhoneNumberField extends FieldDef {
   static atom = class Atom extends Component<typeof PhoneNumberField> {
     <template>
       {{#if this.parsed.number}}
-        <EntityDisplayWithIcon>
-          <:title>
-            <a href={{this.parsed.number.rfc3966}}>
-              {{this.parsed.number.international}}
-            </a>
-          </:title>
-          <:icon>
-            <PhoneIcon class='icon' />
-          </:icon>
-        </EntityDisplayWithIcon>
+        <span class='phone-atom'>
+          <PhoneIcon width='20' height='20' class='icon' aria-hidden='true' />
+          <a href={{this.parsed.number.rfc3966}}>
+            {{this.parsed.number.international}}
+          </a>
+        </span>
       {{else}}
         <em>None</em>
       {{/if}}
       <style scoped>
+        .phone-atom {
+          display: flex;
+          align-items: center;
+          gap: var(--boxel-sp-3xs);
+          min-width: 0;
+        }
         .icon {
-          color: var(--muted-foreground, var(--boxel-400));
+          flex: none;
+          color: var(--muted-foreground);
         }
         a:hover {
           text-decoration: underline;
@@ -176,43 +152,42 @@ export default class PhoneNumberField extends FieldDef {
 }
 
 class PhoneNumberTypeEdit extends Component<typeof PhoneNumberType> {
-  statuses = PhoneNumberType.values;
-  selectedStatus = this.selected;
-  placeholder = 'Select phone number type';
+  // Select's options carry string values, so each type is keyed by its label.
+  options = PhoneNumberType.values.map(({ label }) => ({
+    value: label,
+    label,
+  }));
 
-  @action onSelectStatus(type: PhoneNumberType): void {
-    this.onSelect(type);
+  get fieldLabel() {
+    return this.args.fieldName ? startCase(this.args.fieldName) : 'Type';
   }
 
-  get types() {
-    return PhoneNumberType.values;
-  }
-
-  get selected() {
-    return this.types?.find((type) => {
-      return type.label === this.args.model.label;
-    });
-  }
-
-  @action onSelect(type: PhoneNumberType): void {
-    this.args.model.label = type.label;
-    this.args.model.index = type.index;
-  }
+  onSelect = (label: string) => {
+    let type = PhoneNumberType.values.find((t) => t.label === label);
+    if (type) {
+      this.args.model.label = type.label;
+      this.args.model.index = type.index;
+    }
+  };
 
   <template>
-    <RadioInput
-      @groupDescription='Office, Work, Home '
-      @items={{this.types}}
-      @checkedId={{this.selected.label}}
-      @orientation='horizontal'
-      @spacing='default'
-      @keyName='label'
-      as |item|
-    >
-      <item.component @onChange={{fn this.onSelect item.data}}>
-        {{item.data.label}}
-      </item.component>
-    </RadioInput>
+    <div class='phone-type-edit'>
+      <Select
+        @options={{this.options}}
+        @value={{@model.label}}
+        @onValueChange={{this.onSelect}}
+        @placeholder='Select phone number type'
+        @label={{this.fieldLabel}}
+        @disabled={{not @canEdit}}
+        data-test-phone-number-type
+      />
+    </div>
+    <style scoped>
+      .phone-type-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+    </style>
   </template>
 }
 
@@ -235,26 +210,23 @@ export class ContactPhoneNumber extends FieldDef {
   static atom = class Atom extends Component<typeof ContactPhoneNumber> {
     <template>
       {{#if @model.phoneNumber}}
-        <EntityDisplayWithIcon @underline={{false}}>
-          <:title>
-            <@fields.phoneNumber />
-          </:title>
-          <:tag>
-            {{#if @model.type}}
-              <Pill class='pill-gray'>
-                <@fields.type.label />
-              </Pill>
-            {{/if}}
-          </:tag>
-        </EntityDisplayWithIcon>
+        <span class='contact-phone-atom'>
+          <@fields.phoneNumber />
+          {{#if @model.type.label}}
+            <Chip
+              @label={{@model.type.label}}
+              @dot={{false}}
+              data-test-phone-number-type-tag
+            />
+          {{/if}}
+        </span>
       {{/if}}
       <style scoped>
-        .pill-gray {
-          --default-pill-padding: 0 var(--boxel-sp-xxxs);
-          font-weight: 300;
-          font-size: var(--boxel-font-size-xs);
-          background-color: var(--muted, var(--boxel-200));
-          border-color: transparent;
+        .contact-phone-atom {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: var(--boxel-sp-3xs);
         }
       </style>
     </template>
