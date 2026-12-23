@@ -2,6 +2,7 @@ import type { ExpressionAst, NormalBinaryOperator } from '../parser/AST.ts';
 import { JqEvaluateError } from '../errors.ts';
 import { applyNormalBinaryOperator } from './applyBinary.ts';
 import { applyFormat } from './applyFormat.ts';
+import { chargeCreated, chargeStringScan } from './runtimeState.ts';
 import {
   getBareNativeFilter,
   type NativeFilter,
@@ -170,12 +171,12 @@ function compileBareNativeFilter(
     args.push(compiledArg);
   }
   return (input) => {
-    const iterator = bareFilter(
-      input,
-      ...args.map((compiledArg) => compiledArg(input)),
-    );
+    const values = args.map((compiledArg) => compiledArg(input));
+    chargeStringScan(input);
+    for (const value of values) chargeStringScan(value);
+    const iterator = bareFilter(input, ...values);
     const next = iterator.next();
-    return next.done ? undefined : next.value;
+    return next.done ? undefined : chargeCreated(next.value);
   };
 }
 
@@ -196,7 +197,7 @@ export function compileScalarExpression(
     case 'str':
       return node.interpolated ? undefined : () => node.value;
     case 'format':
-      return (input) => applyFormat(node, input);
+      return (input) => chargeCreated(applyFormat(node, input));
     case 'index': {
       if (node.staticPath) {
         const path = node.staticPath;
