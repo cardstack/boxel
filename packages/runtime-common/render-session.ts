@@ -64,10 +64,15 @@ export const RENDER_SESSION_RENEWAL_MS = 5 * 60 * 1000;
  * start can expire while it is still rendering, and every render after that is
  * refused. They can also end before they expire, when the user they read as has
  * their sessions revoked, which a job learns only from the refusal.
+ *
+ * `onRefused` is called each time a refusal ends a set of sessions early, so
+ * the job can log it: a job whose every new set is refused mints at each visit,
+ * and otherwise shows only refused renders.
  */
 export function renewedRenderSessions(
   mint: () => string,
   prerenderer: Prerenderer,
+  onRefused: () => void,
 ): { auth: () => string; prerenderer: Prerenderer } {
   let current: { sessions: string; mintedAt: number } | undefined;
   return {
@@ -85,6 +90,7 @@ export function renewedRenderSessions(
         // A visit that started on an earlier set says nothing about this one.
         if (sessionWasOver(response) && current?.sessions === args.auth) {
           current = undefined;
+          onRefused();
         }
         return response;
       },

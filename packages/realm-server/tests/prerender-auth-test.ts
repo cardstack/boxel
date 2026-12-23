@@ -7,6 +7,7 @@ import {
   fromScratchIndex,
   incrementalIndex,
   IndexWriter,
+  jobIdentity,
   logger,
   presentsAsRenderSession,
   RENDER_SESSION_RENEWAL_MS,
@@ -65,14 +66,18 @@ module(basename(import.meta.filename), function (hooks) {
     let realm = 'http://realm-server.example/user/realm/';
     let createPrerenderAuth = buildCreatePrerenderAuth(secretSeed);
     let mints = 0;
-    let { auth: sessions } = renewedRenderSessions(() => {
-      mints++;
-      return createPrerenderAuth(
-        userId,
-        { [realm]: ['read'] },
-        { realmAuthority: true },
-      );
-    }, {} as Prerenderer);
+    let { auth: sessions } = renewedRenderSessions(
+      () => {
+        mints++;
+        return createPrerenderAuth(
+          userId,
+          { [realm]: ['read'] },
+          { realmAuthority: true },
+        );
+      },
+      {} as Prerenderer,
+      () => {},
+    );
     let start = realNow();
     let first = '';
     let leastSecondsLeft = Infinity;
@@ -115,6 +120,7 @@ module(basename(import.meta.filename), function (hooks) {
         {
           prerenderVisit: async () => response,
         } as unknown as Prerenderer,
+        () => {},
       );
       await prerenderer.prerenderVisit({ auth: auth() } as PrerenderVisitArgs);
       return auth();
@@ -147,17 +153,20 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('are replaced once when visits that shared them are all refused', async function (assert) {
       let mints = 0;
+      let refusals = 0;
       let { auth, prerenderer } = renewedRenderSessions(
         () => `sessions-${++mints}`,
         {
           prerenderVisit: async () => ({ card: { error: refused } }),
         } as unknown as Prerenderer,
+        () => refusals++,
       );
       let shared = { auth: auth() } as PrerenderVisitArgs;
       await prerenderer.prerenderVisit(shared);
       assert.strictEqual(auth(), 'sessions-2');
       await prerenderer.prerenderVisit(shared);
       assert.strictEqual(auth(), 'sessions-2');
+      assert.strictEqual(refusals, 1, 'and reported once');
     });
   });
 
@@ -330,8 +339,10 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     // The sessions each visit of a job got, when every visit takes `visitMs`
-    // and answers `error`, if given, and how many times the job released its
-    // hold on the prerender server. A job starts at most one visit ahead.
+    // and answers `error`, if given, how many times the job released its hold
+    // on the prerender server, and how many warnings it logged, naming itself
+    // and the realm, that its sessions were refused. A job starts at most one
+    // visit ahead.
     async function sessionsOfEachVisit(
       runJob: (
         args: TaskArgs,
@@ -349,10 +360,14 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ) => Promise<unknown>,
       { visitMs, error }: { visitMs: number; error?: SerializedError },
-    ): Promise<{ used: string[]; releases: number }> {
+    ): Promise<{ used: string[]; releases: number; refusalsLogged: number }> {
       let mints = 0;
       let releases = 0;
       let used: string[] = [];
+      let warnings: string[] = [];
+      let log = Object.assign(Object.create(logger('prerender-auth-test')), {
+        warn: (message: string) => warnings.push(message),
+      }) as TaskArgs['log'];
       let elapsed = 0;
       Date.now = () => realNow() + elapsed;
       let reader: Reader = {
@@ -408,7 +423,7 @@ module(basename(import.meta.filename), function (hooks) {
         } as unknown as Prerenderer,
         definitionLookup: {} as DefinitionLookup,
         virtualNetwork: new VirtualNetwork(),
-        log: logger('prerender-auth-test'),
+        log,
         matrixURL: 'http://localhost:8008',
         matrixServerName: 'localhost',
         skipPrerenderHtmlRealms: [testRealm],
@@ -420,19 +435,25 @@ module(basename(import.meta.filename), function (hooks) {
         createPrerenderAuth: () => `sessions-${++mints}`,
         reportStatus: () => {},
       };
+      let jobInfo = {
+        jobId: jobId++,
+        reservationId: 1,
+        priority: 0,
+        queueWaitMs: null,
+        concurrencyGroup: null,
+        laneFamily: null,
+      };
       await runJob(args, {
         realmURL: testRealm,
         realmUsername: 'test_realm',
-        jobInfo: {
-          jobId: jobId++,
-          reservationId: 1,
-          priority: 0,
-          queueWaitMs: null,
-          concurrencyGroup: null,
-          laneFamily: null,
-        },
+        jobInfo,
       });
-      return { used, releases };
+      let refusalsLogged = warnings.filter((message) =>
+        message.startsWith(
+          `${jobIdentity(jobInfo)} render sessions for ${testRealm} were refused`,
+        ),
+      ).length;
+      return { used, releases, refusalsLogged };
     }
 
     const jobs: Record<string, Parameters<typeof sessionsOfEachVisit>[0]> = {
@@ -474,7 +495,11 @@ module(basename(import.meta.filename), function (hooks) {
           await sessionsOfEachVisit(runJob, {
             visitMs: RENDER_SESSION_RENEWAL_MS,
           }),
-          { used: ['sessions-1', 'sessions-2'], releases: 1 },
+          {
+            used: ['sessions-1', 'sessions-2'],
+            releases: 1,
+            refusalsLogged: 0,
+          },
         );
       });
 
@@ -487,7 +512,11 @@ module(basename(import.meta.filename), function (hooks) {
         );
         assert.deepEqual(
           await sessionsOfEachVisit(runJob, { visitMs: 0, error: refusal }),
-          { used: ['sessions-1', 'sessions-2'], releases: 1 },
+          {
+            used: ['sessions-1', 'sessions-2'],
+            releases: 1,
+            refusalsLogged: 2,
+          },
         );
       });
 
@@ -500,7 +529,11 @@ module(basename(import.meta.filename), function (hooks) {
         );
         assert.deepEqual(
           await sessionsOfEachVisit(runJob, { visitMs: 0, error: refusal }),
-          { used: ['sessions-1', 'sessions-1'], releases: 1 },
+          {
+            used: ['sessions-1', 'sessions-1'],
+            releases: 1,
+            refusalsLogged: 0,
+          },
         );
       });
     }

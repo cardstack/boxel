@@ -860,6 +860,10 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
           realmAuthority: true,
         }),
       prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
     );
 
     let _fetch = await getAuthedFetch(args);
@@ -1080,6 +1084,10 @@ const incrementalIndex: Task<
           realmAuthority: true,
         }),
       meter?.prerenderer ?? prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
     );
 
     let deferPrerenderHtml = args.deferPrerenderHtml === true;
