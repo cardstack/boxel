@@ -9,6 +9,9 @@ scope:
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
+  - packages/host/app/tools/run-realm-code.ts
+  - packages/host/app/utils/lint-formatting.ts
+  - packages/mcp-server/src/lint-step.ts
   - packages/bxl/src/index.ts
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
@@ -275,9 +278,9 @@ The realm server MUST accept a module write whatever forms it uses, and
 whether or not it parses. It MUST NOT run lint or the parser on the write
 path to refuse a write. A module the parser can't read takes the
 broken-module path, or routes its definitions to the browser, as §1.1 says.
-The `/mcp` write tools
-refuse a module with lint errors, and MUST NOT count this rule's among them.
-Tools such as the Boxel CLI MAY refuse to push a module locally when lint
+The `/mcp` write tools and the in-app assistant's `run-realm-code` refuse a
+module they lint when it has lint errors, and MUST NOT count this rule's among
+them. Tools such as the Boxel CLI MAY refuse to push a module locally when lint
 errors.
 
 ### 1.12. One authoring reference changes with the subset
