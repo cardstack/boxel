@@ -209,6 +209,21 @@ module('Pretui | components/radio-card', function (hooks) {
     );
   });
 
+  test('RadioCard: clicking the disabled selection after a form reset reports nothing', async function (assert) {
+    let sink = new Sink();
+    await render(<template>
+      <form data-test-form>
+        <RadioCard @options={{PLANS}} @value='legacy' @onValueChange={{sink.take}} />
+      </form>
+    </template>);
+    // a reset unchecks every radio, so the next click fires `change`
+    (q('[data-test-form]') as HTMLFormElement).reset();
+    assert.false(radios()[2]!.checked, 'the reset unchecked the selection');
+    await click(cards()[2]!);
+    assert.true(radios()[2]!.checked, 'the click checks it again');
+    assert.strictEqual(sink.calls, 0, 'the disabled option is never reported');
+  });
+
   test('RadioCard lands @orientation and @columns as data attributes and defaults to vertical', async function (assert) {
     await render(<template><RadioCard @options={{PLANS}} /></template>);
     assert.strictEqual(q('[data-test-pretui-radio-card]').dataset['orientation'], 'vertical');
