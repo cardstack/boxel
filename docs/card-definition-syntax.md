@@ -45,12 +45,13 @@ An example that needs a second module names each one in a comment on its first l
 ## At a glance
 
 ```gts
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { Component } from '@cardstack/base/card-api';
 import { Customer } from './customer';
 
 const InvoiceIcon = <template>
   <svg viewBox='0 0 24 24' ...attributes><path d='M4 4h16v16H4z' /></svg>
-</template>;
+</template> satisfies TemplateOnlyComponent<{ Element: SVGSVGElement }>;
 
 const InvoiceStatus = enumField(StringField, {
   options: ['draft', 'sent', 'paid'],
@@ -146,7 +147,7 @@ A module may export any number of definitions, and a class doesn't have to be ex
 
 The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
 
-The second argument of `enumField` is an object literal with no spread. Its `displayName` and `icon` follow the same rules as a class's, and its `options` may be any JavaScript.
+The second argument of `enumField` is an object literal with no spread. Its `displayName` follows the same rule as a class's, and its `options` may be any JavaScript.
 
 ```ts
 export const Priority = markDefinition(
@@ -164,7 +165,7 @@ export class Shirt extends CardDef {
 
 ### `non-literal-extends`
 
-`extends` names a class: one you import, one in the same module, or a member of a namespace import such as `base.CardDef`. It can't be a call or any other expression.
+`extends` names a class: one you import, one in the same module, or a member of a namespace import such as `base.CardDef`. It can't be a call or any other expression, or a constant that holds a class, as in `const Base = withTimestamps(CardDef)`. The first argument of an `enumField` follows the same rule and gets this code too.
 
 **Allowed**
 
@@ -267,9 +268,11 @@ export class Invoice extends CardDef {
 **Allowed**
 
 ```gts
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
+
 const TicketIcon = <template>
   <svg viewBox='0 0 24 24' ...attributes><path d='M3 7h18v10H3z' /></svg>
-</template>;
+</template> satisfies TemplateOnlyComponent<{ Element: SVGSVGElement }>;
 
 export class Ticket extends CardDef {
   static icon = TicketIcon;
@@ -286,7 +289,7 @@ export class Ticket extends CardDef {
 }
 ```
 
-**Fix:** assign the `<template>` to a constant, with `...attributes` on its `<svg>`, and set `static icon` to the constant's name.
+**Fix:** assign the `<template>` to a constant, with `...attributes` on its `<svg>`, and set `static icon` to the constant's name. The `satisfies` in the example is for TypeScript, which otherwise refuses `...attributes`.
 
 ## Fields
 
@@ -318,7 +321,7 @@ export class Person extends CardDef {
 
 ### `non-reference-type`
 
-A field's type is the name of a class, a member of a namespace import such as `money.MoneyField`, or an `enumField(…)` call. `linksTo` and `linksToMany` also take an arrow function with no braces, `() => Name`, for a card that links to itself or to a card declared later.
+A field's type is the name of a class, a member of a namespace import such as `money.MoneyField`, or an `enumField(…)` call. `linksTo` and `linksToMany` also take an arrow function with no braces, `() => Name`, for a card that links to itself or to a card declared later. A constant is a class's name only when its value is an `enumField(…)` call: `const Text = StringField` and `const Status = statusField([…])` can't be field types.
 
 **Allowed**
 
@@ -340,7 +343,7 @@ export class Employee extends CardDef {
 }
 ```
 
-**Fix:** import the class and use its name. Change `() => { return Name; }` to `() => Name`. For a choice between values, use `enumField`.
+**Fix:** import the class and use its own name, not a constant that holds it. Change `() => { return Name; }` to `() => Name`. For a choice between values, use `enumField`.
 
 ### `options-not-literal`
 
@@ -433,7 +436,7 @@ export class Event extends CardDef {
 }
 ```
 
-**Fix:** write the value where the option is. In a query, replace a computed value with a `$this.<path>` string.
+**Fix:** write the value where the option is. In a query, replace a value computed from the card with a `$this.<path>` string. Leave out a computed `on` or `type` that names the field's own type, such as `codeRef(here, './venue', 'Venue')` on a field that links to `Venue`: the query uses the field's type when it names none.
 
 ## Computed fields
 
@@ -443,6 +446,8 @@ A computed field's `computeVia` is a formula in [BXL](../packages/bxl/README.md)
 - The call, ``bxl(jq`…`)`` or ``bxl(fx`…`)``, for a formula in jq, or one whose result is a compound field. For that, `{ as: SomeField }` names the field class to build.
 
 In a readable formula, name a field in PascalCase: `TaxRate` reads the field `taxRate`. A name in quotes is text, so `"Tax Rate"` is those words and not the field. In jq, write `.taxRate`.
+
+The dot form works in a readable formula too, and some names need it. `End`, `Then`, `Else`, `As` and other jq keywords are syntax errors, `X`, `Q1` and `URL` are read as function calls, and `Not` gives `false` with no error. For fields with those names, write `.end`, `.x`, `.q1`, `.URL` and `.not`.
 
 ```ts
 export class BadgeField extends FieldDef {
@@ -504,7 +509,7 @@ export class Person extends CardDef {
 
 ### `bxl-string-form`
 
-A formula is a template literal with a tag. A plain string is rejected, and so are the older names `expression` and `expr`.
+A formula is a template literal with a tag. A plain string is rejected, and so are the older names `expression` and `expr`, and a literal kept in a constant, as in `bxl(formula)`.
 
 **Allowed**
 
@@ -530,7 +535,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
+**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
 
 ### `bxl-interpolation`
 
@@ -620,7 +625,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** correct the error the message describes.
+**Fix:** correct the error the message describes. If it is an unexpected keyword and the name is a field, such as `End`, write it with a dot, as in `.end`.
 
 ## Sharing formulas with helpers
 
@@ -945,6 +950,21 @@ export class Person extends CardDef {
 }
 ```
 
+**Allowed**
+
+```ts
+import BooleanField from '@cardstack/base/boolean';
+import DateField from '@cardstack/base/date';
+
+export class Delivery extends CardDef {
+  @field due = contains(DateField);
+  @field arrived = contains(DateField);
+  @field late = contains(BooleanField, {
+    computeVia: bxl`.due != null and .arrived != null and (.arrived | tojson) > (.due | tojson)`,
+  });
+}
+```
+
 **Rejected**
 
 ```ts
@@ -956,7 +976,7 @@ export class Person extends CardDef {
 }
 ```
 
-**Fix:** store the date itself, and work out an age or "3 days ago" in the template that shows it. Compare two dates with `<` or `>`. For a random value, set a field when the card is created and read that. In place of `error`, return `null`.
+**Fix:** store the date itself, and work out an age or "3 days ago" in the template that shows it. To compare two dates or date-times, compare their `tojson` text and check that both are set, as `late` does above. On two date fields that are set, `<` and `>` are always false and `=` is always true, with no error. For a random value, set a field when the card is created and read that. In place of `error`, return `null`.
 
 ### `derive-context-banned`
 

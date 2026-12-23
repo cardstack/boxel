@@ -114,8 +114,9 @@ const REALM = 'https://realm.example/';
 const BASE_REALM = '@cardstack/base/';
 
 // The codes an example gives, from the parser, the resolver, and the analysis
-// of its helpers and of each formula with the helpers it names.
-async function codesIn({ line, modules }: Example): Promise<string[]> {
+// of its helpers and of each formula with the helpers it names. `resolver` holds
+// the resolver's alone.
+async function codesIn({ line, modules }: Example) {
   if (modules.size === 0) {
     throw new Error(`line ${line}: an example with no code block`);
   }
@@ -128,12 +129,16 @@ async function codesIn({ line, modules }: Example): Promise<string[]> {
     irs.set(name, ir);
   }
   let codes = new Set<string>();
+  let resolver = new Set<string>();
   for (let ir of irs.values()) {
     ir.unread.forEach(({ reason }) => codes.add(reason));
     if (ir.helpers.some(({ exported, defName }) => exported !== defName)) {
       codes.add('helper-name-mismatch');
     }
-    (await resolverCodes(ir, irs)).forEach((code) => codes.add(code));
+    for (let code of await resolverCodes(ir, irs)) {
+      codes.add(code);
+      resolver.add(code);
+    }
     // A module's helpers may call each other, so they are checked together.
     analyzeBxlFormula({
       mode: 'jq',
@@ -155,7 +160,7 @@ async function codesIn({ line, modules }: Example): Promise<string[]> {
       }
     }
   }
-  return [...codes].sort();
+  return { codes: [...codes].sort(), resolver };
 }
 
 function formulaSource(
@@ -253,7 +258,11 @@ module(basename(import.meta.filename), function () {
   test('every code block outside an entry shows allowed syntax', async function (assert) {
     assert.true(others.length > 0);
     for (let example of others) {
-      assert.deepEqual(await codesIn(example), [], `line ${example.line}`);
+      assert.deepEqual(
+        (await codesIn(example)).codes,
+        [],
+        `line ${example.line}`,
+      );
     }
   });
 
@@ -263,14 +272,20 @@ module(basename(import.meta.filename), function () {
       assert.true(rejected.length > 0, 'has a rejected example');
       assert.notStrictEqual(fix, '', 'has a fix');
       for (let example of allowed) {
-        assert.deepEqual(await codesIn(example), [], `line ${example.line}`);
-      }
-      for (let example of rejected) {
         assert.deepEqual(
-          await codesIn(example),
-          [code],
+          (await codesIn(example)).codes,
+          [],
           `line ${example.line}`,
         );
+      }
+      for (let example of rejected) {
+        let { codes, resolver } = await codesIn(example);
+        assert.deepEqual(codes, [code], `line ${example.line}`);
+        // Node indexes what the resolver accepts, so it has to reject what the
+        // parser marks.
+        if ((unreadReasons as readonly string[]).includes(code)) {
+          assert.true(resolver.has(code), `line ${example.line}: resolver`);
+        }
       }
     });
   }
