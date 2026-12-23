@@ -112,6 +112,10 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 - **A module's own `Math`, `Number` or `NaN` hides JavaScript's.** Using one is
   a `helper-call`, `callback-reference` or `free-variable`, unless it is a
   helper.
+- **A helper can stay in the card's own module.** The `def` has to be exported
+  and declared above the card: the JavaScript function may be below it, but a
+  `const` there isn't initialized when the card's class runs, so the parser
+  rejects it as `with-not-literal` (ADR 066 §1.8).
 - **Parameters are `$` parameters,** which hold a value, so an argument is
   evaluated once, as in JavaScript. A helper can't read the card: a card field
   reaches it only as an argument.

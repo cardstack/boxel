@@ -9,6 +9,9 @@ export interface ReaderContext {
   // An identifier bound to an import or to a class in this module, or
   // `ns.Name` on a namespace import; undefined for any other expression.
   refOf(node: t.Node): Ref | undefined;
+  // An identifier bound to an exported BXL helper declared above the code
+  // being read; undefined for any other expression.
+  localHelper(node: t.Node): Ref | undefined;
   // Records an `unread` marker for `node` and returns it, to be placed in the
   // IR as well when the form has a slot for it.
   marker(reason: UnreadReason, node: t.Node): Unread;
