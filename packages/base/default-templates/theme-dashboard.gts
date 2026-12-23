@@ -16,7 +16,6 @@ import VersionIcon from '@cardstack/boxel-icons/book-text';
 import {
   BoxelDropdown,
   Button,
-  CardContainer,
   BoxelContainer,
   ContextButton,
   FieldContainer,
@@ -24,10 +23,10 @@ import {
   Menu as BoxelMenu,
   Pill,
   ProgressBar,
-  Switch,
   CopyButton,
   BoxelSelect,
 } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
 import {
   and,
   bool,
@@ -38,6 +37,7 @@ import {
   themeScope,
   themeScopedCss,
 } from '@cardstack/boxel-ui/helpers';
+import { Switch } from '@cardstack/pretui/components/switch';
 
 import {
   DEFAULT_THEME_SCALE,
@@ -1093,24 +1093,56 @@ export class NavBar extends GlimmerComponent<{
   </template>
 }
 
+// The switch sits between a sun and a moon, as in Pret UI's ThemeFrame: the
+// glyph for the scheme in force reads in the foreground color and the other
+// recedes. They're decorative, since the switch's state says which is on.
 export class ModeToggle extends GlimmerComponent<{
   Args: {
     toggleDarkMode: () => void;
     isDarkMode: boolean;
   };
-  Element: HTMLLabelElement;
+  Element: HTMLSpanElement;
 }> {
   <template>
-    <Switch
-      @isEnabled={{@isDarkMode}}
-      @onChange={{@toggleDarkMode}}
-      @size='touch'
-      @checkedIcon={{Moon}}
-      @uncheckedIcon={{Sun}}
-      @label='Dark mode'
-      data-test-mode={{if @isDarkMode 'toggle-light' 'toggle-dark'}}
-      ...attributes
-    />
+    <span class='mode-toggle' ...attributes>
+      <Sun
+        class='mode-icon'
+        data-active={{unless @isDarkMode 'true'}}
+        width='16'
+        height='16'
+        aria-hidden='true'
+      />
+      <Switch
+        @checked={{@isDarkMode}}
+        @onCheckedChange={{@toggleDarkMode}}
+        @size='l'
+        @label='Dark mode'
+        data-test-mode={{if @isDarkMode 'toggle-light' 'toggle-dark'}}
+      />
+      <Moon
+        class='mode-icon'
+        data-active={{if @isDarkMode 'true'}}
+        width='16'
+        height='16'
+        aria-hidden='true'
+      />
+    </span>
+    <style scoped>
+      @layer baseComponent {
+        .mode-toggle {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--boxel-sp-2xs);
+          color: var(--muted-foreground);
+        }
+        .mode-icon {
+          flex: none;
+        }
+        .mode-icon[data-active] {
+          color: var(--foreground);
+        }
+      }
+    </style>
   </template>
 }
 
@@ -1729,8 +1761,8 @@ export class ThemeSpecimens extends GlimmerComponent<{
           </FieldContainer>
           <FieldContainer @label='Switch' @vertical={{true}}>
             <Switch
-              @isEnabled={{this.switchOn}}
-              @onChange={{this.toggleSwitch}}
+              @checked={{this.switchOn}}
+              @onCheckedChange={{this.toggleSwitch}}
               @label='Sample switch'
             />
           </FieldContainer>

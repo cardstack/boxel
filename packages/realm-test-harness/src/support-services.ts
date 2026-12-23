@@ -353,6 +353,7 @@ async function ensureHostReady(): Promise<{
             `configured software-factory host URL ${configuredHostURL} is not reachable: ${
               error instanceof Error ? error.message : String(error)
             }`,
+            { cause: error },
           );
         }
       }

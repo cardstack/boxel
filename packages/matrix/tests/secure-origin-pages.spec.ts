@@ -114,7 +114,7 @@ test.describe('The secure origin’s pages', () => {
     // A field's error, under its input, or under the username's input group.
     let error = (field: string) =>
       secure.locator(
-        `${field} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`,
+        `${field} :is([data-test-pretui-text-control-error], [data-test-boxel-input-group-error-message])`,
       );
 
     // The name field's error shows when it is left for another field.
@@ -189,7 +189,7 @@ test.describe('The secure origin’s pages', () => {
     await secure.getByLabel('Email Address').fill('nobody@example.com');
     await secure.locator('[data-test-reset-your-password-btn]').click();
     await expect(
-      secure.locator('[data-test-boxel-input-error-message]'),
+      secure.locator('[data-test-pretui-text-control-error]'),
     ).toHaveText('No account with the given email address exists');
 
     await secure.getByLabel('Email Address').fill(email);

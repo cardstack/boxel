@@ -3,7 +3,8 @@
 //
 // Run with `boxel test`; deployment leaves `*.test.gts` off the realm.
 import { module, test } from 'qunit';
-import { render } from '@ember/test-helpers';
+import { find, focus, render, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import {
   add,
@@ -22,6 +23,10 @@ import {
   or,
   subtract,
 } from './helpers';
+
+class Flag {
+  @tracked flag = true;
+}
 
 module('Pretui | helpers', function (hooks) {
   setupCardTest(hooks);
@@ -79,5 +84,22 @@ module('Pretui | helpers', function (hooks) {
     );
     assert.dom('section[data-test="chosen"]').hasText('in a section');
     assert.dom('div[data-test="default"]').hasText('in a div');
+  });
+
+  test('element keeps its element when the helper runs again for the same tag', async function (assert) {
+    let state = new Flag();
+    await render(
+      <template>
+        {{#let (element (if state.flag 'section' 'section')) as |Tag|}}
+          <Tag data-test='kept'><input aria-label='Field' data-test='field' /></Tag>
+        {{/let}}
+      </template>,
+    );
+    let before = find('[data-test="kept"]');
+    await focus('[data-test="field"]');
+    state.flag = false;
+    await settled();
+    assert.strictEqual(find('[data-test="kept"]'), before);
+    assert.dom('[data-test="field"]').isFocused();
   });
 });

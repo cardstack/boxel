@@ -1,9 +1,10 @@
 // Pretui — Dialog: a modal on the native <dialog> top layer.
 import Component from '@glimmer/component';
-import { emit, resolveSize } from '../pretui-primitives';
+import { guidFor } from '@ember/object/internals';
+import { resolveSize } from '../pretui-primitives';
 import type { PretuiSizeArg } from '../pretui-primitives';
 import { provide } from 'ember-provide-consume-context';
-import { POPUPS_IN_PLACE, resolveOpen, modalBehavior } from '../internal/overlay';
+import { POPUPS_IN_PLACE, ModalDismiss, modalBehavior } from '../internal/overlay';
 import type { OpenArgs } from '../internal/overlay';
 
 /** The three width steps a Dialog paints, and every spelling of them. */
@@ -25,6 +26,8 @@ export interface DialogSignature {
     /** alias — the Radix/shadcn layer notify, called with `false` on close.
      * A layer needs a two-way knob: `@onClose` alone cannot reopen it. */
     onOpenChange?: (open: boolean) => void;
+    /** The accessible name. Without it, the dialog is named by its
+     * `<:title>` block. */
     label?: string;
     /** the `s|m|l` width steps; `sm`/`md`/`lg`/`default` accepted */
     size?: DialogSize | PretuiSizeArg;
@@ -39,46 +42,27 @@ export class Dialog extends Component<DialogSignature> {
   get popupsInPlace() {
     return true;
   }
-  get dismissible() {
-    return this.args.dismissible ?? true;
-  }
-  get open() {
-    return resolveOpen(this.args);
-  }
+  modal = new ModalDismiss(() => this.args);
+  titleId = `${guidFor(this)}-title`;
   get size(): DialogSize {
     return DIALOG_SIZES[resolveSize(this.args.size)] ?? 'm';
   }
-  private requestClose() {
-    emit([this.args.onClose]);
-    emit([this.args.onOpenChange], false);
-  }
-  onCancel = (e: Event) => {
-    // Escape. Keep the element controlled: never let the platform close it
-    // out from under the @open arg.
-    e.preventDefault();
-    if (this.dismissible) {
-      this.requestClose();
-    }
-  };
-  onClick = (e: Event) => {
-    // The inner wrapper covers the whole dialog, so a click that targets the
-    // <dialog> itself landed on the ::backdrop.
-    if (this.dismissible && e.target === e.currentTarget) {
-      this.requestClose();
-    }
-  };
   <template>
+    {{! before ...attributes, so a caller's own aria-labelledby wins; it outranks an aria-label attribute, so name with @label }}
     <dialog
       class='pretui-dialog'
       data-size={{this.size}}
       aria-label={{@label}}
+      aria-labelledby={{unless @label (if (has-block 'title') this.titleId)}}
       data-test-pretui-dialog
-      {{modalBehavior this.open this.onCancel this.onClick}}
+      {{modalBehavior this.modal.open this.modal.onCancel this.modal.onClick}}
       ...attributes
     >
       <div class='pretui-dialog-inner'>
         {{#if (has-block 'title')}}
-          <header class='pretui-dialog-title'>{{yield to='title'}}</header>
+          <header id={{this.titleId}} class='pretui-dialog-title'>{{yield
+              to='title'
+            }}</header>
         {{/if}}
         <div class='pretui-dialog-body'>{{yield}}</div>
         {{#if (has-block 'footer')}}

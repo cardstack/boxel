@@ -42,7 +42,7 @@ class NumberInputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='NumberInput'
-      @description='Numeric entry riding boxel-ui BoxelInput (@type=number): native spinners and keyboard steps via @min/@max/@step, plus clamp-and-round to @precision decimals on commit — clamping never fights mid-keystroke.'
+      @description='Numeric entry on a native number input: native spinners and keyboard steps via @min/@max/@step, plus clamp-and-round to @precision decimals on commit — clamping never fights mid-keystroke.'
       @source={{this.usage}}
     >
       <:example>

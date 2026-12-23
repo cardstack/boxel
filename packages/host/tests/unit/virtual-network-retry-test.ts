@@ -74,7 +74,44 @@ module('Unit | virtual-network shouldRetryFetch', function () {
     });
   });
 
-  test('does not retry non-base realms that share the real CI host', function (assert) {
+  test('retries catalog-realm fetches addressed at the real CI *.localhost host', function (assert) {
+    withEnvironment('test', () => {
+      // The in-browser test realm places a catalog type by probing the
+      // catalog realm with a HEAD; a vanished probe reads the type as
+      // nonexistent and the card that uses it fails to load.
+      assert.true(
+        shouldRetryFetch(
+          new URL(
+            'https://realm-server.ci.localhost/catalog/automation/automation',
+          ),
+        ),
+        'catalog module at realm-server.ci.localhost is retryable',
+      );
+      assert.true(
+        shouldRetryFetch(new URL('https://realm-server.ci.localhost/catalog')),
+        'the catalog realm root is retryable',
+      );
+      assert.false(
+        shouldRetryFetch(
+          new URL('https://realm-server.ci.localhost/catalogue/thing'),
+        ),
+        'a realm whose path only starts with "catalog" is not retried',
+      );
+    });
+  });
+
+  test('retries skills-realm fetches addressed at the real CI *.localhost host', function (assert) {
+    withEnvironment('test', () => {
+      assert.true(
+        shouldRetryFetch(
+          new URL('https://realm-server.ci.localhost/skills/index.md'),
+        ),
+        'the default skill at realm-server.ci.localhost is retryable',
+      );
+    });
+  });
+
+  test('does not retry user realms that share the real CI host', function (assert) {
     withEnvironment('test', () => {
       assert.false(
         shouldRetryFetch(

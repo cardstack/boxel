@@ -89,7 +89,7 @@ export interface ViewAttachmentUrlSelection {
 export function selectViewAttachmentUrls(
   argumentsJson: string,
 ): ViewAttachmentUrlSelection {
-  let urls: unknown[] = [];
+  let urls: unknown[];
   try {
     let parsed = parseLenientJson(argumentsJson) as { urls?: unknown };
     urls = Array.isArray(parsed?.urls) ? parsed.urls : [];
