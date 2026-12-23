@@ -4,10 +4,12 @@
 // formula without `with`, which `bxl()` only meets when the formula runs.
 
 import {
+  BXL_DERIVE_ISSUE_CODES,
   bxlAstProgramFromNativeParsed,
   validateBxlAst,
   type BxlAstNode,
   type BxlAstProgram,
+  type BxlDeriveIssueCode,
 } from '../ast/index.ts';
 import type { ReadableSchema } from '../compiler/readable-syntax.ts';
 import {
@@ -40,13 +42,22 @@ export interface BxlFormulaSource {
   schema?: ReadableSchema;
 }
 
+/** Every code a violation can have. */
+export const BXL_FORMULA_VIOLATION_CODES = [
+  'bxl-syntax',
+  'helper-not-one-def',
+  'helper-shadows-builtin',
+  'recursive-helper',
+  'unknown-helper',
+  'with-key-mismatch',
+  ...BXL_DERIVE_ISSUE_CODES,
+] as const;
+
+export type BxlFormulaViolationCode =
+  (typeof BXL_FORMULA_VIOLATION_CODES)[number];
+
 export interface BxlFormulaViolation {
-  /**
-   * `unknown-helper`, `recursive-helper`, `with-key-mismatch`,
-   * `helper-not-one-def`, `helper-shadows-builtin`, `bxl-syntax`, or a code of
-   * the `derive` profile, such as `derive-call-banned`.
-   */
-  code: string;
+  code: BxlFormulaViolationCode;
   message: string;
   /** The key of the helper at fault; absent when the formula is. */
   helper?: string;
@@ -122,7 +133,7 @@ export function analyzeBxlFormula(
             recursion.length === 0 || !parsed.helperDefs.includes(name),
         )
         .map(({ helper, message }) => ({
-          code: 'unknown-helper',
+          code: 'unknown-helper' as const,
           message,
           ...(helper ? { helper: keyOf(helper) } : {}),
         })),
@@ -241,5 +252,8 @@ function profileViolations({
 function deriveIssues(root: BxlAstProgram | BxlAstNode): BxlFormulaViolation[] {
   return validateBxlAst(root, { profile: 'derive' })
     .filter(({ severity }) => severity === 'error')
-    .map(({ code, message }) => ({ code, message }));
+    .map(({ code, message }) => ({
+      code: code as BxlDeriveIssueCode,
+      message,
+    }));
 }

@@ -16,7 +16,7 @@ versions may change syntax behavior until `1.0.0`.
   `jq`), its `with` helpers' sources and the labels it compiles with, and returns
   the dotted field paths it reads, directly or through its helpers'
   parameters, the helpers it reaches, and its violations with stable codes,
-  without running anything.
+  without running anything. `BXL_FORMULA_VIOLATION_CODES` lists every code.
 
 - **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
   or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
