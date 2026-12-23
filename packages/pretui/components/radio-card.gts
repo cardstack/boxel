@@ -77,7 +77,7 @@ export class RadioCard extends Component<RadioCardSignature> {
   isDisabled = (option: ChoiceCardOption) =>
     Boolean(this.groupDisabled || (option.disabled && !this.isOn(option)));
   // @disabled already disables every radio natively
-  isUnavailable = (option: ChoiceCardOption) =>
+  isAriaDisabled = (option: ChoiceCardOption) =>
     Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
     <ChoiceGrid
@@ -96,7 +96,7 @@ export class RadioCard extends Component<RadioCardSignature> {
           @option={{option}}
           @selected={{this.isOn option}}
           @disabled={{this.isDisabled option}}
-          @unavailable={{this.isUnavailable option}}
+          @ariaDisabled={{this.isAriaDisabled option}}
           @onChange={{fn this.pick option}}
           @custom={{has-block}}
           @hasMedia={{has-block 'media'}}

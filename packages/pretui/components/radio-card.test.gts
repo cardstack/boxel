@@ -174,8 +174,7 @@ module('Pretui | components/radio-card', function (hooks) {
     ];
     assert.deepEqual(state(own!), legacySelected, 'checked and still focusable, so a screen reader hears the selection and Tab reaches the group');
     assert.deepEqual(state(controlled!), legacySelected);
-    assert.strictEqual(cards()[2]!.dataset['unavailable'], 'true', 'the card is stamped unavailable');
-    assert.strictEqual(cards()[2]!.dataset['disabled'], 'false', 'not disabled, so the card itself is not dimmed');
+    assert.strictEqual(cards()[2]!.dataset['disabled'], 'false', 'the card is not stamped data-disabled, so it is not dimmed as a whole');
 
     await click(cards()[2]!);
     assert.strictEqual(seen.calls, 0, 'activating the unavailable selection reports nothing');
@@ -192,7 +191,6 @@ module('Pretui | components/radio-card', function (hooks) {
       ],
       'once the selection moves on, it is natively disabled like any other',
     );
-    assert.strictEqual(cards()[2]!.dataset['unavailable'], undefined);
 
     await click(cards()[4]!);
     await click(cards()[5]!);

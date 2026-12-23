@@ -31,9 +31,9 @@ interface OptionCardSignature {
     name?: string;
     selected: boolean;
     disabled: boolean;
-    /** a disabled option that is the selection: checked and aria-disabled,
-     * not natively disabled, so Tab still reaches the group */
-    unavailable?: boolean;
+    /** marks the input aria-disabled, not natively disabled: for a disabled
+     * option that is a radio group's selection, so Tab still reaches it */
+    ariaDisabled?: boolean;
     onChange: (ev: Event) => void;
     /** the owner has a default block that replaces the generated body */
     custom: boolean;
@@ -56,7 +56,6 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
     data-variant={{@variant}}
     data-selected={{if @selected 'true' 'false'}}
     data-disabled={{if @disabled 'true' 'false'}}
-    data-unavailable={{if @unavailable 'true'}}
     data-test-pretui-choice-card={{@option.value}}
     ...attributes
   >
@@ -67,7 +66,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
       value={{@option.value}}
       checked={{@selected}}
       disabled={{@disabled}}
-      aria-disabled={{if @unavailable 'true'}}
+      aria-disabled={{if @ariaDisabled 'true'}}
       {{on 'change' @onChange}}
     />
     {{#if @hasMedia}}
@@ -140,7 +139,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         outline: 2px solid var(--ring);
         outline-offset: 2px;
       }
-      .pretui-optioncard:is([data-disabled='true'], [data-unavailable='true']) {
+      .pretui-optioncard:has(.pretui-optioncard-input:is(:disabled, [aria-disabled='true'])) {
         cursor: default;
       }
       .pretui-optioncard[data-disabled='true'] {
@@ -148,7 +147,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
       }
       /* the contents dim rather than the card, so the focus ring of an
          aria-disabled selection keeps focus-indicator contrast */
-      .pretui-optioncard[data-unavailable='true'] > :not(.pretui-optioncard-input) {
+      .pretui-optioncard-input[aria-disabled='true'] ~ * {
         opacity: var(--boxel-disabled-opacity);
       }
       /* the real control: in the tree and in the tab order, painted by the mark */
