@@ -97,6 +97,10 @@ module('Unit | host-route-address', function (hooks) {
       new URL(resolvedBaseRealmURL),
     );
     virtualNetwork.addRealmMapping('@cardstack/base/', resolvedBaseRealmURL);
+    virtualNetwork.addRealmMapping(
+      '@cardstack/pretui/',
+      ENV.resolvedPretuiRealmURL,
+    );
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${ENV.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
