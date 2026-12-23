@@ -14,11 +14,23 @@ export interface ResolvedDefinition extends Definition {
   // a class that extends it directly. Empty for those classes themselves. A
   // class its module doesn't export is an `ancestorOf` ref.
   extends: CodeRef[];
+  // Absent when no class it adopts from declares one, which only `BaseDef`
+  // and a class that extends it directly can lack.
+  icon?: ResolvedIcon;
   // Which indexer handles the definition's cards. The resolver always says
   // `browser`.
   route: 'node' | 'browser';
   translation: Translation;
 }
+
+export type ResolvedIcon =
+  // The icon of the nearest class that declares one, this one or an ancestor,
+  // is a template that holds one static `<svg>`. `svg` is its markup as
+  // written, without `...attributes`, and `from` is the class.
+  | { kind: 'literal'; svg: string; from: CodeRef }
+  // Only a render can tell that icon's markup. `fallback` stands in for it:
+  // the next ancestor's literal icon, or `CardDef`'s when there is none.
+  | { kind: 'pending'; fallback: { svg: string; from: CodeRef } };
 
 export type Translation =
   // The source is already in the supported syntax.
@@ -53,9 +65,18 @@ export type RejectCode = UnreadReason | (typeof resolverReasons)[number];
 // or doesn't exist, or doesn't export the name asked of it.
 export interface ResolutionError {
   message: string;
-  // The module at fault, without its extension.
-  module: RealmResourceIdentifier;
+  // The module at fault, without its extension. It is a platform icon's when
+  // that icon doesn't exist or doesn't export the name asked of it.
+  module: RealmResourceIdentifier | PlatformIconSpecifier;
 }
+
+// One of the platform's icon modules, or the index that re-exports
+// `boxel-ui`'s, without an extension. It is a package specifier, not a realm
+// identifier: no realm serves it, so a VirtualNetwork can't resolve it.
+export type PlatformIconSpecifier =
+  | `@cardstack/boxel-icons/${string}`
+  | '@cardstack/boxel-ui/icons'
+  | `@cardstack/boxel-ui/icons/${string}`;
 
 // Every export of a module that is a definition, by its exported name. An
 // export that isn't one, such as a component or a function, has no entry.
@@ -82,6 +103,11 @@ export interface ResolverContext {
   lookupModuleIR(
     identifier: RealmResourceIdentifier,
   ): Promise<ModuleIR | 'missing' | 'non-realm'>;
+  // The IR of one of the platform's icon modules. The IR's `moduleURL` must be
+  // the specifier with the extension of the module's source.
+  lookupIconModuleIR(
+    specifier: PlatformIconSpecifier,
+  ): Promise<ModuleIR | 'missing'>;
   // `lowerOperationDeclarations` from `card-operations`. It is passed in
   // because it reaches most of runtime-common, which `indexer_version`
   // doesn't hash (see `INDEXER_VERSION_OPERATION_LOWERING`).

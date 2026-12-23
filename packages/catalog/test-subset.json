@@ -63,6 +63,7 @@
       "key-usage-test",
       "mcp-create-cards-test",
       "mcp-files-and-schema-test",
+      "mcp-update-cards-test",
       "oauth-connections-test",
       "policy-share-audit-test",
       "published-realm-shared-key-test",

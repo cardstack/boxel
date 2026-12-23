@@ -23,6 +23,7 @@ import {
   type JsonApiResource,
   type Outcome,
   type RealmRefusal,
+  type StaleCard,
 } from './realm-access.ts';
 import { boundedResult, longestFitting } from './limits.ts';
 import { refusedResult, toolResult } from './tool-results.ts';
@@ -158,10 +159,27 @@ export async function saveThenCheck<C extends McpCaller>(
     return refusedResult(saved.nothingWritten, report);
   }
   if (isRealmRefusal(saved)) {
-    return refusedResult(
-      refusalWithNext(saved, { unavailable: request.unknownNext?.() }),
-      report,
-    );
+    let refusal = refusalWithNext(saved, {
+      unavailable: request.unknownNext?.(),
+    });
+    let refused = refusedResult(refusal, report);
+    if (!refusal.stale) {
+      return refused;
+    }
+    // A batch of many cards can find more of them stale than fit in a result,
+    // and the handler would then answer `result-too-large` in place of the
+    // refusal and what to do next. The cards that don't fit are named by URL
+    // in `cut`, to be read again like the rest.
+    let { stale, ...rest } = refused.structuredContent as Record<
+      string,
+      unknown
+    > & { stale: StaleCard[] };
+    return {
+      isError: true,
+      ...boundedResult({ ...rest, stale }, 'stale', report, limits, {
+        cutAs: (card) => card.url,
+      }),
+    };
   }
   let budgetMs = Math.max(
     0,

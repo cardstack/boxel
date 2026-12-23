@@ -59,6 +59,19 @@ export interface RealmRefusal {
   next?: string;
   // For `rate-limited`: the seconds until a call may be made again.
   retryAfterSeconds?: number;
+  // For `version-conflict` from a batch that enforces its base versions
+  // (`boxel:enforceBaseVersions`): every card whose entry named a version the
+  // card has moved from. The batch wrote nothing.
+  stale?: StaleCard[];
+}
+
+// A card a batch found moved: its URL, and the version it holds now, which
+// is absent where the card no longer exists. A tool that named the card by
+// its path in the workspace adds the path it was sent.
+export interface StaleCard {
+  path?: string;
+  url: string;
+  contentVersion?: string;
 }
 
 export type Outcome<T> = T | RealmRefusal;
@@ -252,7 +265,10 @@ export interface ReadDefinitionInput {
 // seconds; an entry whose indexing hadn't finished by then says so
 // (`meta.indexPending`). An entry that sends a request outside the realm
 // (`callApi`) is refused `forbidden`: it spends stored credentials, which
-// no OAuth scope covers.
+// no OAuth scope covers. A batch whose body sets
+// `boxel:enforceBaseVersions` and has an `update` entry whose
+// `data.meta.baseVersion` its card has moved from writes nothing, and is
+// refused `version-conflict` with every such card in `stale`.
 export interface RunOperationsInput {
   realm: string;
   mode: 'read' | 'write';

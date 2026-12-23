@@ -183,7 +183,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     }
     if (this.isError) {
       let error = this.args.model as CardErrorJSONAPI;
-      if (error.status === 404) {
+      if (this.hostModeService.isNotFound(error)) {
         return `Card not found: ${error.id}`;
       }
       return `Error rendering ${error.id}`;

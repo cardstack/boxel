@@ -1195,6 +1195,45 @@ module('Acceptance | host mode tests', function (hooks) {
     store.get = originalGet;
   });
 
+  test('visiting a card the realm refuses the visitor shows not found rather than an error', async function (assert) {
+    // A realm with a policy answers a visitor's read of a card it refuses,
+    // or of one that isn't there, with 401.
+    let refusedCardURL = `${testHostModeRealmURL}Pet/private`;
+    let refuse = async (request: Request) =>
+      request.method === 'GET' &&
+      request.url.replace(/\.json$/, '') === refusedCardURL
+        ? new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  status: 401,
+                  code: 'actor-required',
+                  title: 'Authentication required',
+                },
+              ],
+            }),
+            {
+              status: 401,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          )
+        : null;
+    let { virtualNetwork } = getService('network');
+    virtualNetwork.mount(refuse, { prepend: true });
+    try {
+      await visit('/test/Pet/private');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-404]')
+        .containsText('This page could not be found.');
+      assert.dom('[data-test-card-error]').doesNotExist();
+      assert.strictEqual(getPageTitle(), `Card not found: ${refusedCardURL}`);
+    } finally {
+      virtualNetwork.unmount(refuse);
+    }
+  });
+
   test('visiting a card whose dependency is missing surfaces the error rather than a 404', async function (assert) {
     await visit('/test/MissingDepCard/instance.json');
 

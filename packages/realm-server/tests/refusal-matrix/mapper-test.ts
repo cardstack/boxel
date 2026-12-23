@@ -67,9 +67,9 @@ const WORDED: Record<string, number> = {
   'authentication-required': 1175,
   archived: 155,
   'token-refused': 180,
-  forbidden: 151,
+  forbidden: 152,
   'insufficient-scope': 138,
-  'shown as sign-in': 24,
+  'shown as sign-in': 22,
 };
 
 // The recording names the realm `<realm>/` and the server `<origin>`. The

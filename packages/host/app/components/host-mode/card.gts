@@ -50,16 +50,17 @@ export default class HostModeCard extends Component<Signature> {
     return this.cardResource?.cardError;
   }
 
-  // A routing rule pointing at a card that no longer exists, or a direct
-  // visit to a missing card, resolves to a 404. Rather than surfacing the
+  // A routing rule pointing at a card that no longer exists, a direct visit
+  // to a missing card, or a card the realm refuses the visitor resolves to
+  // not found (see `HostModeService.isNotFound`). Rather than surfacing the
   // raw card-error/debug treatment on a public page, render a friendly
   // not-found placeholder so one dangling reference degrades gracefully
   // instead of taking the page down. A card that exists but is in an error
   // state — e.g. because one of its dependencies is missing — does not get
-  // this treatment: the store reports it with its real (non-404) status, so
-  // its error is surfaced instead of a bare 404.
+  // this treatment: the store reports it with its real status, so its error
+  // is surfaced instead of a bare 404.
   get isNotFound() {
-    return this.cardError?.status === 404 && !this.cardError.meta?.indexError;
+    return this.hostModeService.isNotFound(this.cardError);
   }
 
   // The card the realm's config names for a page that is not found (its 404

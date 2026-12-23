@@ -52,6 +52,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type RealmRefusalCode,
+  type StaleCard,
   type SourceFile,
   type Workspace,
   type WriteResult,
@@ -1595,11 +1596,16 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return { ...answer, next: 'Try again in a few seconds.' };
     // A batch's refusal names the entry it refused and the card it ran
     // against, so the model can find it in a long batch, and one turned
-    // away for a limit says when to send it again.
+    // away for a limit says when to send it again. A batch that enforced its
+    // base versions names every card that moved, and the version it holds.
     case 'operations-refused': {
       let where = whereInBatch(reason.error);
       if (where) {
         answer.message = `${answer.message} (${where})`;
+      }
+      let stale = staleCardsOf(reason.error.meta?.stale);
+      if (answer.refused === 'version-conflict' && stale) {
+        answer.stale = stale;
       }
       let retryAfterSeconds = reason.error.meta?.retryAfterSeconds;
       return typeof retryAfterSeconds === 'number'
@@ -1609,6 +1615,25 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
     default:
       return answer;
   }
+}
+
+// The cards a batch that enforced its base versions found moved, from its
+// refusal's `meta.stale` (`{ entry, id, baseVersion, version }` each).
+function staleCardsOf(stale: unknown): StaleCard[] | undefined {
+  if (!Array.isArray(stale)) {
+    return undefined;
+  }
+  return stale.flatMap((each) => {
+    let { id, version } = (each ?? {}) as { id?: unknown; version?: unknown };
+    return typeof id === 'string'
+      ? [
+          {
+            url: id,
+            ...(typeof version === 'string' ? { contentVersion: version } : {}),
+          },
+        ]
+      : [];
+  });
 }
 
 function waitThenCallAgain(count: number): string {

@@ -1808,6 +1808,67 @@ export function realmAccessContract<C extends McpCaller>(
       assert.ok(!isRealmRefusal(read), JSON.stringify(read));
       assert.strictEqual(firstNameIn(read as OperationsResults, 0), firstName);
     };
+    if (served.has('readCard')) {
+      tests[
+        'runOperations: a batch that enforces its base versions writes nothing when a card moved, and names it in stale with the version a read reports'
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let path = writtenIn(url, 'person').slice(url.length);
+        let card = `${url}${path}`;
+        let created = await batch(
+          caller,
+          url,
+          'write',
+          createEntry(url, path, 'Van'),
+        );
+        assert.ok(!isRealmRefusal(created), JSON.stringify(created));
+        let before = await harness.access().readCard({ url: card }, caller);
+        assert.ok(!isRealmRefusal(before), JSON.stringify(before));
+        let stored = (before as CardDocument).document.data as unknown as {
+          meta: { adoptsFrom: unknown; version: string };
+        };
+        let refused = await harness.access().runOperations(
+          {
+            realm: url,
+            mode: 'write',
+            body: {
+              'boxel:enforceBaseVersions': true,
+              'boxel:operations': [
+                {
+                  op: 'invoke',
+                  'boxel:name': 'update',
+                  href: card,
+                  data: {
+                    type: 'card',
+                    attributes: { firstName: 'Changed' },
+                    meta: {
+                      adoptsFrom: stored.meta.adoptsFrom,
+                      baseVersion: 'a-version-the-card-never-had',
+                    },
+                  },
+                },
+              ],
+            },
+            writeId: writeIdOf(),
+          },
+          caller,
+        );
+        assert.ok(isRealmRefusal(refused), JSON.stringify(refused));
+        assert.strictEqual(
+          (refused as RealmRefusal).refused,
+          'version-conflict',
+        );
+        assert.deepEqual((refused as RealmRefusal).stale, [
+          { url: card, contentVersion: stored.meta.version },
+        ]);
+        let after = await batch(caller, url, 'read', readEntry(card));
+        assert.strictEqual(
+          firstNameIn(after as OperationsResults, 0),
+          'Van',
+          'nothing was written',
+        );
+      };
+    }
   }
   return tests;
 }

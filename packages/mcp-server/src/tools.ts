@@ -17,6 +17,7 @@ import { readCardTool } from './tools/read-card.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
 import { uploadFileTool } from './tools/upload-file.ts';
+import { updateCardsTool } from './tools/update-cards.ts';
 import { viewTool } from './tools/view.ts';
 import type { McpTool } from './types.ts';
 
@@ -36,4 +37,5 @@ export const MCP_TOOLS: readonly McpTool[] = [
   createCardsTool,
   uploadFileTool,
   editFileTool,
+  updateCardsTool,
 ];
