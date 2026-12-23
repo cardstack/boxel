@@ -889,11 +889,15 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
 `js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
-`js_min/2`, `js_index/2` and `js_join/2`. They reproduce JavaScript's
+`js_min/2`, `js_index/2`, `js_join/2`, `js_length/1`, and the methods in its
+`METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
+`js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_starts_with/2,3`,
+`js_ends_with/2,3`, `js_pad_start/2,3` and `js_replace/3`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, and an array's
-`join(separator)`, coercions included, for the translator that turns
+and `min`, `v[n]` on a string, array or object, an array's
+`join(separator)`, `.length`, and the string methods they are named for,
+coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
 prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
@@ -919,6 +923,21 @@ to call them.
   `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body of nothing but
   paths and calls to them stays on the compiled scalar path. An `if`, a
   template literal or a list method sends the body to the streaming evaluator.
+- **A method converts its arguments and calls JavaScript's own.** Add one as a
+  row in `METHODS`, which makes a builtin for each number of arguments it
+  takes. `null` gives `null`, as optional chaining does, and any other value
+  without the method throws. An argument left out is a lower arity, never a
+  `null`: `js_slice(v; 0; null)` is empty, as `v.slice(0, null)` is. So the
+  translator rejects an argument that may be `null` where JavaScript has a
+  default for `undefined`.
+- **`js_slice` and `js_includes` take a string or an array,** because the
+  translator doesn't know a value's type. `js_includes` refuses to look for an
+  object in an array that holds one, which JavaScript does by identity.
+  `js_length` of an object is its own `length` field.
+- **A builtin that reads less than all of an argument has a case in
+  `analysis/reads.ts`.** Any other is taken to read its arguments whole, and a
+  list of cards read whole taints the field when their type has a query field.
+  `js_length`, `js_slice` and `js_includes` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
   `String()` or `join` on them, so the Date refusal reaches a Date nested in
   an array. `String([date])` would quietly give the host-zone string, and a coverage

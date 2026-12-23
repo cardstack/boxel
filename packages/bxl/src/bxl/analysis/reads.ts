@@ -1116,6 +1116,24 @@ class ReadAnalysis {
           this.#readWhole(arg(0));
         }
         return this.#none;
+      case 'js_length/1':
+        // How many elements a list has, or an object's own `length` field.
+        this.#readEntries(arg(0));
+        return this.#computed;
+      case 'js_slice/2':
+      case 'js_slice/3':
+        for (let i = 1; i < args.length; i++) {
+          this.#readWhole(arg(i));
+        }
+        return this.#part(arg(0));
+      case 'js_includes/2':
+      case 'js_includes/3':
+        // Elements are compared without looking inside them.
+        this.#readEntries(arg(0));
+        for (let i = 1; i < args.length; i++) {
+          this.#readWhole(arg(i));
+        }
+        return this.#computed;
       case 'IF/2':
       case 'IF/3':
         this.#use(arg(0));

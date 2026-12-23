@@ -688,6 +688,151 @@ const translates: Record<string, Translates> = {
       { songs: [{ tags: null }, { tags: ['a', 'b'] }] },
     ],
   },
+  'the length of a string, of a list and of an optional chain': {
+    source: `function() {
+      return [this.name.length, this.tags.length, this.owner?.name.length, this.tags.filter((t) => t.length > 1).length];
+    }`,
+    bxl: '[js_length(.name), js_length(.tags), js_length(.owner.name), js_length(if .tags == null then null else [.tags[] as $t | if js_lt(1; js_length($t)) then $t else empty end] end)]',
+    inputs: [
+      {
+        name: 'Zo\u00eb \u{1F600}',
+        tags: ['a', 'bc'],
+        owner: { name: 'Sample' },
+      },
+      { name: '', tags: [], owner: null },
+    ],
+  },
+  "a length that isn't a string's or a list's": {
+    source: `function() {
+      const { length: size } = this.box;
+      const { length } = this.tags;
+      return [size, length, this.box.length * 2, this.count.length ?? 'none', this.crate.length.unit];
+    }`,
+    bxl: '(js_length(.box)) as $size | (js_length(.tags)) as $length | [$size, $length, js_mul(js_length(.box); 2), ((js_length(.count)) as $value | if $value == null then "none" else $value end), (js_length(.crate)).unit]',
+    inputs: [
+      {
+        box: { length: 4 },
+        tags: ['a'],
+        count: 5,
+        crate: { length: { unit: 'cm' } },
+      },
+      { box: { length: null }, tags: [], count: true, crate: { length: {} } },
+    ],
+  },
+  'a guard on the length of a list': {
+    source: `function() {
+      if (!this.items?.length) return 'No items';
+      return this.items.length === 1 ? '1 item' : \`\${this.items.length} items\`;
+    }`,
+    bxl: 'if (js_truthy(js_length(.items)) | not) then "No items" else if (js_length(.items) == 1) then "1 item" else "\\(js_string(js_length(.items))) items" end end',
+    inputs: [{ items: [] }, { items: null }, { items: [1] }, { items: [1, 2] }],
+  },
+  'a trimmed title with a fallback': {
+    source: `function() {
+      return this.title?.trim() || 'Untitled';
+    }`,
+    bxl: '((js_trim(.title)) as $value | if js_truthy($value) then $value else "Untitled" end)',
+    inputs: [{ title: '  Sample\u00a0\n' }, { title: '   ' }, { title: null }],
+  },
+  'slice, on a string and on a list, from each end': {
+    source: `function() {
+      return [this.v.slice(), this.v.slice(1), this.v.slice(-2), this.v.slice(0, -1), this.v.slice(this.from, 2), this.v.slice(1, undefined), this.v.slice(1.9, 99)];
+    }`,
+    bxl: '[js_slice(.v; 0), js_slice(.v; 1), js_slice(.v; -2), js_slice(.v; 0; -1), js_slice(.v; .from; 2), js_slice(.v; 1), js_slice(.v; 1.9; 99)]',
+    inputs: [
+      { v: 'a\u{1F600}bc', from: null },
+      { v: ['a', 'b', 'c'], from: -2 },
+      { v: '', from: 1 },
+      { v: [], from: 0 },
+    ],
+  },
+  'a slice, then a list method, and one end from a length': {
+    source: `function() {
+      return this.tags?.slice(0, 2).map((t) => t.toUpperCase()).join(', ') ?? this.name.slice(0, this.name.length - 1);
+    }`,
+    bxl: '((((js_slice(.tags; 0; 2)) as $list | if $list == null then null else js_join([$list[] as $t | js_upper($t)]; ", ") end)) as $value | if $value == null then js_slice(.name; 0; js_sub(js_length(.name); 1)) else $value end)',
+    inputs: [
+      { tags: ['a', 'b', 'c'], name: 'Sample' },
+      { tags: null, name: 'Sample' },
+    ],
+  },
+  'substring, which swaps its ends and has no negative one': {
+    source: `function() {
+      return [this.v.substring(3), this.v.substring(3, 1), this.v.substring(-2, 2), this.v.substring(this.from, undefined)];
+    }`,
+    bxl: '[js_substring(.v; 3), js_substring(.v; 3; 1), js_substring(.v; -2; 2), js_substring(.v; .from)]',
+    inputs: [
+      { v: 'Sample', from: 2 },
+      { v: 'ab', from: null },
+    ],
+  },
+  'initials from split names, in upper and lower case': {
+    source: `function() {
+      const parts = (this.name ?? '').trim().split(' ');
+      return \`\${parts.map((p) => p[0]?.toUpperCase() ?? '').join('')} \${this.name?.toLowerCase() ?? ''}\`;
+    }`,
+    bxl: '(js_split(js_trim(if .name == null then "" else .name end); " ")) as $parts | "\\(js_join([$parts[] as $p | ((js_upper(js_index($p; 0))) as $value | if $value == null then "" else $value end)]; "")) \\(js_string(((js_lower(.name)) as $value_2 | if $value_2 == null then "" else $value_2 end)))"',
+    inputs: [{ name: ' Sample Stra\u00dfe ' }, { name: '' }, { name: null }],
+  },
+  'split with a limit, and into characters': {
+    source: `function() {
+      return [this.path.split('/', 2), this.path.split(''), this.path.split('/', undefined), this.path.split('/', -1)];
+    }`,
+    bxl: '[js_split(.path; "/"; 2), js_split(.path; ""), js_split(.path; "/"), js_split(.path; "/"; -1)]',
+    inputs: [{ path: 'a/b/c' }, { path: '' }, { path: '\u{1F600}' }],
+  },
+  'includes, on a string and on a list': {
+    source: `function() {
+      return [this.v.includes('b'), this.v.includes(this.search), this.v.includes('a', 1), !this.v.includes('z'), this.w?.includes('a') ? 'in' : 'out'];
+    }`,
+    bxl: '[js_includes(.v; "b"), js_includes(.v; .search), js_includes(.v; "a"; 1), (js_truthy(js_includes(.v; "z")) | not), if js_truthy(js_includes(.w; "a")) then "in" else "out" end]',
+    inputs: [
+      { v: 'abc', search: 5, w: 'cat' },
+      { v: 'a5', search: 5, w: ['cat'] },
+      { v: ['a', 'b', '5'], search: 5, w: ['a'] },
+      { v: ['ab', 5, NaN], search: NaN, w: null },
+      { v: [5], search: [5], w: [] },
+    ],
+  },
+  'startsWith and endsWith, with and without a position': {
+    source: `function() {
+      return [this.v.startsWith('ab'), this.v.startsWith('b', 1), this.v.endsWith('bc'), this.v.endsWith('ab', 2), this.v.endsWith('bc', undefined), \`\${String(this.v).startsWith('a')}\`];
+    }`,
+    bxl: '[js_starts_with(.v; "ab"), js_starts_with(.v; "b"; 1), js_ends_with(.v; "bc"), js_ends_with(.v; "ab"; 2), js_ends_with(.v; "bc"), "\\(js_string(js_starts_with(js_string(.v); "a")))"]',
+    inputs: [{ v: 'abc' }, { v: 'bc' }, { v: '' }],
+  },
+  'padStart, with and without a fill': {
+    source: `function() {
+      return [String(this.n).padStart(3, '0'), String(this.n).padStart(3), String(this.n).padStart(-1, 'x'), String(this.n).padStart(7, 'ab'), String(this.n).padStart(3, '')];
+    }`,
+    bxl: '[js_pad_start(js_string(.n); 3; "0"), js_pad_start(js_string(.n); 3), js_pad_start(js_string(.n); -1; "x"), js_pad_start(js_string(.n); 7; "ab"), js_pad_start(js_string(.n); 3; "")]',
+    inputs: [{ n: 7 }, { n: 1234 }, { n: null }],
+  },
+  'replace with a string, which replaces the first and reads $ patterns': {
+    source: `function() {
+      return [this.v.replace('-', ' '), this.v.replace('b', '[$&$$]'), this.v.replace('.', this.w), this.v.replace('', '>')];
+    }`,
+    bxl: '[js_replace(.v; "-"; " "), js_replace(.v; "b"; "[\\u0024&\\u0024\\u0024]"), js_replace(.v; "."; .w), js_replace(.v; ""; ">")]',
+    inputs: [
+      { v: 'a-b-c', w: 'x' },
+      { v: 'a.b.c', w: null },
+      { v: '', w: 1 },
+    ],
+  },
+  'an optional chain that skips every string method after it': {
+    source: `function() {
+      return this.owner?.email.trim().split('@')[0].slice(0, 3).padStart(5, '.') ?? 'none';
+    }`,
+    bxl: '((js_pad_start(js_slice(js_index(js_split(js_trim(.owner.email); "@"); 0); 0; 3); 5; ".")) as $value | if $value == null then "none" else $value end)',
+    inputs: [{ owner: { email: ' sample@example.com ' } }, { owner: null }],
+  },
+  'arguments past the last parameter': {
+    source: `function() {
+      return this.v.trim(1) + this.v.toUpperCase(this.w) + this.v.slice(0, 1, 2);
+    }`,
+    bxl: 'js_add(js_add(js_trim(.v); js_upper(.v)); js_slice(.v; 0; 1))',
+    inputs: [{ v: ' ab ', w: 'x' }],
+  },
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
@@ -728,8 +873,8 @@ const rejects: Record<
     at: 'this.index',
   },
   'builtin-property': {
-    source: 'function() { return this.items?.length ?? 0; }',
-    at: 'length',
+    source: 'function() { return this.items?.constructor; }',
+    at: 'constructor',
   },
   'method-call': {
     source: 'function() { return this.price.toFixed(2); }',
@@ -1312,13 +1457,13 @@ const rejectsHelpers: Record<
   "a helper it can't express, with the helper's reasons once": {
     modules: {
       card: "import { slug } from './text'; const twice = (s) => slug(s) + slug(s);",
-      text: 'export function slug(s) { return s.trim() + TAIL; } const TAIL = 1;',
+      text: 'export function slug(s) { return s.normalize() + TAIL; } const TAIL = 1;',
     },
     source:
-      'function () { return this.a.length + twice(this.b) + slug(this.c) + Date.now(); }',
+      'function () { return this.a.constructor + twice(this.b) + slug(this.c) + Date.now(); }',
     reasons: [
-      ['builtin-property', 'length'],
-      ['method-call', 's.trim()', 'text slug'],
+      ['builtin-property', 'constructor'],
+      ['method-call', 's.normalize()', 'text slug'],
       ['free-variable', 'TAIL', 'text slug'],
       ['reads-clock', 'Date.now()'],
     ],
@@ -1377,10 +1522,11 @@ const rejectsHelpers: Record<
   'arguments that may be null, or are rejected already, for a default': {
     modules: { card: "const show = (s = '-') => s;" },
     source:
-      'function () { return show(this.xs.map((x) => x)[0]) + show(this.a.length); }',
+      'function () { return show(this.xs.map((x) => x)[0]) + show(this.a.length) + show(this.a.constructor); }',
     reasons: [
       ['nullable-argument', 'this.xs.map((x) => x)[0]'],
-      ['builtin-property', 'length'],
+      ['nullable-argument', 'this.a.length'],
+      ['builtin-property', 'constructor'],
     ],
   },
   "names of JavaScript globals that are the module's own": {
@@ -1583,12 +1729,12 @@ tests['reads a helper below a template at its place in the authored source'] =
   async (assert) => {
     let modules = {
       card: `const Icon = <template><svg>{{@é}}</svg></template>;
-        const tidy = (s) => s.trim();`,
+        const tidy = (s) => s.normalize();`,
     };
     let source = 'function () { return tidy(this.a); }';
     assert.deepEqual(
       describeReasons(await translateIn(modules, source), source, modules),
-      [['method-call', 's.trim()', 'card tidy']],
+      [['method-call', 's.normalize()', 'card tidy']],
     );
   };
 
@@ -1746,6 +1892,52 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['nullable-separator', 'none'],
     ],
   },
+  'an argument that may be undefined, where a method has a default': {
+    source:
+      "function() { return this.a.slice(0, this.n) + this.a.substring(1, this.n) + this.a.split(this.s) + this.a.split(',', this.n) + this.a.endsWith('x', this.n) + this.a.padStart(3, this.s) + this.a.slice(0, null); }",
+    reasons: [
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.s'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.s'],
+      ['nullable-argument', 'null'],
+    ],
+  },
+  'includes looking for null or undefined, which a list tells apart': {
+    source:
+      'function() { return this.a.includes(null) || this.a.includes(undefined); }',
+    reasons: [
+      ['strict-nullish-equality', 'this.a.includes(null)'],
+      ['strict-nullish-equality', 'this.a.includes(undefined)'],
+    ],
+  },
+  'a method without an argument it needs': {
+    source:
+      "function() { return [this.a.includes(), this.a.split(), this.a.replace('x')]; }",
+    reasons: [
+      ['method-call', 'this.a.includes()'],
+      ['method-call', 'this.a.split()'],
+      ['method-call', "this.a.replace('x')"],
+    ],
+  },
+  'a regular expression or a function given to a string method': {
+    source:
+      "function() { return this.a.replace(/x/g, '') + this.a.split(/,/) + this.a.replace('x', (m) => m); }",
+    reasons: [
+      ['regex-literal', '/x/g'],
+      ['regex-literal', '/,/'],
+      ['callback', '(m) => m'],
+    ],
+  },
+  'an optional call of a string method, and the length of the card': {
+    source: 'function() { return this.a.trim?.() + this.length; }',
+    reasons: [
+      ['method-call', 'this.a.trim?.()'],
+      ['this-escape', 'this.length'],
+    ],
+  },
   'a function the body declares': {
     source: 'function() { return twice(this.a); function twice(n) {} }',
     reasons: [['helper-call', 'twice(this.a)']],
@@ -1792,8 +1984,11 @@ const reportsEveryReason: Record<
     ],
   },
   'inside a builtin property read': {
-    source: 'function() { return this.items.filter((i) => i.ok).length; }',
-    reasons: [['builtin-property', 'length']],
+    source: 'function() { return find(this.items).constructor; }',
+    reasons: [
+      ['helper-call', 'find(this.items)'],
+      ['builtin-property', 'constructor'],
+    ],
   },
   'inside a list method and its callback': {
     source:
@@ -1820,10 +2015,10 @@ const reportsEveryReason: Record<
     ],
   },
   'inside an array literal': {
-    source: 'function() { return [helper(this.a), this.b.trim()]; }',
+    source: 'function() { return [helper(this.a), this.b.normalize()]; }',
     reasons: [
       ['helper-call', 'helper(this.a)'],
-      ['method-call', 'this.b.trim()'],
+      ['method-call', 'this.b.normalize()'],
     ],
   },
   "inside a loop, whose own variable and break aren't reasons": {
@@ -1889,7 +2084,7 @@ for (let [name, { source, reasons }] of Object.entries(mustReject)) {
 tests['a rejected body reports every reason it holds'] = async (assert) => {
   let source = `computeVia (this: Invoice) {
     const rate = TAX_RATE;
-    return roundCurrency(this.subtotal * rate) + this.items.length;
+    return roundCurrency(this.subtotal * rate) + this.items.at(0);
   }`;
   let result = translateComputeVia(source);
   assert.strictEqual(result.status, 'rejected');
@@ -1902,7 +2097,7 @@ tests['a rejected body reports every reason it holds'] = async (assert) => {
       [
         ['free-variable', 'TAX_RATE'],
         ['helper-call', 'roundCurrency(this.subtotal * rate)'],
-        ['builtin-property', 'length'],
+        ['method-call', 'this.items.at(0)'],
       ],
       'each reason, with a span into the source as given, a method included',
     );

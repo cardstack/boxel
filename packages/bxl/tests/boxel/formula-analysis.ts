@@ -238,6 +238,28 @@ check('a range of a list leads to its elements', () => {
   ]);
 });
 
+check('the length of a list, or a search of it, reads no element', () => {
+  for (const source of [
+    'js_length(.items)',
+    'js_length(js_slice(.items; 0; 3))',
+    'js_includes(.items; "a")',
+  ]) {
+    const { reads, wholeReads, elementReads } = jqMode(source);
+    deepStrictEqual(reads, ['items'], source);
+    deepStrictEqual(wholeReads, [], source);
+    // An object's own `length` field is reached this way, by its type.
+    deepStrictEqual(elementReads, ['items'], source);
+  }
+});
+
+check("a translated slice leads to its list's elements", () => {
+  const { reads, wholeReads } = jqMode(
+    '[js_slice(.items; .from; 3)[] as $item | $item.price]',
+  );
+  deepStrictEqual(reads, ['from', 'items', 'items.price']);
+  deepStrictEqual(wholeReads, ['from']);
+});
+
 check('a list searched for in another reads it whole', () => {
   deepStrictEqual(jqMode('.items[.others]').wholeReads, ['items', 'others']);
   deepStrictEqual(jqMode('.items[[{sku: "a"}]]').wholeReads, ['items']);
