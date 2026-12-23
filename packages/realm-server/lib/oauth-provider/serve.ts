@@ -185,6 +185,7 @@ export function registerOAuthProviderRoutes(
       }),
       downloads: mcpDownloads,
       docs: loadMcpDocs(),
+      realmSecretSeed: consentDeps.realmSecretSeed,
     });
     router.post(
       MCP_RESOURCE_PATH,
