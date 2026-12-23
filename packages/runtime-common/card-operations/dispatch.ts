@@ -2651,11 +2651,12 @@ export class UnknownOperationFailure extends OperationFailure {
   }
 }
 
-// Whether an operation on `base` runs on this kind of target: a type is only
-// what a create mints from and a saved search runs on, and every other
-// behavior runs against a stored card or file.
+// Whether an operation on `base` runs on this kind of target: a create and a
+// saved search run on a type, which is only what a create mints from and a
+// search runs over, and every other behavior runs against a stored card or
+// file.
 function runsOn(target: OperationTarget, base: BaseOperation): boolean {
-  return target.kind !== 'type' || base === 'create' || base === 'query';
+  return (target.kind === 'type') === (base === 'create' || base === 'query');
 }
 
 function targetId(target: OperationTarget): string | undefined {

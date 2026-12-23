@@ -749,12 +749,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(error.meta.entry, 0);
         // It lists the names the caller may run there instead: the type's
         // declared operations and the built-ins a card carries, and none
-        // that is only ever declared.
+        // that is only ever declared or runs only on a type.
         let available = error.meta.available as string[];
         for (let name of ['escalate', 'addComment', 'read', 'update']) {
           assert.true(available.includes(name), `lists ${name}`);
         }
-        for (let name of ['unheardOf', 'explain', 'validate', 'callApi']) {
+        for (let name of [
+          'unheardOf',
+          'explain',
+          'validate',
+          'callApi',
+          'create',
+          'query',
+          'knownReviewers',
+        ]) {
           assert.false(available.includes(name), `leaves out ${name}`);
         }
       });
