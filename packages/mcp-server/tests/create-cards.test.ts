@@ -17,15 +17,18 @@ import {
 import type { McpCallReport, McpCaller, ToolContext } from '../src/types.ts';
 import {
   MAX_CREATED_CARDS,
+  MINTED_UNKNOWN_NEXT,
   createCardsTool,
 } from '../src/tools/create-cards.ts';
-import { RETRY_NEXT } from '../src/write-core.ts';
+import { RETRY_NEXT, UNKNOWN_NEXT } from '../src/write-core.ts';
 
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
 const NOTES = 'https://boxel.example/u/notes/';
 const PERSON = { module: `${NOTES}person`, name: 'Person' };
 
-type Answer = (input: RunOperationsInput) => Outcome<OperationsResults>;
+type Answer = (
+  input: RunOperationsInput,
+) => Outcome<OperationsResults> | Promise<Outcome<OperationsResults>>;
 
 // The realm as it answers a batch that names its cards' paths: each card at
 // its creation path.
@@ -45,6 +48,8 @@ async function create(
   answers: Answer[] = [atCreationPaths],
   // Whether the realm lists the workspace to the caller.
   reads = true,
+  // How long the call has before its time limit.
+  timeLeftMs = DEFAULT_LIMITS.callTimeoutMs,
 ) {
   let sent: RunOperationsInput[] = [];
   let listed: string[] = [];
@@ -72,7 +77,7 @@ async function create(
     }),
     limits: DEFAULT_LIMITS,
     docs: NO_DOCS,
-    deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+    deadline: Date.now() + timeLeftMs,
   };
   let result = await createCardsTool.call(args, WRITER, report, context);
   return {
@@ -211,6 +216,95 @@ test('a caller whose cards the realm names gets them at the paths it chose, each
       requested: 'Person/bob.json',
     },
   ]);
+});
+
+// The realm's hidden refusal of a batch naming paths, from a caller whose
+// cards it names.
+const hidden: Answer = () => ({ refused: 'not-found', message: 'hidden' });
+
+test('a caller whose cards the realm names is not sent again once the call has run out of time', async () => {
+  let slow: Answer = async (input) => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return hidden(input);
+  };
+  let { result, answer, sent } = await create(LINKED, [slow], false, 10);
+  assert.equal(sent.length, 1, 'the second send never went out');
+  assert.equal(result.isError, true);
+  assert.equal(answer.message, 'hidden');
+});
+
+// Such a call's cards land at paths it didn't name, so reading those finds
+// nothing: the model is told to look for them by type instead.
+test('a second send whose outcome is not known says the cards may be at paths the workspace chose', async () => {
+  let thrown = await create(
+    LINKED,
+    [
+      hidden,
+      () => {
+        throw new Error('connection reset');
+      },
+    ],
+    false,
+  );
+  assert.equal(thrown.answer.saved, 'unknown');
+  assert.equal(thrown.answer.next, MINTED_UNKNOWN_NEXT);
+  assert.equal(
+    (createCardsTool.timedOut!(thrown.report).structuredContent as any).next,
+    MINTED_UNKNOWN_NEXT,
+    'and so does the call answered at its time limit',
+  );
+
+  let unavailable = await create(
+    LINKED,
+    [hidden, () => ({ refused: 'unavailable', message: 'down' })],
+    false,
+  );
+  assert.equal(unavailable.answer.refused, 'unavailable');
+  assert.ok(unavailable.answer.next.startsWith(MINTED_UNKNOWN_NEXT));
+
+  // A call that named its paths says to read them.
+  let named = await create(LINKED, [
+    () => {
+      throw new Error('connection reset');
+    },
+  ]);
+  assert.equal(named.answer.next, UNKNOWN_NEXT);
+  assert.equal(
+    (createCardsTool.timedOut!(named.report).structuredContent as any).next,
+    UNKNOWN_NEXT,
+  );
+});
+
+test('a field of many links sent as a list goes as one numbered link per card', async () => {
+  let { sent, answer } = await create({
+    workspace: NOTES,
+    cards: [
+      { path: 'Person/ada.json', type: PERSON },
+      { path: 'Person/bob.json', type: PERSON },
+      {
+        path: 'Person/cy.json',
+        type: PERSON,
+        relationships: {
+          friends: {
+            data: [
+              { lid: 'Person/bob' },
+              { type: 'card', id: `${NOTES}Person/existing` },
+              { lid: 'Person/ada.json' },
+            ],
+          },
+          friend: { data: { lid: 'Person/ada' } },
+        },
+      },
+    ],
+  });
+  assert.equal(answer.checks, 'ok');
+  let entries = sent[0].body['boxel:operations'] as any[];
+  assert.deepEqual(entries[2].data.relationships, {
+    'friends.0': { data: { type: 'card', lid: 'Person/bob.json' } },
+    'friends.1': { data: { type: 'card', id: `${NOTES}Person/existing` } },
+    'friends.2': { data: { type: 'card', lid: 'Person/ada.json' } },
+    friend: { data: { type: 'card', lid: 'Person/ada.json' } },
+  });
 });
 
 test('a caller refused again without paths is answered the first refusal', async () => {

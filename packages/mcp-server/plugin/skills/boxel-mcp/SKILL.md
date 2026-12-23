@@ -36,7 +36,7 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 - A write is saved when its call returns, and answers `saved` apart from `checks`, how indexing went. Never send a saved write again.
 - Follow `next`. On `errors`, fix what they name with the file's exact current text, then check again; after three rounds, show the user.
 - On `pending`, call `boxel_check` with the writeId; don't write again. On `saved: 'unknown'`, read the file before retrying.
-- Create new cards with `boxel_create_cards`, all in one call. Use `boxel_create_files` for `.gts` and other files, or when a new card type and its cards must be saved together.
+- Create cards of types that exist with `boxel_create_cards`, all in one call. Use `boxel_create_files` for `.gts` and other files, or when a new card type and its cards must be saved together.
 - Read `boxel_card_schema` for a card's type first and send only the fields it lists: an attribute the type doesn't declare is dropped without an error.
 - Create every new file of a change in one `boxel_create_files` call, and put every change to one file in one `boxel_edit_file` call. The skills show scripts that loop over writes; here, batch them.
 - `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing; files `boxel_create_files` autofix changed come back in `fixed` as saved, so edit from that text.

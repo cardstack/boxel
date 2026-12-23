@@ -45,11 +45,12 @@ const MCP = buildRegistry(SERVER).find(
 ) as OAuthResource;
 
 const PERSON_MODULE = `
-  import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+  import { contains, field, linksTo, linksToMany, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   export class Person extends CardDef {
     @field firstName = contains(StringField);
     @field friend = linksTo(() => Person);
+    @field friends = linksToMany(() => Person);
   }
 `;
 
@@ -193,6 +194,38 @@ module(basename(import.meta.filename), function (hooks) {
       new URL(link, `${REALM}people/bob`).href,
       `${REALM}people/ada`,
       "Bob's friend is the card created beside him",
+    );
+  });
+
+  test('links a field of many links, sent as a list, to the cards created beside it', async function (assert) {
+    let { isError, answer } = await create(WRITER, {
+      workspace: REALM,
+      cards: [
+        { path: 'crowd/ada.json', type: PERSON },
+        { path: 'crowd/bob.json', type: PERSON },
+        {
+          path: 'crowd/cy.json',
+          type: PERSON,
+          relationships: {
+            friends: {
+              data: [{ lid: 'crowd/bob.json' }, { lid: 'crowd/ada' }],
+            },
+          },
+        },
+      ],
+    });
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    let relationships = stored('crowd/cy.json')?.data.relationships;
+    assert.deepEqual(
+      [0, 1].map(
+        (index) =>
+          new URL(
+            relationships[`friends.${index}`].links.self,
+            `${REALM}crowd/cy`,
+          ).href,
+      ),
+      [`${REALM}crowd/bob`, `${REALM}crowd/ada`],
+      "Cy's friends are the cards created beside him, in the order sent",
     );
   });
 

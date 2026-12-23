@@ -12,7 +12,9 @@
 // Such a batch writes nothing, so when the realm won't list the workspace to
 // the caller either, the tool sends it once more without paths, and answers
 // each card's path with the one it asked for. A retry of that
-// call creates the cards again, which its description says.
+// call creates the cards again, which its description says, and an outcome
+// that isn't known says to look for the cards by type, since reading the
+// paths the call named won't find them.
 
 import type {
   JsonApiResource,
@@ -23,6 +25,7 @@ import type {
 } from '../realm-access.ts';
 import { isRealmRefusal } from '../realm-access.ts';
 import type { McpCaller, McpTool } from '../types.ts';
+import type { McpCallReport } from '../types.ts';
 import { refusedResult } from '../tool-results.ts';
 import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
 
@@ -32,6 +35,15 @@ export const CREATE_CARDS_TOOL_NAME = 'boxel_create_cards';
 export const MAX_CREATED_CARDS = 50;
 
 const TITLE = 'Create cards';
+
+// What the model is told when a send the realm names the cards of may or may
+// not have saved them: at paths the call didn't name, so reading those finds
+// nothing.
+export const MINTED_UNKNOWN_NEXT =
+  "The cards may have been saved at paths the workspace chose, not the ones you named. Search for them by type before retrying, and don't create them again unless the user agrees.";
+
+// The calls whose cards the realm is naming, from when that send starts.
+const minting = new WeakSet<McpCallReport>();
 
 interface CardInput {
   // The card's file in the workspace, ending `.json`.
@@ -48,11 +60,13 @@ export const createCardsTool: McpTool = {
     title: TITLE,
     description: [
       `Creates new cards in one workspace, up to ${MAX_CREATED_CARDS} in one call, all or nothing: if the workspace refuses one card, none is saved. Send all the cards you mean to create in one call, never one call per card.`,
+      'Use it for cards of types that exist. Use `boxel_create_files` for `.gts` and other files, or when a new card type and its cards must be saved together.',
       'Each card names its `path` in the workspace (such as `Person/ada.json`), its `type` (`module` and `name`, as `boxel_card_schema` and `boxel_read_card` give them), and its `attributes` and `relationships`.',
       'Rules:',
-      '- To link to a card created in the same call, set the relationship\'s `data` to `{ "lid": "<its path>" }`. To link to a card that exists, set `links.self` to its URL.',
+      "- Read `boxel_card_schema` for each type first and send only the fields it lists: an attribute the type doesn't declare is dropped without an error.",
+      '- To link to a card created in the same call, set the relationship\'s `data` to `{ "lid": "<its path>" }`, or for a field of many links, to a list of them. To link to a card that exists, set `links.self` to its URL.',
       '- The answer lists what was `saved`, each card with its `path` and `contentVersion`, apart from how indexing went (`checks`, `errors`, `next`). Never send a saved card again.',
-      "- A card at a path that holds one already is refused `already-exists`: if you were retrying, your earlier call saved it. Read it; don't create it again.",
+      "- A card at a path that holds one already is refused `already-exists`: if you were retrying, your earlier call saved it. Read it; don't create it again. To change a card that exists, use `boxel_edit_file`.",
       '- Some workspaces choose the paths of the cards you create. Then each saved card gives the path you asked for as `requested`, and calling again creates the cards again: read them before retrying.',
       '- Fix `errors` at most three rounds, then show the user.',
       '- Read `boxel_docs` topic `boxel-mcp` for how writing works.',
@@ -97,7 +111,7 @@ export const createCardsTool: McpTool = {
               relationships: {
                 type: 'object',
                 description:
-                  'Its links to other cards, by field: `{ "data": { "lid": "<path>" } }` for a card in this call, `{ "links": { "self": "<url>" } }` for one that exists.',
+                  'Its links to other cards, by field: `{ "data": { "lid": "<path>" } }` for a card in this call, `{ "links": { "self": "<url>" } }` for one that exists, and `{ "data": [{ "lid": "<path>" }, …] }` for a field of many links.',
               },
             },
             required: ['path', 'type'],
@@ -129,6 +143,8 @@ export const createCardsTool: McpTool = {
     return await saveThenCheck(context, caller, report, {
       workspace,
       kind: 'card',
+      unknownNext: () =>
+        minting.has(report) ? MINTED_UNKNOWN_NEXT : undefined,
       files: cards.map((card) => ({
         path: card.file,
         bytes: Buffer.byteLength(
@@ -164,7 +180,12 @@ export const createCardsTool: McpTool = {
         // `not-found`, since it tells such a caller nothing of what the
         // workspace holds. Sent again without them: refused the same way, the
         // caller may not create these cards at all, and the first refusal
-        // says so in the terms of the call they made.
+        // says so in the terms of the call they made. Not sent once the call
+        // has been answered, as the write core sends nothing then either.
+        if (Date.now() >= context.deadline) {
+          return named;
+        }
+        minting.add(report);
         let minted = await send(false);
         if (hiddenRefusal(minted)) {
           return named;
@@ -173,7 +194,11 @@ export const createCardsTool: McpTool = {
       },
     });
   },
-  timedOut: writeTimedOut,
+  timedOut: (report) =>
+    writeTimedOut(
+      report,
+      minting.has(report) ? MINTED_UNKNOWN_NEXT : undefined,
+    ),
 };
 
 // Each card as one create in the batch. With `namesPaths`, each is created at
@@ -220,7 +245,9 @@ function resourceOf(
 // The relationships with each link to a card of this call (`data.lid`, its
 // path, with or without `.json`) naming that card as the batch knows it. A
 // `lid` naming no card of the call is left as written, for the realm to
-// refuse.
+// refuse. A field of many links sent as a list (`data: [...]`) goes as one
+// `field.N` relationship per link, the one way the batch takes a `lid` in
+// such a field.
 function linkedBy(
   relationships: Record<string, unknown> | undefined,
   lids: ReadonlyMap<string, string>,
@@ -236,17 +263,18 @@ function linkedBy(
     return lid === undefined ? data : { type: 'card', ...data, lid };
   };
   return Object.fromEntries(
-    Object.entries(relationships).map(([field, relationship]) => [
-      field,
-      isRecord(relationship) && relationship.data !== undefined
-        ? {
-            ...relationship,
-            data: Array.isArray(relationship.data)
-              ? relationship.data.map(link)
-              : link(relationship.data),
-          }
-        : relationship,
-    ]),
+    Object.entries(relationships).flatMap(([field, relationship]) => {
+      if (!isRecord(relationship) || relationship.data === undefined) {
+        return [[field, relationship]];
+      }
+      if (Array.isArray(relationship.data)) {
+        return relationship.data.map((data, index) => [
+          `${field}.${index}`,
+          { data: link(data) },
+        ]);
+      }
+      return [[field, { ...relationship, data: link(relationship.data) }]];
+    }),
   );
 }
 
