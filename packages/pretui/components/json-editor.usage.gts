@@ -125,8 +125,8 @@ class JsonEditorUsage extends Component {
         <Args.Object
           @name='json'
           @value={{this.json}}
-          @description='Starting document as text. Parsed once; the editor owns
-          it from the first edit onward.'
+          @description='Starting document as text. Followed until the first
+          edit; the editor owns it from then on.'
           @hideControls={{true}}
         />
         <Args.Object
@@ -187,7 +187,8 @@ class JsonEditorUsage extends Component {
         <Args.Action
           @name='onIssue'
           @description='Fires when an edit is rejected or degraded — an
-          unreadable number, a duplicate property name, a lossy type change.'
+          unreadable number, a duplicate property name, a lossy type change,
+          text in the paste box that does not parse when it loses focus.'
           @hideControls={{true}}
         />
       </:api>

@@ -436,6 +436,17 @@ class Harness {
   };
 }
 
+/** The paste box is read on a timer after it loses focus. */
+async function blurSeed(): Promise<void> {
+  await blur('[data-test-pretui-json-seed]');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await settled();
+}
+
+class Toggle {
+  @tracked open = true;
+}
+
 function rows(selector: string): HTMLElement[] {
   return Array.from(document.querySelectorAll(selector)) as HTMLElement[];
 }
@@ -739,7 +750,7 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     await fillIn('[data-test-pretui-json-seed]', '1');
     assert.ok(document.querySelector('[data-test-pretui-json-seed]'), 'still typing');
     await fillIn('[data-test-pretui-json-seed]', '123');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     assert.strictEqual(state.lastJson, '123', 'the whole number commits on blur');
   });
 
@@ -749,7 +760,7 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
       <template><JsonEditor @onChange={{state.onChange}} /></template>,
     );
     await fillIn('[data-test-pretui-json-seed]', '{"a":}');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     const seed = document.querySelector('[data-test-pretui-json-seed]');
     assert.strictEqual(seed?.getAttribute('aria-invalid'), 'true', 'the paste box is marked invalid');
     const parsed = parseJson('{"a":}');
@@ -763,7 +774,76 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
       .map((id) => document.getElementById(id)?.textContent ?? '')
       .join(' ');
     assert.true(expected !== '' && description.includes(expected), `the parser's message is shown: ${expected}`);
+    assert.true(
+      seed?.closest('[data-test-pretui-textarea]')?.querySelector('[aria-live="polite"]')?.textContent?.includes(expected),
+      'in a live region, so it is announced',
+    );
     assert.strictEqual(state.lastJson, undefined, 'and nothing was emitted');
+  });
+
+  test('text in the paste box that does not parse on blur reaches @onIssue once per blur', async function (assert) {
+    const state = new Harness();
+    await render(<template><JsonEditor @onChange={{state.onChange}} @onIssue={{state.onIssue}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '{"a":}');
+    await blurSeed();
+    assert.strictEqual(state.issues, 1, 'reported on blur');
+  });
+
+  test('@json that does not parse is not reported to @onIssue when nothing was typed', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1,}';
+    await render(<template><JsonEditor @json={{state.json}} @onIssue={{state.onIssue}} /></template>);
+    await focus('[data-test-pretui-json-seed]');
+    await blurSeed();
+    assert.strictEqual(state.issues, 0);
+  });
+
+  test('leaving the repair box without typing does not keep its error for a later @json', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1,}';
+    await render(<template><JsonEditor @json={{state.json}} /></template>);
+    await focus('[data-test-pretui-json-seed]');
+    await blurSeed();
+    state.json = '';
+    await settled();
+    const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed.value, '', 'the box is empty');
+    assert.strictEqual(seed.getAttribute('aria-invalid'), null, 'and not marked invalid');
+  });
+
+  test('closing the editor with a number in the paste box neither throws nor emits', async function (assert) {
+    const state = new Harness();
+    const toggle = new Toggle();
+    await render(
+      <template>
+        {{#if toggle.open}}<JsonEditor @onChange={{state.onChange}} />{{/if}}
+      </template>,
+    );
+    await fillIn('[data-test-pretui-json-seed]', '12');
+    toggle.open = false;
+    await settled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.strictEqual(state.lastJson, undefined, 'nothing was emitted');
+  });
+
+  test('@json that loads a document while a number is in the paste box keeps the document', async function (assert) {
+    const state = new Harness();
+    state.json = '';
+    await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '12');
+    state.json = '{"a":1}';
+    await settled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await settled();
+    assert.ok(document.querySelector('[role="treegrid"]'), 'the loaded document is shown');
+    assert.strictEqual(state.lastJson, undefined, 'and the number was not emitted over it');
+    state.json = '';
+    await settled();
+    assert.strictEqual(
+      (document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement).value,
+      '',
+      'nor does it come back when @json is blank again',
+    );
   });
 
   test('after a paste, typing in a search box keeps focus in the search box', async function (assert) {
@@ -813,7 +893,7 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(rows('[data-test-pretui-json-seed]').length, 2, 'both editors show the paste box');
   });
 
-  test('emptying a filtered document never moves focus to the paste box later', async function (assert) {
+  test('emptying a filtered document shows the paste box and moves focus into it', async function (assert) {
     const state = new Harness();
     state.json = '{"a":1}';
     state.query = 'a';
@@ -823,15 +903,9 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
       </template>,
     );
     await click('[data-json-action="remove"]');
-    assert.true(
-      document.querySelector('[data-test-pretui-json-editor]')?.textContent?.includes('This document is empty.'),
-      'the notice says the document is empty',
-    );
-    state.query = '';
-    await settled();
     const seed = document.querySelector('[data-test-pretui-json-seed]');
-    assert.ok(seed, 'clearing the search shows the paste box');
-    assert.notStrictEqual(document.activeElement, seed, 'without taking focus');
+    assert.ok(seed, 'the paste box shows under the filter');
+    assert.strictEqual(document.activeElement, seed, 'and takes focus');
   });
 
   test('a draft in the paste box does not come back after undo empties the document again', async function (assert) {
@@ -842,7 +916,7 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     );
     await click('[data-json-action="remove"]');
     await fillIn('[data-test-pretui-json-seed]', '{"x":');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     await click('[data-test-pretui-json-undo]');
     await click('[data-json-action="remove"]');
     const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
@@ -870,11 +944,11 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
       <template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>,
     );
     await fillIn('[data-test-pretui-json-seed]', '{}');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     assert.strictEqual(state.lastJson, undefined, '{} on an empty object changes nothing');
     assert.strictEqual((document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement).value, '', 'and leaves no draft');
     await fillIn('[data-test-pretui-json-seed]', '[]');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     assert.strictEqual(state.lastJson, '[]', '[] turns the document into an array');
   });
 
@@ -900,7 +974,7 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     state.json = '{"a":1,}';
     await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
     await fillIn('[data-test-pretui-json-seed]', '{}');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     assert.strictEqual(state.lastJson, '{}', 'the repair is emitted');
     assert.true(
       (document.querySelector('[data-test-pretui-json-undo]') as HTMLButtonElement).disabled,
@@ -913,7 +987,7 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     state.json = '{"a":1,}';
     await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
     await fillIn('[data-test-pretui-json-seed]', '');
-    await blur('[data-test-pretui-json-seed]');
+    await blurSeed();
     const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
     assert.strictEqual(seed.value, '{"a":1,}', 'the text the caller still holds is back');
     assert.strictEqual(seed.getAttribute('aria-invalid'), 'true', 'with its error');
@@ -945,17 +1019,48 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(state.lastJson, '{}', 'and the removed entry does not come back');
   });
 
-  test('emptying a filtered document moves focus to Undo', async function (assert) {
+  test('with <:empty>, emptying the document moves focus to Undo', async function (assert) {
     const state = new Harness();
     state.json = '{"a":1}';
-    state.query = 'a';
     await render(
       <template>
-        <JsonEditor @json={{state.json}} @query={{state.query}} @expandAll={{true}} @onChange={{state.onChange}} />
+        <JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}}>
+          <:empty><p>Nothing here.</p></:empty>
+        </JsonEditor>
       </template>,
     );
     await click('[data-json-action="remove"]');
     assert.strictEqual(document.activeElement, document.querySelector('[data-test-pretui-json-undo]'));
+  });
+
+  for (const query of ['', 'a']) {
+    test(`Undo and Redo that disable themselves move focus to a row or the paste box (query '${query}')`, async function (assert) {
+      const state = new Harness();
+      state.json = '{"a":1,"b":2}';
+      state.query = query;
+      await render(
+        <template>
+          <JsonEditor @json={{state.json}} @query={{state.query}} @expandAll={{true}} @onChange={{state.onChange}} />
+        </template>,
+      );
+      await click('[data-json-action="remove"]');
+      await click('[data-test-pretui-json-undo]');
+      assert.strictEqual(document.activeElement?.getAttribute('role'), 'row', 'Undo hands focus to a row');
+      await click('[data-test-pretui-json-redo]');
+      assert.strictEqual(document.activeElement?.getAttribute('role'), 'row', 'and so does Redo');
+    });
+  }
+
+  test('a Redo that empties the document and disables itself moves focus into the paste box', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1}';
+    await render(
+      <template><JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}} /></template>,
+    );
+    await click('[data-json-action="remove"]');
+    await click('[data-test-pretui-json-undo]');
+    await click('[data-test-pretui-json-redo]');
+    assert.strictEqual(document.activeElement, document.querySelector('[data-test-pretui-json-seed]'));
   });
 
   test('emptying the document after focus already fell to the page moves focus into the paste box', async function (assert) {
@@ -970,20 +1075,13 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(document.activeElement, document.querySelector('[data-test-pretui-json-seed]'));
   });
 
-  test('a read-only or filtered blank document shows the parse error for @json that does not parse', async function (assert) {
-    await render(
-      <template>
-        <div data-test-a><JsonEditor @json='{"a":1,}' @readonly={{true}} /></div>
-        <div data-test-b><JsonEditor @json='{"a":1,}' @query='a' /></div>
-      </template>,
-    );
+  test('a read-only blank document shows the parse error for @json that does not parse', async function (assert) {
+    await render(<template><JsonEditor @json='{"a":1,}' @readonly={{true}} /></template>);
     const parsed = parseJson('{"a":1,}');
     const expected = parsed.ok ? '' : (parsed.diagnostics[0]?.message ?? '');
-    for (const sel of ['[data-test-a]', '[data-test-b]']) {
-      const text = document.querySelector(sel)?.textContent ?? '';
-      assert.true(expected !== '' && text.includes(expected), `${sel} gives the parser's message`);
-      assert.false(text.includes('This document is empty.'), `${sel} does not call it empty`);
-    }
+    const text = document.querySelector('[data-test-pretui-json-editor]')?.textContent ?? '';
+    assert.true(expected !== '' && text.includes(expected), "it gives the parser's message");
+    assert.false(text.includes('This document is empty.'), 'and does not call it empty');
   });
 
   test('a readonly editor navigates and copies but never edits', async function (assert) {
