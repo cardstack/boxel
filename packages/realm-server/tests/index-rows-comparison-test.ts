@@ -24,6 +24,7 @@ interface Row {
   contentHash: string;
   lastModified: number;
   error: { status: number; message: string } | null;
+  diagnostics: Record<string, unknown>;
 }
 
 function person(overrides: Partial<Row> = {}): Row {
@@ -37,6 +38,7 @@ function person(overrides: Partial<Row> = {}): Row {
     contentHash: 'hash-1',
     lastModified: 1,
     error: null,
+    diagnostics: {},
     ...overrides,
   };
 }
@@ -91,7 +93,32 @@ module(basename(import.meta.filename), function (hooks) {
           JSON.stringify({
             indexedAt: ++visits,
             brokenLinks: row.brokenLinks,
+            ...row.diagnostics,
           }),
+        ],
+      },
+    );
+  }
+
+  // Commits a row to another realm on the server, or a file row to this one.
+  async function indexTarget(
+    type: 'instance' | 'file',
+    realmURL: string,
+    path: string,
+    id = `${realmURL}${path}`,
+  ) {
+    let url = `${realmURL}${path}`;
+    await dbAdapter.execute(
+      `INSERT INTO boxel_index
+         (url, file_alias, type, generation, realm_url, pristine_doc)
+       VALUES ($1, $2, $3, 1, $4, $5::jsonb)`,
+      {
+        bind: [
+          url,
+          url.replace(/\.json$/, ''),
+          type,
+          realmURL,
+          JSON.stringify({ id }),
         ],
       },
     );
@@ -220,26 +247,61 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a card that starts to error is reported with its status, not its message', async function (assert) {
     await index(card, person());
-    await index(otherCard, person({ error: { status: 500, message: 'old' } }));
+    let failing = person({ error: { status: 500, message: 'old' } });
+    await index(otherCard, failing);
     let comparison = await compareAfter(async () => {
       await index(
         card,
         person({ error: { status: 404, message: 'secret text' } }),
       );
-      // Still failing the same way, in other words.
-      await index(
-        otherCard,
-        person({ error: { status: 500, message: 'new' } }),
-      );
+      await index(otherCard, failing);
     });
     assert.false(isUnchanged(comparison));
     assert.deepEqual(comparison.newlyInError, [
       { url: card, error: { type: 'instance-error', status: 404 } },
     ]);
-    assert.strictEqual(comparison.same, 1);
+    assert.strictEqual(comparison.same, 1, 'the other still fails as it did');
     let text = describeComparison(comparison);
     assert.true(text.includes(`${card} [404]`));
     assert.false(text.includes('secret text'));
+  });
+
+  test('a card that fails with another message is different', async function (assert) {
+    await index(card, person({ error: { status: 500, message: 'old text' } }));
+    let comparison = await compareAfter(() =>
+      index(card, person({ error: { status: 500, message: 'new text' } })),
+    );
+    assert.false(isUnchanged(comparison));
+    assert.deepEqual(comparison.changed, [
+      { url: card, differences: [{ column: 'error_doc', path: 'message' }] },
+    ]);
+    assert.false(/old text|new text/.test(describeComparison(comparison)));
+  });
+
+  test('a card whose index visit failed is not compared', async function (assert) {
+    // The index keeps the earlier row when a visit fails for the environment's
+    // reasons, and stamps the attempt's time on it.
+    let kept = person({
+      diagnostics: { transientRenderFailure: ['instance'] },
+    });
+    for (let [was, is] of [
+      [person(), kept],
+      [kept, person()],
+    ]) {
+      await index(card, was);
+      let comparison = await compareAfter(() => index(card, is));
+      assert.false(isUnchanged(comparison));
+      assert.deepEqual(comparison.visitFailed, [card]);
+      assert.strictEqual(comparison.reindexed, 0);
+      assert.strictEqual(comparison.same, 0);
+      assert.true(describeComparison(comparison).includes('visit failed'));
+    }
+    // A verdict on the file's row says nothing about the card's.
+    await index(card, person());
+    let fileOnly = await compareAfter(() =>
+      index(card, person({ diagnostics: { gatewayFailure: ['file'] } })),
+    );
+    assert.true(isUnchanged(fileOnly));
   });
 
   test('a card that disappears is missing, and one that appears is new', async function (assert) {
@@ -298,6 +360,45 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(lostCard.changed, [
       { url: card, differences: [{ column: 'deps', path: '', url: theme }] },
     ]);
+  });
+
+  test('a card or file the card reads through another one is not a module', async function (assert) {
+    let otherRealm = 'http://other-realm/';
+    let prefixRealm = 'http://prefix-realm/';
+    await indexTarget('instance', otherRealm, 'Theme/1.json');
+    await indexTarget('file', otherRealm, 'logo.png');
+    await indexTarget('file', otherRealm, 'theme.gts');
+    await indexTarget(
+      'instance',
+      prefixRealm,
+      'Skill/1.json',
+      '@cardstack/prefixed/Skill/1',
+    );
+    await indexTarget('file', prefixRealm, 'SKILL.md');
+    let targets = [
+      '@cardstack/prefixed/SKILL.md',
+      '@cardstack/prefixed/Skill/1',
+      `${otherRealm}Theme/1`,
+      `${otherRealm}logo.png`,
+    ];
+    let imported = [
+      '@cardstack/prefixed/skill',
+      `${otherRealm}theme`,
+      'https://esm.run/chess@8.7.3',
+    ];
+    await index(card, person({ deps: [...targets, ...imported] }));
+    let comparison = await compareAfter(() =>
+      index(card, person({ deps: [] })),
+    );
+    assert.false(isUnchanged(comparison));
+    assert.deepEqual(
+      comparison.changed.flatMap((c) => c.differences.map((d) => d.url)).sort(),
+      [...targets].sort(),
+    );
+    assert.deepEqual(
+      comparison.modules.map((m) => m.module).sort(),
+      [...imported].sort(),
+    );
   });
 
   test('the spelling of a card the browser read is not a difference', async function (assert) {

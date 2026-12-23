@@ -1,8 +1,8 @@
 import {
   param,
   query,
-  type BrokenLinkSummary,
   type DBAdapter,
+  type Diagnostics,
   type SerializedError,
 } from '@cardstack/runtime-common';
 import {
@@ -17,19 +17,33 @@ import {
   INDEX_WRITING_JOB_TYPES,
   indexingConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/indexing';
+import { verdictCoversRow } from '@cardstack/runtime-common/index-writer';
 import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
 
 // Compares a realm's committed card rows with the rows it had earlier, so a
 // change to its definitions can show that its cards still index the same.
 // `scripts/compare-index-rows.ts` is the command over it.
 
-// A realm's card rows, each as `compareIndexResults` reads one, by the URL of
-// the card's file. It holds the cards' contents, so it never leaves the
-// developer's machine.
+// A realm's card rows by the URL of the card's file. It holds the cards'
+// contents, so it never leaves the developer's machine.
 export interface RecordedIndexRows {
   realmURL: string;
   recordedAt: string;
-  cards: Record<string, BrowserIndexResult>;
+  cards: Record<string, RecordedCard>;
+  // The `deps` entries of those rows that name a card or a file. The others
+  // name modules.
+  cardAndFileDeps: string[];
+}
+
+interface RecordedCard {
+  // The row as `compareIndexResults` reads one.
+  result: BrowserIndexResult;
+  // The message of a row in error, which `result` leaves out.
+  errorMessage?: string;
+  // Whether the card's last index visit failed for the environment's reasons,
+  // such as a timeout. The row then says nothing about the current
+  // definitions: the index keeps what an earlier visit gave.
+  visitFailed: boolean;
 }
 
 interface CardDifferences {
@@ -51,6 +65,10 @@ export interface IndexRowsComparison {
   // Cards whose own file changed, or whose row doesn't say which bytes it was
   // built from. Their rows can't be compared.
   sourceChanged: string[];
+  // Cards whose last index visit, on either side, failed for the environment's
+  // reasons. Their rows can't be compared either, and don't count as
+  // re-indexed.
+  visitFailed: string[];
   changed: CardDifferences[];
   // Differences in the shapes that reading JavaScript's `undefined` as `null`
   // produces (ADR 069 §1.4). No browser row says whether such a read happened,
@@ -72,10 +90,7 @@ interface CardRow {
   source_content_hash: string | null;
   has_error: boolean;
   error_doc: SerializedError | null;
-  diagnostics: {
-    indexedAt?: number;
-    brokenLinks?: BrokenLinkSummary[];
-  } | null;
+  diagnostics: Diagnostics | null;
 }
 
 // Reads the realm's committed card rows. It refuses while an index pass is
@@ -114,8 +129,68 @@ export async function readIndexRows(
   return {
     realmURL,
     recordedAt: new Date().toISOString(),
-    cards: Object.fromEntries(rows.map((row) => [row.url, toResult(row)])),
+    cards: Object.fromEntries(
+      rows.map((row) => [
+        row.url,
+        {
+          result: toResult(row),
+          ...(row.has_error ? { errorMessage: row.error_doc?.message } : {}),
+          visitFailed: verdictCoversRow(
+            row.diagnostics ?? undefined,
+            'instance',
+          ),
+        },
+      ]),
+    ),
+    cardAndFileDeps: await cardAndFileDeps(dbAdapter, rows),
   };
+}
+
+// The rows' deps that name a card or a file. A card is spelled with `.json`,
+// or without an extension as a module is, so the index says which one a dep
+// is: it holds a row for each card and file of every realm on the server, and
+// a module's row is under its URL with the extension. A link's target is a
+// card or file with or without a row, since the link can be broken.
+async function cardAndFileDeps(
+  dbAdapter: DBAdapter,
+  rows: CardRow[],
+): Promise<string[]> {
+  // The index keys a row by URL, and a dep in a realm with a prefix is spelled
+  // with the prefix, as the ids of the realm's cards are.
+  let prefixed = (await query(dbAdapter, [
+    `SELECT DISTINCT ON (realm_url) realm_url, url, pristine_doc->>'id' AS id
+     FROM boxel_index
+     WHERE type = 'instance' AND pristine_doc->>'id' LIKE '@%'
+     ORDER BY realm_url, url`,
+  ])) as { realm_url: string; url: string; id: string }[];
+  let prefixes = prefixed.map(({ realm_url, url, id }) => {
+    let path = url.slice(realm_url.length).replace(/\.json$/, '');
+    return { prefix: id.slice(0, -path.length), realmURL: realm_url };
+  });
+  let toURL = (dep: string) => {
+    let match = prefixes.find(({ prefix }) => dep.startsWith(prefix));
+    return match ? match.realmURL + dep.slice(match.prefix.length) : dep;
+  };
+  let deps = [...new Set(rows.flatMap((row) => row.deps ?? []))];
+  let indexed = (await query(dbAdapter, [
+    `SELECT DISTINCT url FROM boxel_index
+     WHERE type IN ('instance', 'file') AND url IN (
+       SELECT jsonb_array_elements_text(`,
+    param(
+      JSON.stringify(deps.flatMap((dep) => [toURL(dep), `${toURL(dep)}.json`])),
+    ),
+    `::jsonb))`,
+  ])) as { url: string }[];
+  let targets = new Set([
+    ...indexed.map(({ url }) => url),
+    ...rows.flatMap((row) => row.relationship_deps ?? []).map(toURL),
+  ]);
+  return deps.filter(
+    (dep) =>
+      dep.endsWith('.json') ||
+      targets.has(toURL(dep)) ||
+      targets.has(`${toURL(dep)}.json`),
+  );
 }
 
 function toResult(row: CardRow): BrowserIndexResult {
@@ -170,18 +245,30 @@ export function compareIndexRows(
     newlyInError: [],
     noLongerInError: [],
     sourceChanged: [],
+    visitFailed: [],
     changed: [],
     undefinedShaped: [],
     modules: [],
   };
+  let notModules = new Set([
+    ...before.cardAndFileDeps,
+    ...after.cardAndFileDeps,
+  ]);
+  let isModule = (dep: string) => !notModules.has(dep);
   let modules = new Map<string, IndexRowsComparison['modules'][number]>();
-  for (let [url, was] of Object.entries(before.cards)) {
-    let is = after.cards[url];
-    if (!is) {
+  for (let [url, recorded] of Object.entries(before.cards)) {
+    let current = after.cards[url];
+    if (!current) {
       result.missing.push(url);
       continue;
     }
     result.compared++;
+    if (recorded.visitFailed || current.visitFailed) {
+      result.visitFailed.push(url);
+      continue;
+    }
+    let was = recorded.result;
+    let is = current.result;
     if (is.indexedAt !== was.indexedAt) {
       result.reindexed++;
     }
@@ -193,11 +280,13 @@ export function compareIndexRows(
       result.noLongerInError.push(url);
       continue;
     }
-    let isModule = moduleTest([was, is], [before, after]);
     let { verdict, differences } = compareRows(was, is, isModule);
     if (verdict === 'superseded') {
       result.sourceChanged.push(url);
       continue;
+    }
+    if (recorded.errorMessage !== current.errorMessage) {
+      differences.push({ column: 'error_doc', path: 'message' });
     }
     let changed: IndexResultDifference[] = [];
     let undefinedShaped: IndexResultDifference[] = [];
@@ -211,14 +300,6 @@ export function compareIndexRows(
         let entry = modules.get(key) ?? { module: dep, change, cards: 0 };
         entry.cards++;
         modules.set(key, entry);
-      } else if (
-        column === 'deps' &&
-        dep &&
-        readsCard(was, dep) &&
-        readsCard(is, dep)
-      ) {
-        // The same card in its other spelling.
-        continue;
       } else if (code === 'undefined-read') {
         undefinedShaped.push(difference);
       } else {
@@ -291,37 +372,6 @@ function compareRows(
   };
 }
 
-// Whether a dep of a card, given its two rows, names a module. A card or file
-// dep is spelled with `.json`, or without an extension as a module is. The
-// second form is told apart by its `.json` twin, by being one of the card's
-// own links, or by being a card of the realm. A card in another realm that has
-// none of these reads as a module, and is listed as one.
-function moduleTest(
-  results: BrowserIndexResult[],
-  rows: RecordedIndexRows[],
-): (dep: string) => boolean {
-  let links = results.flatMap((result) =>
-    result.kind === 'card' ? (result.relationshipLinks ?? []) : [],
-  );
-  let cardDeps = new Set([
-    ...links,
-    ...results.flatMap(({ deps }) => deps.filter((d) => d.endsWith('.json'))),
-  ]);
-  return (dep) =>
-    !dep.endsWith('.json') &&
-    !cardDeps.has(dep) &&
-    !cardDeps.has(`${dep}.json`) &&
-    !rows.some(({ cards }) => cards[`${dep}.json`]);
-}
-
-// Whether a result's deps hold the card or file `dep`. A card is in them with
-// `.json`, without it, or both, depending on which cards the tab had already
-// loaded, so its spelling differs between two visits that read the same cards.
-function readsCard({ deps }: BrowserIndexResult, dep: string): boolean {
-  let id = dep.replace(/\.json$/, '');
-  return deps.includes(id) || deps.includes(`${id}.json`);
-}
-
 // Whether the comparison shows that no card changed. Module changes don't
 // count against it. A comparison in which no card was indexed again shows
 // nothing.
@@ -367,6 +417,10 @@ export function describeComparison(comparison: IndexRowsComparison): string {
     ...list(
       `Not compared, the card's own file changed (${comparison.sourceChanged.length})`,
       comparison.sourceChanged,
+    ),
+    ...list(
+      `Not compared, the card's last index visit failed for the environment's reasons (${comparison.visitFailed.length})`,
+      comparison.visitFailed,
     ),
     ...list(
       `Different (${comparison.changed.length})`,
