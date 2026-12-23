@@ -295,7 +295,13 @@ export default class SheetResults extends Component<Signature> {
     if (!this.args.showHeader || this.args.isCompact) {
       return false;
     }
-    if (this.args.variant === 'mini' && this.args.isSearchKeyEmpty) {
+    // Typed text still waiting to be searched leaves the key empty, but
+    // the header must show "Searching…" for it.
+    if (
+      this.args.variant === 'mini' &&
+      this.args.isSearchKeyEmpty &&
+      !this.args.isSearchPending
+    ) {
       return false;
     }
     return true;

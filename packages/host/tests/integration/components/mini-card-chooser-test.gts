@@ -4,6 +4,7 @@ import {
   click,
   fillIn,
   render,
+  rerender,
   typeIn,
   waitFor,
   waitUntil,
@@ -350,7 +351,7 @@ module('Integration | mini-card-chooser', function (hooks) {
       .doesNotExist('non-matching cards are filtered out');
   });
 
-  test('typing searches once when typing pauses, not once per key', async function (assert) {
+  test('typing shows it is searching right away and searches once when typing pauses', async function (assert) {
     let searchWires: string[] = [];
     let spy = async (request: Request) => {
       let path = new URL(request.url).pathname;
@@ -376,10 +377,24 @@ module('Integration | mini-card-chooser', function (hooks) {
       await waitFor('[data-test-mini-card-chooser] [data-test-search-field]');
       searchWires = [];
 
+      let field = document.querySelector(
+        '[data-test-mini-card-chooser] [data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'V';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      // rerender, not settled: settled would wait out the typing delay.
+      await rerender();
+      assert
+        .dom('[data-test-mini-card-chooser] [data-test-search-label]')
+        .hasText(
+          'Searching…',
+          'the first keystroke from an empty field shows a search is underway',
+        );
+
       const vincent = `${testRealmURL}books/vincent`;
       await typeIn(
         '[data-test-mini-card-chooser] [data-test-search-field]',
-        'Vincent',
+        'incent',
       );
       await waitFor(
         `[data-test-mini-card-chooser] [data-test-item-button="${vincent}"]`,
