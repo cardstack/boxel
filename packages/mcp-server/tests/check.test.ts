@@ -379,7 +379,34 @@ test('checks the writes in the workspace named, and answers the worst with every
   assert.deepEqual(result.content, [
     { type: 'text', text: JSON.stringify(answer) },
   ]);
-  assert.deepEqual(report, { truncated: false });
+  assert.equal(report.truncated, false);
+  // The record says how the check went, and that its budget didn't run out.
+  assert.deepEqual(report.write, {
+    checkBudgetMs: 30_000,
+    indexWaitMs: report.write?.indexWaitMs,
+    checks: 'errors',
+    budgetRanOut: false,
+  });
+});
+
+test('records that the budget ran out when a write is still pending after it, but not when its indexing never started', async () => {
+  let ranOut: McpCallReport = {};
+  await callTool(
+    { workspace: NOTES, writeIds: ['w1', 'w2'] },
+    realm({ w1: reportOn('w1', 'pending'), w2: reportOn('w2', 'clean') }),
+    ranOut,
+  );
+  assert.equal(ranOut.write?.checks, 'pending');
+  assert.equal(ranOut.write?.budgetRanOut, true);
+  let notStarted: McpCallReport = {};
+  await callTool(
+    { workspace: NOTES, writeIds: ['w1'] },
+    realm({ w1: reportOn('w1', 'no-index-pass') }),
+    notStarted,
+  );
+  assert.equal(notStarted.write?.checks, 'pending');
+  assert.equal(notStarted.write?.cause, 'not-started');
+  assert.equal(notStarted.write?.budgetRanOut, false);
 });
 
 test('words pending for several writes', async () => {
@@ -412,7 +439,7 @@ test('cuts a list of errors over the size limit short, and marks it truncated', 
     Buffer.byteLength(JSON.stringify(first), 'utf8'),
   );
   assert.deepEqual(result.structuredContent, first);
-  assert.deepEqual(report, { truncated: true });
+  assert.equal(report.truncated, true);
 });
 
 test('a write with no indexing in the workspace named says to check the workspace it went to', async () => {
