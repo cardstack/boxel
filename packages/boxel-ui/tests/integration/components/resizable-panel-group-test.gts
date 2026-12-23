@@ -910,6 +910,42 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         });
       });
 
+      test<MyTestContext>(`a touch press beside the handle, inside its hit margin, isn't taken as a pan, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        let handleRect = find(
+          '[data-boxel-panel-resize-handle-id]',
+        )!.getBoundingClientRect();
+        let panel = find('[data-test-panel-index="0"]')!;
+        // 3px before the handle, inside the 5px margin a fine pointer gets
+        let point =
+          orientationProperties.orientation === 'horizontal'
+            ? { clientX: handleRect.x - 3, clientY: handleRect.y + 10 }
+            : { clientX: handleRect.x + 10, clientY: handleRect.y - 3 };
+        let touchMove = () => {
+          let event = new TouchEvent('touchmove', {
+            bubbles: true,
+            cancelable: true,
+          });
+          panel.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+
+        await triggerEvent(panel, 'pointerdown', {
+          ...point,
+          pointerType: 'touch',
+        });
+        assert.true(touchMove(), 'a touchmove while the handle is held');
+
+        await triggerEvent(panel, 'pointerup', { pointerType: 'touch' });
+        await waitForRerender();
+        assert.false(touchMove(), 'a touchmove with no handle held');
+      });
+
       test<MyTestContext>(`a drag that pulls a collapsed panel out and back keeps the size it had before it collapsed, in ${orientationProperties.orientation} orientation`, async function (assert) {
         this.renderController.reverseCollapse = false;
         let containerSize = 300 + RESIZE_HANDLE_WIDTH;

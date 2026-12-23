@@ -156,6 +156,12 @@ function handlePointerUp(event: ResizeEvent) {
   updateListeners();
 }
 
+// A press in the hit margin beside a handle lands on the panel's content, whose
+// touch-action lets the browser pan and cancel the pointer; holding the handle stops that.
+function preventTouchPan(event: TouchEvent) {
+  event.preventDefault();
+}
+
 function recalculateIntersectingHandles({
   target,
   x,
@@ -287,6 +293,7 @@ function updateListeners() {
     body.removeEventListener('pointerleave', handlePointerMove);
     body.removeEventListener('pointermove', handlePointerMove);
     body.removeEventListener('dblclick', handleDoubleClick);
+    body.removeEventListener('touchmove', preventTouchPan);
   });
 
   window.removeEventListener('pointerup', handlePointerUp);
@@ -302,6 +309,9 @@ function updateListeners() {
             body.addEventListener('contextmenu', handlePointerUp);
             body.addEventListener('pointerleave', handlePointerMove);
             body.addEventListener('pointermove', handlePointerMove);
+            body.addEventListener('touchmove', preventTouchPan, {
+              passive: false,
+            });
           }
         });
       }
