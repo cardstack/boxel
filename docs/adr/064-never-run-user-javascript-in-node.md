@@ -12,6 +12,9 @@ scope:
   - packages/runtime-common/amd-transpile/**
   - packages/runtime-common/automation-admission.ts
   - packages/runtime-common/bxl-evaluator.ts
+  - packages/runtime-common/card-operations/**
+  - packages/bxl/src/**
+  - packages/bxl/tests/unit/runtime-budget-fuzz-cli.ts
   - packages/runtime-common/worker.ts
   - packages/runtime-common/tasks/indexer.ts
   - packages/runtime-common/tasks/full-reindex.ts
@@ -65,15 +68,44 @@ import as an address and MUST NOT load the module it names. Code that a Node
 process generates from user JavaScript, such as a transpiled module, MUST run
 only in a browser.
 
-### 1.4. Node may evaluate BXL under a budget
+### 1.4. Node may evaluate BXL, which stops itself
 
 A Node process MAY evaluate the BXL that user modules declare: computed
-fields, helpers and operations. A BXL helper MUST reach the evaluator as BXL
-source that a parser read, never as a JavaScript function. The index pass
-MUST evaluate a card's BXL in a thread pool, off the worker's main thread,
-with a time budget and a memory budget for each card. The budgets MUST be
-enforced from outside the thread that evaluates the BXL. A card that exceeds
-a budget MUST cost only that card's result.
+fields, helpers, operations and grant predicates. A BXL helper MUST reach the
+evaluator as BXL source that a parser read, never as a JavaScript function.
+
+BXL MAY run on the thread that asks for it, in the index pass and in a
+request handler alike, because the evaluator MUST stop a runaway formula
+itself, before it can stall the thread or exhaust the process's memory:
+
+1. Each formula run MUST have a time budget, 250 ms by default, that the
+   evaluator checks while it runs, inside any builtin whose work grows with
+   its arguments included.
+2. No value a run creates MAY be larger than an allocation budget, 64 MB by
+   default. A builtin whose output can be larger than its inputs MUST charge
+   the output's size before it allocates it.
+3. A builtin that builds a value of 256 KB or more MUST check the time
+   budget as it does, so a run holds at most the large values it can build
+   within its time budget. The heap MUST NOT be a budget: it can't tell what
+   a run holds from garbage not yet collected.
+4. A regular expression a formula supplies MUST run on an engine that
+   matches in linear time. Its compilation MUST be charged before it runs,
+   and a pattern whose program would be too large to compile quickly MUST be
+   refused. Each match MUST be charged before it starts, and the time budget
+   checked after each match of a global search. A builtin's own regular
+   expressions MUST run in time linear in their input, and the builtin MUST
+   charge for that input before it runs them.
+5. A lazy view over a card graph MUST count as one value of fixed size, so
+   sizing what a run builds never reads a field the formula didn't.
+6. A run over a budget MUST fail with an error that `try` can't catch, and
+   that costs only the result that run was computing.
+7. BXL's test suite MUST run every native builtin, generated programs and a
+   list of known attacks against these budgets, in a process with a small
+   heap, and MUST fail on a crash, a case slower than 1 s, or a value the
+   engine refused to build.
+
+A host MAY add a budget of its own around BXL, such as a per-card budget in
+a thread pool, but MUST NOT depend on one to stay up.
 
 ### 1.5. Work that needs user JavaScript runs in a prerender tab
 
@@ -138,18 +170,52 @@ cardstack/boxel-catalog, and it reaches staging on every catalog merge and
 production through its own deploy workflow [6]. The base realm's source is in
 this repository and ships in the platform's build.
 
-BXL is platform code interpreting declarative input. It does no I/O and meters
-its own evaluation [3], and the `derive` profile bans clock and random reads
-[12], so evaluating it reads nothing beyond what the indexer hands it.
-Metering doesn't bound a single regular expression match, because BXL's
-`test`, `match` and `LIKE` compile authored patterns for JavaScript's `RegExp`
-[3]. So the budget is enforced from outside the evaluating thread, and the
-pool keeps a runaway formula from stalling the pass [4]. `Worker.terminate()`
-stops a worker thread in the middle of a regular expression match: on Node
-24.22.1, the version `.mise.toml` pins, it ended a worker stuck backtracking
-on `/^(a+)+$/` in about 2 ms [11]. In the browser `bxl.with` receives helpers
-as values, but in Node the parser reads only each helper's import address, and
-the resolver reads the helper's `def` from its module's parsed form [4].
+BXL is platform code interpreting declarative input. It does no I/O and
+meters its own evaluation [3], and the `derive` profile bans clock and random
+reads [11], so evaluating it reads nothing beyond what the indexer hands it.
+In Node, the parser reads only each helper's import address, and the resolver
+reads the helper's `def` from its module's parsed form [4]; in the browser
+`bxl.with` receives helpers as values.
+
+The realm server evaluates BXL while it answers requests, grant predicates
+among it, and we want to run hundreds to thousands of expressions a second
+there [12]. A thread or process pool can stop a runaway from outside, but
+each call through a process pool added about 80 to 100 µs [13], while an
+ordinary expression evaluated inline takes 1 to 3 µs [14], so the pool would
+dominate every request that evaluates one. A pool that only took the risky
+expressions would need static analysis to find them, and an expression that
+analysis misjudged would run inline unbudgeted. So the evaluator meters
+everything a formula can spend instead, and the same budgets hold on any
+thread, the browser's included.
+
+Step metering alone left three ways for one formula to take down a process
+[14]. A backtracking regular expression ran for 47 s on `^(a+)+$` and 31
+characters; on RE2, which matches in linear time, it takes 10 ms. One
+builtin call could allocate gigabytes before anything checked, as `split("")`
+on 134 million characters or `"x" * 40000000` thirty times did, crashing the
+process. And a builtin could loop in proportion to its arguments within one
+step, as deep comparison of a value built by doubling a reference did for
+42 s. With every builtin charged before it allocates or loops, each of these
+now stops with a budget error within about 300 ms [14]. The fuzz suite fails
+any case slower than 1 s, which leaves room for a slow CI machine.
+
+Ordinary formulas cost about what they did before metering: within about
+10%, except regular expressions, which re2js makes 1.1 to 2 times slower,
+`like`, about 1.5 times, and building an object by assigning one key at a
+time, about 1.4 times [14]. RE2 has no backreferences or lookahead, and
+no BXL in the base realm, the catalog or the skills uses them [14].
+
+A run can still hold many values, each under the allocation budget, by
+binding them in a recursion. A budget on the heap's growth can't stop that
+reliably, because the heap holds garbage until V8 collects it, and a
+collection is V8's choice: on a heap above half its limit, a limit on growth
+failed ordinary formulas holding under 1 MB in 4 to 12 runs of 20 [14]. So
+each large value checks the clock instead, and a run holds at most what it
+can build in its time budget. That bound grows with CPU speed: in the
+fastest case measured it was about 360 MB on a Linux machine and 700 to
+950 MB on an Apple M1 Max [14]. The process frees it when the run ends, and
+it fits several times over in the 4 GB heap the realm server runs with in
+CI, which sets no heap limit of its own.
 
 ## 3. Considered options
 
@@ -177,9 +243,31 @@ the resolver reads the helper's `def` from its module's parsed form [4].
   card's module graph [4].
 - **Treat the catalog as platform code.** The catalog's code reaches
   production outside the platform's build (§2).
-- **Evaluate BXL on the worker's main thread, with step metering only.**
-  Metering doesn't bound a single regular expression match [3], so one
-  formula could stall the pass.
+- **Evaluate BXL on the calling thread, with step metering only.** A
+  regular expression match, one builtin's allocation, and a loop inside one
+  builtin each escaped the step count and could stall or crash the process
+  (§2).
+- **Evaluate BXL in a thread or process pool, with budgets enforced from
+  outside.** Each call pays the pool's round trip, about 80 to 100 µs through
+  a process pool, many times what an ordinary expression costs inline (§2).
+  A worker thread also shares the process's heap limit: an allocation past
+  it aborts the whole process, which only a process of its own contains.
+- **Send only the risky expressions to a pool, found by static analysis.**
+  An expression the analysis misjudges runs inline with no budget, so the
+  analysis would have to be an allowlist that every builtin change keeps
+  correct, and the pool's latency still falls on every expression it routes.
+- **Bound a run's memory by how much the heap grows while it runs.** The
+  heap holds garbage until V8 collects it, so the limit failed ordinary
+  formulas at random once the heap was above half its limit, even counting
+  only the spaces live values move to (§2).
+- **Match regular expressions with V8's linear engine.** It needs a Node
+  command-line flag, browsers don't have it, and the `d` flag BXL adds to
+  every pattern turns it off.
+- **Match them with RE2 in WebAssembly, or with our own metered backtracking
+  engine.** Copying each input into WebAssembly memory costs more than a
+  short match, and adds a module to load in the browser. Our own engine
+  would keep backreferences and lookahead, but it would be ours to build and
+  keep correct. re2js runs as plain JavaScript in both places.
 
 ## 4. Sources
 
@@ -203,12 +291,48 @@ the resolver reads the helper's `def` from its module's parsed form [4].
 9. ADR 022 §1.2 and §1.3.
 10. Luke Melia, 2026-12-17: leave room for QuickJS sandboxes in Node in
     certain circumstances, though none is planned.
-11. A test run on 2026-12-18: a worker thread started on
-    `/^(a+)+$/.test('a'.repeat(40) + 'b')`, terminated from the main thread
-    after 500 ms.
-12. `packages/bxl/src/bxl/profiles/function-safety.ts`:
+11. `packages/bxl/src/bxl/profiles/function-safety.ts`:
     `BXL_DERIVE_DENIED_CALLS` includes `BXL_VOLATILE_CALLS` (`NOW`, `RAND`,
     `TODAY`).
+12. Hassan Abdel-Rahman, 2026-12-23, on the request-time BXL budget: the team
+    wants to run hundreds to thousands of BXL expressions a second, a process
+    pool is too slow to ship, and BXL should meter itself on the calling
+    thread with a 250 ms time budget and a 64 MB memory budget.
+13. A measurement on 2026-12-22 of a process pool for request-time BXL:
+    about 80 to 100 µs added to each call, with small inputs.
+14. Measurements on 2026-12-23, on Node 24.22.1, comparing BXL with and
+    without its budgets: each formula below was run in a process with a
+    1 GB heap and the default limits.
+
+    | Formula                                                       | Unbudgeted    | Budgeted                |
+    | ------------------------------------------------------------- | ------------- | ----------------------- |
+    | `.name \| test("^(a+)+$")`, 31 characters                     | 47 s          | 10 ms, no match         |
+    | `[range(0;30)] \| map("x" * 40000000)`                        | out of memory | allocation budget error |
+    | `("x" * 134000000) \| split("")`                              | out of memory | allocation budget error |
+    | `reduce range(0;40) as $i ([]; [., .]) \| tojson`             | hang          | allocation budget error |
+    | `reduce range(0;40) as $i ({}; .a = . \| .b = .a)`            | out of memory | time budget, 302 ms     |
+    | deep comparison of a value doubled 30 times                   | 42 s          | allocation budget, 7 ms |
+    | `.big \| indices("x" * 1000)`, 1 MB                           | 28 s          | step budget, 243 ms     |
+    | a recursive `def` holding a 50 MB string at each of 40 levels | out of memory | time budget, 271 ms     |
+    | `"x" * 30000000 \| @base64`                                   | 3 s, 1 GB     | allocation budget, 2 ms |
+    | `[match("x.*y\|x"; "g")]` on 80,000 characters                | 4.5 s         | time budget, 256 ms     |
+    | `test("(?:a\|b)?" * 1000000)`                                 | out of memory | refused, 7 ms           |
+
+    The same runs timed ordinary formulas on a sample card, such as
+    arithmetic, `IF`, a grant predicate, mapping over 20 items and `tojson`,
+    at 0.5 to 160 µs, within about 10% of the unbudgeted evaluator; regular
+    expression `test` and `sub` at 1.1 to 2 times, and `like` at about 1.5
+    times, and building a 2,000-key object by assignment at about 1.4 times.
+    A search of the base realm, the catalog and the skills found no
+    pattern using a backreference or lookahead. With 700 MB of a 1.4 GB
+    heap in use, a limit of 64 MB on growth of the old and large-object
+    spaces stopped `[range(0; 5000; 1) | tostring | . + "abc"] | length` in
+    4 of 20 runs and a 3,000-step `reduce` appending to a list in 7 of 20.
+    With no heap limit, a recursion binding a large value at each level held
+    at most 360 MB at once on a Linux machine before the time budget stopped
+    it, across `tojson`, string slices and concatenation, `@html` and
+    `@uri`; on an Apple M1 Max with Node 24.22.1 the same recursion reached
+    700 MB of resident memory with a 1 GB heap and 950 MB with a 2 GB heap.
 
 ## 5. Remediation
 

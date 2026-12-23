@@ -10,10 +10,20 @@ import {
 import { AuthenticationError } from '@cardstack/runtime-common/router';
 import { parseRealmsParam } from '@cardstack/runtime-common/search-utils';
 import { verifyURLSignature } from '@cardstack/runtime-common/url-signature-node';
-import archiver from 'archiver';
+import archiver, { type Archiver } from 'archiver';
+import { once } from 'node:events';
+import type { FileHandle } from 'node:fs/promises';
+import { join } from 'node:path';
 import fsExtra from 'fs-extra';
 const { existsSync, statSync } = fsExtra;
 import type { CreateRoutesArgs } from '../routes.ts';
+import {
+  createReadStream,
+  limitFileOperation,
+  listDirectory,
+  open,
+  stat,
+} from '../lib/limited-fs.ts';
 import { realmDiskPath } from '../lib/realm-disk-path.ts';
 import { retrieveUserSessionClaim } from '../utils/jwt.ts';
 import {
@@ -77,7 +87,7 @@ export default function handleDownloadRealm({
     // download (CS-11270).
     //
     // We don't need a started Realm to stream the archive — the download
-    // is `archiver.directory(realmPath, false)` over on-disk files,
+    // is `appendDirectory(archive, realmPath)` over on-disk files,
     // which exist whether or not the realm process is running. Two-tier
     // lookup mirrors how `identifyFederatedCaller` does presence checks:
     //   1. `reconciler.mounted` — already-mounted realms (including
@@ -204,10 +214,18 @@ export default function handleDownloadRealm({
 
     archive.pipe(ctxt.res);
 
+    // The archive stops taking entries once nobody reads the response.
+    let closed = new AbortController();
+    ctxt.res.on('close', () => closed.abort());
+
     try {
-      archive.directory(realmPath, false);
+      await appendDirectory(archive, realmPath, closed.signal);
       await archive.finalize();
     } catch (error) {
+      if (closed.signal.aborted) {
+        archive.abort();
+        return;
+      }
       log.error(`Failed to create archive for ${realmURL}: ${error}`);
       if (!ctxt.res.headersSent) {
         await sendResponseForSystemError(
@@ -219,6 +237,49 @@ export default function handleDownloadRealm({
       }
     }
   };
+}
+
+// Adds everything in a realm's directory to the archive, one entry at a time:
+// the archive holds an open file for each entry it has yet to write. Archiver's
+// own `directory` asks the filesystem about every file in a directory at once.
+async function appendDirectory(
+  archive: Archiver,
+  directory: string,
+  signal: AbortSignal,
+  prefix = '',
+): Promise<void> {
+  for (let { name, kind } of await listDirectory(directory)) {
+    let path = join(directory, name);
+    let entryName = `${prefix}${name}`;
+    if (kind === 'directory') {
+      let stats = await stat(path);
+      let written = once(archive, 'entry', { signal });
+      archive.append('', { name: `${entryName}/`, stats });
+      await written;
+      await appendDirectory(archive, path, signal, `${entryName}/`);
+      continue;
+    }
+    let handle: FileHandle;
+    try {
+      handle = await open(path, 'r');
+    } catch (error: any) {
+      // Deleted since the directory was listed.
+      if (error?.code === 'ENOENT') {
+        continue;
+      }
+      throw error;
+    }
+    // Reads through `handle`, and closes it when it ends or is destroyed.
+    let contents = createReadStream(path, { handle });
+    try {
+      let stats = await limitFileOperation(() => handle.stat());
+      let written = once(archive, 'entry', { signal });
+      archive.append(contents, { name: entryName, stats });
+      await written;
+    } finally {
+      contents.destroy();
+    }
+  }
 }
 
 type RegistryRow = {
