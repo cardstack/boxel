@@ -40,7 +40,9 @@ class Atom extends Component<typeof AddressField> {
     return (
       [this.args.model?.city, this.args.model?.country?.code]
         .filter(Boolean)
-        .join(', ') || ''
+        .join(', ') ||
+      this.args.model?.fullAddress ||
+      ''
     );
   }
   <template>

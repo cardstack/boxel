@@ -4704,6 +4704,41 @@ module('Integration | card-basics', function (hooks) {
         .hasAttribute('aria-hidden', 'true');
     });
 
+    test('the address atom falls back to the full address when it has no city or country', async function (assert) {
+      class Person extends CardDef {
+        @field street = contains(AddressField);
+        @field town = contains(AddressField);
+        static isolated = class Isolated extends Component<typeof this> {
+          <template>
+            <div data-test-street-atom><@fields.street @format='atom' /></div>
+            <div data-test-town-atom><@fields.town @format='atom' /></div>
+          </template>
+        };
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      await renderCard(
+        loader,
+        new Person({
+          street: new AddressField({
+            addressLine1: '1 Sample Street',
+            postalCode: '12345',
+          }),
+          town: new AddressField({
+            addressLine1: '1 Sample Street',
+            city: 'Sampletown',
+            country: new CountryField({ name: 'Japan', code: 'JP' }),
+          }),
+        }),
+        'isolated',
+      );
+      assert
+        .dom('[data-test-street-atom]')
+        .hasText('1 Sample Street, 12345', 'shows the full address');
+      assert
+        .dom('[data-test-town-atom]')
+        .hasText('Sampletown, JP', 'keeps the city and country code');
+    });
+
     test('the amount field reports an amount out of range and keeps its last good value', async function (assert) {
       class Product extends CardDef {
         @field price = contains(AmountWithCurrency);
