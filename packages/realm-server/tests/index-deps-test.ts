@@ -1,0 +1,570 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import {
+  rri,
+  type CodeRef,
+  type LooseCardResource,
+  type SingleCardDocument,
+} from '@cardstack/runtime-common';
+import { resolveDefinition } from '@cardstack/runtime-common/definition-resolver/resolve';
+import {
+  compareIndexResults,
+  type ComparedCardResult,
+} from '@cardstack/runtime-common/index-runner/compare-index-results';
+import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
+import {
+  computeCardDeps,
+  ModuleGraph,
+  staticImportGraph,
+  type CardSource,
+  type LinkedRead,
+} from '@cardstack/runtime-common/node-indexer/index-deps';
+import { transpileJS } from '@cardstack/runtime-common/transpile';
+import type { PgAdapter } from '@cardstack/postgres';
+import { contextFor } from './helpers/definition-resolver.ts';
+import { setupPermissionedRealmCached } from './helpers/index.ts';
+
+const REALM = 'http://127.0.0.1:4463/index-deps/';
+const ICONS_URL = process.env.ICONS_URL ?? 'http://localhost:4206';
+const CARD_API = '@cardstack/base/card-api';
+const SEARCHABLE = '@cardstack/base/searchable';
+
+const MODULES: Record<string, string> = {
+  'person.gts': `
+import { CardDef, Component, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { Avatar } from './avatar';
+import { City } from './city';
+export class Person extends CardDef {
+  @field nick = contains(StringField);
+  @field city = linksTo(() => City);
+  static embedded = class Embedded extends Component<typeof this> {
+    <template><Avatar @name={{@model.nick}} /></template>
+  };
+}
+`,
+  // A subtype that only a card's file names.
+  'employee.gts': `
+import { StringField, field, contains, Component } from '@cardstack/base/card-api';
+import { Person } from './person';
+import { Badge } from './badge';
+export class Employee extends Person {
+  @field role = contains(StringField);
+  static embedded = class Embedded extends Component<typeof this> {
+    <template><Badge /></template>
+  };
+}
+`,
+  'city.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { Person } from './person';
+export class City extends CardDef {
+  @field label = contains(StringField);
+  @field mayor = linksTo(() => Person);
+}
+`,
+  'badge.gts': `export const Badge = <template><b>badge</b></template>;`,
+  'avatar.gts': `
+import GlimmerComponent from '@glimmer/component';
+import UserIcon from '@cardstack/boxel-icons/user';
+import { eq } from '@cardstack/boxel-ui/helpers';
+import { on } from '@ember/modifier';
+import { shade } from './palette';
+export class Avatar extends GlimmerComponent<{ Args: { name?: string } }> {
+  click = async () => { await import('./lazy'); };
+  <template>
+    <span class={{shade}} {{on 'click' this.click}}><UserIcon />{{if (eq @name 'Ann') 'A'}}</span>
+    <style scoped>span { color: red; }</style>
+  </template>
+}
+`,
+  'palette.ts': `
+import './setup';
+export const shade = 'dark';
+`,
+  'setup.ts': `export {};`,
+  'lazy.ts': `export const lazy = true;`,
+  'money.ts': `
+import { fx } from '@cardstack/bxl';
+export const netOf = fx\`def netOf(amount; pct): amount - amount * pct / 100;\`;
+`,
+  'fields.gts': `
+import { FieldDef, field, contains } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { rateLabel } from './rate-label';
+export class Price extends FieldDef {
+  @field amount = contains(NumberField);
+}
+export class TaxedPrice extends Price {
+  @field rate = contains(NumberField);
+  label = rateLabel;
+}
+`,
+  'rate-label.ts': `export const rateLabel = 'rate';`,
+  'index.ts': `
+export { Price } from './fields';
+export { netOf } from './money';
+`,
+  'document.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+export class Document extends CardDef {
+  @field title = contains(StringField);
+}
+`,
+  'order.gts': `
+import { StringField, field, contains, linksTo, linksToMany } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { bxl, jq } from '@cardstack/bxl';
+import { Document } from './document';
+import { Person } from './person';
+import { Price, netOf } from './index';
+import { Badge } from './badge';
+export class Order extends Document {
+  @field subtotal = contains(NumberField);
+  @field price = contains(Price);
+  @field total = contains(NumberField, { computeVia: bxl.with({ netOf })\`netOf(Subtotal; 10)\` });
+  @field customer = linksTo(() => Person, { searchable: true });
+  @field watchers = linksToMany(() => Person, { searchable: true });
+  @field seller = linksTo(() => Person);
+  @field sellerNick = contains(StringField, { computeVia: bxl(jq\`.seller.nick\`) });
+  @field unread = linksTo(() => Person);
+  static badge = Badge;
+}
+`,
+};
+
+function card(
+  module: string,
+  name: string,
+  attributes: Record<string, unknown> = {},
+  links: Record<string, string> = {},
+  fields?: Record<string, unknown>,
+): { data: LooseCardResource } {
+  return {
+    data: {
+      type: 'card',
+      attributes,
+      relationships: Object.fromEntries(
+        Object.entries(links).map(([field, self]) => [
+          field,
+          { links: { self } },
+        ]),
+      ),
+      meta: { adoptsFrom: { module, name }, ...(fields ? { fields } : {}) },
+    },
+  } as { data: LooseCardResource };
+}
+
+const CARDS: Record<string, { data: LooseCardResource }> = {
+  'people/ann.json': card('../person', 'Person', { nick: 'Ann' }),
+  'people/bob.json': card('../person', 'Person', { nick: 'Bob' }),
+  'people/eve.json': card('../employee', 'Employee', { nick: 'Eve' }),
+  'orders/bare.json': card('../order', 'Order', { title: 'bare' }),
+  'orders/linked.json': card(
+    '../order',
+    'Order',
+    { subtotal: 10 },
+    { customer: '../people/ann', seller: '../people/bob' },
+  ),
+  'orders/subtypes.json': card(
+    '../order',
+    'Order',
+    { price: { amount: 1, rate: 2 } },
+    { customer: '../people/eve' },
+    { price: { adoptsFrom: { module: '../fields', name: 'TaxedPrice' } } },
+  ),
+  'orders/dangling.json': card(
+    '../order',
+    'Order',
+    {},
+    { customer: '../people/none', seller: '../people/gone' },
+  ),
+  'orders/watched.json': card(
+    '../order',
+    'Order',
+    {},
+    { 'watchers.0': '../people/ann', 'watchers.1': '../people/none' },
+  ),
+  'orders/unread.json': card(
+    '../order',
+    'Order',
+    {},
+    { unread: '../people/ann' },
+  ),
+  'plain.json': card(CARD_API, 'CardDef', { cardInfo: { name: 'Plain' } }),
+};
+
+// The links each card's searchable routes and formulas read.
+const READS: Record<string, string[]> = {
+  'orders/linked.json': ['people/ann', 'people/bob'],
+  'orders/subtypes.json': ['people/eve'],
+  'orders/dangling.json': ['people/none', 'people/gone'],
+  'orders/watched.json': ['people/ann', 'people/none'],
+};
+
+function graphOf(modules: Record<string, string>): ModuleGraph {
+  return new ModuleGraph({
+    ...contextFor(REALM, modules),
+    iconsURL: ICONS_URL,
+  });
+}
+
+function sourceOf(
+  id: string,
+  { data }: { data: LooseCardResource },
+  modules = MODULES,
+): CardSource {
+  let context = contextFor(REALM, modules);
+  return {
+    id: rri(REALM + id),
+    resource: data,
+    async lookupDefinition(codeRef) {
+      let entry = await resolveDefinition(codeRef, context);
+      if (!entry || 'error' in entry) {
+        throw new Error(
+          entry?.error.message ?? `no definition ${JSON.stringify(codeRef)}`,
+        );
+      }
+      return entry.definition;
+    },
+  };
+}
+
+const readsOf = (file: string): LinkedRead[] =>
+  (READS[file] ?? []).map((id) => ({
+    id: REALM + id,
+    kind: 'card',
+    resource: CARDS[`${id}.json`]?.data,
+  }));
+
+// The dependencies of a card of one type, with the realm's own URL left off.
+async function depsOf(
+  modules: Record<string, string>,
+  adoptsFrom: CodeRef,
+  reads: LinkedRead[] = [],
+) {
+  let { deps, renderEdgeModules } = await computeCardDeps(
+    sourceOf('card', { data: { type: 'card', meta: { adoptsFrom } } }, modules),
+    reads,
+    graphOf(modules),
+  );
+  let short = (urls: string[]) => urls.map((url) => url.replace(REALM, './'));
+  return { deps: short(deps), renderEdge: short(renderEdgeModules) };
+}
+
+const ref = (module: string, name: string): CodeRef => ({
+  module: rri(module),
+  name,
+});
+
+module(basename(import.meta.filename), function () {
+  test('a helper import is in the index edge, and a template-only one only in the render edge', async function (assert) {
+    let { deps, renderEdge } = await depsOf(
+      {
+        'money.ts': MODULES['money.ts'],
+        'badge.gts': MODULES['badge.gts'],
+        'a.gts': `
+import { CardDef, Component, field, contains } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { bxl } from '@cardstack/bxl';
+import { netOf } from './money';
+import { Badge } from './badge';
+export class A extends CardDef {
+  @field net = contains(NumberField, { computeVia: bxl.with({ netOf })\`netOf(5; 10)\` });
+  static isolated = class Isolated extends Component<typeof this> {
+    <template><Badge /></template>
+  };
+}
+`,
+      },
+      ref('./a', 'A'),
+    );
+    assert.deepEqual(deps, [
+      CARD_API,
+      '@cardstack/base/number',
+      SEARCHABLE,
+      './a',
+      './money',
+    ]);
+    assert.deepEqual(renderEdge, [
+      CARD_API,
+      '@cardstack/base/number',
+      './a',
+      './badge',
+      './money',
+      'https://packages/@cardstack/bxl',
+      'https://packages/@ember/component',
+      'https://packages/@ember/component/template-only',
+      'https://packages/@ember/template-factory',
+    ]);
+  });
+
+  test('the index edge holds every module that leads to an ancestor, a field type or a formula’s type', async function (assert) {
+    let { deps } = await depsOf(
+      {
+        'a.gts': `
+import { field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl, jq } from '@cardstack/bxl';
+import { Parent } from './parents';
+import * as types from './types';
+import { Range } from './range';
+import { helper } from './not-a-type';
+export class A extends Parent {
+  @field one = contains(types.One);
+  @field range = contains(Range, { computeVia: bxl(jq\`{}\`, { as: Range }) });
+  @field other = linksTo(() => types.Other);
+  static helper = helper;
+}
+`,
+        'parents.ts': `export * from './unrelated'; export * from './parent';`,
+        'parent.gts': `import { CardDef } from '@cardstack/base/card-api'; export class Parent extends CardDef {}`,
+        'unrelated.ts': `export const unrelated = 1;`,
+        'types.ts': `export { One } from './one'; export { Other } from './other';`,
+        'one.gts': `import { FieldDef } from '@cardstack/base/card-api'; export class One extends FieldDef {}`,
+        // Links back, so the walk meets a cycle.
+        'other.gts': `
+import { CardDef, field, contains, linksTo } from '@cardstack/base/card-api';
+import { A } from './a';
+import { Deep } from './deep';
+export class Other extends CardDef {
+  @field a = linksTo(() => A);
+  @field deep = contains(Deep);
+}`,
+        'deep.gts': `import { FieldDef } from '@cardstack/base/card-api'; export class Deep extends FieldDef {}`,
+        'range.gts': `import { FieldDef } from '@cardstack/base/card-api'; export class Range extends FieldDef {}`,
+        'not-a-type.ts': `export const helper = 1;`,
+      },
+      ref('./a', 'A'),
+    );
+    assert.deepEqual(deps, [
+      CARD_API,
+      SEARCHABLE,
+      './a',
+      './deep',
+      './one',
+      './other',
+      './parent',
+      './parents',
+      './range',
+      './types',
+    ]);
+  });
+
+  test('the module a card’s file names is a dependency when it only re-exports the type', async function (assert) {
+    let modules = {
+      'again.ts': `export { Card as Again } from './card';`,
+      'card.gts': `import { CardDef } from '@cardstack/base/card-api'; export class Card extends CardDef {}`,
+    };
+    for (let adoptsFrom of [
+      ref('./again.ts', 'Again'),
+      { type: 'ancestorOf', card: ref('./again.ts', 'Again') } as CodeRef,
+    ]) {
+      let { deps } = await depsOf(modules, adoptsFrom);
+      assert.deepEqual(deps, [CARD_API, SEARCHABLE, './again', './card']);
+    }
+  });
+
+  test('the render edge follows side-effect, dynamic and missing imports, and stops at a bundled module', async function (assert) {
+    let { deps, renderEdge } = await depsOf(
+      {
+        'a.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+import { Button } from '@cardstack/pretui/components/button';
+import type { T } from './types-only';
+import './effect';
+import './missing';
+export type { U } from './types-only';
+export class A extends CardDef {
+  static load = () => import('./dynamic');
+  static button = Button;
+}
+`,
+        'types-only.ts': `export interface T {} export interface U {}`,
+        'effect.ts': `export * from './star';`,
+        'star.ts': `import './a';`,
+        'dynamic.ts': `import 'https://cdn.test/lib.js';`,
+      },
+      ref('./a', 'A'),
+    );
+    assert.deepEqual(deps, [CARD_API, SEARCHABLE, './a']);
+    assert.deepEqual(renderEdge, [
+      CARD_API,
+      '@cardstack/pretui/components/button',
+      './a',
+      './dynamic',
+      './effect',
+      './missing',
+      './star',
+      'https://cdn.test/lib',
+    ]);
+  });
+
+  test('a card read through a link is a dependency, with its own type, and so is a dangling one', async function (assert) {
+    let read = (id: string, resource?: LooseCardResource): LinkedRead => ({
+      id: REALM + id,
+      kind: 'card',
+      resource,
+    });
+    let { deps, renderEdge } = await depsOf(
+      MODULES,
+      ref('./person', 'Person'),
+      [
+        read('people/eve', CARDS['people/eve.json'].data),
+        read('people/none'),
+        read('v1.5'),
+        // The card itself, read back through a cycle of links.
+        read('card.json', CARDS['people/ann.json'].data),
+        { id: `${REALM}photo.png`, kind: 'file' },
+      ],
+    );
+    assert.deepEqual(deps, [
+      CARD_API,
+      SEARCHABLE,
+      './city',
+      './employee',
+      './people/eve.json',
+      './people/none.json',
+      './person',
+      './photo.png',
+      './v1.5.json',
+    ]);
+    assert.true(
+      renderEdge.includes('./badge'),
+      'what the template of a linked card’s type imports is in the render edge',
+    );
+  });
+
+  test('a module’s IR lists every module its compiled code imports', async function (assert) {
+    let sources: Record<string, string> = {
+      ...MODULES,
+      'forms.gts': `
+import Value, { type Kind } from './value';
+import { type OnlyKind } from './only-kind';
+import {} from './nothing';
+import * as all from './all';
+export { type Shape } from './shape';
+export {} from './empty';
+export * as named from './named';
+export default Value;
+export const component = <template><all.Thing /></template>;
+let kind: Kind | OnlyKind | undefined;
+`,
+      'task.ts': `
+import { restartableTask } from 'ember-concurrency';
+export class Runner {
+  run = restartableTask(async () => { await Promise.resolve(); });
+}
+`,
+    };
+    for (let [name, source] of Object.entries(sources)) {
+      let compiled = await parseModuleIR(
+        REALM + name,
+        await transpileJS(source, `/${name}`),
+      );
+      let { loads } = await parseModuleIR(REALM + name, source);
+      let imported = compiled.loads.filter(
+        (specifier) => !specifier.endsWith('.glimmer-scoped.css'),
+      );
+      assert.deepEqual(
+        imported.filter((specifier) => !loads.includes(specifier)),
+        [],
+        name,
+      );
+      assert.false(loads.includes('./only-kind'), name);
+      assert.false(loads.includes('./shape'), name);
+    }
+  });
+
+  module('parity with the row a tab builds', function (hooks) {
+    let dbAdapter: PgAdapter;
+
+    setupPermissionedRealmCached(hooks, {
+      realmURL: new URL(REALM),
+      permissions: { '*': ['read'] },
+      fileSystem: {
+        ...MODULES,
+        ...(CARDS as Record<string, any>),
+      },
+      onRealmSetup(args) {
+        dbAdapter = args.dbAdapter;
+      },
+    });
+
+    test('every card in a fixture realm', async function (assert) {
+      let rows = (await dbAdapter.execute(
+        `SELECT url, pristine_doc, types, deps, error_doc
+         FROM boxel_index WHERE realm_url = $1 AND type = 'instance'`,
+        { bind: [REALM] },
+      )) as unknown as {
+        url: string;
+        pristine_doc: SingleCardDocument['data'];
+        types: string[];
+        deps: string[];
+        error_doc: { message?: string } | null;
+      }[];
+      let graph = graphOf(MODULES);
+      let isModule = (dep: string) => !dep.endsWith('.json');
+      for (let file of Object.keys(CARDS)) {
+        let row = rows.find(({ url }) => url === REALM + file);
+        if (!row || row.error_doc) {
+          assert.ok(false, `${file}: ${JSON.stringify(row?.error_doc)}`);
+          continue;
+        }
+        let source = sourceOf(file.replace(/\.json$/, ''), CARDS[file]);
+        let reads = readsOf(file);
+        let { deps, renderEdgeModules } = await computeCardDeps(
+          source,
+          reads,
+          graph,
+        );
+        // Only the dependencies are compared.
+        let result = (deps: string[]): ComparedCardResult => ({
+          kind: 'card',
+          sourceContentHash: 'same',
+          serialized: {},
+          types: row.types,
+          displayNames: [],
+          searchDoc: {},
+          deps,
+          brokenLinks: [],
+        });
+        let comparison = compareIndexResults(
+          result(row.deps),
+          { ...result(deps), renderEdgeModules },
+          {
+            staticImportGraph: await staticImportGraph(
+              [
+                source,
+                ...Object.keys(CARDS)
+                  .filter((other) => other.startsWith('people/'))
+                  .map((other) =>
+                    sourceOf(other.replace(/\.json$/, ''), CARDS[other]),
+                  ),
+              ],
+              graph,
+            ),
+            isModule,
+            isSchemaModule: (dep) =>
+              ['person', 'city', 'order', 'document', 'index', 'money']
+                .map((name) => REALM + name)
+                .includes(dep),
+          },
+        );
+        assert.strictEqual(comparison.verdict, 'match', file);
+        assert.deepEqual(
+          comparison.differences.filter(
+            ({ code }) => code !== 'narrower-index-edge',
+          ),
+          [],
+          file,
+        );
+        let covered = new Set([...deps, ...renderEdgeModules]);
+        assert.deepEqual(
+          row.deps.filter((dep) => isModule(dep) && !covered.has(dep)),
+          [],
+          `${file}: every module the browser has is in one of the edges`,
+        );
+      }
+    });
+  });
+});

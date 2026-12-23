@@ -11,6 +11,7 @@ import {
 import { baseRealmAliasURL } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
+import { readLoads } from './loads.ts';
 import { readClassMembers } from './members.ts';
 import { PlatformNames } from './platform-names.ts';
 import {
@@ -41,10 +42,10 @@ import type {
 // order, every object is built with its keys in a fixed order, and nothing
 // outside `moduleURL` and `source` is read.
 //
-// It reads imports, exports, each class's header and members (fields with
-// their options and formulas, operations, primitives and serializer names,
-// serialization hook overrides), bindings built by `enumField`, exported BXL
-// helpers, and the markup of template-literal icons.
+// It reads imports, exports, the modules the module loads, each class's header
+// and members (fields with their options and formulas, operations, primitives
+// and serializer names, serialization hook overrides), bindings built by
+// `enumField`, exported BXL helpers, and the markup of template-literal icons.
 export async function parseModuleIR(
   moduleURL: string,
   source: string,
@@ -59,8 +60,11 @@ export async function parseModuleIR(
   let file: t.File;
   let program: NodePath<t.Program>;
   let templates: Templates = new Map();
+  let js = source;
   try {
-    let js = hasTemplates ? blankTemplates(source, templates) : source;
+    if (hasTemplates) {
+      js = blankTemplates(source, templates);
+    }
     file = babelParse(js, {
       ...getBabelOptions(),
       tokens: false,
@@ -78,6 +82,7 @@ export async function parseModuleIR(
       contentHash,
       imports: [],
       exports: [],
+      loads: [],
       classes: [],
       helpers: [],
       icons: {},
@@ -95,6 +100,11 @@ export async function parseModuleIR(
     contentHash,
     imports: reader.imports,
     exports: reader.exports,
+    // Blanking changes the text of every template.
+    loads: readLoads(program, {
+      any: js !== source,
+      expression: templates.size > 0,
+    }),
     classes: reader.classes,
     helpers: reader.helpers,
     icons: reader.icons,
