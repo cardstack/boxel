@@ -60,6 +60,10 @@
  *   `==` in two ways: two equal bigints are equal, where `==` finds no two
  *   bigints equal, and two lists, objects or dates are an error, since
  *   JavaScript compares them by an identity a BXL value doesn't have.
+ * - `js_spread(v)`: `[...v]`, the list a `for (const item of v)` goes through:
+ *   an array's elements, or a string's characters by code point. Anything
+ *   else is an error, as it is in JavaScript, where jq's `v[]` would go
+ *   through an object's values.
  *
  * The operators and comparisons convert each side to a primitive as
  * JavaScript does and then apply JavaScript's own operator, so its numeric,
@@ -87,7 +91,10 @@ import {
 import { JqEvaluateError } from '../../jqtools/errors.ts';
 import {
   chargeAllocation,
+  chargeWork,
+  sizeOfArraySlots,
   sizeOfString,
+  sizeOfStringArray,
 } from '../../jqtools/evaluate/runtimeState.ts';
 
 // By brand rather than `instanceof`, so a Date from another realm counts.
@@ -258,6 +265,18 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield Object.hasOwn(target, index as number)
       ? (target[index as number] ?? null)
       : null;
+  },
+  *'js_spread/1'(_input, value) {
+    if (Array.isArray(value)) {
+      chargeAllocation(sizeOfArraySlots(value.length));
+    } else if (typeof value === 'string') {
+      // One string for each character, many times the size of the text.
+      chargeAllocation(sizeOfStringArray(value.length, value.length));
+    } else {
+      throw new JqEvaluateError('js_spread takes an array or a string');
+    }
+    chargeWork(value.length);
+    yield [...value];
   },
   *'js_join/2'(_input, value, separator) {
     if (!Array.isArray(value)) {

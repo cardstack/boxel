@@ -833,6 +833,242 @@ const translates: Record<string, Translates> = {
       { n: 'x', special: false, m: 'x', k: 'x' },
     ],
   },
+  'a sum over a loop, with a guard that continues': {
+    source:
+      'function() { let total = 0; for (const x of this.xs ?? []) { if (!x.ok) { continue; } total += x.n; } return total; }',
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $x (0; . as $total | if (js_truthy($x.ok) | not) then $total else js_add($total; $x.n) end)',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a count': {
+    source:
+      'function() { let count = 0; for (const x of this.xs ?? []) if (x.ok) count++; return count; }',
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $x (0; . as $count | if js_truthy($x.ok) then js_add($count; 1) else $count end)',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a string built by a loop': {
+    source:
+      "function() { let out = ''; for (const { s } of this.xs ?? []) { if (out) out += ', '; out += s ?? 'none'; } return out; }",
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $item (""; . as $out | $item.s as $s | (if js_truthy($out) then js_add($out; ", ") else $out end) as $out_3 | js_add($out_3; if $s == null then "none" else $s end))',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a list built by a loop': {
+    source:
+      'function() { const out: number[] = []; for (const x of this.xs ?? []) { if (x.ok) out.push(x.n, x.s); } return out; }',
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $x ([]; . as $out | if js_truthy($x.ok) then $out + [$x.n, $x.s] else $out end)',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a list of lists built by nested loops': {
+    source:
+      'function() { const rows = []; for (const x of this.xs ?? []) { const row = []; for (const y of this.xs) { row.push(x.n * y.n * this.k); } rows.push(row); } return rows; }',
+    bxl: '. as $card | reduce js_spread(if .xs == null then [] else .xs end)[] as $x ([]; . as $rows | (reduce js_spread($card.xs)[] as $y ([]; . as $row | $row + [js_mul(js_mul($x.n; $y.n); $card.k)])) as $row_3 | $rows + [$row_3])',
+    inputs: [
+      {
+        k: 2,
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { k: 1, xs: [] },
+    ],
+  },
+  'two variables a loop changes, read after it': {
+    source:
+      'function() { let total = 0; let count = 0; for (const x of this.xs ?? []) { total += Number(x.n); count += 1; } return count > 0 ? total / count : null; }',
+    bxl: '(reduce js_spread(if .xs == null then [] else .xs end)[] as $x ({total: 0, count: 0}; . as {total: $total, count: $count} | (js_add($total; js_number($x.n))) as $total_2 | (js_add($count; 1)) as $count_2 | {total: $total_2, count: $count_2})) as {total: $total_3, count: $count_3} | if js_lt(0; $count_3) then js_div($total_3; $count_3) else null end',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a loop over the characters of a string': {
+    source:
+      "function() { let out = ''; for (const c of this.name) { out = c + out; } return out; }",
+    bxl: 'reduce js_spread(.name)[] as $c (""; . as $out | js_add($c; $out))',
+    inputs: [{ name: 'abc' }, { name: 'a👋é' }, { name: '' }],
+  },
+  'a forEach with an index, whose callback returns early': {
+    source:
+      "function() { let out = ''; this.xs?.forEach((x, i) => { if (!x.ok) return; out += i + ':' + this.k + ' '; }); return out; }",
+    bxl: '. as $card | reduce ((if .xs == null then [] else .xs end) | to_entries[]) as $entry (""; . as $out | $entry.key as $i | $entry.value as $x | if (js_truthy($x.ok) | not) then $out else js_add($out; js_add(js_add(js_add($i; ":"); $card.k); " ")) end)',
+    inputs: [
+      {
+        k: 'q',
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { k: null, xs: [] },
+      { k: 1, xs: null },
+    ],
+  },
+  'the largest value, kept by a loop': {
+    source:
+      'function() { let max = null; for (const x of this.xs ?? []) { if (max == null || x.n > max) { max = x.n; } } return max; }',
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $x (null; . as $max | if (($max == null) or js_lt($max; $x.n)) then $x.n else $max end)',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a variable each branch assigns before it is read': {
+    source:
+      "function() { let label; if (this.a > 1) { label = 'many'; } else if (this.a === 1) { label = 'one'; } else { label = 'no'; } return `${label} items`; }",
+    bxl: '(if js_lt(1; .a) then "many" else if (.a == 1) then "one" else "no" end end) as $v_label_2 | "\\($v_label_2) items"',
+    inputs: [{ a: 3 }, { a: 1 }, { a: 0 }, { a: null }],
+  },
+  'a branch that returns beside one that assigns': {
+    source:
+      "function() { let n = this.a; if (this.b) { n = n * 2; } else if (n > 5) { return 'big'; } n += 1; return n; }",
+    bxl: '.a as $n | if js_truthy(.b) then (js_mul($n; 2)) as $n_3 | js_add($n_3; 1) else if js_lt(5; $n) then "big" else $n as $n_3 | js_add($n_3; 1) end end',
+    inputs: [
+      { a: 2, b: true },
+      { a: 6, b: false },
+      { a: 3, b: null },
+      { a: '4', b: 0 },
+    ],
+  },
+  'a variable a switch in a loop assigns': {
+    source:
+      'function() { let n = 1; for (const x of this.xs ?? []) { switch (x.ok) { case true: n += 1; continue; case 1: n *= 10; break; default: n -= 4; } n *= 2; } return n; }',
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $x (1; . as $n | if $x.ok == true then js_add($n; 1) else if $x.ok == 1 then (js_mul($n; 10)) as $n_5 | js_mul($n_5; 2) else (js_sub($n; 4)) as $n_5 | js_mul($n_5; 2) end end)',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'parts pushed one at a time and joined': {
+    source:
+      "function() { const parts = [this.type, this.format].filter(Boolean); if (this.required) { parts.push('required'); } return parts.join(' | '); }",
+    bxl: '[[.type, .format][] as $item | if js_truthy($item) then $item else empty end] as $parts | (if js_truthy(.required) then $parts + ["required"] else $parts end) as $parts_3 | js_join($parts_3; " | ")',
+    inputs: [
+      { type: 'a', format: 'b', required: true },
+      { type: null, format: 'b', required: false },
+      { type: '', format: null, required: 1 },
+    ],
+  },
+  'logical assignments': {
+    source:
+      "function() { let a = this.a; let b = this.b; let c = this.c; a ??= 'none'; b ||= 'empty'; c &&= c + 1; return [a, b, c]; }",
+    bxl: '.a as $a | .b as $b | .c as $c | (if $a == null then "none" else $a end) as $a_2 | (if js_truthy($b) then $b else "empty" end) as $b_2 | (if js_truthy($c) then js_add($c; 1) else $c end) as $c_2 | [$a_2, $b_2, $c_2]',
+    inputs: [
+      { a: null, b: '', c: 1 },
+      { a: '', b: 0, c: 0 },
+      { a: 1, b: 2, c: 'x' },
+    ],
+  },
+  'a reduce callback that returns an assignment': {
+    source:
+      'function() { return (this.xs ?? []).reduce((sum, x) => (sum += x.n), 0); }',
+    bxl: 'reduce (if .xs == null then [] else .xs end)[] as $x (0; . as $sum | js_add($sum; $x.n))',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
+  'a name an inner block declares again': {
+    source:
+      'function() { let n = this.a; { let n = 5; n += 1; } for (const x of this.xs ?? []) { let n = x.n; n += 1; } n += 1; return n; }',
+    bxl: '.a as $n | (js_add(5; 1)) as $n_2 | js_add($n; 1)',
+    inputs: [
+      {
+        a: 1,
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { a: null, xs: null },
+    ],
+  },
+  'a try around a loop that cannot throw': {
+    source:
+      "function() { try { let n = 0; for (const x of this.xs ?? []) { n++; } return n; } catch { return 'none'; } }",
+    bxl: 'reduce js_spread(if .xs == null then [] else .xs end)[] as $x (0; . as $n | js_add($n; 1))',
+    inputs: [
+      {
+        xs: [
+          { n: 2, ok: true, s: 'a' },
+          { n: '3', ok: false, s: '' },
+          { n: null, ok: 1, s: null },
+        ],
+      },
+      { xs: [] },
+      { xs: null },
+    ],
+  },
 };
 
 // Each code is listed with a body that gives exactly that code, and the text
@@ -940,18 +1176,23 @@ const rejects: Record<
     at: 'this.separator',
   },
   mutation: {
-    source: 'function() { let total = 0; total += this.a; return total; }',
-    at: 'total += this.a',
+    source: 'function() { this.total += this.a; return this.total; }',
+    at: 'this.total += this.a',
   },
   loop: {
     source:
-      'function() { let n = 0; for (const item of this.items) {} return n; }',
-    at: 'for (const item of this.items) {}',
+      'function() { let n = 0; for (const item of this.items) { if (item.last) break; n += 1; } return n; }',
+    at: 'break;',
   },
   'try-catch': {
     source:
       "function() { try { return 'By ' + this.author.name; } catch (e) { return 'Unsigned'; } }",
     at: "try { return 'By ' + this.author.name; } catch (e) { return 'Unsigned'; }",
+  },
+  'unassigned-variable': {
+    source:
+      "function() { let label; if (this.a) { label = 'x'; } return 'Is ' + label; }",
+    at: 'label',
   },
   throw: {
     source: "function() { throw 'unset'; }",
@@ -1992,7 +2233,7 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source:
       'function() { return this.a.reduce((seen, x) => { seen.push(x); seen[0] = x; return seen; }, []); }',
     reasons: [
-      ['method-call', 'seen.push(x)'],
+      ['mutation', 'seen.push(x)'],
       ['mutation', 'seen[0] = x'],
     ],
   },
@@ -2125,6 +2366,67 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source: 'function() { return this.a ** 2; }',
     reasons: [['unsupported-operator', 'this.a ** 2']],
   },
+  'a loop that returns, counts, or goes over the keys of an object': {
+    source:
+      'function() { for (const x of this.xs) { if (x.ok) return x.n; } let n = 0; for (let i = 0; i < 3; i++) { n += i; } for (const k in this.o) { n += 1; } return n; }',
+    reasons: [
+      ['loop', 'return x.n;'],
+      ['loop', 'for (let i = 0; i < 3; i++) { n += i; }'],
+      ['loop', 'for (const k in this.o) { n += 1; }'],
+    ],
+  },
+  'a push that another name for the list would show': {
+    source:
+      'function() { const a = []; const b = a; a.push(1); const c = []; const rows = [c]; c.push(2); return [b, rows]; }',
+    reasons: [
+      ['mutation', 'a.push(1)'],
+      ['mutation', 'c.push(2)'],
+    ],
+  },
+  'a push onto a list an earlier item of the loop gave away': {
+    source:
+      'function() { const row = []; const rows = []; for (const x of this.xs) { row.push(x.n); rows.push(row); } return rows; }',
+    reasons: [['mutation', 'row.push(x.n)']],
+  },
+  'a push onto the list being looped over': {
+    source:
+      'function() { const a = [1]; for (const x of a) { a.push(x); } return a; }',
+    reasons: [['mutation', 'a.push(x)']],
+  },
+  'a push onto a list the card holds': {
+    source:
+      'function() { const a = this.xs; a.push(1); this.ys.push(2); return a; }',
+    reasons: [
+      ['mutation', 'a.push(1)'],
+      ['mutation', 'this.ys.push(2)'],
+    ],
+  },
+  'a push whose result is read, or in a callback': {
+    source:
+      'function() { const a = []; const n = a.push(1); this.xs.map((x) => a.push(x)); return n; }',
+    reasons: [
+      ['method-call', 'a.push(1)'],
+      ['method-call', 'a.push(x)'],
+    ],
+  },
+  'a callback that changes a variable outside it': {
+    source:
+      'function() { let n = 0; return this.xs.map((x) => { n += x; return n; }); }',
+    reasons: [['mutation', 'n += x']],
+  },
+  'an increment of a value that may be text or a bigint': {
+    source: 'function() { let n = this.n; n++; return n; }',
+    reasons: [['mutation', 'n++']],
+  },
+  'a constant assigned again': {
+    source: 'function() { const n = 1; n = 2; return n; }',
+    reasons: [['mutation', 'n = 2']],
+  },
+  'a total that starts undefined': {
+    source:
+      'function() { let n; for (const x of this.xs) { n += x; } return n; }',
+    reasons: [['unassigned-variable', 'n']],
+  },
 };
 
 // A rejected node's children are still translated, so the backlog sees
@@ -2178,14 +2480,11 @@ const reportsEveryReason: Record<
   },
   "inside a loop, whose own variable and break aren't reasons": {
     source:
-      'function() { let t = 0; for (const item of this.items) { if (item.ok) { t += lookup(item); } else { break; } } return t; }',
+      'function() { let i = this.k; while (i < this.n) { i++; if (lookup(i)) { break; } } return i; }',
     reasons: [
-      [
-        'loop',
-        'for (const item of this.items) { if (item.ok) { t += lookup(item); } else { break; } }',
-      ],
-      ['mutation', 't += lookup(item)'],
-      ['helper-call', 'lookup(item)'],
+      ['loop', 'while (i < this.n) { i++; if (lookup(i)) { break; } }'],
+      ['mutation', 'i++'],
+      ['helper-call', 'lookup(i)'],
     ],
   },
   'inside a try': {
@@ -2203,8 +2502,7 @@ const reportsEveryReason: Record<
     source:
       'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; } }',
     reasons: [
-      ['loop', 'for (const [k, v] of this.m) { t += v; }'],
-      ['mutation', 't += v'],
+      ['destructuring', '[k, v]'],
       [
         'try-catch',
         'try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; }',

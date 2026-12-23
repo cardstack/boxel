@@ -233,6 +233,7 @@ export const BXL_BOUNDED_SCALAR_CALLS = names([
   'js_number',
   'js_pow',
   'js_round',
+  'js_spread',
   'js_string',
   'js_sub',
   'js_truthy',

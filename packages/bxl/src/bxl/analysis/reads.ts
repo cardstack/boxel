@@ -1116,6 +1116,9 @@ class ReadAnalysis {
           this.#readWhole(arg(0));
         }
         return this.#none;
+      case 'js_spread/1':
+        // The elements of a list, or the characters of a string.
+        return this.#part(arg(0));
       case 'IF/2':
       case 'IF/3':
         this.#use(arg(0));

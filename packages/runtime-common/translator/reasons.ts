@@ -31,6 +31,8 @@ export const TRANSLATOR_REASONS = {
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
     'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
+  'unassigned-variable':
+    'A `let` or `var` that may not have been assigned yet is converted to text or a number, where JavaScript converts `undefined` and BXL converts `null`.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
@@ -48,7 +50,7 @@ export const TRANSLATOR_REASONS = {
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
   'new-expression': 'The body constructs an object with `new`.',
   callback:
-    'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
+    'The body defines a function other than an inline callback of `map`, `filter`, `reduce` or `forEach`, such as a nested helper.',
   'callback-reference':
     '`map`, `filter` or `reduce` is passed a function that is neither written inline nor a helper the translator can read.',
   'reduce-without-initial-value':
@@ -56,8 +58,8 @@ export const TRANSLATOR_REASONS = {
   'nullable-separator':
     "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
-    "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
-  loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
+    'The body changes something other than a variable of its own: it assigns to a property, a constant, or a variable from inside a callback, deletes, pushes to a list something else may hold, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too.',
+  loop: 'The body has a loop other than `for…of` or `forEach`, or leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case.',
   'try-catch':
     'A `try` has a `finally`, a `catch` that does more than return a value, or a block that can throw and would not give `null` there.',
   throw: 'The body throws.',

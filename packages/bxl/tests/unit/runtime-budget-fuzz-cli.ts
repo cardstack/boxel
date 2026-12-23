@@ -193,6 +193,7 @@ function attackCases(): Case[] {
       'join with a long delimiter',
       'TEXTJOIN("y" * 20000; false; [range(0; 100000)])',
     ],
+    ['text spread into characters', 'js_spread("x" * 10000000) | length'],
     ['format that grows text', '.big * 30 | @base64'],
     ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
     [

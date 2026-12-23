@@ -55,6 +55,7 @@ const SINGLE_OUTPUT_BARE_NATIVE_FILTERS = new Set([
   'js_number/1',
   'js_pow/2',
   'js_round/1',
+  'js_spread/1',
   'js_string/1',
   'js_sub/2',
   'js_truthy/1',

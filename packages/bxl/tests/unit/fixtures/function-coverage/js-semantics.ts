@@ -369,6 +369,23 @@ export const jsSemanticsCases: CoverageCase[] = [
       }),
     ),
   ),
+  ...[[], ['a', null, [1]], [{ a: 1 }], '', 'abc', 'é', '👋!'].map(
+    (value): CoverageCase => ({
+      covers: 'js_spread/1',
+      source: 'js_spread(.value)',
+      input: { value },
+      expected: [...value],
+    }),
+  ),
+  ...[null, 0, 12, true, { a: 1 }, 10n, date].map(
+    (value): CoverageCase => ({
+      covers: 'js_spread/1',
+      // JavaScript throws a TypeError for each: none is iterable.
+      source: 'js_spread(.value)',
+      input: { value },
+      throws: /js_spread takes an array or a string/,
+    }),
+  ),
   {
     covers: 'js_eq/2',
     // A date is an object to JavaScript, whatever text it holds.

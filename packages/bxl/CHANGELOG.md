@@ -131,6 +131,11 @@ versions may change syntax behavior until `1.0.0`.
   them. Comparing two lists, objects or dates throws, since JavaScript compares
   those by identity.
 
+- **`js_spread(v)` for translated computed fields.** It gives `[...v]`, the
+  list a JavaScript `for (const item of v)` goes through: a list's elements, or
+  a string's characters. Anything else throws, `null` included, where jq's
+  `v[]` goes through an object's values.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked

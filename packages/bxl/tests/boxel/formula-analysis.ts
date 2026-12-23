@@ -238,6 +238,16 @@ check('a range of a list leads to its elements', () => {
   ]);
 });
 
+check("a translated loop leads to its list's elements", () => {
+  // Each variable the loop changes is a key of its own, so an item one of
+  // them holds doesn't make the others' reads.
+  const { reads, wholeReads } = jqMode(
+    '(reduce js_spread(.items)[] as $item ({n: 0, last: null}; . as {n: $n, last: $last} | {n: js_add($n; $item.price), last: $item})) as {n: $n, last: $last} | $last.name',
+  );
+  deepStrictEqual(reads, ['items', 'items.name', 'items.price']);
+  deepStrictEqual(wholeReads, ['items.price']);
+});
+
 check('a list searched for in another reads it whole', () => {
   deepStrictEqual(jqMode('.items[.others]').wholeReads, ['items', 'others']);
   deepStrictEqual(jqMode('.items[[{sku: "a"}]]').wholeReads, ['items']);
