@@ -461,7 +461,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @value={{this.previewSize}}
           @onValueChange={{this.setPreviewSize}}
           @display='icon'
-          class='preview-size'
+          class='preview-size icons'
           data-test-preview-size
         />
         <SegmentedControl
@@ -640,8 +640,16 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         --border-strong: transparent;
         --pretui-highlight-pill: var(--boxel-light);
         --pretui-seg-active-ink: var(--boxel-dark);
+        /* As tall as the bar's buttons. */
+        --pretui-seg-h: 2.5rem;
+        --pretui-seg-px: var(--boxel-sp-xs);
+        --boxel-ui-label-font-size: var(--boxel-font-size-sm);
         flex: none;
-        font-size: var(--boxel-font-size-sm);
+      }
+      /* The icons are 1em of the label size: near the 22px icons of the
+         bar's buttons. */
+      .preview-size.icons {
+        --boxel-ui-label-font-size: 1.125rem;
       }
 
       .open-site-button {
