@@ -40,7 +40,10 @@ import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
 import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
 import { enableShadowIndex } from '@cardstack/runtime-common/jobs/shadow-index';
-import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
+import {
+  encodeWorkerRequestIpc,
+  requestRealmRewrite,
+} from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
 import {
@@ -188,9 +191,11 @@ if (fromUrls.length !== toUrls.length) {
 }
 
 let virtualNetwork = new VirtualNetwork();
+let urlMappings: [URL | string, URL][] = [];
 for (let i = 0; i < fromUrls.length; i++) {
   let from = String(fromUrls[i]);
   let to = new URL(String(toUrls[i]));
+  urlMappings.push([isPrefixForm(from) ? from : new URL(from), to]);
   if (!isPrefixForm(from)) {
     virtualNetwork.addURLMapping(new URL(from), to);
     // Convention: https://cardstack.com/X/ aliases @cardstack/X/. Also
@@ -246,9 +251,9 @@ let autoMigrate = migrateDB || undefined;
     }
   }
 
-  // Generic worker → manager request bridge. A worker child hands the manager
-  // an arbitrary typed payload over the IPC channel; the manager dispatches on
-  // `type` and forwards it to the realm server. A worker-originated request is a
+  // Generic worker → manager request bridge, for a request whose answer nothing
+  // waits for. A worker child hands the manager an arbitrary typed payload over
+  // the IPC channel; the manager dispatches on `type` and forwards it to the realm server. A worker-originated request is a
   // `type` here plus a matching handler on the manager and the realm server —
   // the transport doesn't change.
   function sendWorkerRequest(type: string, payload: unknown) {
@@ -304,6 +309,13 @@ let autoMigrate = migrateDB || undefined;
     reportStatus,
     reportProgress,
     reportRealmEvent,
+    rewriteRealmFiles: (realmURL, files) =>
+      requestRealmRewrite({
+        realmURL,
+        files,
+        urlMappings,
+        secret: REALM_SECRET_SEED,
+      }),
     realmServerMatrixUsername: REALM_SERVER_MATRIX_USERNAME,
     dbAdapter,
     queuePublisher: new PgQueuePublisher(dbAdapter),

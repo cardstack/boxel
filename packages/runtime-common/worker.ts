@@ -32,7 +32,12 @@ import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import * as Tasks from './tasks/index.ts';
-import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
+import type {
+  WorkerArgs,
+  TaskArgs,
+  MintRunToken,
+  RewriteRealmFiles,
+} from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
 import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
@@ -272,6 +277,7 @@ export class Worker {
   #reportStatus: ((args: StatusArgs) => void) | undefined;
   #reportProgress: ((event: IndexingProgressEvent) => void) | undefined;
   #reportRealmEvent: ((event: RealmEventContent) => void) | undefined;
+  #rewriteRealmFiles: RewriteRealmFiles | undefined;
   #realmServerMatrixUsername;
   #indexJobsOnly: boolean;
   #shadowIndexOnly: boolean;
@@ -298,6 +304,7 @@ export class Worker {
     reportStatus,
     reportProgress,
     reportRealmEvent,
+    rewriteRealmFiles,
     prerenderer,
     createIndexVisitProducer,
     createPrerenderAuth,
@@ -329,6 +336,8 @@ export class Worker {
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
+    // See `TaskArgs.rewriteRealmFiles`.
+    rewriteRealmFiles?: RewriteRealmFiles;
     // When true, register handlers only for INDEX_JOB_TYPES so this worker
     // is a dedicated indexing lane — see INDEX_JOB_TYPES above.
     indexJobsOnly?: boolean;
@@ -362,6 +371,7 @@ export class Worker {
     this.#reportStatus = reportStatus;
     this.#reportProgress = reportProgress;
     this.#reportRealmEvent = reportRealmEvent;
+    this.#rewriteRealmFiles = rewriteRealmFiles;
     this.#realmServerMatrixUsername = realmServerMatrixUsername;
     this.#dbAdapter = dbAdapter;
     this.#queuePublisher = queuePublisher;
@@ -403,6 +413,7 @@ export class Worker {
       reportStatus: this.reportStatus.bind(this),
       reportProgress: this.reportProgress.bind(this),
       reportRealmEvent: this.reportRealmEvent.bind(this),
+      rewriteRealmFiles: this.#rewriteRealmFiles,
       createPrerenderAuth: this.#createPrerenderAuth,
       createOAuthTabAuth: this.#createOAuthTabAuth,
       mintRunToken: this.#mintRunToken,

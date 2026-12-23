@@ -8,6 +8,7 @@ import type { Test, SuperTest } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import { PostgresChangeJournal } from '@cardstack/postgres';
 import {
+  computeContentHash,
   param,
   query,
   SupportedMimeType,
@@ -396,6 +397,48 @@ module(basename(import.meta.filename), function (hooks) {
       1,
       'a revert that changes nothing records nothing',
     );
+  });
+
+  test('one revert undoes a platform rewrite of several files, and only that', async function (assert) {
+    startHistorian();
+    await writeRecorded([
+      ['a.txt', 'a, by hand\n'],
+      ['docs/b.txt', 'b, by hand\n'],
+      ['docs/untouched.txt', 'not rewritten\n'],
+    ]);
+    let before = await latest('/');
+
+    let { written } = await testRealm.rewriteFiles([
+      {
+        path: 'a.txt',
+        content: 'a, rewritten\n',
+        baseContentHash: computeContentHash('a, by hand\n'),
+      },
+      {
+        path: 'docs/b.txt',
+        content: 'b, rewritten\n',
+        baseContentHash: computeContentHash('b, by hand\n'),
+      },
+    ]);
+    assert.deepEqual(
+      written.map(({ path }) => path),
+      ['a.txt', 'docs/b.txt'],
+    );
+    await recorded();
+
+    let [rewrite, previous] = (await history('readHistory', '/')).revisions;
+    assert.strictEqual(rewrite.author, 'boxel-system');
+    assert.strictEqual(previous.id, before.id, 'the rewrite is one revision');
+
+    let preview = await history('dryRunRevert', '/', { revision: before.id });
+    assert.deepEqual(changes(preview), ['write a.txt', 'write docs/b.txt']);
+    await history('revertHistory', '/', {
+      revision: before.id,
+      previewToken: preview.previewToken,
+    });
+    assert.strictEqual(await onDisk('a.txt'), 'a, by hand\n');
+    assert.strictEqual(await onDisk('docs/b.txt'), 'b, by hand\n');
+    assert.strictEqual(await onDisk('docs/untouched.txt'), 'not rewritten\n');
   });
 
   test('a change under the path after the preview answers 409, unless the revert is forced', async function (assert) {

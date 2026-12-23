@@ -8,7 +8,9 @@ import type {
   RealmPermissions,
   DefinitionLookup,
   VirtualNetwork,
+  RealmFileRewrite,
 } from '../index.ts';
+import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
 import type { JobInfo, IndexingProgressEvent } from '../worker.ts';
 import type { MediaCacheAdapter } from '../media-cache.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
@@ -62,6 +64,11 @@ export type CreatePrerenderAuth = (
   permissions: RealmPermissions,
   opts?: PrerenderAuthOptions,
 ) => string;
+
+export type RewriteRealmFiles = (
+  realmURL: string,
+  files: RealmFileRewrite[],
+) => Promise<RewriteRealmFilesAnswer>;
 
 export interface TaskArgs {
   dbAdapter: DBAdapter;
@@ -118,6 +125,11 @@ export interface TaskArgs {
   // exactly as a web-tier-originated event does. Transport-agnostic: the task
   // names its realm via the event's `realmURL` and does not know the wire path.
   reportRealmEvent?(event: RealmEventContent): void;
+  // Rewrites files of a realm on the platform's behalf, as one commit by
+  // `boxel-system`, and answers what became of each file (see
+  // `Realm.rewriteFiles`). Optional: a worker without it, such as a test
+  // harness's, rewrites nothing.
+  rewriteRealmFiles?: RewriteRealmFiles;
 }
 
 export type Task<T, K> = (

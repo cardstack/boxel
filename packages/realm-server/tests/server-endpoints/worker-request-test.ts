@@ -1,9 +1,17 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { basename, join } from 'path';
+import { readFile } from 'fs/promises';
 import type { Test, SuperTest } from 'supertest';
 import type { DirResult } from 'tmp';
-import type { Realm } from '@cardstack/runtime-common';
+import {
+  computeContentHash,
+  param,
+  query,
+  systemInitiatedPrerenderHtmlPriority,
+  systemInitiatedPriority,
+  type Realm,
+} from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import {
@@ -16,6 +24,7 @@ import {
 } from '../helpers/index.ts';
 import {
   BROADCAST_REALM_EVENT,
+  REWRITE_REALM_FILES,
   WORKER_REQUEST_SIGNATURE_HEADER,
   WORKER_REQUEST_TIMESTAMP_HEADER,
   workerRequestSignature,
@@ -50,6 +59,16 @@ function signedPost(
 
 function broadcastBody(event: unknown): string {
   return JSON.stringify({ type: BROADCAST_REALM_EVENT, payload: event });
+}
+
+function rewriteBody(
+  files: unknown,
+  realmURL: unknown = testRealmHref,
+): string {
+  return JSON.stringify({
+    type: REWRITE_REALM_FILES,
+    payload: { realmURL, files },
+  });
 }
 
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
@@ -257,6 +276,199 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         broadcastBody({ eventName: 'index' }),
       );
       assert.strictEqual(response.status, 400, 'HTTP 400');
+    });
+
+    module('rewrite-realm-files', function (hooks) {
+      let moduleSource: string;
+      let instance: string;
+
+      hooks.beforeEach(async function () {
+        await query(dbAdapter, [
+          'INSERT INTO realm_registry (url, kind, disk_id, owner_username, pinned) VALUES (',
+          param(testRealmHref),
+          ", 'source', 'test', '@node-test_realm:localhost', false) ON CONFLICT (url) DO NOTHING",
+        ]);
+        moduleSource = await stored('person.gts');
+        instance = await stored('person-1.json');
+      });
+
+      async function stored(path: string): Promise<string> {
+        return await readFile(
+          join(dir.name, 'realm_server_1', 'test', path),
+          'utf8',
+        );
+      }
+
+      function rewriteOf(path: string, base: string, content: string) {
+        return { path, content, baseContentHash: computeContentHash(base) };
+      }
+
+      // The realm's jobs of one type queued after job `since`.
+      async function jobsSince(since: number, jobType: string) {
+        return await query(dbAdapter, [
+          'SELECT priority, concurrency_group, initiated_by FROM jobs WHERE id >',
+          param(since),
+          'AND job_type =',
+          param(jobType),
+          "AND args->>'realmURL' =",
+          param(testRealmHref),
+          'ORDER BY id',
+        ]);
+      }
+
+      async function lastJob(): Promise<number> {
+        let [row] = await query(dbAdapter, [
+          'SELECT coalesce(max(id), 0)::int AS id FROM jobs',
+        ]);
+        return Number(row.id);
+      }
+
+      test('rewrites the files, and indexes and renders them at the system tier, announcing nothing', async function (assert) {
+        await testRealm.indexing();
+        let since = await lastJob();
+        let sentAt = Date.now();
+        let newSource = `// rewritten\n${moduleSource}`;
+        let newInstance = instance.replace('Mango', 'Van Gogh');
+
+        let response = await signedPost(
+          serverRequest,
+          rewriteBody([
+            rewriteOf('person.gts', moduleSource, newSource),
+            rewriteOf('person-1.json', instance, newInstance),
+          ]),
+        );
+
+        assert.strictEqual(response.status, 200, response.text);
+        assert.deepEqual(response.body, {
+          kind: 'rewritten',
+          written: [
+            { path: 'person.gts', contentHash: computeContentHash(newSource) },
+            {
+              path: 'person-1.json',
+              contentHash: computeContentHash(newInstance),
+            },
+          ],
+          alreadyApplied: [],
+          conflicts: [],
+        });
+        assert.strictEqual(await stored('person.gts'), newSource);
+        assert.strictEqual(
+          await stored('person-1.json'),
+          newInstance,
+          'the bytes are stored as sent',
+        );
+
+        await testRealm.indexing();
+        let passes = await jobsSince(since, 'incremental-index');
+        assert.true(passes.length > 0, 'an index pass was queued');
+        for (let pass of passes) {
+          assert.strictEqual(pass.priority, systemInitiatedPriority);
+          assert.deepEqual(pass.initiated_by, ['boxel-system']);
+          assert.true(
+            String(pass.concurrency_group).startsWith(
+              `indexing:${testRealmHref}#user:boxel-system`,
+            ),
+            `in the platform's own lane: ${String(pass.concurrency_group)}`,
+          );
+        }
+        let renders = await jobsSince(since, 'prerender_html');
+        assert.true(renders.length > 0, 'a render was queued');
+        for (let render of renders) {
+          assert.strictEqual(
+            render.priority,
+            systemInitiatedPrerenderHtmlPriority,
+          );
+        }
+        let [row] = await query(dbAdapter, [
+          'SELECT search_doc FROM boxel_index WHERE url =',
+          param(`${testRealmHref}person-1.json`),
+          "AND type = 'instance'",
+        ]);
+        assert.strictEqual(
+          (row.search_doc as Record<string, unknown>).firstName,
+          'Van Gogh',
+          'the pass indexed what was written',
+        );
+
+        // An event sent now arrives after any the rewrite sent.
+        let marker = `after-the-rewrite-${Date.now()}`;
+        await signedPost(
+          serverRequest,
+          broadcastBody({
+            eventName: 'index',
+            indexType: 'incremental',
+            invalidations: [],
+            clientRequestId: marker,
+            realmURL: testRealmHref,
+          }),
+        );
+        await waitForRealmEvent(getMessagesSince, sentAt, {
+          predicate: (e) => (e.content as any).clientRequestId === marker,
+          timeoutMessage: 'timed out waiting for the marker event',
+        });
+        assert.deepEqual(
+          (await getMessagesSince(sentAt))
+            .filter((m) => (m.content as any)?.realmURL === testRealmHref)
+            .map((m) => (m.content as any).clientRequestId),
+          [marker],
+          'the marker is the only event',
+        );
+      });
+
+      test('an archived realm refuses, with the reason, and writes nothing', async function (assert) {
+        await query(dbAdapter, [
+          'INSERT INTO realm_metadata (url, archived_at) VALUES (',
+          param(testRealmHref),
+          ', NOW()) ON CONFLICT (url) DO UPDATE SET archived_at = NOW()',
+        ]);
+        let response = await signedPost(
+          serverRequest,
+          rewriteBody([rewriteOf('person-1.json', instance, '{}')]),
+        );
+        assert.strictEqual(response.status, 403);
+        assert.deepEqual(response.body, {
+          kind: 'refused',
+          code: 'archived',
+          message: `${testRealmHref} is archived`,
+        });
+        assert.strictEqual(await stored('person-1.json'), instance);
+      });
+
+      test('a request that is unsigned, or signed with another secret, writes nothing', async function (assert) {
+        let body = rewriteBody([rewriteOf('person-1.json', instance, '{}')]);
+        for (let opts of [
+          { omitSignature: true, omitTimestamp: true },
+          { signature: 'deadbeef'.repeat(8) },
+          { secret: 'not-the-shared-secret' },
+          { timestamp: Date.now() - 61_000 },
+        ]) {
+          let response = await signedPost(serverRequest, body, opts);
+          assert.strictEqual(response.status, 401, JSON.stringify(opts));
+        }
+        assert.strictEqual(await stored('person-1.json'), instance);
+      });
+
+      test('a rewrite that can’t be made is refused with a code that says why', async function (assert) {
+        let good = rewriteOf('person-1.json', instance, '{}');
+        for (let [body, status, code] of [
+          [rewriteBody([good], `${testRealmHref}nowhere/`), 404, 'not-found'],
+          [rewriteBody([good], 'not a url'), 400, 'invalid-input'],
+          [rewriteBody('person-1.json'), 400, 'invalid-input'],
+          [
+            rewriteBody([{ path: 'person-1.json', content: '{}' }]),
+            400,
+            'invalid-input',
+          ],
+          [rewriteBody([good, good]), 422, 'unprocessable'],
+        ] as [string, number, string][]) {
+          let response = await signedPost(serverRequest, body);
+          assert.strictEqual(response.status, status, response.text);
+          assert.strictEqual(response.body.kind, 'refused');
+          assert.strictEqual(response.body.code, code);
+          assert.ok(response.body.message);
+        }
+        assert.strictEqual(await stored('person-1.json'), instance);
+      });
     });
 
     test('returns 400 for a body that is not valid JSON', async function (assert) {
