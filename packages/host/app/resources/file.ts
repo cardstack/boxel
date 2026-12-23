@@ -10,6 +10,7 @@ import { Resource } from 'ember-modify-based-class-resource';
 
 import {
   SupportedMimeType,
+  decodedLastSegmentOfIdentifier,
   hasExecutableExtension,
   logger,
   rri,
@@ -133,6 +134,8 @@ export interface Ready {
   loadNewerVersion(): Promise<void>;
   lastModifiedAsDate?: Date;
   isBinary?: boolean;
+  // There is no file: `content` is edits kept after the file was deleted.
+  isDeleted?: boolean;
   writing?: Promise<void>;
 }
 
@@ -279,9 +282,7 @@ class _FileResource extends Resource<Args> {
         if (response.status === 404 && this.discardRefusedText) {
           this.endRefusal(id);
         }
-        // An editor holding refused edits stays open, so they can still be
-        // saved.
-        if (this.isShowingRefusedText(id)) {
+        if (this.showRefusedText(id, response.status === 404)) {
           return;
         }
         if (response.status === 404) {
@@ -296,7 +297,7 @@ class _FileResource extends Resource<Args> {
         throw err;
       }
       log.error(`Could not get file ${this._url}, err: ${err.message}`);
-      if (this.isShowingRefusedText(id)) {
+      if (this.showRefusedText(id, false)) {
         return;
       }
       this.updateState({ state: 'not-found', url: rri(this._url) });
@@ -341,18 +342,33 @@ class _FileResource extends Resource<Args> {
     let size = buffer.byteLength;
     let content = decodeUtf8(buffer);
 
-    let self = this;
     let rawName = response.url.split('/').pop();
 
-    this.updateState({
+    this.updateState(
+      this.readyState({
+        lastModified,
+        realmURL,
+        content,
+        name: rawName ? decodeURIComponent(rawName) : rawName!,
+        size,
+        url: rri(response.url),
+        version: { etag },
+      }),
+    );
+    if (this.discardRefusedText) {
+      this.endRefusal(id);
+    }
+
+    this.setSubscription(realmURL, this.onRealmInvalidation);
+  });
+
+  private readyState(
+    file: Omit<Ready, 'state' | 'write' | 'loadNewerVersion'>,
+  ): Ready {
+    let self = this;
+    return {
+      ...file,
       state: 'ready',
-      lastModified,
-      realmURL,
-      content,
-      name: rawName ? decodeURIComponent(rawName) : rawName!,
-      size,
-      url: rri(response.url),
-      version: { etag },
       write(content: string, opts?: WriteOptions) {
         self.writing = self.writeTask
           .unlinked() // If the component which performs this task from within another task is destroyed, for example the "add field" modal, we want this task to continue running
@@ -360,13 +376,8 @@ class _FileResource extends Resource<Args> {
         return self.writing;
       },
       loadNewerVersion: () => this.replaceRefusedText(),
-    });
-    if (this.discardRefusedText) {
-      this.endRefusal(id);
-    }
-
-    this.setSubscription(realmURL, this.onRealmInvalidation);
-  });
+    };
+  }
 
   private resetLoaderForNewerModule(url: string) {
     if (
@@ -381,16 +392,51 @@ class _FileResource extends Resource<Args> {
     }
   }
 
-  private isShowingRefusedText(id: RealmResourceIdentifier): boolean {
-    return (
-      this.innerState.state === 'ready' &&
-      this.openFileSaves.refusedText(id) !== undefined
+  // Keeps, or puts, refused edits in the editor when their file can't be read,
+  // so they can still be saved. Answers whether there are any.
+  private showRefusedText(
+    id: RealmResourceIdentifier,
+    isDeleted: boolean,
+  ): boolean {
+    let content = this.openFileSaves.refusedText(id);
+    if (content === undefined) {
+      return false;
+    }
+    let url = rri(this._url);
+    if (this.innerState.state === 'ready' && this.innerState.url === url) {
+      if (isDeleted && !this.innerState.isDeleted) {
+        this.updateState({ ...this.innerState, isDeleted });
+      }
+      return true;
+    }
+    let realmId = this.realm.realmOf(url);
+    if (!realmId) {
+      return false;
+    }
+    this.updateState(
+      this.readyState({
+        content,
+        isDeleted,
+        lastModified: undefined,
+        name: decodedLastSegmentOfIdentifier(url),
+        realmURL: this.network.virtualNetwork.toURL(realmId).href,
+        size: utf8ByteLength(content),
+        url,
+        version: { etag: undefined },
+      }),
     );
+    return true;
   }
 
   private endRefusal(id: RealmResourceIdentifier) {
+    let url = this._url;
     this.discardRefusedText = false;
-    this.openFileSaves.discardRefusedText(id);
+    this.openFileSaves.discardRefusedText(id, () => {
+      // The edits of a deleted file left no editor to show them in.
+      if (this._url === url && this.innerState.state !== 'ready') {
+        this.read.perform({ force: true });
+      }
+    });
   }
 
   private async replaceRefusedText() {
@@ -601,7 +647,7 @@ class _FileResource extends Resource<Args> {
         });
         // The realm names no version when it may have stored something other
         // than the text it was sent.
-        if (!version.etag) {
+        if (!response.headers.get('etag')) {
           this.read.perform({ force: true });
         }
       };
@@ -638,6 +684,10 @@ class _FileResource extends Resource<Args> {
 
   get isBinary() {
     return isBinary(this.content);
+  }
+
+  get isDeleted() {
+    return (this.innerState as Ready).isDeleted;
   }
 
   get lastModified() {

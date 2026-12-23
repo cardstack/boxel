@@ -402,6 +402,13 @@ export default class CodeEditor extends Component<Signature> {
       : undefined;
   }
 
+  private get refusalTitle() {
+    let { name, isDeleted } = this.readyFile;
+    return isDeleted
+      ? `${name} no longer exists`
+      : `${name} changed after you opened the file`;
+  }
+
   private get editorContent() {
     return (
       this.refusedText ??
@@ -410,11 +417,21 @@ export default class CodeEditor extends Component<Signature> {
     );
   }
 
+  // Text typed while refused edits are being settled would be in neither the
+  // version saved nor the one loaded.
+  private get isEditorReadOnly() {
+    return (
+      this.args.isReadOnly ||
+      this.loadNewerVersion.isRunning ||
+      this.saveOverNewerVersion.isRunning
+    );
+  }
+
   private loadNewerVersion = dropTask(async () => {
     let file = this.readyFile;
+    this.keepEditorText();
     // An autosave still to come would bring the discarded edits back.
-    this.contentChangedTask.cancelAll();
-    this.latestEdit = undefined;
+    this.dropUnsavedEdit();
     this.args.onWriteError?.(undefined);
     this.resolveError = undefined;
     try {
@@ -425,7 +442,6 @@ export default class CodeEditor extends Component<Signature> {
         "Boxel couldn't load the newer version. Your edits are still in the editor. Try again.";
       return;
     }
-    this.unsavedEditVersion = undefined;
     this.focusEditor();
     // A card's edits are shown in its preview before they are saved, so the
     // card is loaded again too.
@@ -438,6 +454,7 @@ export default class CodeEditor extends Component<Signature> {
   });
 
   private saveOverNewerVersion = dropTask(async () => {
+    this.keepEditorText();
     let content = this.refusedText;
     if (content === undefined) {
       return;
@@ -470,6 +487,22 @@ export default class CodeEditor extends Component<Signature> {
     this.unsavedEditVersion = undefined;
     this.focusEditor();
   });
+
+  // The kept text trails the editor by the time a change takes to settle, so
+  // it is brought up to date before the refusal ends.
+  private keepEditorText() {
+    let content = this.monacoService.getMonacoContent();
+    if (this.fileId && this.hasRefusedText && content !== null) {
+      this.openFileSaves.keepRefusedText(this.fileId, content);
+    }
+  }
+
+  // Called by the open-file-saves service too.
+  dropUnsavedEdit() {
+    this.contentChangedTask.cancelAll();
+    this.latestEdit = undefined;
+    this.unsavedEditVersion = undefined;
+  }
 
   // The buttons that settle a refusal leave with it, so focus goes back to
   // the text.
@@ -846,7 +879,7 @@ export default class CodeEditor extends Component<Signature> {
             <div class='refused-save' data-theme='dark'>
               <Alert
                 @tone={{if this.resolveError 'danger' 'warning'}}
-                @title='{{this.readyFile.name}} changed after you opened the file'
+                @title={{this.refusalTitle}}
                 role='alert'
                 data-test-refused-save
               >
@@ -855,6 +888,9 @@ export default class CodeEditor extends Component<Signature> {
                     <span
                       data-test-refused-save-error
                     >{{this.resolveError}}</span>
+                  {{else if this.readyFile.isDeleted}}
+                    Boxel hasn't saved your edits. You can discard your edits,
+                    or save your edits as a new file with the same name.
                   {{else}}
                     Boxel hasn't saved your edits. You can load the newer
                     version, which discards your edits, or save your edits over
@@ -871,16 +907,24 @@ export default class CodeEditor extends Component<Signature> {
                       @disabled={{this.saveOverNewerVersion.isRunning}}
                       {{on 'click' (perform this.loadNewerVersion)}}
                       data-test-load-newer-version
-                    >Discard edits and load newer version</Button>
+                    >{{if
+                        this.readyFile.isDeleted
+                        'Discard edits'
+                        'Discard edits and load newer version'
+                      }}</Button>
                     <Button
-                      @tone='danger'
+                      @tone={{if this.readyFile.isDeleted 'neutral' 'danger'}}
                       @appearance='accent'
                       @size='s'
                       @busy={{this.saveOverNewerVersion.isRunning}}
                       @disabled={{this.loadNewerVersion.isRunning}}
                       {{on 'click' (perform this.saveOverNewerVersion)}}
                       data-test-save-over-newer-version
-                    >Save over newer version</Button>
+                    >{{if
+                        this.readyFile.isDeleted
+                        'Save as new file'
+                        'Save over newer version'
+                      }}</Button>
                   </div>
                 </:action>
               </Alert>
@@ -942,7 +986,7 @@ export default class CodeEditor extends Component<Signature> {
               onCursorPositionChange=this.onCursorPositionChange
               onSetup=this.setupFormatAction
               onDispose=this.onEditorDispose
-              readOnly=@isReadOnly
+              readOnly=this.isEditorReadOnly
               editorDisplayOptions=(hash lineNumbersMinChars=3 fontSize=12)
             }}
           ></div>

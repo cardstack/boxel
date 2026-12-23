@@ -1112,6 +1112,17 @@ module('Acceptance | code submode | editor tests', function (hooks) {
       await settled();
     }
 
+    async function clickToastButton(label: string) {
+      let findButton = () =>
+        [
+          ...document.querySelectorAll(
+            '[data-test-action-failure-toaster] button',
+          ),
+        ].find((button) => button.textContent?.includes(label));
+      await waitUntil(findButton);
+      await click(findButton()!);
+    }
+
     async function openFile(url: string) {
       await getService('operator-mode-state-service').updateCodePath(
         new URL(url),
@@ -1193,34 +1204,142 @@ module('Acceptance | code submode | editor tests', function (hooks) {
       assert.strictEqual(getMonacoContent(), 'from elsewhere');
     });
 
-    test('a save made while the one before it is in flight is not refused', async function (assert) {
-      let release = new Deferred<void>();
-      let posts = 0;
-      interceptFetch(async (input, init) => {
-        let response = await originalFetch(input, init);
-        if (init?.method === 'POST' && String(input) === FILE) {
-          posts++;
-          if (posts === 1) {
-            await release.promise;
+    for (let namesVersion of [true, false]) {
+      test(`a save made while the one before it is in flight names the version that one stored${namesVersion ? '' : ", when the realm's answer doesn't"}`, async function (assert) {
+        let release = new Deferred<void>();
+        let sentVersions: (string | null)[] = [];
+        let firstVersion: string | null = null;
+        interceptFetch(async (input, init) => {
+          let isSave = init?.method === 'POST' && String(input) === FILE;
+          let isFirst = isSave && sentVersions.length === 0;
+          if (isSave) {
+            sentVersions.push(new Headers(init?.headers).get('If-Match'));
           }
+          let response = await originalFetch(input, init);
+          if (isFirst) {
+            firstVersion = response.headers.get('etag');
+            await release.promise;
+            if (!namesVersion) {
+              let headers = new Headers(response.headers);
+              headers.delete('etag');
+              return new Response(null, { status: response.status, headers });
+            }
+          }
+          return response;
+        });
+        try {
+          setMonacoContent('first');
+          await waitUntil(() => firstVersion);
+          setMonacoContent('second');
+          // long enough for the second autosave to be asked for
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          release.fulfill();
+          await waitUntil(() => sentVersions.length === 2);
+          await settled();
+        } finally {
+          restoreFetch();
         }
-        return response;
+        // A read's ETag names the variant it read after the same fingerprint.
+        let fingerprint = (etag: string | null) =>
+          etag?.replaceAll('"', '').split(':')[0];
+        assert.ok(fingerprint(firstVersion), 'the first save stored a version');
+        assert.strictEqual(
+          fingerprint(sentVersions[1]),
+          fingerprint(firstVersion),
+        );
+        assert.dom('[data-test-refused-save]').doesNotExist();
+        assert.strictEqual(await storedText(), 'second');
+        assert.strictEqual(getMonacoContent(), 'second');
+      });
+    }
+
+    test('the editor takes no typing while edits are saved over the newer version', async function (assert) {
+      let isReadOnly = () =>
+        monacoService.editor!.getOption(MonacoSDK.editor.EditorOption.readOnly);
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+      assert.false(isReadOnly());
+
+      let release = new Deferred<void>();
+      let sent = false;
+      interceptFetch(async (input, init) => {
+        if (init?.method === 'POST' && String(input) === FILE) {
+          sent = true;
+          await release.promise;
+        }
+        return await originalFetch(input, init);
       });
       try {
-        setMonacoContent('first');
-        await waitUntil(() => posts === 1);
-        setMonacoContent('second');
-        // long enough for the second autosave to be asked for
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        let clicked = click('[data-test-save-over-newer-version]');
+        await waitUntil(() => sent);
+        await waitUntil(isReadOnly);
+        assert.true(isReadOnly());
         release.fulfill();
-        await waitUntil(() => posts === 2);
-        await settled();
+        await clicked;
       } finally {
+        release.fulfill();
         restoreFetch();
       }
+      assert.false(isReadOnly());
+      assert.strictEqual(await storedText(), 'my edit');
+    });
+
+    test('discarded edits can be restored', async function (assert) {
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+      await click('[data-test-load-newer-version]');
+      assert.strictEqual(getMonacoContent(), 'from elsewhere');
+
+      await clickToastButton('Restore edits');
+      await waitFor('[data-test-refused-save]');
+      assert.strictEqual(getMonacoContent(), 'my edit');
+      assert.strictEqual(await storedText(), 'from elsewhere');
+
+      await click('[data-test-load-newer-version]');
+      await writeSilently('from elsewhere again');
+      await edit('my newer edit');
+      await waitFor('[data-test-refused-save]');
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .doesNotIncludeText(
+          'Restore edits',
+          'older edits are not offered over newer refused ones',
+        );
+    });
+
+    test('edits to a deleted file can be reviewed, discarded, restored and saved', async function (assert) {
+      getService('environment-service').autoSaveDelayMs = 60_000;
+      let response = await originalFetch(FILE, {
+        method: 'DELETE',
+        headers: {
+          Accept: SupportedMimeType.CardSource,
+          [REALM_EVENTS_HEADER]: 'none',
+        },
+      });
+      assert.true(response.ok, 'the file is deleted');
+      setMonacoContent('my edit');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await openFile(OTHER_FILE);
+      await waitFor('[data-test-action-failure-toaster] [role="alert"]');
+
+      await clickToastButton('Review edits');
+      await waitFor('[data-test-refused-save]');
+      assert
+        .dom('[data-test-refused-save]')
+        .includesText('README.txt no longer exists');
+      assert.strictEqual(getMonacoContent(), 'my edit');
+
+      await click('[data-test-load-newer-version]');
+      await waitUntil(() => !find('[data-test-editor]'));
+      await clickToastButton('Restore edits');
+      await waitFor('[data-test-refused-save]');
+      assert.strictEqual(getMonacoContent(), 'my edit');
+
+      await click('[data-test-save-over-newer-version]');
       assert.dom('[data-test-refused-save]').doesNotExist();
-      assert.strictEqual(await storedText(), 'second');
-      assert.strictEqual(getMonacoContent(), 'second');
+      assert.strictEqual(await storedText(), 'my edit');
     });
 
     test('an edit waiting to be saved is kept when a realm event loads a newer version', async function (assert) {
@@ -1271,13 +1390,7 @@ module('Acceptance | code submode | editor tests', function (hooks) {
         .includesText("Boxel hasn't saved your edits to README.txt");
       assert.strictEqual(await storedText(), 'from elsewhere');
 
-      await click(
-        [
-          ...document.querySelectorAll(
-            '[data-test-action-failure-toaster] button',
-          ),
-        ].find((button) => button.textContent?.includes('Review edits'))!,
-      );
+      await clickToastButton('Review edits');
       await waitFor('[data-test-refused-save]');
       assert.strictEqual(getMonacoContent(), 'my edit');
       assert
