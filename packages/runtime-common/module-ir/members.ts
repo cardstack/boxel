@@ -1,6 +1,7 @@
 import type * as t from '@babel/types';
 
 import { readComputeVia } from './formula.ts';
+import { readIcon } from './icons.ts';
 import { readOperationDeclaration } from './operation-declaration.ts';
 import {
   memberName,
@@ -46,10 +47,10 @@ type Override = (typeof OVERRIDES)[number];
 
 // A class body's members, as far as the index row depends on them: `@field`
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
-// overrides of the serialization hooks, and a `static icon` that isn't a
-// reference. `static displayName` is read with the class header. Templates,
-// methods, getters and other statics are ignored. `owner` is the class's
-// local name, which names an `enumField(…)` written as a field's type.
+// overrides of the serialization hooks, and `static icon`. `static
+// displayName` is read with the class header. Templates, methods, getters and
+// other statics are ignored. `owner` is the class's local name, which names an
+// `enumField(…)` written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
   owner: string,
@@ -58,7 +59,7 @@ export function readClassMembers(
   let fields: FieldIR[] = [];
   let operations: OperationIR[] = [];
   let overrides: Override[] = [];
-  let icon: Unread | undefined;
+  let icon: ClassIR['icon'];
   let primitive = false;
   let serializerName: string | Unread | undefined;
 
@@ -120,16 +121,11 @@ export function readClassMembers(
       continue;
     }
     if (memberName(member) === 'icon') {
-      // A name, such as a template const or an import, is lifted with the
-      // module's icons or resolved later; anything else can't be.
-      let value =
-        member.type === 'ClassProperty' && member.value
-          ? unwrap(member.value)
-          : undefined;
-      icon =
-        value && (value.type === 'Identifier' || ctx.refOf(value))
-          ? undefined
-          : ctx.marker('non-literal-icon', member);
+      icon = readIcon(
+        member.type === 'ClassProperty' ? member.value : undefined,
+        member,
+        ctx,
+      );
     }
   }
 

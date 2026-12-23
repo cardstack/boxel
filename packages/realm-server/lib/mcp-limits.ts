@@ -134,7 +134,7 @@ export async function takeMcpBucket(
     rate[bucket],
   );
   if (taken.admitted) {
-    if (bucket !== 'call') {
+    if (bucket !== 'call' && bucket !== 'create-workspace') {
       logPrerenderPoolUse(caller, bucket);
     }
     return undefined;
@@ -170,4 +170,5 @@ const BUCKET_WORDING: Record<RateBucket, string> = {
   capture: 'renders of cards and files',
   'prerender-module': 'module renders',
   'definition-miss': 'definition loads',
+  'create-workspace': 'new workspaces',
 };

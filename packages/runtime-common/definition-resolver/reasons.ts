@@ -62,6 +62,16 @@ function isMarker(value: unknown, marker: Unread): boolean {
   );
 }
 
+// A platform function given another name outside every class. A class that uses
+// that name, as in `@stored email = …`, has a member the parser can't tell from
+// ordinary code, so nothing in the module's classes says it is missing.
+function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
+  return (
+    reason === 'platform-name-not-static' &&
+    !classes.some((cls) => contains(cls.span, span))
+  );
+}
+
 // The markers in the classes of a definition's own lineage, and where that
 // lineage leaves the realm. A member a nearer class declares again is out of
 // the definition's reach, so its markers don't count.
@@ -79,24 +89,26 @@ export function lineageReasons(
     let nearer = lineage.classes.slice(0, i).map((node) => node.cls);
     for (let marker of ir.unread) {
       if (
-        !contains(cls.span, marker.span) ||
+        !(contains(cls.span, marker.span) || hidesMembers(marker, ir)) ||
         (inBaseRealm(ir) && HARMLESS_IN_BASE.has(marker.reason))
       ) {
         continue;
       }
       let field = cls.fields.find((f) => contains(f.span, marker.span));
       let operation = cls.operations.find((o) => contains(o.span, marker.span));
+      // An `enumField` config that isn't literal holds one marker as both its
+      // `displayName` and its `icon`.
+      let held = (['displayName', 'icon', 'serializerName'] as const).filter(
+        (member) => isMarker(cls[member], marker),
+      );
       let redeclared = field
         ? ownerOf(field.name) !== i
         : operation
           ? nearer.some((c) =>
               c.operations.some((o) => o.name === operation.name),
             )
-          : (['displayName', 'icon', 'serializerName'] as const).some(
-              (member) =>
-                isMarker(cls[member], marker) &&
-                nearer.some((c) => c[member] !== undefined),
-            );
+          : held.length > 0 &&
+            held.every((member) => nearer.some((c) => c[member] !== undefined));
       if (!redeclared) {
         reasons.add(ir, {
           code: marker.reason,

@@ -86,7 +86,8 @@ export interface SerializedError {
   // card's verdict.
   gatewayFailure?: true;
   // Set when a request was refused because the session it carried had expired
-  // (a 401 that says so). It describes the session, not the resource. Stamped
+  // or been revoked (a 401 that says so): in both cases the session is over, and
+  // a new one is accepted. It describes the session, not the resource. Stamped
   // only where the response is read (`CardError.fromFetchResponse`), never
   // inferred from a 401, which a realm also answers a reader it refuses.
   sessionExpired?: true;
@@ -151,10 +152,10 @@ export function isGatewayFailureStatus(status: unknown): boolean {
 // stamp on a rejection the prerender client marked with
 // `markVisitRequestFailure`), a fetch that met a gateway or network failure
 // (`gatewayFailure`), or one refused because the render's own session had
-// expired (`sessionExpired`). The render twin of `isTransientModuleError`
-// (definition-lookup.ts). Never keyed on a bare status, which a card render
-// can produce for its own reasons. A genuine render error (a template that
-// throws, a 500 from the card) is not transient.
+// expired or been revoked (`sessionExpired`). The render twin of
+// `isTransientModuleError` (definition-lookup.ts). Never keyed on a bare
+// status, which a card render can produce for its own reasons. A genuine
+// render error (a template that throws, a 500 from the card) is not transient.
 //
 // The writers keep a row's last good content over such a failure, record it
 // in diagnostics, and let the reconcile sweep retry it with backoff up to
@@ -189,24 +190,26 @@ function isLegacyRenderTimeout(error: SerializedError): boolean {
   );
 }
 
-// LEGACY READER, delete once no stored row predates the `sessionExpired`
-// marker: a refusal of the render's expired session recorded before
-// `CardError.fromFetchResponse` stamped it, recognized by its status and the
+// LEGACY READER, delete once no stored row holds such a refusal without the
+// `sessionExpired` marker (a revocation's row can be newer than the marker): a
+// refusal of the render's expired or revoked session recorded without
+// `CardError.fromFetchResponse` stamping it, recognized by its status and the
 // realm's wording at the end of its message. Only a render's own session can
 // be refused in these words, so it is never the card's error. Mirrored in
 // `transientRenderErrorSQL`.
 function isLegacySessionExpiry(error: SerializedError): boolean {
+  let { status, message } = error;
   return (
-    error.status === 401 &&
-    typeof error.message === 'string' &&
-    error.message.endsWith(TOKEN_EXPIRED_MESSAGE_SUFFIX)
+    status === 401 &&
+    typeof message === 'string' &&
+    SESSION_OVER_REFUSALS.some((refusal) => message.endsWith(`: ${refusal}`))
   );
 }
 
-// `AuthenticationErrorMessages.TokenExpired`, repeated because router.ts
-// imports this module.
-const TOKEN_EXPIRED = 'Token expired';
-const TOKEN_EXPIRED_MESSAGE_SUFFIX = `: ${TOKEN_EXPIRED}`;
+// The refusals that say a session is over: `TokenExpired` and `SessionRevoked`
+// of `AuthenticationErrorMessages`, repeated because router.ts imports this
+// module.
+const SESSION_OVER_REFUSALS = ['Token expired', 'Session revoked'];
 
 export const RENDER_TIMEOUT_TITLE = 'Render timeout';
 // The prerender server's message for a render timeout:
@@ -316,7 +319,9 @@ export function transientRenderErrorSQL(alias: string): string {
     `${doc} ->> 'title' = '${RENDER_TIMEOUT_TITLE}' OR ${doc} ->> 'message' LIKE '${RENDER_TIMEOUT_MESSAGE_PREFIX}%'`
   } OR ${
     // LEGACY READER (see `isLegacySessionExpiry`): delete with it.
-    `(CAST(${doc} ->> 'status' AS TEXT) = '401' AND ${doc} ->> 'message' LIKE '%${TOKEN_EXPIRED_MESSAGE_SUFFIX}')`
+    `(CAST(${doc} ->> 'status' AS TEXT) = '401' AND (${SESSION_OVER_REFUSALS.map(
+      (refusal) => `${doc} ->> 'message' LIKE '%: ${refusal}'`,
+    ).join(' OR ')}))`
   }), FALSE)`;
 }
 
@@ -759,12 +764,14 @@ export function formattedError(
   };
 }
 
-// The refusal of an expired session, as a realm words it (plain text) and as
-// the realm server does (`{"errors":["Token expired"]}`).
-function saysTokenExpired(text: string, json: any): boolean {
-  return (
-    text === TOKEN_EXPIRED ||
-    (Array.isArray(json?.errors) && json.errors[0] === TOKEN_EXPIRED)
+// The refusal of a session that expired or was revoked, when a response says
+// that: as a realm words it (plain text) or as the realm server does
+// (`{"errors":["Token expired"]}`).
+function sessionOverRefusal(text: string, json: any): string | undefined {
+  return SESSION_OVER_REFUSALS.find(
+    (refusal) =>
+      text === refusal ||
+      (Array.isArray(json?.errors) && json.errors[0] === refusal),
   );
 }
 
@@ -872,8 +879,12 @@ export class CardError extends Error implements SerializedError {
       // downstream classifier keys on the marker and never re-infers intent
       // from a number a card render can also produce.
       let gatewayFailure = isGatewayFailureStatus(response.status);
-      if (response.status === 401 && saysTokenExpired(text, maybeErrorJSON)) {
-        let error = new CardError(`unable to fetch ${url}: ${TOKEN_EXPIRED}`, {
+      let sessionOver =
+        response.status === 401
+          ? sessionOverRefusal(text, maybeErrorJSON)
+          : undefined;
+      if (sessionOver) {
+        let error = new CardError(`unable to fetch ${url}: ${sessionOver}`, {
           id: url,
           title: response.statusText,
           status: response.status,
@@ -1097,7 +1108,7 @@ export function stringifyErrorForLog(err: unknown): string {
 // I/O callback ran the microtasks directly. They say nothing about which code
 // path raised the error, but they do differ between two paths that awaited
 // different kinds of I/O. A response that must be identical for a card that
-// exists and one that does not (see `Realm#cardWriteRefusal`) would otherwise
+// exists and one that does not (see `Realm#cardWriteRefusalValue`) would otherwise
 // differ by one of these frames, so they are left out of every error body.
 const SCHEDULING_FRAME =
   /^\s*at .*\(node:internal\/(process\/task_queues|timers):\d+:\d+\)$/;
@@ -1174,18 +1185,6 @@ export function responseWithError(
     },
     requestContext,
   });
-}
-
-export function methodNotAllowed(
-  request: Request,
-  requestContext: RequestContext,
-): Response {
-  return responseWithError(
-    new CardError(`${request.method} not allowed for ${request.url}`, {
-      status: 405,
-    }),
-    requestContext,
-  );
 }
 
 export function unsupportedMediaType(
