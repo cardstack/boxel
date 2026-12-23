@@ -4,7 +4,7 @@
 // be a computed field, without running it. Each case names the field paths a
 // person reading the formula would list.
 
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import {
   analyzeBxlFormula,
   bxl,
@@ -249,6 +249,15 @@ check('the length of a list, or a search of it, reads no element', () => {
     deepStrictEqual(wholeReads, [], source);
     // An object's own `length` field is reached this way, by its type.
     deepStrictEqual(elementReads, ['items'], source);
+  }
+});
+
+check("an object's own length field leads to what it holds", () => {
+  for (const source of [
+    'js_length({length: .account}).balance',
+    'js_length(if .open then {length: .account} else .tags end).balance',
+  ]) {
+    ok(jqMode(source).reads.includes('account.balance'), source);
   }
 });
 

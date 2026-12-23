@@ -1116,10 +1116,19 @@ class ReadAnalysis {
           this.#readWhole(arg(0));
         }
         return this.#none;
-      case 'js_length/1':
-        // How many elements a list has, or an object's own `length` field.
-        this.#readEntries(arg(0));
-        return this.#computed;
+      case 'js_length/1': {
+        // How many elements a list has, or an object's own `length` field. A
+        // path's entries are read without naming them, since only the field's
+        // type tells the two apart. An object the formula built is known to
+        // hold the field, so what it holds there is given on.
+        const value = arg(0);
+        this.#readEntries(value);
+        return this.#join(
+          this.#computed,
+          value.fields?.get('length') ?? this.#none,
+          this.#deeper(value),
+        );
+      }
       case 'js_slice/2':
       case 'js_slice/3':
         for (let i = 1; i < args.length; i++) {
