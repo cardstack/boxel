@@ -19,7 +19,24 @@ export async function logLinesDuring(
 ): Promise<CapturedLogLine[]> {
   let lines: CapturedLogLine[] = [];
   let restore: (() => void)[] = [];
+  // `logger(channel)` re-applies the level from the log definitions each time
+  // it is fetched, and an emitter that fetches its logger on its first line
+  // would otherwise drop that line back to LOG_LEVELS mid-capture.
+  let definitions = (globalThis as any)._logDefinitions as
+    | Record<string, string>
+    | undefined;
   for (let channel of channels) {
+    let original = definitions?.[channel];
+    if (definitions && original !== 'debug' && original !== 'trace') {
+      definitions[channel] = 'info';
+      restore.push(() => {
+        if (original !== undefined) {
+          definitions[channel] = original;
+        } else {
+          delete definitions[channel];
+        }
+      });
+    }
     let log = logger(channel);
     let originalFactory = log.methodFactory;
     let originalLevel = log.getLevel();
