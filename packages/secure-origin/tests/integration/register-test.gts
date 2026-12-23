@@ -3,8 +3,10 @@ import {
   fillIn,
   find,
   render,
+  settled,
   triggerEvent,
   waitFor,
+  waitUntil,
 } from '@ember/test-helpers';
 import { setupRenderingTest } from 'ember-qunit';
 import { module, test } from 'qunit';
@@ -18,6 +20,7 @@ import {
   setupFormSubmits,
   setupMockServers,
   setupPageAddress,
+  type Answer,
   type MockServers,
 } from '../helpers/mock-servers.ts';
 import { fieldNames } from '../helpers/field-names.ts';
@@ -454,6 +457,69 @@ module('Integration | register', function (hooks) {
       0,
       'no validation email goes out',
     );
+  });
+
+  module('leaving the username while a submit checks it', function (hooks) {
+    let answer: (answer: Answer) => void;
+    let username: HTMLInputElement;
+
+    const checks = () =>
+      servers.requests('matrix', 'GET register/available').length;
+    const emails = () =>
+      servers.requests('matrix', 'POST register/email/requestToken').length;
+
+    // An autofilled username, submitted, with its check still unanswered. The
+    // events are dispatched directly: the test helpers would wait for it.
+    hooks.beforeEach(async function () {
+      openServer(servers);
+      let held = new Promise<Answer>((resolve) => (answer = resolve));
+      servers.matrix('GET register/available', () => held);
+      await render(<template><Register @signInURL='sign-in' /></template>);
+      await fillIn('[data-test-name-field]', 'New User');
+      await fillIn('[data-test-email-field]', 'new-user@example.com');
+      await fillIn('[data-test-password-field]', PASSWORD);
+      await fillIn('[data-test-confirm-password-field]', PASSWORD);
+      username = find('[data-test-username-field] input') as HTMLInputElement;
+      username.value = 'taken';
+      (find('[data-test-register-form]') as HTMLFormElement).requestSubmit();
+      await waitUntil(() => checks() === 1);
+    });
+
+    test('a taken username still stops the form before any email is sent', async function (assert) {
+      username.dispatchEvent(new FocusEvent('blur'));
+      answer({
+        status: 400,
+        body: { errcode: 'M_USER_IN_USE', error: 'User ID already taken.' },
+      });
+      await settled();
+      assert.strictEqual(emails(), 0, 'no validation email goes out');
+      assert.dom(error('username')).hasText('Username is already taken');
+      assert.dom(username).isFocused();
+      assert.dom('[data-test-register-btn]').isEnabled();
+    });
+
+    test('a username typed over stops the form, and the next submit checks it', async function (assert) {
+      username.value = 'new-user';
+      username.dispatchEvent(new Event('input', { bubbles: true }));
+      username.dispatchEvent(new FocusEvent('blur'));
+      answer({ available: true });
+      await settled();
+      assert.strictEqual(
+        emails(),
+        0,
+        'nothing is sent for the name typed over',
+      );
+      assert.dom('[data-test-register-btn]').isEnabled();
+
+      servers.matrix('GET register/available', () => ({ available: true }));
+      await click('[data-test-register-btn]');
+      await waitFor('[data-test-email-validation]');
+      assert.strictEqual(checks(), 2, 'the new name is checked');
+      assert.strictEqual(
+        servers.requests('matrix', 'POST register')[0]!.body.username,
+        'new-user',
+      );
+    });
   });
 
   test('a username taken by the time the account is made is shown on its field', async function (assert) {

@@ -201,7 +201,11 @@ export default class Register extends Component<Signature> {
 
   private checkUsernameOnBlur = (event: Event) => {
     this.setUsername((event.target as HTMLInputElement).value);
-    return this.checkUsername();
+    // A submit under way checks the username itself, and a second check would
+    // discard the answer it is waiting for.
+    if (!this.state.registering) {
+      this.checkUsername();
+    }
   };
 
   private checkUsername = async () => {
