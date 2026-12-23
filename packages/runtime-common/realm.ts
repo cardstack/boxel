@@ -3579,6 +3579,12 @@ export interface RealmAdapter {
     },
   ): AsyncGenerator<{ name: string; path: LocalPath; kind: Kind }, void>;
 
+  // Drops what this process still remembers of a directory's entries if
+  // another process has changed them, so the next lookup in it is answered by
+  // the storage. Must cost no operation per entry, because it runs for every
+  // file written. Does nothing for a directory that isn't there.
+  revalidateDirectory(path: LocalPath): Promise<void>;
+
   openFile(path: LocalPath): Promise<FileRef | undefined>;
 
   // this should return unix time as it's the finest resolution that we can rely
@@ -5188,13 +5194,7 @@ export class Realm {
   // Each card+source request's state between its decode and its encode.
   #sourceReads = new WeakMap<Request, SourceReadState>();
   #directoryViewRefresher = new DirectoryViewRefresher(
-    async (directory) => {
-      let names: string[] = [];
-      for await (let entry of this.#adapter.readdir(directory)) {
-        names.push(entry.name);
-      }
-      return names;
-    },
+    (directory) => this.#adapter.revalidateDirectory(directory),
     { exists: (path) => this.#adapter.exists(path) },
   );
   // Per-path generation counters for #sourceCache — the source-read analogue
