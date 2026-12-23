@@ -791,7 +791,7 @@ export default class HostModeService extends Service {
       return;
     }
 
-    let headHTML: string | null = null;
+    let headHTML: string | null;
     try {
       let prerenderedHead = await this.fetchPrerenderedHead(normalizedCardURL);
 

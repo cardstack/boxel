@@ -3,7 +3,9 @@ import Component from '@glimmer/component';
 
 import { eq } from '@cardstack/pretui/helpers';
 
-import { BoxelInput, RealmIcon } from '@cardstack/boxel-ui/components';
+import { BoxelInput } from '@cardstack/boxel-ui/components';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import type { RealmSectionInfo } from '@cardstack/host/utils/search/sections';

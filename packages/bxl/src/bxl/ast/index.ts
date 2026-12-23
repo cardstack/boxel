@@ -262,8 +262,43 @@ export interface BxlRecursiveDescentNode {
   type: 'recursiveDescent';
 }
 
+// What a profile can refuse. Its code is the profile's name, the ban and
+// `banned`, as in `derive-call-banned`. `derive` can report only the first
+// list, which its exported codes are made from.
+const DERIVE_BANS = [
+  'assignment',
+  'call',
+  'context',
+  'control-flow',
+  'format',
+  'recursive-descent',
+  'try',
+] as const;
+type DeriveBan = (typeof DERIVE_BANS)[number];
+type OtherBan =
+  | 'aggregate'
+  | 'binding'
+  | 'def'
+  | 'dynamic-path'
+  | 'loop'
+  | 'operator'
+  | 'state-context'
+  | 'variable';
+
+export type BxlDeriveIssueCode =
+  | `derive-${DeriveBan}-banned`
+  | 'derive-def-recursive';
+
+/** Every code `validateBxlAst` can report under the `derive` profile. */
+export const BXL_DERIVE_ISSUE_CODES: readonly BxlDeriveIssueCode[] = [
+  ...DERIVE_BANS.map((ban) => `derive-${ban}-banned` as const),
+  'derive-def-recursive',
+];
+
 export interface BxlProfileIssue {
-  code: string;
+  code:
+    | `${Exclude<BxlProfile, 'derive'>}-${DeriveBan | OtherBan}-banned`
+    | BxlDeriveIssueCode;
   severity: 'error' | 'warning';
   message: string;
   nodeType?: string;

@@ -9,7 +9,8 @@ import {
   linksToMany,
 } from '@cardstack/base/card-api';
 import { Component } from '@cardstack/base/card-api';
-import { CardContainer, FieldContainer } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
+import { FieldContainer } from '@cardstack/boxel-ui/components';
 import { Country } from './country';
 import MapPinIcon from '@cardstack/boxel-icons/map-pin';
 

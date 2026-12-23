@@ -5868,7 +5868,7 @@ export class Batch {
       }: { column?: 'deps' | 'relationship_deps'; withLinks?: boolean } = {},
     ) => {
       let results: ScannedRow[] = [];
-      let rows: ScannedRow[] = [];
+      let rows: ScannedRow[];
       let pageNumber = 0;
       do {
         // SQLite does not support cursors when used in the worker thread since

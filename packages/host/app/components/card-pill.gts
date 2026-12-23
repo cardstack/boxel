@@ -9,14 +9,16 @@ import { consume } from 'ember-provide-consume-context';
 
 import {
   Pill,
-  RealmIcon,
   LoadingIndicator,
   IconButton,
 } from '@cardstack/boxel-ui/components';
+
 import { cn } from '@cardstack/boxel-ui/helpers';
 import { FailureBordered, IconX } from '@cardstack/boxel-ui/icons';
 
 import { type getCard, GetCardContextName } from '@cardstack/runtime-common';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 
