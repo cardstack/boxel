@@ -629,7 +629,7 @@ export class Line extends CardDef {
 
 ## Sharing formulas with helpers
 
-A helper is a BXL `def`, alone in an exported `fx` or `jq` literal. Any module can import it. A formula that calls a helper names it in `bxl.with({ … })`, before the tag or the call. Separate a helper's arguments with `;`.
+A helper is a BXL `def`, alone in an exported `fx` or `jq` literal. Any module can import it, and a card declared below it in the same module can use it too. A formula that calls a helper names it in `bxl.with({ … })`, before the tag or the call. Separate a helper's arguments with `;`.
 
 ```ts
 // money.gts
@@ -660,7 +660,7 @@ The codes in this section fail in the browser too, except `with-not-literal` and
 
 ### `with-not-literal`
 
-`bxl.with` takes an object literal with no spread. Each value is a helper imported by name, or a member of a namespace import such as `money.netOf`. A helper from the same module or a default import is rejected.
+`bxl.with` takes an object literal with no spread. Each value is a helper imported by name, a member of a namespace import such as `money.netOf`, or a helper from the card's own module. A helper from the same module has to be exported and declared above the card. One declared below the card fails in the browser too, because the class reads it before it has a value. A default import is rejected.
 
 **Allowed**
 
@@ -672,6 +672,19 @@ export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
 ```ts
 // order.gts
 import { netOf } from './money';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ netOf })`netOf(Price; 10)`,
+  });
+}
+```
+
+**Allowed**
+
+```ts
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
 
 export class Order extends CardDef {
   @field price = contains(NumberField);
@@ -694,11 +707,24 @@ export class Order extends CardDef {
 }
 ```
 
-**Fix:** name each helper the formula uses. Move a helper defined beside the card into a module of its own.
+**Rejected**
+
+```ts
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field net = contains(NumberField, {
+    computeVia: bxl.with({ netOf })`netOf(Price; 10)`,
+  });
+}
+
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+```
+
+**Fix:** name each helper the formula uses. If the helper is in the same module as the card, export it and move it above the card.
 
 ### `unknown-helper`
 
-A formula can call BXL's built-in functions and the helpers passed to `bxl.with`, and nothing else. Importing a helper isn't enough. In a readable formula, a field written in lowercase, such as `price`, looks like a call and gets this code too. When one helper calls another, pass both.
+A formula can call BXL's built-in functions and the helpers passed to `bxl.with`, and nothing else. Importing a helper, or defining it in the same module, isn't enough. In a readable formula, a field written in lowercase, such as `price`, looks like a call and gets this code too. When one helper calls another, pass both.
 
 **Allowed**
 
@@ -730,7 +756,7 @@ export class Order extends CardDef {
 }
 ```
 
-**Fix:** import the helper and add it to `bxl.with({ … })`, or correct the function's name or its number of arguments. If the name is a field, write it in PascalCase, as in `Price`, or with a dot, as in `.price`.
+**Fix:** add the helper to `bxl.with({ … })`, importing it first if it is in another module, or correct the function's name or its number of arguments. If the name is a field, write it in PascalCase, as in `Price`, or with a dot, as in `.price`.
 
 ### `with-key-mismatch`
 

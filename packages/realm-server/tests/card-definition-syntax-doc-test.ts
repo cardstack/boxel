@@ -154,7 +154,7 @@ async function codesIn({ line, modules }: Example) {
       for (let { options } of fields) {
         if (options.computeVia && 'source' in options.computeVia) {
           analyzeBxlFormula(
-            formulaSource(options.computeVia, irs),
+            formulaSource(options.computeVia, ir, irs),
           ).violations.forEach(({ code }) => codes.add(code));
         }
       }
@@ -165,19 +165,22 @@ async function codesIn({ line, modules }: Example) {
 
 function formulaSource(
   formula: FormulaIR,
+  ir: ModuleIR,
   irs: Map<string, ModuleIR>,
 ): BxlFormulaSource {
   let helpers: BxlFormulaSource['with'] = {};
   for (let [key, ref] of Object.entries(formula.with)) {
-    if (ref.kind === 'local') {
-      throw new Error(`${key} isn't imported`);
-    }
-    let exported = ref.kind === 'import' ? ref.imported : ref.member;
-    let helper = irs
-      .get(ref.specifier.replace('./', ''))
-      ?.helpers.find((h) => h.exported === exported);
+    let source =
+      ref.kind === 'local' ? ir : irs.get(ref.specifier.replace('./', ''));
+    let exported =
+      ref.kind === 'local'
+        ? ref.name
+        : ref.kind === 'import'
+          ? ref.imported
+          : ref.member;
+    let helper = source?.helpers.find((h) => h.exported === exported);
     if (!helper) {
-      throw new Error(`${ref.specifier} has no helper ${exported}`);
+      throw new Error(`no helper ${exported} for ${key}`);
     }
     helpers[key] = { mode: helper.mode, source: helper.source };
   }
