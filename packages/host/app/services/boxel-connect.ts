@@ -36,6 +36,7 @@ import {
   takeReturnCode,
   type ConnectSession,
 } from '@cardstack/host/lib/boxel-connect';
+import { isVisitorPreview } from '@cardstack/host/lib/visitor-preview';
 import { ConnectSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 
 import type HostModeService from './host-mode-service';
@@ -106,9 +107,13 @@ export default class BoxelConnectService extends Service {
     }
   };
 
+  // A visitor preview frame shows the site as a visitor who isn't signed in
+  // sees it, so it doesn't take up the session this browser holds for it.
   get isEnabled(): boolean {
     return (
-      Boolean(ENV.featureFlags?.boxelConnect) && this.hostModeService.isActive
+      Boolean(ENV.featureFlags?.boxelConnect) &&
+      this.hostModeService.isActive &&
+      !isVisitorPreview()
     );
   }
 

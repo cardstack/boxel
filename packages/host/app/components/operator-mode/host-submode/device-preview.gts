@@ -5,6 +5,7 @@ import { tracked } from '@glimmer/tracking';
 
 import { modifier } from 'ember-modifier';
 
+import { VISITOR_PREVIEW_FRAME_NAME } from '@cardstack/host/lib/visitor-preview';
 import type NetworkService from '@cardstack/host/services/network';
 
 // Sizes in CSS pixels, the unit devices report their viewports in: an
@@ -37,7 +38,10 @@ interface Signature {
   Element: HTMLElement;
   Args: {
     cardId: string | null;
-    device: Device;
+    // `fill` draws the frame across the whole pane.
+    device: Device | 'fill';
+    // Shows the page as a visitor who isn't signed in sees it.
+    visitor?: boolean;
   };
 }
 
@@ -47,14 +51,38 @@ const STAGE_PADDING_REM = 1.5;
 // Shows the open card's page as a phone, tablet or desktop shows it. The
 // page loads in an iframe at the device's true width, so its media queries
 // and container queries both read that width, and the frame is scaled down
-// to fit the pane, as Chrome's device toolbar does.
+// to fit the pane, as Chrome's device toolbar does. A visitor's frame is
+// named so that the app inside holds no session (`isVisitorPreview`).
 export default class DevicePreview extends Component<Signature> {
   @service declare private network: NetworkService;
 
   @tracked private scale = 1;
 
   private get size() {
-    return DEVICES[this.args.device];
+    let { device } = this.args;
+    return device === 'fill' ? undefined : DEVICES[device];
+  }
+
+  private get width() {
+    return this.size?.width ?? 0;
+  }
+
+  private get height() {
+    return this.size?.height ?? 0;
+  }
+
+  private get label() {
+    return this.size?.label ?? 'Full width';
+  }
+
+  private get frameName() {
+    return this.args.visitor ? VISITOR_PREVIEW_FRAME_NAME : undefined;
+  }
+
+  // A frame keeps the session it booted with, so a change of viewer draws
+  // a new one.
+  private get frameKeys() {
+    return [this.args.visitor ? 'visitor' : 'author'];
   }
 
   private get src(): string | undefined {
@@ -73,6 +101,10 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   private fit = modifier((stage: HTMLElement, [width, height]: number[]) => {
+    if (!width || !height) {
+      this.scale = 1;
+      return;
+    }
     let measure = () => {
       let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       let room = 2 * STAGE_PADDING_REM * rem;
@@ -94,6 +126,9 @@ export default class DevicePreview extends Component<Signature> {
   // The box takes the scaled size, so the layout around it sees the frame
   // as it looks; the frame inside keeps the device's size and is scaled.
   private get boxStyle() {
+    if (!this.size) {
+      return undefined;
+    }
     let { width, height } = this.size;
     return htmlSafe(
       `width: ${width * this.scale}px; height: ${height * this.scale}px;`,
@@ -101,6 +136,9 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   private get frameStyle() {
+    if (!this.size) {
+      return undefined;
+    }
     let { width, height } = this.size;
     return htmlSafe(
       `width: ${width}px; height: ${height}px; transform: scale(${this.scale});`,
@@ -108,32 +146,43 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   private get caption() {
-    let { label, width, height } = this.size;
-    return `${label} · ${width} × ${height} · ${Math.round(this.scale * 100)}%`;
+    let parts = this.size
+      ? [
+          this.size.label,
+          `${this.size.width} × ${this.size.height}`,
+          `${Math.round(this.scale * 100)}%`,
+        ]
+      : [this.label];
+    if (this.args.visitor) {
+      parts.push('as a visitor who isn’t signed in');
+    }
+    return parts.join(' · ');
   }
 
   <template>
     <section
-      class='device-preview'
-      aria-label='{{this.size.label}} preview'
-      {{this.fit this.size.width this.size.height}}
+      class='device-preview {{unless this.size "fill"}}'
+      aria-label='{{this.label}} preview'
+      {{this.fit this.width this.height}}
       data-test-device-preview={{@device}}
       ...attributes
     >
       {{#if this.src}}
         <div class='device' style={{this.boxStyle}}>
-          <iframe
-            src={{this.src}}
-            title='The page on a {{this.size.label}}'
-            style={{this.frameStyle}}
-            data-test-device-preview-frame
-          />
+          {{#each this.frameKeys as |_key|}}
+            <iframe
+              src={{this.src}}
+              name={{this.frameName}}
+              title='The page at {{this.label}}'
+              style={{this.frameStyle}}
+              data-test-device-preview-frame
+            />
+          {{/each}}
         </div>
         <p class='caption' data-test-device-preview-caption>{{this.caption}}</p>
       {{else}}
         <p class='empty' data-test-device-preview-empty>
-          Open a card to preview its page on a
-          {{this.size.label}}.
+          Open a card to preview its page.
         </p>
       {{/if}}
     </section>
@@ -164,6 +213,18 @@ export default class DevicePreview extends Component<Signature> {
         border: 0;
         transform-origin: top left;
         background-color: var(--boxel-light);
+      }
+      .fill {
+        padding: 0 0 var(--boxel-sp-xs);
+      }
+      .fill .device {
+        flex: 1;
+        align-self: stretch;
+        border-radius: 0;
+      }
+      .fill iframe {
+        width: 100%;
+        height: 100%;
       }
       .caption,
       .empty {

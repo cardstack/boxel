@@ -79,6 +79,15 @@ function isDevice(size: PreviewSize): size is Device {
   return size !== 'fill';
 }
 
+// Whose view the preview shows: the author's own, or a visitor's who isn't
+// signed in.
+type Viewer = 'author' | 'visitor';
+
+const VIEWERS = [
+  { value: 'author', label: 'You' },
+  { value: 'visitor', label: 'Visitor' },
+];
+
 export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
@@ -89,13 +98,24 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
   @tracked private previewSize: PreviewSize = 'fill';
+  @tracked private viewer: Viewer = 'author';
 
   private setPreviewSize = (size: string) => {
     this.previewSize = size as PreviewSize;
   };
 
-  private get previewDevice(): Device | undefined {
-    return isDevice(this.previewSize) ? this.previewSize : undefined;
+  private setViewer = (viewer: string) => {
+    this.viewer = viewer as Viewer;
+  };
+
+  private get previewsAsVisitor() {
+    return this.viewer === 'visitor';
+  }
+
+  // The page draws in a frame for a device, and for a visitor at any size:
+  // only a frame can hold no session while this page holds the author's.
+  private get showsFrame() {
+    return isDevice(this.previewSize) || this.previewsAsVisitor;
   }
 
   @action
@@ -444,6 +464,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           class='preview-size'
           data-test-preview-size
         />
+        <SegmentedControl
+          @label='Preview as'
+          @options={{VIEWERS}}
+          @value={{this.viewer}}
+          @onValueChange={{this.setViewer}}
+          class='preview-size'
+          data-test-preview-viewer
+        />
         {{#if this.showsOpenSiteButton}}
           <div
             class='open-site-button-container'
@@ -482,10 +510,11 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
       </:topBar>
       <:default as |layout|>
-        {{#if this.previewDevice}}
+        {{#if this.showsFrame}}
           <DevicePreview
             @cardId={{this.operatorModeStateService.hostModePrimaryCard}}
-            @device={{this.previewDevice}}
+            @device={{this.previewSize}}
+            @visitor={{this.previewsAsVisitor}}
             class='host-submode-content'
           />
         {{else}}

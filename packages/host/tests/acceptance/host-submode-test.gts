@@ -26,6 +26,7 @@ import {
 
 import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import ENV from '@cardstack/host/config/environment';
+import { VISITOR_PREVIEW_FRAME_NAME } from '@cardstack/host/lib/visitor-preview';
 import type RealmService from '@cardstack/host/services/realm';
 
 import {
@@ -762,6 +763,52 @@ module('Acceptance | host submode', function (hooks) {
           .width,
         '1440px',
       );
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="fill"]',
+      );
+      assert.dom('[data-test-device-preview]').doesNotExist();
+      assert.dom('[data-test-host-mode-card]').hasText('Title: A B');
+    });
+
+    test('previewing as a visitor draws the page in a frame that holds no session', async function (assert) {
+      await visitOperatorMode({
+        submode: 'host',
+        trail: [`${testRealmURL}Person/1.json`],
+      });
+
+      await click(
+        '[data-test-preview-viewer] [data-test-pretui-segmented-option="visitor"]',
+      );
+      assert.dom('[data-test-host-mode-card]').doesNotExist();
+      assert
+        .dom(
+          '[data-test-device-preview="fill"] [data-test-device-preview-frame]',
+        )
+        .hasAttribute(
+          'name',
+          VISITOR_PREVIEW_FRAME_NAME,
+          'even at full width, a visitor gets a frame of its own',
+        );
+      assert
+        .dom('[data-test-device-preview-caption]')
+        .hasText('Full width · as a visitor who isn’t signed in');
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="phone"]',
+      );
+      assert
+        .dom(
+          '[data-test-device-preview="phone"] [data-test-device-preview-frame]',
+        )
+        .hasAttribute('name', VISITOR_PREVIEW_FRAME_NAME);
+
+      await click(
+        '[data-test-preview-viewer] [data-test-pretui-segmented-option="author"]',
+      );
+      assert
+        .dom('[data-test-device-preview-frame]')
+        .doesNotHaveAttribute('name', "the author's frame is unnamed");
 
       await click(
         '[data-test-preview-size] [data-test-pretui-segmented-option="fill"]',
