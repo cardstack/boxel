@@ -30,8 +30,16 @@ export function loadContentTag(): Promise<void> {
   return loading;
 }
 
+// For a caller that can't wait and already has the package, such as an ESLint
+// rule, which runs synchronously in Node.
+export function provideContentTag(module: {
+  Preprocessor: typeof ContentTagPreprocessor;
+}) {
+  preprocessorClass ??= module.Preprocessor;
+}
+
 // For synchronous callers. Something on the caller's path must have awaited
-// `loadContentTag()` first.
+// `loadContentTag()` first, or called `provideContentTag()`.
 export function contentTagPreprocessor(): ContentTagPreprocessor {
   if (!preprocessorClass) {
     throw new Error(

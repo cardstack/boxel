@@ -14,6 +14,12 @@ import type { ToolRefusal } from './tool-results.ts';
 // The files a write lints: modules, by their extension.
 const LINTED_EXTENSIONS = ['gts', 'gjs', 'ts', 'js'];
 
+// The realm server never refuses a write for its syntax (ADR 066 §1.11), so an
+// error from this rule, which it is once Node alone indexes cards, doesn't stop
+// a save. Every edit to a card outside the supported syntax would fail
+// otherwise, one that moves it closer included.
+const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
+
 // How long a write waits for its lint before refusing as
 // `lint-unavailable`, at most; a tool gives less when its call has less time
 // left. The lint isn't stopped, but it writes nothing.
@@ -96,7 +102,10 @@ export async function lintStep<C extends McpCaller>(
       next: 'Nothing was saved. Call the tool again in a moment.',
     };
   }
-  let errors = report.messages.filter(({ severity }) => severity === 2);
+  let errors = report.messages.filter(
+    ({ severity, ruleId }) =>
+      severity === 2 && ruleId !== DEFINITION_SYNTAX_RULE,
+  );
   if (errors.length > 0) {
     // The lines are those of the text autofix left, which the model never
     // sees, so each error quotes its line for the model to find it by.

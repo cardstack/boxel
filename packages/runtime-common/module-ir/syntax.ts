@@ -39,6 +39,8 @@ export function unwrap(node: t.Node): t.Node {
     node.type === 'TSSatisfiesExpression' ||
     node.type === 'TSNonNullExpression' ||
     node.type === 'TSTypeAssertion' ||
+    // `Base<T>`, which a class's `extends` is when a line break follows it.
+    node.type === 'TSInstantiationExpression' ||
     node.type === 'ParenthesizedExpression'
   ) {
     node = node.expression;

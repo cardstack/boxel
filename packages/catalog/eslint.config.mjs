@@ -5,6 +5,7 @@ import {
   NODE_GLOBALS,
   NO_COMPILATION_REQUIRED_TS_SELECTORS,
   NO_UNUSED_VARS,
+  boxel,
   gtsBlock,
   rootConfig,
 } from '../../eslint/shared.mjs';
@@ -88,6 +89,10 @@ export default defineConfig([
       'no-useless-assignment': 'off',
       'preserve-caught-error': 'off',
     },
+  },
+  {
+    files: ['contents/**/*.ts', 'contents/**/*.gts'],
+    extends: [boxel.configs.definitions],
   },
   {
     // Node tooling: this package's own, and the catalog's scripts.

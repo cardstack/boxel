@@ -17,6 +17,16 @@ This is the reference for what a card or field definition may contain. A definit
 
 The realm server never refuses to save a module because of its syntax, in any stage.
 
+One setting, `INDEXING_STAGE`, holds the stage for an environment: `shadow`, `browser-fallback` or `node-only`. Lint takes its severity from it, both in an editor and in the realm server's `_lint` endpoint, which the Boxel CLI and code mode call. When it isn't set, the stage is `shadow`.
+
+## How to read a lint message
+
+A lint message says what to change, then gives the reason code and a link to the code's entry on this page:
+
+> `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
+
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `unknown-serializer`, `bxl-syntax`, `with-key-mismatch`, `unknown-helper`, `recursive-helper` or the codes that start with `helper-` or `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+
 ## How to read an entry
 
 Each rejected form has one reason code, and each code has an entry on this page: the rule, an allowed example, a rejected example and the fix. The code is the entry's heading, so `#js-compute` links to the entry for `js-compute`. Codes never change meaning.
