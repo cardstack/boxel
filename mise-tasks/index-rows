@@ -1,0 +1,15 @@
+#!/bin/sh
+#MISE description="Record a local realm's card index rows, or compare its rows now with the recorded ones"
+#MISE depends=["infra:ensure-pg"]
+#MISE dir="packages/realm-server"
+# Usage:
+#   mise run index-rows record <realm URL>
+#   mise run index-rows compare <realm URL>
+#
+# Record before changing the realm's definitions, reindex after, then compare.
+# It exits 0 only when every card indexes the same. The `indexing-diagnostics`
+# skill (Mode U) explains the output.
+
+PGPORT="${PGPORT:-5435}" PGDATABASE="${PGDATABASE:-boxel}" \
+  NODE_NO_WARNINGS=1 \
+  exec node scripts/compare-index-rows.ts "$@"

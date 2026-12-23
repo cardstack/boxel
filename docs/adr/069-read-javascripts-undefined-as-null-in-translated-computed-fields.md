@@ -7,6 +7,7 @@ scope:
   - packages/runtime-common/translator/**
   - packages/runtime-common/index-runner/compare-index-results.ts
   - packages/runtime-common/helpers/row-parity.ts
+  - packages/realm-server/lib/index-rows-comparison.ts
 ---
 
 # 069. Read JavaScript's `undefined` as `null` in translated computed fields
@@ -59,6 +60,12 @@ differ in one of these ways:
 
 Any other difference MUST stay a mismatch, including a comparison that changed
 which branch of a condition ran.
+
+### 1.5. Without a report, a person confirms
+
+The browser indexer doesn't report the reads §1.3 describes. A comparison of
+two rows it built MUST list the differences that have a shape in §1.4 apart
+from the others, for a person to confirm. It MUST NOT count them as a match.
 
 ## 2. Rationale
 
