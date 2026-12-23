@@ -25,6 +25,7 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_read_card`       | Reads one card by its URL: its fields (computed ones included), its `etag` and `contentVersion` for a later write, and what you may do to it (`can`). After a write, pass its writeId as `afterWrite` to read the card once that write has indexed. Where a script calls `realm.cards.get`, call this. |
 | `fetch`                 | Reads any file by its URL as it is saved, such as a result's `id` from `search`: a file's text, or a card's `.json` file, cut to fit, with its `etag`. An image or other binary file answers with its metadata only. Where a script calls `realm.fs.readText`, call this.                              |
 | `boxel_check`           | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`.                                                                           |
+| `boxel_create_files`    | Creates up to 20 new files in one workspace in one call, all or nothing: `.gts` definitions, `.json` cards, any text file. Code files are linted and autofixed first. A path that holds a file is refused.                                                                                             |
 | `boxel_upload_file`     | Stores one binary file (an image, audio, video, a PDF) at a path, from base64 (up to 2 MB), a public https URL (up to 10 MB) or a file the user attached; it replaces a file already there. Use it for binary files, not for a card's JSON or a `.gts`.                                                |
 | `boxel_edit_file`       | Edits one file by exact text: `edits: [{ oldText, newText }]`, applied in order, all or none, from the `etag` `fetch` gave. Lints a module with autofix first and refuses errors it can't fix. Answers what was `saved` and how it `checks`.                                                           |
 
@@ -33,7 +34,10 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 - A write is saved when its call returns, and answers `saved` apart from `checks`, how indexing went. Never send a saved write again.
 - Follow `next`. On `errors`, fix what they name with the file's exact current text, then check again; after three rounds, show the user.
 - On `pending`, call `boxel_check` with the writeId; don't write again. On `saved: 'unknown'`, read the file before retrying.
-- Put every change to one file in one call. The skills show scripts that loop over writes; here, batch them.
+- Create every new file of a change in one `boxel_create_files` call, and put every change to one file in one `boxel_edit_file` call. The skills show scripts that loop over writes; here, batch them.
+- `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing; files `boxel_create_files` autofix changed come back in `fixed` as saved, so edit from that text.
+- A card `.json` is stored as the realm formats it, not as you sent it. Read it back before editing it.
+- If a retry of `boxel_create_files` is refused as `already-exists`, your first attempt probably landed. Read it; don't write it again.
 
 ## Reading the skills here
 
