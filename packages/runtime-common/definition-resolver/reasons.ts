@@ -96,17 +96,19 @@ export function lineageReasons(
       }
       let field = cls.fields.find((f) => contains(f.span, marker.span));
       let operation = cls.operations.find((o) => contains(o.span, marker.span));
+      // An `enumField` config that isn't literal holds one marker as both its
+      // `displayName` and its `icon`.
+      let held = (['displayName', 'icon', 'serializerName'] as const).filter(
+        (member) => isMarker(cls[member], marker),
+      );
       let redeclared = field
         ? ownerOf(field.name) !== i
         : operation
           ? nearer.some((c) =>
               c.operations.some((o) => o.name === operation.name),
             )
-          : (['displayName', 'icon', 'serializerName'] as const).some(
-              (member) =>
-                isMarker(cls[member], marker) &&
-                nearer.some((c) => c[member] !== undefined),
-            );
+          : held.length > 0 &&
+            held.every((member) => nearer.some((c) => c[member] !== undefined));
       if (!redeclared) {
         reasons.add(ir, {
           code: marker.reason,

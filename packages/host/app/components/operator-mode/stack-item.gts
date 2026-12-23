@@ -19,11 +19,8 @@ import { motion } from 'glimmer-motion';
 import pluralize from 'pluralize';
 import { TrackedSet } from 'tracked-built-ins';
 
-import {
-  CardContainer,
-  CardHeader,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
+import { CardHeader, LoadingIndicator } from '@cardstack/boxel-ui/components';
+
 import {
   MenuDivider,
   MenuItem,
@@ -57,6 +54,7 @@ import {
   baseCardRef,
 } from '@cardstack/runtime-common';
 
+import CardContainer from '@cardstack/host/components/card-container';
 import SelectionCheckmark from '@cardstack/host/components/selection-checkmark';
 
 import {
