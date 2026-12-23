@@ -110,6 +110,7 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       '@babel/parser',
       '@babel/traverse',
       'content-tag',
+      'ember-source',
       'super-fast-md5',
     ],
   },

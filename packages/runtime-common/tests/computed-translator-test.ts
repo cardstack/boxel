@@ -451,6 +451,238 @@ const translates: Record<string, Translates> = {
     bxl: 'if js_lt(3; .level) then "Gold" else null end',
     inputs: [{ level: 4 }, { level: 2 }],
   },
+  'a template literal': {
+    source: `function(this: Visit) {
+      if (!this.kind || !this.place) {
+        return '';
+      }
+      return \`\${this.kind} at \${this.place} (\${this.count})\`;
+    }`,
+    bxl: 'if ((js_truthy(.kind) | not) or (js_truthy(.place) | not)) then "" else "\\(js_string(.kind)) at \\(js_string(.place)) (\\(js_string(.count)))" end',
+    inputs: [
+      { kind: 'Tour', place: 'Harbor', count: 3 },
+      { kind: 'Tour', place: 'Harbor', count: null },
+      { kind: 'Tour', place: ['a', null, 'b'], count: {} },
+      { kind: '', place: 'Harbor', count: 3 },
+    ],
+  },
+  'template literals over a switch': {
+    source: `function(this: ContactLink) {
+      switch (this.item?.type) {
+        case 'email':
+          return \`mailto:\${this.value}\`;
+        case 'tel':
+          return \`tel:\${this.value}\`;
+        default:
+          return this.value;
+      }
+    }`,
+    bxl: 'if .item.type == "email" then "mailto:\\(js_string(.value))" else if .item.type == "tel" then "tel:\\(js_string(.value))" else .value end end',
+    inputs: [
+      { item: { type: 'email' }, value: 'a@example.com' },
+      { item: { type: 'tel' }, value: 5550100 },
+      { item: null, value: 'x' },
+    ],
+  },
+  'a template literal nested in another, with + inside it': {
+    source: `function(this: Bill) {
+      return \`Bill \${this.number ?? ''}\${this.vendor ? ' · ' + this.vendor : ''}\${this.note ? \` (\${this.note})\` : ''}\`;
+    }`,
+    bxl: '"Bill \\(js_string(if .number == null then "" else .number end))\\(if js_truthy(.vendor) then js_add(" · "; .vendor) else "" end)\\(if js_truthy(.note) then " (\\(js_string(.note)))" else "" end)"',
+    inputs: [
+      { number: 7, vendor: 'V-1', note: 'late' },
+      { number: null, vendor: '', note: null },
+    ],
+  },
+  'text that jq or a tagged template would read as syntax': {
+    source: `function() {
+      return \`\\\\(\${this.name}) "\\\`$\\n\\\\\` + "\\\\(.name)";
+    }`,
+    bxl: 'js_add("\\\\(\\(js_string(.name))) \\"\\u0060\\u0024\\n\\\\"; "\\\\(.name)")',
+    inputs: [{ name: 'Sample' }, { name: '\\("x")' }],
+  },
+  'a list joined into a string': {
+    source: `function(this: Person) {
+      return [this.firstName, this.lastName].filter(Boolean).join(' ');
+    }`,
+    bxl: 'js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")',
+    inputs: [
+      { firstName: 'Ada', lastName: 'Sample' },
+      { firstName: '', lastName: 'Sample' },
+      { firstName: null, lastName: null },
+    ],
+  },
+  'join without a separator, and with undefined': {
+    source: `function(this: Post) {
+      const tags = this.tags || [];
+      return tags.join() + tags.join(undefined) + tags.join(this.separator ?? '-');
+    }`,
+    bxl: '(if js_truthy(.tags) then .tags else [] end) as $tags | js_add(js_add(js_join($tags; ","); js_join($tags; ",")); js_join($tags; if .separator == null then "-" else .separator end))',
+    inputs: [
+      { tags: ['a', null, 2, [3, 4]], separator: '' },
+      { tags: ['a', 'b'], separator: null },
+      { tags: null, separator: '-' },
+    ],
+  },
+  'a sum over a list': {
+    source: `function(this: Layout) {
+      return (this.tables ?? []).reduce((n, t) => n + (t?.seatCount ?? 0), 0);
+    }`,
+    bxl: 'reduce (if .tables == null then [] else .tables end)[] as $t (0; . as $n | js_add($n; if $t.seatCount == null then 0 else $t.seatCount end))',
+    inputs: [
+      {
+        tables: [{ seatCount: 4 }, { seatCount: null }, null, { seatCount: 2 }],
+      },
+      { tables: [] },
+      { tables: null },
+    ],
+  },
+  'a filter and a map': {
+    source: `function(this: Report) {
+      return (this.accounts ?? []).filter((a) => a?.type === 'bank').map((a) => a!.code ?? '');
+    }`,
+    bxl: '[[(if .accounts == null then [] else .accounts end)[] as $a | if ($a.type == "bank") then $a else empty end][] as $a_2 | if $a_2.code == null then "" else $a_2.code end]',
+    inputs: [
+      {
+        accounts: [
+          { type: 'bank', code: '1' },
+          { type: 'cash', code: '2' },
+          null,
+          { type: 'bank', code: null },
+        ],
+      },
+      { accounts: null },
+    ],
+  },
+  'an optional chain that skips every method after it': {
+    source: `function(this: Recipe) {
+      return this.steps?.filter((step) => step.active).map((step) => step.label).join(', ') ?? 'None';
+    }`,
+    bxl: '((if .steps == null then null else js_join([[.steps[] as $step | if js_truthy($step.active) then $step else empty end][] as $step_2 | $step_2.label]; ", ") end) as $value | if $value == null then "None" else $value end)',
+    inputs: [
+      {
+        steps: [
+          { active: true, label: 'Mix' },
+          { active: 0, label: 'Rest' },
+          { active: 'yes', label: 'Bake' },
+        ],
+      },
+      { steps: [] },
+      { steps: null },
+    ],
+  },
+  'an optional chain on a value that is not a path': {
+    source: `function(this: Recipe) {
+      return (this.steps ?? this.stages)?.map(String);
+    }`,
+    bxl: '((if .steps == null then .stages else .steps end) as $list | if $list == null then null else [$list[] as $item | js_string($item)] end)',
+    inputs: [
+      { steps: null, stages: [1, null] },
+      { steps: null, stages: null },
+      { steps: [true], stages: null },
+    ],
+  },
+  "a reduce that reads the card's fields": {
+    source: `function(this: Order) {
+      return this.lines.reduce((sum, line) => sum + line.quantity * this.rate, this.fee);
+    }`,
+    bxl: 'if .lines == null then null else (. as $card | reduce .lines[] as $line (.fee; . as $sum | js_add($sum; js_mul($line.quantity; $card.rate)))) end',
+    inputs: [
+      { lines: [{ quantity: 2 }, { quantity: 3 }], rate: 10, fee: 1 },
+      { lines: [], rate: 10, fee: 1 },
+    ],
+  },
+  "a list method inside another's callback": {
+    source: `function(this: Order) {
+      return this.groups.reduce((sum, group) => {
+        const lines = group.lines.map((line) => line.quantity * this.rate);
+        return sum + lines.reduce((inner, n) => inner + n + this.fee, 0);
+      }, 0);
+    }`,
+    bxl: 'if .groups == null then null else (. as $card | reduce .groups[] as $group (0; . as $sum | (if $group.lines == null then null else [$group.lines[] as $line | js_mul($line.quantity; $card.rate)] end) as $lines | js_add($sum; if $lines == null then null else reduce $lines[] as $n (0; . as $inner | js_add(js_add($inner; $n); $card.fee)) end))) end',
+    inputs: [
+      {
+        groups: [
+          { lines: [{ quantity: 1 }, { quantity: 2 }] },
+          { lines: [] },
+          { lines: [{ quantity: 5 }] },
+        ],
+        rate: 10,
+        fee: 0.5,
+      },
+    ],
+  },
+  "a callback's index and list parameters": {
+    source: `function(this: Playlist) {
+      const names = this.songs.map((song, i, all) => \`\${i + 1}. \${song} of \${all.join('/')}\`);
+      return names.filter((_, i) => i < 2).reduce((text, name, i) => text + i + name, '') + this.songs.reduce((text, song, i, all) => text + song + all.join(), '');
+    }`,
+    bxl: '(if .songs == null then null else [.songs as $list | ($list | to_entries[]) as {key: $i, value: $song} | "\\(js_string(js_add($i; 1))). \\(js_string($song)) of \\(js_join($list; "/"))"] end) as $names | js_add(if $names == null then null else reduce ([($names | to_entries[]) as {key: $i_2, value: $_} | if js_lt($i_2; 2) then $_ else empty end] | to_entries[]) as $entry (""; . as $text | $entry.key as $i_3 | $entry.value as $name | js_add(js_add($text; $i_3); $name)) end; if .songs == null then null else (.songs as $list_2 | reduce ($list_2 | to_entries[]) as $entry_2 (""; . as $text_2 | $entry_2.key as $i_4 | $entry_2.value as $song_2 | js_add(js_add($text_2; $song_2); js_join($list_2; ",")))) end)',
+    inputs: [{ songs: ['One', 'Two', 'Three'] }, { songs: [] }],
+  },
+  "a callback parameter's destructured properties": {
+    source: `function(this: Order) {
+      return this.lines.map(({ quantity, price: each }) => quantity * each).reduce((a, b) => a + b, 0);
+    }`,
+    bxl: 'if .lines == null then null else reduce [.lines[] as $item | $item.quantity as $quantity | $item.price as $each | js_mul($quantity; $each)][] as $b (0; . as $a | js_add($a; $b)) end',
+    inputs: [
+      {
+        lines: [
+          { quantity: 2, price: 3 },
+          { quantity: 1, price: '4' },
+        ],
+      },
+    ],
+  },
+  'a callback with a block body, one path of which returns nothing': {
+    source: `function(this: Order) {
+      return this.lines.map(function (line) {
+        const label = line.label || 'Item';
+        if (line.quantity > 1) {
+          return \`\${label} x\${line.quantity}\`;
+        }
+        if (line.quantity === 1) return label;
+      });
+    }`,
+    bxl: 'if .lines == null then null else [.lines[] as $line | (if js_truthy($line.label) then $line.label else "Item" end) as $v_label | if js_lt(1; $line.quantity) then "\\(js_string($v_label)) x\\(js_string($line.quantity))" else if ($line.quantity == 1) then $v_label else null end end] end',
+    inputs: [
+      {
+        lines: [
+          { label: 'Pen', quantity: 3 },
+          { label: '', quantity: 1 },
+          { label: 'Cap', quantity: 0 },
+        ],
+      },
+    ],
+  },
+  'a callback parameter that shadows a constant': {
+    source: `function(this: Order) {
+      const line = this.label;
+      const card = this.lines.map((line) => line.label);
+      return card.reduce((text, line) => text + line + this.label, line) + line;
+    }`,
+    bxl: '.label as $line | (if .lines == null then null else [.lines[] as $line_2 | $line_2.label] end) as $card | js_add(if $card == null then null else (. as $card_2 | reduce $card[] as $line_3 ($line; . as $text | js_add(js_add($text; $line_3); $card_2.label))) end; $line)',
+    inputs: [{ label: 'L', lines: [{ label: 'a' }, { label: 'b' }] }],
+  },
+  'Number and Boolean as callbacks': {
+    source: `function(this: Survey) {
+      return this.answers.filter(Boolean).map(Number);
+    }`,
+    bxl: 'if .answers == null then null else [[.answers[] as $item | if js_truthy($item) then $item else empty end][] as $item_2 | js_number($item_2)] end',
+    inputs: [{ answers: ['3', '', 0, null, true, '4.5'] }],
+  },
+  'a reduce that gives null, before an optional chain': {
+    source: `function(this: Playlist) {
+      return this.songs.reduce((first, song) => first ?? song.tags, null)?.map((tag) => tag).join(', ') ?? 'None';
+    }`,
+    bxl: '((((if .songs == null then null else reduce .songs[] as $song (null; . as $first | if $first == null then $song.tags else $first end) end) as $list | if $list == null then null else js_join([$list[] as $tag | $tag]; ", ") end)) as $value | if $value == null then "None" else $value end)',
+    inputs: [
+      { songs: [] },
+      { songs: [{ tags: null }] },
+      { songs: [{ tags: [] }] },
+      { songs: [{ tags: null }, { tags: ['a', 'b'] }] },
+    ],
+  },
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
@@ -515,13 +747,9 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     source: 'function() { return Math.floor(Math.random() * 6); }',
     at: 'Math.random()',
   },
-  'template-literal': {
-    source: 'function() { return `${this.first} ${this.last}`; }',
-    at: '`${this.first} ${this.last}`',
-  },
   'array-literal': {
-    source: 'function() { return [this.a, this.b]; }',
-    at: '[this.a, this.b]',
+    source: 'function() { return [...this.a, this.b]; }',
+    at: '[...this.a, this.b]',
   },
   'object-literal': {
     source: 'function() { return { label: this.name }; }',
@@ -558,6 +786,18 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
   callback: {
     source: 'function() { const twice = (n) => n * 2; return 1; }',
     at: '(n) => n * 2',
+  },
+  'callback-reference': {
+    source: 'function() { return this.items.filter(isOpen); }',
+    at: 'isOpen',
+  },
+  'reduce-without-initial-value': {
+    source: 'function() { return this.items.reduce((a, b) => a + b); }',
+    at: '(a, b) => a + b',
+  },
+  'nullable-separator': {
+    source: 'function() { return this.tags.join(this.separator); }',
+    at: 'this.separator',
   },
   mutation: {
     source: 'function() { let total = 0; total += this.a; return total; }',
@@ -622,9 +862,10 @@ function runTranslation(source: string, input: Record<string, unknown>) {
   return computeVia.call(structuredClone(input));
 }
 
-// BXL has no `undefined`: a body that returns nothing gives `null`.
-function normalize(value: unknown) {
-  return value === undefined ? null : value;
+// BXL has no `undefined`: a body or a callback that returns nothing gives
+// `null`.
+function normalize(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(normalize) : (value ?? null);
 }
 
 const tests: SharedTests<{}> = {};
@@ -720,6 +961,88 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source: 'get computeVia() { return this.a; }',
     reasons: [['not-a-function', 'get computeVia() { return this.a; }']],
   },
+  "a callback's constant of the body, a method and a call's result": {
+    source:
+      'function() { const byKind = this.k; return this.a.map(byKind).filter(this.isOpen).map(pick("x")).map(toString); }',
+    reasons: [
+      ['callback-reference', 'byKind'],
+      ['callback-reference', 'this.isOpen'],
+      ['helper-call', 'pick("x")'],
+      ['callback-reference', 'pick("x")'],
+      ['callback-reference', 'toString'],
+    ],
+  },
+  'a JavaScript global as a callback': {
+    source: 'function() { return this.a.map(parseFloat).map(Math.round); }',
+    reasons: [
+      ['unsupported-builtin', 'parseFloat'],
+      ['unsupported-builtin', 'Math.round'],
+    ],
+  },
+  "a function callback's this, which is not the card": {
+    source:
+      'function() { return this.a.map(function (x) { return x * this.rate; }); }',
+    reasons: [['this-escape', 'this.rate']],
+  },
+  "a callback's var read before it is assigned, which hides the outer one": {
+    source:
+      'function() { const n = 1; return this.a.map((x) => { const y = n; var n = x; return y; }); }',
+    reasons: [['free-variable', 'n']],
+  },
+  'a function or a nested var a callback declares after its return, which hides the outer constant':
+    {
+      source:
+        'function() { const n = 1; const m = 2; return this.a.map((x) => { return n; function n() {} }).map((x) => { return m; if (x) { var m = 3; } }); }',
+      reasons: [
+        ['free-variable', 'n'],
+        ['free-variable', 'm'],
+      ],
+    },
+  'an optional call, which asks whether the value has the method': {
+    source:
+      "function() { return this.tags?.join?.(', ') ?? this.o.map?.((x) => x); }",
+    reasons: [
+      ['method-call', "this.tags?.join?.(', ')"],
+      ['method-call', 'this.o.map?.((x) => x)'],
+      ['callback', '(x) => x'],
+    ],
+  },
+  "a member of a call's result as a callback": {
+    source: 'function() { return this.a.filter(getHelpers(this.k).is.open); }',
+    reasons: [
+      ['callback-reference', 'getHelpers(this.k).is.open'],
+      ['helper-call', 'getHelpers(this.k)'],
+    ],
+  },
+  'a join separator that is undefined on one path or through a constant': {
+    source:
+      "function() { const none = undefined; return this.a.join(this.wide ? ' | ' : undefined) + this.a.join(none); }",
+    reasons: [
+      ['nullable-separator', "this.wide ? ' | ' : undefined"],
+      ['nullable-separator', 'none'],
+    ],
+  },
+  'a function the body declares': {
+    source: 'function() { return twice(this.a); function twice(n) {} }',
+    reasons: [['helper-call', 'twice(this.a)']],
+  },
+  'an accumulator that is changed in place': {
+    source:
+      'function() { return this.a.reduce((seen, x) => { seen.push(x); seen[0] = x; return seen; }, []); }',
+    reasons: [
+      ['method-call', 'seen.push(x)'],
+      ['mutation', 'seen[0] = x'],
+    ],
+  },
+  'an async callback, a default and a list pattern': {
+    source:
+      'function() { return this.a.map(async (x) => x).map((x = 1) => x).map(([x]) => x); }',
+    reasons: [
+      ['async-or-generator', 'async (x) => x'],
+      ['destructuring', 'x = 1'],
+      ['destructuring', '[x]'],
+    ],
+  },
   'unary plus, which refuses a bigint where Number() converts one': {
     source: 'function() { return +this.a; }',
     reasons: [['unsupported-operator', '+this.a']],
@@ -740,17 +1063,28 @@ const reportsEveryReason: Record<
     source:
       'function() { return `${formatDate(this.d)} ${this.price.toFixed(2)}`; }',
     reasons: [
-      ['template-literal', '`${formatDate(this.d)} ${this.price.toFixed(2)}`'],
       ['helper-call', 'formatDate(this.d)'],
       ['method-call', 'this.price.toFixed(2)'],
     ],
   },
   'inside a builtin property read': {
     source: 'function() { return this.items.filter((i) => i.ok).length; }',
+    reasons: [['builtin-property', 'length']],
+  },
+  'inside a list method and its callback': {
+    source:
+      'function() { return lookup(this.a).map((x) => format(x.name)).join(SEPARATOR); }',
     reasons: [
-      ['method-call', 'this.items.filter((i) => i.ok)'],
+      ['helper-call', 'lookup(this.a)'],
+      ['helper-call', 'format(x.name)'],
+      ['free-variable', 'SEPARATOR'],
+    ],
+  },
+  "in a method the translator doesn't map, and its callback": {
+    source: 'function() { return this.items.find((i) => i.ok); }',
+    reasons: [
+      ['method-call', 'this.items.find((i) => i.ok)'],
       ['callback', '(i) => i.ok'],
-      ['builtin-property', 'length'],
     ],
   },
   "in a helper's arguments": {
@@ -764,7 +1098,6 @@ const reportsEveryReason: Record<
   'inside an array literal': {
     source: 'function() { return [helper(this.a), this.b.trim()]; }',
     reasons: [
-      ['array-literal', '[helper(this.a), this.b.trim()]'],
       ['helper-call', 'helper(this.a)'],
       ['method-call', 'this.b.trim()'],
     ],

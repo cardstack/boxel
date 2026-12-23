@@ -23,8 +23,8 @@ import {
   BoxelSelect,
   LoadingIndicator,
   Pill,
-  RealmIcon,
 } from '@cardstack/boxel-ui/components';
+
 import {
   type Icon,
   CardDefinition,
@@ -56,6 +56,8 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 import { codeRefWithAbsoluteIdentifier } from '@cardstack/runtime-common/code-ref';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import config from '@cardstack/host/config/environment';

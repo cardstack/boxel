@@ -115,6 +115,11 @@ versions may change syntax behavior until `1.0.0`.
   JavaScript does and then applies JavaScript's own operator, so bigints,
   dates and string comparison by UTF-16 code unit follow JavaScript too.
 
+- **`js_join(v, separator)` for translated computed fields.** It gives
+  `v.join(separator)` as JavaScript does: each element converts as
+  `js_string` converts it and a `null` element prints as nothing. A `v` that
+  isn't a list throws, as does a date inside one.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked
