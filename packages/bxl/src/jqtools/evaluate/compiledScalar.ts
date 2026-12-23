@@ -40,6 +40,7 @@ const SINGLE_OUTPUT_BARE_NATIVE_FILTERS = new Set([
   'js_add/2',
   'js_ceil/1',
   'js_div/2',
+  'js_eq/2',
   'js_floor/1',
   'js_index/2',
   'js_join/2',

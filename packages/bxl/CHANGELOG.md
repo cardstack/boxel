@@ -126,6 +126,11 @@ versions may change syntax behavior until `1.0.0`.
   `js_string` converts it and a `null` element prints as nothing. A `v` that
   isn't a list throws, as does a date inside one.
 
+- **`js_eq(a, b)` for translated computed fields.** It gives `a === b` as
+  JavaScript does, so two equal bigints are equal, which jq's `==` never finds
+  them. Comparing two lists, objects or dates throws, since JavaScript compares
+  those by identity.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked

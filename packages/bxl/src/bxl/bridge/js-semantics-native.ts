@@ -1,7 +1,7 @@
 /**
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
- * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`,
+ * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and `js_eq`,
  * `js_index` for a numeric index, and `js_join` for `Array.prototype.join`.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
@@ -56,6 +56,10 @@
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
  *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
  *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
+ * - `js_eq(a; b)`: `a === b`, which converts nothing. It differs from jq's
+ *   `==` in two ways: two equal bigints are equal, where `==` finds no two
+ *   bigints equal, and two lists, objects or dates are an error, since
+ *   JavaScript compares them by an identity a BXL value doesn't have.
  *
  * The operators and comparisons convert each side to a primitive as
  * JavaScript does and then apply JavaScript's own operator, so its numeric,
@@ -85,6 +89,10 @@ import { JqEvaluateError } from '../../jqtools/errors.ts';
 // By brand rather than `instanceof`, so a Date from another realm counts.
 function isDate(value: unknown): value is Date {
   return Object.prototype.toString.call(value) === '[object Date]';
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null && typeof value === 'object';
 }
 
 /** Array.prototype.join: null and undefined elements print as "". */
@@ -248,6 +256,14 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_le/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a <= b);
+  },
+  *'js_eq/2'(_input, left, right) {
+    if (isObject(left) && isObject(right)) {
+      throw new JqEvaluateError(
+        'js_eq cannot compare two objects, which JavaScript compares by identity',
+      );
+    }
+    yield left === right;
   },
 };
 
