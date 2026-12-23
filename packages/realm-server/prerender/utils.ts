@@ -1314,6 +1314,16 @@ export async function captureResult(
             undefined,
         } as RenderCapture;
       } else {
+        // A field's value is a property, which HTML text leaves out, so a
+        // stored page would show a filled field empty until the app draws it.
+        for (let input of resolvedElement.querySelectorAll('input')) {
+          let typed = !['password', 'checkbox', 'radio', 'file'].includes(
+            input.type,
+          );
+          if (typed && input.value !== input.defaultValue) {
+            input.setAttribute('value', input.value);
+          }
+        }
         if (capture === 'innerHTML') {
           return {
             status: finalStatus,
