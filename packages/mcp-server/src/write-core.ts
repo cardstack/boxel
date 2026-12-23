@@ -152,14 +152,7 @@ export async function saveThenCheck<C extends McpCaller>(
     return refusedResult(saved.nothingWritten, report);
   }
   if (isRealmRefusal(saved)) {
-    // A save the access could not complete (`unavailable`) may have committed
-    // before it failed, so the model reads before writing again, whatever
-    // else the access says to do (such as when to call again).
-    let next =
-      saved.refused === 'unavailable'
-        ? [UNKNOWN_NEXT, saved.next].filter(Boolean).join(' ')
-        : (saved.next ?? RETRY_NEXT[saved.refused]);
-    return refusedResult({ ...saved, ...(next ? { next } : {}) }, report);
+    return refusedResult(refusalWithNext(saved), report);
   }
   let budgetMs = Math.max(
     0,
@@ -260,6 +253,25 @@ export function writeTimedOut(report: McpCallReport): CallToolResult {
     return refusedResult(NOTHING_WRITTEN, report);
   }
   return toolResult(unknownSave(report.writeId));
+}
+
+// A refusal of a write, with what the model should do next. A save the
+// access could not complete (`unavailable`) may have committed before it
+// failed, so the model reads before writing again, whatever else the access
+// says to do (such as when to call again). Otherwise the access's own `next`
+// stands, else the retry wording for a refusal a retry causes (W5). A write
+// tool that answers its own refusals, as `boxel_create_workspace` does, words
+// them through this too, with its own wording in place of the core's.
+export function refusalWithNext(
+  refusal: RealmRefusal,
+  wording: Partial<Record<RealmRefusal['refused'], string>> = {},
+): RealmRefusal {
+  let own = wording[refusal.refused];
+  let next =
+    refusal.refused === 'unavailable'
+      ? [own ?? UNKNOWN_NEXT, refusal.next].filter(Boolean).join(' ')
+      : (refusal.next ?? own ?? RETRY_NEXT[refusal.refused]);
+  return next ? { ...refusal, next } : refusal;
 }
 
 // The files saved that fit in half the result's size limit, with the rest of

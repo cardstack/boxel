@@ -43,6 +43,9 @@ export const DEFAULT_LIMITS: Limits = {
     capture: { burst: 5, refillPerMinute: 10 },
     'prerender-module': { burst: 5, refillPerMinute: 10 },
     'definition-miss': { burst: 5, refillPerMinute: 10 },
+    // A model rarely makes more than one or two workspaces, and can't
+    // delete one, so a loop stops after five.
+    'create-workspace': { burst: 5, refillPerMinute: 1 },
   },
 };
 
