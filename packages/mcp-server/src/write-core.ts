@@ -12,6 +12,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
+  Limits,
   McpCallReport,
   McpCaller,
   ToolContext,
@@ -23,7 +24,7 @@ import {
   type Outcome,
   type RealmRefusal,
 } from './realm-access.ts';
-import { boundedResult } from './limits.ts';
+import { boundedResult, longestFitting } from './limits.ts';
 import { refusedResult, toolResult } from './tool-results.ts';
 import {
   anyReading,
@@ -83,6 +84,8 @@ export interface WriteRequest {
   ): Promise<
     Outcome<SavedFile[] | SaveAnswer> | { nothingWritten: RealmRefusal }
   >;
+  // What the tool adds to a saved write's answer, if anything.
+  extra?: AnswerExtra;
 }
 
 // What a save that learns what it wrote from the realm's answer answers: the
@@ -93,6 +96,18 @@ export interface SaveAnswer {
   saved: SavedFile[];
   workspace: string;
   more?: Record<string, unknown>;
+}
+
+// Fields a tool adds to a saved write's answer, placed before the check's
+// findings: `fields`, or, where they and every finding don't fit the size
+// limit together, the list `ifTooLarge.list` of `ifTooLarge.items`, with
+// `ifTooLarge.next` added to what the model is told. That list keeps as many
+// of its first items as fit beside every finding, and says how many it has
+// in all, as `<list>Count`, when it is cut, so the saved write always
+// answers. The findings come first, since the model can read the rest back.
+export interface AnswerExtra {
+  fields: Record<string, unknown>;
+  ifTooLarge: { list: string; items: readonly unknown[]; next: string };
 }
 
 // What the model is told after a refusal that a retried write causes, when
@@ -125,13 +140,9 @@ export async function saveThenCheck<C extends McpCaller>(
   report: McpCallReport,
   request: WriteRequest,
 ): Promise<CallToolResult> {
-  let targets = writeTargets(request.workspace, request.files);
+  let targets = checkBeforeSending(request, limits);
   if (isRealmRefusal(targets)) {
     return refusedResult(targets, report);
-  }
-  let oversize = oversizeRefusal(request, limits.writeBytes);
-  if (oversize) {
-    return refusedResult(oversize, report);
   }
   if (Date.now() >= deadline) {
     // The handler has answered this call already, saying nothing was written
@@ -207,13 +218,54 @@ export async function saveThenCheck<C extends McpCaller>(
   // of the answer.
   let { errors, ...rest } = check;
   let base = { ...more, ...rest, writeId };
-  let answer = {
-    ...boundedSaved(saved, base, limits.resultBytes, report),
+  let bounded = boundedSaved(saved, base, limits.resultBytes, report);
+  let answer: Record<string, unknown> = {
+    ...bounded,
     ...base,
+    ...request.extra?.fields,
   };
+  if (
+    request.extra &&
+    jsonBytes({ ...answer, ...(errors ? { errors } : {}) }) > limits.resultBytes
+  ) {
+    let { list, items, next } = request.extra.ifTooLarge;
+    let withItems = (count: number) => ({
+      ...bounded,
+      ...base,
+      next: base.next + next,
+      [list]: items.slice(0, count),
+      ...(count < items.length ? { [`${list}Count`]: items.length } : {}),
+    });
+    let count = longestFitting(
+      items.length,
+      (count) =>
+        jsonBytes({ ...withItems(count), ...(errors ? { errors } : {}) }) <=
+        limits.resultBytes,
+    );
+    if (count < items.length) {
+      report.truncated = true;
+    }
+    answer = withItems(count);
+  }
   return errors
     ? boundedResult({ ...answer, errors }, 'errors', report, limits)
     : toolResult(answer);
+}
+
+// The workspace's URL and each file's URL in it, or the refusal of a path no
+// write names (W8) or of a file over the realm's size limit for its kind
+// (W9): what the core checks before anything is sent. A tool that does work
+// of its own on the files first, such as linting them, checks them with this
+// before it starts.
+export function checkBeforeSending(
+  request: Pick<WriteRequest, 'workspace' | 'kind' | 'files'>,
+  limits: Pick<Limits, 'writeBytes'>,
+): { workspace: string; urls: string[] } | RealmRefusal {
+  let targets = writeTargets(request.workspace, request.files);
+  if (isRealmRefusal(targets)) {
+    return targets;
+  }
+  return oversizeRefusal(request, limits.writeBytes) ?? targets;
 }
 
 // The answer when the call runs past its time limit while it writes: the
@@ -370,7 +422,7 @@ function pathRefusal(message: string): RealmRefusal {
 // The refusal of the first file over the realm's size limit for its kind
 // (ADR 070 §1.6), so it isn't sent to be refused there.
 function oversizeRefusal(
-  { kind, files }: WriteRequest,
+  { kind, files }: Pick<WriteRequest, 'kind' | 'files'>,
   limits: WriteByteLimits,
 ): RealmRefusal | undefined {
   for (let { path, bytes } of files) {
