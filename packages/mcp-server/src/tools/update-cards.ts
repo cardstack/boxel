@@ -41,7 +41,8 @@ export const MAX_UPDATES = 200;
 
 // What the model is told when a card has moved since it read it.
 export const STALE_NEXT =
-  'Nothing was written. Re-read the cards in `stale` with `boxel_read_card`, ' +
+  'Nothing was written. Re-read the cards in `stale` (and in `cut`, if the ' +
+  'list was cut short) with `boxel_read_card`, ' +
   'reconcile your changes with what they hold now, and send the whole call ' +
   'again with their new `contentVersion`s. If you were retrying, your earlier ' +
   'attempt may have landed.';

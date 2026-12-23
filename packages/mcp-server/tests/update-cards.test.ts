@@ -176,6 +176,50 @@ test('a batch refused for cards that moved names each by its path, with its curr
   assert.equal(answer.saved, undefined, 'it claims nothing was saved');
 });
 
+test('a refusal naming more stale cards than fit is cut to the size limit, naming the rest by URL', async () => {
+  let paths = Array.from(
+    { length: MAX_UPDATES },
+    (_, i) => `Pet/${'deeply-nested-folder/'.repeat(10)}pet-${i}`,
+  );
+  let { result, answer, report } = await call(
+    {
+      workspace: PETS,
+      updates: paths.map((path) => ({
+        path,
+        attributes: { name: 'x' },
+        contentVersion: 'v1',
+      })),
+    },
+    {
+      write: () => ({
+        refused: 'version-conflict',
+        message: 'every entry names a base version its target has moved from',
+        stale: paths.map((path) => ({
+          url: `${PETS}${path}`,
+          contentVersion: 'v9',
+        })),
+      }),
+    },
+  );
+
+  let text = (result.content[0] as { text: string }).text;
+  assert.ok(
+    Buffer.byteLength(text, 'utf8') <= DEFAULT_LIMITS.resultBytes,
+    `${Buffer.byteLength(text, 'utf8')} bytes`,
+  );
+  assert.equal(result.isError, true);
+  assert.equal(report.refused, 'version-conflict');
+  assert.equal(answer.refused, 'version-conflict');
+  assert.equal(answer.next, STALE_NEXT);
+  assert.equal(answer.truncated, true);
+  assert.ok(answer.stale.length > 0 && answer.stale.length < MAX_UPDATES);
+  assert.deepEqual(
+    [...answer.stale.map((card: { url: string }) => card.url), ...answer.cut],
+    paths.map((path) => `${PETS}${path}`),
+    'every stale card is named, in stale or in cut',
+  );
+});
+
 test('refuses, before sending anything, a call it can’t carry out as asked', async () => {
   let update = (path: string, rest: Record<string, unknown> = {}) => ({
     path,
