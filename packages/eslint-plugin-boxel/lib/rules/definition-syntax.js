@@ -49,7 +49,10 @@ const REASONS = {
 // The parser is TypeScript, so it is loaded when the rule first runs rather
 // than with the plugin: an editor whose Node can't run TypeScript can still
 // load every other rule, and a stage that turns this rule off pays nothing.
+// When it can't be loaded, `loadError` says why, so the file's other rules
+// still report.
 let readMarkers;
+let loadError;
 function markerReader() {
   if (!readMarkers) {
     const parserPath = '../../../runtime-common/module-ir/parse.ts';
@@ -82,6 +85,17 @@ function markerReader() {
   return readMarkers;
 }
 
+function loadMarkerReader() {
+  if (!loadError) {
+    try {
+      return markerReader();
+    } catch (error) {
+      loadError = error;
+    }
+  }
+  return undefined;
+}
+
 /** @type {import('eslint').Rule.RuleModule} */
 module.exports = {
   meta: {
@@ -110,7 +124,18 @@ module.exports = {
     return {
       Program() {
         let { sourceCode } = context;
-        let markers = markerReader()(context.filename, sourceCode.text);
+        let read = loadMarkerReader();
+        if (!read) {
+          // Not one of `messages`, which are the parser's reason codes.
+          context.report({
+            loc: { line: 1, column: 0 },
+            message:
+              "Card definition syntax wasn't checked: this Node ({{version}}) couldn't load the rule's TypeScript parser. Run ESLint in the Node version the Boxel repository pins. ({{cause}})",
+            data: { version: process.version, cause: String(loadError) },
+          });
+          return;
+        }
+        let markers = read(context.filename, sourceCode.text);
         for (let { reason, span } of markers) {
           context.report({
             loc: {

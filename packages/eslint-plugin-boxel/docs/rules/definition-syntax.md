@@ -32,4 +32,4 @@ Don't use the config for the base realm, whose modules aren't held to this synta
 
 ## Requirements
 
-The parser is TypeScript. When the rule is on, ESLint has to run in a Node that can load it, such as the version this repository pins. When it is off, the parser is never loaded.
+The parser is TypeScript. When the rule is on, ESLint has to run in a Node that can load it, such as the version this repository pins. In any other Node, the rule reports one message on each file saying the syntax wasn't checked, and the other rules report as usual. When it is off, the parser is never loaded.

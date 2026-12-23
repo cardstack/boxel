@@ -1,5 +1,7 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
 const rule = require('../../../lib/rules/definition-syntax');
 const plugin = require('../../../lib');
 const { Linter, RuleTester } = require('eslint');
@@ -256,4 +258,36 @@ test('its severity follows the indexing stage', () => {
   expect(() => lintAt('stage-2', source)).toThrow(
     /INDEXING_STAGE is "stage-2"/,
   );
+});
+
+test('in a Node that cannot load the parser, it says so and other rules report', () => {
+  let script = `
+    const { Linter } = require('eslint');
+    const plugin = require('./lib');
+    const config = [
+      { files: ['**/*.js'], ...plugin.configs.definitions },
+      { rules: { 'no-debugger': 'error' } },
+    ];
+    // Twice, since the failure to load is remembered.
+    const lint = () => new Linter().verify('debugger;', config, 'card.js');
+    console.log(JSON.stringify([lint(), lint()]));
+  `;
+  let output = execFileSync(
+    process.execPath,
+    ['--no-experimental-strip-types', '-e', script],
+    {
+      cwd: path.join(__dirname, '../../..'),
+      env: { ...process.env, INDEXING_STAGE: 'browser-fallback' },
+      encoding: 'utf8',
+    },
+  );
+  for (let messages of JSON.parse(output)) {
+    expect(messages.map((m) => [m.ruleId, m.severity]).sort()).toEqual([
+      ['@cardstack/boxel/definition-syntax', 1],
+      ['no-debugger', 2],
+    ]);
+    expect(messages.find((m) => m.ruleId !== 'no-debugger').message).toContain(
+      "Card definition syntax wasn't checked",
+    );
+  }
 });
