@@ -376,8 +376,8 @@ class Translator {
   private topLevel = new Set<t.Statement>();
   // Inside a rejected loop, whose `break` and `continue` are its own.
   private loopDepth = 0;
-  // Inside a `try` block, the nodes where JavaScript may throw and the
-  // translation reads `null` and goes on instead.
+  // Inside a `try` block, the nodes where JavaScript may throw. At a read,
+  // the translation gives `null` and goes on instead.
   private throwing: Set<t.Node> | undefined;
   // Inside a callback or a helper, whose result is not the field's value.
   private inCallback = false;
@@ -1156,6 +1156,13 @@ class Translator {
     }
   }
 
+  // Records that JavaScript throws at `node` for a bigint, which any field may
+  // hold: `Math` refuses one, and an operator refuses one beside a number.
+  // BXL throws there too, but only where the formula evaluates it.
+  private throwsOnBigInt(node: t.Node): void {
+    this.throwing?.add(node);
+  }
+
   private call(
     node: t.CallExpression | t.OptionalCallExpression,
     scope: Scope,
@@ -1237,6 +1244,9 @@ class Translator {
             return rejectCall('reads-random');
           }
           let math = MATH_FUNCTIONS[method];
+          if (args.length > 0) {
+            this.throwsOnBigInt(node);
+          }
           if (math && args.length >= math.arity) {
             return call(math.builtin, ...leading(math.arity));
           }
@@ -1700,21 +1710,26 @@ class Translator {
     switch (node.operator) {
       case '+': {
         let [left, right] = operands();
+        let concatenates = left.kind === 'string' || right.kind === 'string';
+        if (!concatenates) {
+          this.throwsOnBigInt(node);
+        }
         return {
           ...call('js_add', left, right),
-          kind:
-            left.kind === 'string' || right.kind === 'string'
-              ? 'string'
-              : 'value',
+          kind: concatenates ? 'string' : 'value',
         };
       }
       case '-':
+        this.throwsOnBigInt(node);
         return call('js_sub', ...operands());
       case '*':
+        this.throwsOnBigInt(node);
         return call('js_mul', ...operands());
       case '/':
+        this.throwsOnBigInt(node);
         return call('js_div', ...operands());
       case '%':
+        this.throwsOnBigInt(node);
         return call('js_mod', ...operands());
       case '<': {
         let [left, right] = operands();

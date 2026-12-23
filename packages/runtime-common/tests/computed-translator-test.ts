@@ -722,6 +722,19 @@ const translates: Record<string, Translates> = {
       { model: null, name: null, short: 0 },
     ],
   },
+  // Joining text and comparing take a bigint beside anything.
+  'a try whose block works on a bigint without throwing': {
+    source: `function() {
+      try {
+        if (this.count > 1) return this.count + ' items';
+        return \`\${Number(this.count)} of \${-this.count}\`;
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if js_lt(1; .count) then js_add(.count; " items") else "\\(js_string(js_number(.count))) of \\(js_string(js_neg(.count)))" end',
+    inputs: [{ count: 3n }, { count: 1n }, { count: 2 }, { count: null }],
+  },
   'a read after a try, which its catch does not cover': {
     source:
       "function() { try { if (this.a) return this.a; } catch { return 'x'; } return 'b' + this.b.c; }",
@@ -1052,6 +1065,13 @@ const nullsFallback: Record<
     caught: [[{ a: null }, null]],
   },
 };
+
+// An input as JSON, which has no bigint.
+function describeInput(input: Record<string, unknown>) {
+  return JSON.stringify(input, (_key, value) =>
+    typeof value === 'bigint' ? `${value}n` : value,
+  );
+}
 
 // Runs the authored TypeScript body as JavaScript with `this` bound to the
 // card's fields, and a `console` that prints nothing.
@@ -1677,7 +1697,7 @@ for (let [name, fixture] of Object.entries(translatesHelpers)) {
       assert.deepEqual(
         normalize(runWithHelpers(result, input)),
         normalize(await runInModule(modules, source, input)),
-        `the JavaScript's value for ${JSON.stringify(input)}`,
+        `the JavaScript's value for ${describeInput(input)}`,
       );
     }
   };
@@ -1807,13 +1827,13 @@ for (let [name, fixture] of Object.entries({
       if (typeof expected === 'number' && Number.isNaN(expected)) {
         assert.true(
           Number.isNaN(actual),
-          `NaN, as the JavaScript gives, for ${JSON.stringify(input)}`,
+          `NaN, as the JavaScript gives, for ${describeInput(input)}`,
         );
       } else {
         assert.deepEqual(
           actual,
           expected,
-          `the JavaScript's value for ${JSON.stringify(input)}`,
+          `the JavaScript's value for ${describeInput(input)}`,
         );
       }
     }
@@ -1826,12 +1846,12 @@ for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
       assert.deepEqual(
         normalize(runJavaScript(fixture.source, input)),
         fallback,
-        `the catch's value for ${JSON.stringify(input)}`,
+        `the catch's value for ${describeInput(input)}`,
       );
       assert.strictEqual(
         runTranslation(fixture.bxl, input),
         null,
-        `null for ${JSON.stringify(input)}`,
+        `null for ${describeInput(input)}`,
       );
     }
   };
@@ -2024,6 +2044,43 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       [
         'try-catch',
         "try { console.log(this.xs.join()); return 'z'; } catch { return 'x'; }",
+      ],
+    ],
+  },
+  // JavaScript throws at each of these for a bigint, and BXL only where the
+  // formula evaluates it, which a dropped statement or argument never is.
+  'a try with arithmetic, which throws for a bigint beside a number': {
+    source: `function() {
+      if (this.k === 1) { try { Math.round(this.n); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 2) { try { console.log(this.n - 1); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 3) { try { return Math.round(1, this.n * 2); } catch { return 'x'; } }
+      if (this.k === 4) { try { return this.xs?.join(',', this.n / 2); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.n + this.m; } catch { return 'x'; } }
+      if (this.k === 6) { try { return Math.max(this.n, 0); } catch { return 0; } }
+      try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        "try { Math.round(this.n); return 'ok'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { console.log(this.n - 1); return 'ok'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return Math.round(1, this.n * 2); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.xs?.join(',', this.n / 2); } catch { return 'x'; }",
+      ],
+      ['try-catch', "try { return this.n + this.m; } catch { return 'x'; }"],
+      ['try-catch', 'try { return Math.max(this.n, 0); } catch { return 0; }'],
+      [
+        'try-catch',
+        'try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }',
       ],
     ],
   },

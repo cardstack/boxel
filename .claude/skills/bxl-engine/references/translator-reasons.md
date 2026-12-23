@@ -96,8 +96,9 @@ return a value (logging is dropped, as everywhere) and it has no `finally`.
 What the `catch` returned is lost, so the block has to be one of these:
 
 - **It can't throw.** Every read of a value that may be `null` uses `?.` or
-  follows a `??`, and it calls no helper. The `catch` never runs, so it may
-  return anything and the translation is exact.
+  follows a `??`, it calls no helper, and it does no arithmetic (see below).
+  The `catch` never runs, so it may return anything and the translation is
+  exact.
 - **It can throw, and gives `null` where it does.** `.a.b.c` is `null` in BXL
   where `this.a.b.c` throws, so the field is `null` in place of the fallback.
   Row parity allows that as `fallback-null` for a fallback that is text, so
@@ -119,8 +120,17 @@ something else.
 | `try { return this.a.b; } catch { return 0; }`                   | `try-catch`                             |
 | `try { return this.a.b ?? 'None'; } catch { return 'Unknown'; }` | `try-catch`                             |
 
-A new mapping for a method that throws on `null` must call `throwsOnNull`, or
-a `try` around it is dropped as if it couldn't throw.
+Any field may hold a bigint, and JavaScript throws for one in `- * / %`, in a
+`+` with no text beside it, and in every `Math` function. The BXL builtins
+throw there too, but only where the formula evaluates them, and a dropped
+statement, logged argument or extra argument never is:
+`try { Math.round(this.n); return 'ok'; } catch { return 'bad'; }` would give
+"ok" for a bigint. So a `try` around any of these is `try-catch`. Joining text,
+comparing, unary `-` and `Number()` take a bigint, so they don't count.
+
+A new mapping must call `throwsOnNull` if it throws on `null`, and
+`throwsOnBigInt` if it throws on a bigint, or a `try` around it is dropped as
+if it couldn't throw.
 
 ## Shared helpers
 
