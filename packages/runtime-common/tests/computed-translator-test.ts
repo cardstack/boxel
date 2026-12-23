@@ -819,6 +819,165 @@ const translates: Record<string, Translates> = {
       { v: '', w: 1 },
     ],
   },
+  'toFixed, back to a number and in text': {
+    source: `function(this: Photo) {
+      if (!this.width || !this.height) return undefined;
+      return [Number((this.width / this.height).toFixed(4)), \`\${Math.abs(this.width).toFixed(1)}°\`, this.width.toFixed(), this.width.toFixed(undefined), this.depth?.toFixed(this.digits)];
+    }`,
+    bxl: 'if ((js_truthy(.width) | not) or (js_truthy(.height) | not)) then null else [js_number(js_to_fixed(js_div(.width; .height); 4)), "\\(js_to_fixed(js_abs(.width); 1))°", js_to_fixed(.width; 0), js_to_fixed(.width; null), js_to_fixed(.depth; .digits)] end',
+    inputs: [
+      { width: 16, height: 9, depth: 1.005, digits: 2 },
+      { width: 1e21, height: 3, depth: -0.5, digits: null },
+      { width: NaN, height: 3, depth: 1, digits: 1 },
+      { width: -2.5, height: Infinity, depth: null, digits: 1 },
+      { width: 0, height: 1, depth: 1, digits: 1 },
+    ],
+  },
+  'toLocaleString for a pinned locale': {
+    source: `function(this: Grant) {
+      return \`\${(this.shares ?? 0).toLocaleString('en-US')} shares\`;
+    }`,
+    bxl: '"\\(js_to_locale_string(if .shares == null then 0 else .shares end)) shares"',
+    inputs: [
+      { shares: 1234567.8915 },
+      { shares: -1200 },
+      { shares: NaN },
+      { shares: null },
+    ],
+  },
+  'tests for a number, which convert it or do not': {
+    source: `function(this: Reading) {
+      return [Number.isFinite(this.v), isFinite(this.v), Number.isNaN(this.v), isNaN(this.v ?? 'x'), isNaN(Number(this.v)), Math.trunc(this.v)];
+    }`,
+    bxl: '[js_number_is_finite(.v), js_is_finite(.v), js_number_is_nan(.v), js_is_nan(if .v == null then "x" else .v end), js_is_nan(js_number(.v)), js_trunc(.v)]',
+    inputs: [
+      { v: 1.9 },
+      { v: -1.9 },
+      { v: '1.9' },
+      { v: 'x' },
+      { v: '' },
+      { v: NaN },
+      { v: -Infinity },
+      { v: true },
+      { v: null },
+      { v: [] },
+      { v: new Date(NaN) },
+      { v: new Date(5) },
+    ],
+  },
+  'a guard with Number.isFinite, whose result is a boolean': {
+    source: `function(this: Reading) {
+      if (!Number.isFinite(this.v)) return 'none';
+      return this.v;
+    }`,
+    bxl: 'if (js_number_is_finite(.v) | not) then "none" else .v end',
+    inputs: [{ v: 1 }, { v: NaN }, { v: '1' }, { v: null }],
+  },
+  'parseFloat, called and as a callback': {
+    source: `function(this: Reading) {
+      return [parseFloat(this.v), Number.parseFloat(this.v), (this.list ?? []).map(parseFloat)];
+    }`,
+    bxl: '[js_parse_float(.v), js_parse_float(.v), [(if .list == null then [] else .list end)[] as $item | js_parse_float($item)]]',
+    inputs: [
+      { v: ' 12.5kg', list: ['1e3x', '.5', '-', 7, null, [3, 4]] },
+      { v: '$5', list: null },
+      { v: null, list: [] },
+    ],
+  },
+  'a stored date read as a number and in UTC': {
+    source: `function(this: Shift) {
+      const d = new Date(this.at);
+      return [d.getTime(), d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCDay(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()];
+    }`,
+    bxl: '(js_date(.at)) as $d | [js_get_time($d), js_get_utc_full_year($d), js_get_utc_month($d), js_get_utc_date($d), js_get_utc_day($d), js_get_utc_hours($d), js_get_utc_minutes($d), js_get_utc_seconds($d), js_get_utc_milliseconds($d)]',
+    inputs: [
+      { at: '2026-12-21' },
+      { at: '2026-12-21T23:30:05.125-05:30' },
+      { at: new Date('2026-01-31T23:59:59.999Z') },
+      { at: 1700000000123.7 },
+      { at: 9e15 },
+      { at: 'not a date' },
+      { at: '' },
+      { at: new Date(NaN) },
+      { at: null },
+    ],
+  },
+  'a stored date given as the value': {
+    source: `function(this: Shift) {
+      return new Date(this.at);
+    }`,
+    bxl: 'js_date(.at)',
+    inputs: [
+      { at: '2026-12-21T09:00:00Z' },
+      { at: 'soon' },
+      { at: new Date(5) },
+    ],
+  },
+  'a day from toISOString': {
+    source: `function(this: Entry) {
+      return this.createdAt ? this.createdAt.toISOString().slice(0, 10) : '';
+    }`,
+    bxl: 'if js_truthy(.createdAt) then js_slice(js_to_iso_string(.createdAt); 0; 10) else "" end',
+    inputs: [
+      { createdAt: new Date('2026-12-21T23:30:00Z') },
+      { createdAt: null },
+    ],
+  },
+  'the last day of a quarter with Date.UTC': {
+    source: `function(this: Quarter) {
+      return new Date(Date.UTC(this.year, this.quarter * 3, 0)).toISOString().slice(0, 10);
+    }`,
+    bxl: 'js_slice(js_to_iso_string(js_date(js_date_utc([.year, js_mul(.quarter; 3), 0]))); 0; 10)',
+    inputs: [
+      { year: 2026, quarter: 1 },
+      { year: 2028, quarter: 4 },
+      { year: 26, quarter: 2 },
+    ],
+  },
+  'minutes between two dates, with a guard for an invalid one': {
+    source: `function(this: Shift) {
+      const from = new Date(this.from).getTime();
+      const to = new Date(this.to);
+      if (isNaN(from) || isNaN(to.getTime()) || isNaN(to)) return 'invalid';
+      return Math.round((to.getTime() - from) / 60000);
+    }`,
+    bxl: '(js_get_time(js_date(.from))) as $from | (js_date(.to)) as $to | if ((js_is_nan($from) or js_is_nan(js_get_time($to))) or js_is_nan($to)) then "invalid" else js_round(js_div(js_sub(js_get_time($to); $from); 60000)) end',
+    inputs: [
+      { from: '2026-12-21T09:00Z', to: '2026-12-21T17:45Z' },
+      { from: '2026-12-21', to: 'later' },
+      { from: new Date(NaN), to: '2026-12-21' },
+    ],
+  },
+  'a guard on the time of a field that is a date already': {
+    source: `function(this: Shift) {
+      return !this.at || isNaN(this.at.getTime()) ? 'none' : this.at.getUTCFullYear();
+    }`,
+    bxl: 'if ((js_truthy(.at) | not) or js_is_nan(js_get_time(.at))) then "none" else js_get_utc_full_year(.at) end',
+    inputs: [
+      { at: new Date('2026-12-21') },
+      { at: new Date(NaN) },
+      { at: null },
+    ],
+  },
+  'dates compared by their instants': {
+    source: `function(this: Term) {
+      return [new Date(this.a) < new Date(this.b), new Date(this.a) >= new Date(this.b), new Date(this.a).getTime() === 1797811200000, this.a > this.b];
+    }`,
+    bxl: '[js_lt(js_date(.a); js_date(.b)), js_le(js_date(.b); js_date(.a)), (js_get_time(js_date(.a)) == 1797811200000), js_lt(.b; .a)]',
+    inputs: [
+      { a: new Date('2026-12-21'), b: new Date('2026-12-22') },
+      { a: new Date('2026-12-21'), b: new Date('2026-12-21') },
+      { a: new Date('2026-12-22'), b: new Date('2026-12-21') },
+      { a: new Date('2026-12-21'), b: new Date(NaN) },
+    ],
+  },
+  'an optional chain that skips a date method': {
+    source: `function(this: Entry) {
+      return this.at?.getTime() ?? 'none';
+    }`,
+    bxl: '((js_get_time(.at)) as $value | if $value == null then "none" else $value end)',
+    inputs: [{ at: new Date(5) }, { at: null }],
+  },
   'an optional chain that skips every string method after it': {
     source: `function() {
       return this.owner?.email.trim().split('@')[0].slice(0, 3).padStart(5, '.') ?? 'none';
@@ -877,16 +1036,16 @@ const rejects: Record<
     at: 'constructor',
   },
   'method-call': {
-    source: 'function() { return this.price.toFixed(2); }',
-    at: 'this.price.toFixed(2)',
+    source: 'function() { return this.price.toPrecision(2); }',
+    at: 'this.price.toPrecision(2)',
   },
   'helper-call': {
     source: 'function() { return roundCurrency(this.total); }',
     at: 'roundCurrency(this.total)',
   },
   'unsupported-builtin': {
-    source: 'function() { return parseFloat(this.total); }',
-    at: 'parseFloat(this.total)',
+    source: 'function() { return parseInt(this.total); }',
+    at: 'parseInt(this.total)',
   },
   'free-variable': {
     source: 'function() { return this.rate * TAX_RATE; }',
@@ -895,6 +1054,10 @@ const rejects: Record<
   'reads-clock': {
     source: 'function() { return new Date() > this.validUntil; }',
     at: 'new Date()',
+  },
+  'reads-zone-or-locale': {
+    source: 'function() { return this.birthday.getFullYear(); }',
+    at: 'this.birthday.getFullYear()',
   },
   'reads-random': {
     source: 'function() { return Math.floor(Math.random() * 6); }',
@@ -1040,8 +1203,11 @@ function runTranslation(source: string, input: Record<string, unknown>) {
 }
 
 // BXL has no `undefined`: a body or a callback that returns nothing gives
-// `null`.
+// `null`. A date is its time, so that two invalid ones are equal.
 function normalize(value: unknown): unknown {
+  if (value instanceof Date) {
+    return { date: value.getTime() };
+  }
   return Array.isArray(value) ? value.map(normalize) : (value ?? null);
 }
 
@@ -1843,9 +2009,9 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     ],
   },
   'a JavaScript global as a callback': {
-    source: 'function() { return this.a.map(parseFloat).map(Math.round); }',
+    source: 'function() { return this.a.map(parseInt).map(Math.round); }',
     reasons: [
-      ['unsupported-builtin', 'parseFloat'],
+      ['unsupported-builtin', 'parseInt'],
       ['unsupported-builtin', 'Math.round'],
     ],
   },
@@ -1946,6 +2112,50 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['this-escape', 'this.length'],
     ],
   },
+  "values that read the host's time zone or locale": {
+    source:
+      "function() { return [this.d.getMonth(), this.d?.toLocaleDateString('en-US'), this.n.toLocaleString(), this.n.toLocaleString(this.locale), this.n.toLocaleString('en-US', OPTIONS), new Date(this.year, 0, 1)]; }",
+    reasons: [
+      ['reads-zone-or-locale', 'this.d.getMonth()'],
+      ['reads-zone-or-locale', "this.d?.toLocaleDateString('en-US')"],
+      ['reads-zone-or-locale', 'this.n.toLocaleString()'],
+      ['reads-zone-or-locale', 'this.n.toLocaleString(this.locale)'],
+      ['reads-zone-or-locale', "this.n.toLocaleString('en-US', OPTIONS)"],
+      ['free-variable', 'OPTIONS'],
+      ['reads-zone-or-locale', 'new Date(this.year, 0, 1)'],
+    ],
+  },
+  'the clock, through a date and as a number': {
+    source:
+      'function() { return new Date().getTime() - new Date(Date.now()).getTime(); }',
+    reasons: [
+      ['reads-clock', 'new Date()'],
+      ['reads-clock', 'Date.now()'],
+    ],
+  },
+  'isNaN of a value that may be undefined, which is not a number, or null, which is':
+    {
+      source:
+        'function() { return isNaN(this.n) || isNaN(this.d?.getTime()); }',
+      reasons: [
+        ['nullable-argument', 'this.n'],
+        ['nullable-argument', 'this.d?.getTime()'],
+      ],
+    },
+  'a number test given nothing, and one passed by a name with a dot': {
+    source:
+      'function() { return [isNaN(), Date.UTC(), this.a.filter(Number.isFinite)]; }',
+    reasons: [
+      ['unsupported-builtin', 'isNaN()'],
+      ['unsupported-builtin', 'Date.UTC()'],
+      ['unsupported-builtin', 'Number.isFinite'],
+    ],
+  },
+  'a date that is changed in place': {
+    source:
+      'function() { const d = new Date(this.d); d.setUTCDate(1); return d; }',
+    reasons: [['method-call', 'd.setUTCDate(1)']],
+  },
   'a function the body declares': {
     source: 'function() { return twice(this.a); function twice(n) {} }',
     reasons: [['helper-call', 'twice(this.a)']],
@@ -1985,10 +2195,10 @@ const reportsEveryReason: Record<
 > = {
   'inside a template literal': {
     source:
-      'function() { return `${formatDate(this.d)} ${this.price.toFixed(2)}`; }',
+      'function() { return `${formatDate(this.d)} ${this.price.toPrecision(2)}`; }',
     reasons: [
       ['helper-call', 'formatDate(this.d)'],
-      ['method-call', 'this.price.toFixed(2)'],
+      ['method-call', 'this.price.toPrecision(2)'],
     ],
   },
   'inside a builtin property read': {

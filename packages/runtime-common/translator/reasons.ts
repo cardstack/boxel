@@ -18,21 +18,23 @@ export const TRANSLATOR_REASONS = {
   'builtin-property':
     'A JavaScript builtin property such as `constructor` is read from a value.',
   'method-call':
-    'A method the translator does not map is called on a value, such as `toFixed` or `find`.',
+    'A method the translator does not map is called on a value, such as `sort` or `find`.',
   'helper-call':
     'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
   'recursive-helper': 'A helper calls itself, directly or through others.',
   'helper-name-conflict':
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
-    'A parameter with a default, of a helper or of a method such as `slice`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+    'A parameter with a default, of a helper or of a method such as `slice`, or the parameter of `isNaN`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
   'parameter-default': 'The default of a helper parameter is not a literal.',
   'unsupported-builtin':
-    'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
+    'A JavaScript global the translator does not map is used, such as `Math.hypot`, `parseInt` or `JSON`.',
   'free-variable':
     'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
+  'reads-zone-or-locale':
+    'The body reads a date in the time zone of the browser or process it runs in, or formats a value for its locale, such as `getFullYear`, `toLocaleDateString` or `new Date(year, month, day)`; the `getUTC…` methods and `toISOString` translate, and so does `toLocaleString("en-US")` on a number.',
   'reads-random': 'The body reads a random value (`Math.random()`).',
   'array-literal': 'An array literal has a spread or a hole.',
   'object-literal': 'The body builds an object.',

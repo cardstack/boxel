@@ -134,6 +134,19 @@ versions may change syntax behavior until `1.0.0`.
   `js_includes` work on strings and lists. Each gives `null` for `null`, as
   optional chaining does.
 
+- **Number and date builtins for translated computed fields.** `js_trunc`,
+  `js_parse_float`, `js_is_nan`, `js_is_finite`, `js_number_is_nan` and
+  `js_number_is_finite` give what `Math.trunc`, `parseFloat`, the global
+  `isNaN` and `isFinite`, `Number.isNaN` and `Number.isFinite` give.
+  `js_to_fixed(v, digits)` is `toFixed`, and `js_to_locale_string(v)` is
+  `toLocaleString('en-US')` on a number. `js_date(v)` is `new Date(v)` and
+  gives a `Date`, `js_date_utc([year, month, …])` is `Date.UTC`, and
+  `js_get_time`, `js_to_iso_string` and `js_get_utc_full_year`, `_month`,
+  `_date`, `_day`, `_hours`, `_minutes`, `_seconds` and `_milliseconds` are the
+  methods of those names on a date. None reads the host's time zone or locale:
+  `js_date` throws on text that JavaScript would read in the host's zone, such
+  as `2026-12-21T15:30`.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked

@@ -10,10 +10,10 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // pattern matcher over the forms the computed-fields survey found most often
 // (field picks, `??`, `&&` and `||`, ternaries, `if` chains and `switch`
 // over literals, local constants, arithmetic and comparisons, string
-// building, `.length`, string methods, and list `map`, `filter`, `reduce` and
-// `join`). Anything else is rejected with a reason code from `reasons.ts`,
-// every reason the body holds, so the backlog sees all of what stands between
-// a body and BXL.
+// building, `.length`, string methods, number formatting, stored dates read in
+// UTC, and list `map`, `filter`, `reduce` and `join`). Anything else is
+// rejected with a reason code from `reasons.ts`, every reason the body holds,
+// so the backlog sees all of what stands between a body and BXL.
 //
 // This file translates one function at a time. A call to a function the
 // author wrote at the top of a module becomes a call to a BXL helper when
@@ -25,10 +25,12 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // in `@cardstack/bxl`: `js_truthy` for every condition, `js_add` for `+`,
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
-// `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
-// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
-// `js_index` for a numeric index, `js_length` for `.length`, `js_join` for
-// `join`, and the builtins in `VALUE_METHODS` for the other methods.
+// `js_string` for `Number()` and `String()`, `js_round`, `js_floor`,
+// `js_ceil`, `js_trunc`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
+// `js_date` and `js_date_utc` for `new Date(value)` and `Date.UTC`, the
+// builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric index, `js_length`
+// for `.length`, `js_join` for `join`, and the builtins in `VALUE_METHODS` for
+// the other methods.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -279,9 +281,25 @@ const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
   round: { builtin: 'js_round', arity: 1 },
   floor: { builtin: 'js_floor', arity: 1 },
   ceil: { builtin: 'js_ceil', arity: 1 },
+  trunc: { builtin: 'js_trunc', arity: 1 },
   abs: { builtin: 'js_abs', arity: 1 },
   pow: { builtin: 'js_pow', arity: 2 },
 };
+
+// The number functions with a js-semantics builtin, by the name they are
+// called by. `isNaN` is true for `undefined` and false for `null`, so what it
+// is given can't be either; the rest give a value ADR 069 §1.4 allows.
+const GLOBAL_FUNCTIONS = new Map<
+  string,
+  { builtin: string; kind: Out['kind']; defaulted?: boolean }
+>([
+  ['isNaN', { builtin: 'js_is_nan', kind: 'bool', defaulted: true }],
+  ['isFinite', { builtin: 'js_is_finite', kind: 'bool' }],
+  ['parseFloat', { builtin: 'js_parse_float', kind: 'value' }],
+  ['Number.isNaN', { builtin: 'js_number_is_nan', kind: 'bool' }],
+  ['Number.isFinite', { builtin: 'js_number_is_finite', kind: 'bool' }],
+  ['Number.parseFloat', { builtin: 'js_parse_float', kind: 'value' }],
+]);
 
 // The functions with a js-semantics builtin that a list method can take by
 // name: each reads only its first argument.
@@ -289,6 +307,7 @@ const CALLBACK_BUILTINS = new Map([
   ['Boolean', 'js_truthy'],
   ['Number', 'js_number'],
   ['String', 'js_string'],
+  ['parseFloat', 'js_parse_float'],
 ]);
 
 const LIST_METHODS = new Set(['map', 'filter', 'reduce', 'join']);
@@ -303,7 +322,7 @@ interface ValueMethod {
   // their names.
   defaulted?: number[];
   // What it gives: `same` is a string or a list, as its receiver is.
-  gives: 'string' | 'bool' | 'list' | 'same';
+  gives: 'string' | 'bool' | 'number' | 'list' | 'same';
 }
 
 // The methods with a js-semantics builtin of their own. `slice` and
@@ -348,6 +367,52 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
     },
   ],
   ['replace', { builtin: 'js_replace', max: 2, min: 2, gives: 'string' }],
+  ['toFixed', { builtin: 'js_to_fixed', max: 1, min: 0, gives: 'string' }],
+  ['getTime', { builtin: 'js_get_time', max: 0, min: 0, gives: 'number' }],
+  [
+    'toISOString',
+    { builtin: 'js_to_iso_string', max: 0, min: 0, gives: 'string' },
+  ],
+  ...Object.entries({
+    getUTCFullYear: 'js_get_utc_full_year',
+    getUTCMonth: 'js_get_utc_month',
+    getUTCDate: 'js_get_utc_date',
+    getUTCDay: 'js_get_utc_day',
+    getUTCHours: 'js_get_utc_hours',
+    getUTCMinutes: 'js_get_utc_minutes',
+    getUTCSeconds: 'js_get_utc_seconds',
+    getUTCMilliseconds: 'js_get_utc_milliseconds',
+  }).map(([method, builtin]): [string, ValueMethod] => [
+    method,
+    { builtin, max: 0, min: 0, gives: 'number' },
+  ]),
+]);
+
+// `toLocaleString('en-US')`, the one locale whose number format is pinned.
+const EN_US_NUMBER: ValueMethod = {
+  builtin: 'js_to_locale_string',
+  max: 0,
+  min: 0,
+  gives: 'string',
+};
+
+// The methods whose value depends on the time zone or locale of the browser
+// or process they run in.
+const HOST_ZONE_METHODS = new Set([
+  'getDate',
+  'getDay',
+  'getFullYear',
+  'getHours',
+  'getMilliseconds',
+  'getMinutes',
+  'getMonth',
+  'getSeconds',
+  'getTimezoneOffset',
+  'toDateString',
+  'toLocaleDateString',
+  'toLocaleString',
+  'toLocaleTimeString',
+  'toTimeString',
 ]);
 
 // Marks a name before its declaration: a `let` or `const`, which JavaScript
@@ -969,16 +1034,7 @@ class Translator {
       case 'OptionalCallExpression':
         return this.call(node, scope);
       case 'NewExpression':
-        if (
-          node.callee.type === 'Identifier' &&
-          node.callee.name === 'Date' &&
-          node.arguments.length === 0 &&
-          !scope.has('Date')
-        ) {
-          return this.reject(node, 'reads-clock');
-        }
-        this.within(scope, ...node.arguments);
-        return this.reject(node, 'new-expression');
+        return this.newExpression(node, scope);
       case 'UnaryExpression':
         return this.unary(node, scope);
       case 'BinaryExpression':
@@ -1092,6 +1148,48 @@ class Translator {
     return memberOf(this.expression(object, scope), key);
   }
 
+  private newExpression(node: t.NewExpression, scope: Scope): Out {
+    let { callee, arguments: args } = node;
+    if (
+      callee.type === 'Identifier' &&
+      callee.name === 'Date' &&
+      !scope.has('Date')
+    ) {
+      if (args.length === 0) {
+        return this.reject(node, 'reads-clock');
+      }
+      if (args.length === 1 && args[0].type !== 'SpreadElement') {
+        return call('js_date', this.expression(args[0], scope));
+      }
+      if (args.every((arg) => arg.type !== 'SpreadElement')) {
+        // A year, a month and so on, in the host's time zone.
+        this.within(scope, ...args);
+        return this.reject(node, 'reads-zone-or-locale');
+      }
+    }
+    this.within(scope, ...args);
+    return this.reject(node, 'new-expression');
+  }
+
+  // A function in `GLOBAL_FUNCTIONS`, or undefined when `name` isn't one or
+  // is given nothing.
+  private globalFunction(
+    name: string,
+    args: t.Expression[],
+    scope: Scope,
+  ): Out | undefined {
+    let fn = GLOBAL_FUNCTIONS.get(name);
+    if (!fn || args.length === 0) {
+      return undefined;
+    }
+    let { out, rejected } = this.argument(args[0], scope);
+    if (fn.defaulted && !isNonNull(out) && !rejected) {
+      this.reject(args[0], 'nullable-argument');
+    }
+    this.within(scope, ...args.slice(1));
+    return { ...call(fn.builtin, out), kind: fn.kind };
+  }
+
   private call(
     node: t.CallExpression | t.OptionalCallExpression,
     scope: Scope,
@@ -1152,8 +1250,11 @@ class Translator {
           return { ...call('js_truthy', value), kind: 'bool' };
         }
       }
-      return rejectCall(
-        JS_GLOBALS.has(callee.name) ? 'unsupported-builtin' : 'helper-call',
+      return (
+        this.globalFunction(callee.name, args, scope) ??
+        rejectCall(
+          JS_GLOBALS.has(callee.name) ? 'unsupported-builtin' : 'helper-call',
+        )
       );
     }
 
@@ -1196,8 +1297,15 @@ class Translator {
         if (object.name === 'Date' && method === 'now') {
           return rejectCall('reads-clock');
         }
-        return rejectCall(
-          JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
+        if (object.name === 'Date' && method === 'UTC' && args.length > 0) {
+          let parts = leading(7).map((part) => part.code);
+          return call('js_date_utc', list(`[${parts.join(', ')}]`));
+        }
+        return (
+          this.globalFunction(`${object.name}.${method}`, args, scope) ??
+          rejectCall(
+            JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
+          )
         );
       }
       if (
@@ -1221,7 +1329,12 @@ class Translator {
           // A list tells `null` from `undefined`, as `===` does.
           return rejectCall('strict-nullish-equality', object);
         }
-        return this.valueMethod(valueMethod, object, args, scope);
+        return this.valueMethod(valueMethod, node, object, args, scope);
+      }
+      if (HOST_ZONE_METHODS.has(method) && !node.optional) {
+        return method === 'toLocaleString' && isEnUS(args)
+          ? this.valueMethod(EN_US_NUMBER, node, object, [], scope)
+          : rejectCall('reads-zone-or-locale', object);
       }
       return rejectCall('method-call', object);
     }
@@ -1309,6 +1422,7 @@ class Translator {
   // optional chain needs no test of its own.
   private valueMethod(
     { builtin, max, min, defaulted = [], gives }: ValueMethod,
+    node: t.CallExpression | t.OptionalCallExpression,
     object: t.Node,
     args: t.Expression[],
     scope: Scope,
@@ -1333,14 +1447,18 @@ class Translator {
     });
     this.within(scope, ...args.slice(max));
     if (outs.length === 0 && max > 0) {
-      // `slice()` copies from the start.
+      // `slice()` copies from the start, and `toFixed()` keeps no decimals.
       outs.push(literal('0'));
     }
-    let nonNull = isNonNull(receiver);
+    // Outside an optional chain, JavaScript throws where the receiver is
+    // `null`, so a date's number is never `null` or `undefined`.
+    let nonNull =
+      isNonNull(receiver) ||
+      (gives === 'number' && node.type === 'CallExpression');
     let kind = gives === 'same' ? receiver.kind : gives;
     return {
       ...call(builtin, receiver, ...outs),
-      kind: nonNull && kind !== 'list' ? kind : 'value',
+      kind: nonNull && (kind === 'string' || kind === 'bool') ? kind : 'value',
       nonNull,
     };
   }
@@ -2007,6 +2125,16 @@ function isEqualityLiteral(node: t.Node, scope: Scope): boolean {
     default:
       return false;
   }
+}
+
+// Whether `args` are `toLocaleString`'s for the `en-US` locale and no options.
+function isEnUS(args: t.Expression[]): boolean {
+  let [locale] = args.map(unwrap);
+  return (
+    args.length === 1 &&
+    locale.type === 'StringLiteral' &&
+    locale.value === 'en-US'
+  );
 }
 
 function isNullish(node: t.Node, scope: Scope): boolean {

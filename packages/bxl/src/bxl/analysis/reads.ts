@@ -192,6 +192,8 @@ const TESTS_ARGUMENT = new Set([
   'ISTEXT/1',
   'NOT/1',
   'ROWS/1',
+  'js_number_is_finite/1',
+  'js_number_is_nan/1',
   'js_truthy/1',
 ]);
 

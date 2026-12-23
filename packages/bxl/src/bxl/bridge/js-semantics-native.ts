@@ -2,8 +2,9 @@
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`,
- * `js_index` for a numeric index, `js_length` for `.length`, and `js_join`,
- * `js_slice`, `js_includes` and the string methods.
+ * `js_index` for a numeric index, `js_length` for `.length`, `js_join`,
+ * `js_slice`, `js_includes` and the string methods, the number tests and
+ * formats, and `js_date` with the date methods.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
@@ -40,11 +41,17 @@
  * - `js_number(v)`: `Number(v)`. `null` and `""` are `0`, `true` is `1`, a
  *   numeric string is its number, a bigint is its value as a number, and
  *   anything else is `NaN`.
- * - `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a; b)`, `js_max(a; b)`
- *   and `js_min(a; b)`: the `Math` functions of those names, after
- *   converting each argument to a number as `Math` does, which refuses a
+ * - `js_floor(v)`, `js_ceil(v)`, `js_trunc(v)`, `js_abs(v)`, `js_pow(a; b)`,
+ *   `js_max(a; b)` and `js_min(a; b)`: the `Math` functions of those names,
+ *   after converting each argument to a number as `Math` does, which refuses a
  *   bigint where `Number()` converts one. `Math.max(a, b, c)` is
  *   `js_max(js_max(a; b); c)`.
+ * - `js_parse_float(v)`: `parseFloat(v)`, the number at the start of `v`'s
+ *   string form.
+ * - `js_is_nan(v)` and `js_is_finite(v)`: the global `isNaN` and `isFinite`,
+ *   which convert `v` to a number first. `js_number_is_nan(v)` and
+ *   `js_number_is_finite(v)`: `Number.isNaN` and `Number.isFinite`, which are
+ *   false for anything that isn't a number.
  * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
  *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
  * - `js_index(v; n)`: `v[n]` for a non-negative integer `n`. A string gives
@@ -69,6 +76,18 @@
  *   `toLowerCase`, `substring`, `split`, `startsWith`, `endsWith`, `padStart`
  *   and `replace` on a string. The last argument may be left out, except
  *   `js_replace`'s. A search is always text, never a regular expression.
+ * - `js_to_fixed(v; digits)`: `v.toFixed(digits)` on a number, and
+ *   `js_to_locale_string(v)`: `v.toLocaleString('en-US')` on a number, a
+ *   bigint or a string. Any other locale would have to be the host's.
+ * - `js_date(v)`: `new Date(v)`, as a `Date`. See `jsDate` for the text it
+ *   takes.
+ * - `js_date_utc([year, month, …])`: `Date.UTC(year, month, …)`.
+ * - `js_get_time(v)`, `js_to_iso_string(v)` and `js_get_utc_full_year(v)`,
+ *   `_month`, `_date`, `_day`, `_hours`, `_minutes`, `_seconds` and
+ *   `_milliseconds`: `getTime`, `toISOString` and the `getUTC…` methods on a
+ *   date. An invalid date gives `NaN`, and `js_to_iso_string` throws, as
+ *   JavaScript does. The methods that read the host's time zone have no
+ *   builtin.
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
  *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
  *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
@@ -179,6 +198,35 @@ function jsNumber(value: unknown): number {
   return Number(primitive);
 }
 
+// The date strings ECMAScript defines whose instant doesn't depend on the
+// host's time zone: a date alone, which is midnight UTC, and a date and time
+// with `Z` or an offset. Each part has a fixed or capped length, so a match
+// takes constant time however long the text is.
+const ZONED_DATE =
+  /^(?:\d{4}|[+-]\d{6})(?:-\d\d){0,2}(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d))?$/;
+
+/**
+ * `new Date(value)`. Text in any other form than `ZONED_DATE`'s is read in the
+ * host's time zone, or by rules each JavaScript engine sets for itself, so it
+ * throws unless JavaScript finds no date in it, which gives an invalid date.
+ */
+function jsDate(value: unknown): Date {
+  const primitive = jsPrimitive(value, 'number');
+  if (typeof primitive !== 'string') {
+    return new Date(jsNumber(primitive));
+  }
+  chargeWork(primitive.length);
+  const date = new Date(primitive);
+  if (!Number.isNaN(date.getTime()) && !ZONED_DATE.test(primitive)) {
+    throw new JqEvaluateError(
+      'a date written without a time zone depends on the host time zone, so ' +
+        'it has no reproducible value; write it as 2026-01-31 or ' +
+        '2026-01-31T09:00:00Z',
+    );
+  }
+  return date;
+}
+
 /**
  * Applies one of JavaScript's own operators to two values after ECMAScript
  * ToPrimitive, so the operator does the rest exactly as JavaScript does:
@@ -199,13 +247,28 @@ function jsOperator(
   }
 }
 
-// The string methods with a builtin, some of which an array has too, and how
-// each converts its arguments. The arguments past `required` may be left out,
-// and each number of arguments is a builtin of its own.
+// The kinds of value a method is called on.
+const RECEIVERS = {
+  string: {
+    is: (value: unknown) => typeof value === 'string',
+    named: 'a string',
+  },
+  number: {
+    is: (value: unknown) => typeof value === 'number',
+    named: 'a number',
+  },
+  date: { is: isDate, named: 'a date' },
+};
+
+// The methods with a builtin, on a string unless `on` says otherwise, some of
+// which an array has too, and how each converts its arguments. The arguments
+// past `required` may be left out, and each number of arguments is a builtin
+// of its own.
 const METHODS: Record<
   string,
   {
     method: string;
+    on?: keyof typeof RECEIVERS;
     args?: ((value: unknown) => unknown)[];
     required?: number;
     // How to convert the arguments when the value is an array. Without it, an
@@ -278,6 +341,23 @@ const METHODS: Record<
     charge: (text, search: string, replacement: string) =>
       chargeAllocation(sizeOfString(replacedLength(text, search, replacement))),
   },
+  // At most 100 decimals after 22 digits, so there is nothing to charge.
+  js_to_fixed: {
+    method: 'toFixed',
+    on: 'number',
+    args: [jsNumber],
+    required: 1,
+  },
+  js_get_time: { method: 'getTime', on: 'date' },
+  js_to_iso_string: { method: 'toISOString', on: 'date' },
+  js_get_utc_full_year: { method: 'getUTCFullYear', on: 'date' },
+  js_get_utc_month: { method: 'getUTCMonth', on: 'date' },
+  js_get_utc_date: { method: 'getUTCDate', on: 'date' },
+  js_get_utc_day: { method: 'getUTCDay', on: 'date' },
+  js_get_utc_hours: { method: 'getUTCHours', on: 'date' },
+  js_get_utc_minutes: { method: 'getUTCMinutes', on: 'date' },
+  js_get_utc_seconds: { method: 'getUTCSeconds', on: 'date' },
+  js_get_utc_milliseconds: { method: 'getUTCMilliseconds', on: 'date' },
 };
 
 /**
@@ -328,8 +408,9 @@ function methodFilters(): Record<string, BareNativeFilter> {
   const filters: Record<string, BareNativeFilter> = {};
   for (const [
     name,
-    { method, args = [], required = 0, arrayArgs, charge },
+    { method, on = 'string', args = [], required = 0, arrayArgs, charge },
   ] of Object.entries(METHODS)) {
+    const receiver = RECEIVERS[on];
     for (let count = required; count <= args.length; count++) {
       filters[`${name}/${count + 1}`] = function* (_input, value, ...given) {
         if (value == null) {
@@ -337,21 +418,22 @@ function methodFilters(): Record<string, BareNativeFilter> {
           return;
         }
         let converted: unknown[];
-        if (typeof value === 'string') {
+        if (receiver.is(value)) {
           converted = given.map((arg, i) => args[i](arg));
-          charge?.(value, ...converted);
+          charge?.(value as string, ...converted);
         } else if (arrayArgs && Array.isArray(value)) {
           chargeWork(value.length);
           converted = given.map((arg, i) => arrayArgs[i](arg, value));
         } else {
           throw new JqEvaluateError(
-            `${name} takes a string${arrayArgs ? ' or an array' : ''}`,
+            `${name} takes ${receiver.named}${arrayArgs ? ' or an array' : ''}`,
           );
         }
         try {
           yield (value as any)[method](...converted);
         } catch (error) {
-          // Padding past the longest string JavaScript holds.
+          // Padding past the longest string JavaScript holds, more decimals
+          // than `toFixed` takes, or `toISOString` on an invalid date.
           throw new JqEvaluateError((error as Error).message);
         }
       };
@@ -359,6 +441,10 @@ function methodFilters(): Record<string, BareNativeFilter> {
   }
   return filters;
 }
+
+// What `toLocaleString('en-US')` formats a number with. Building one costs far
+// more than formatting with it.
+const EN_US = new Intl.NumberFormat('en-US');
 
 const bareNativeFilters: Record<string, BareNativeFilter> = {
   ...methodFilters(),
@@ -409,6 +495,48 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_ceil/1'(_input, value) {
     yield Math.ceil(jsNumber(value));
+  },
+  *'js_trunc/1'(_input, value) {
+    yield Math.trunc(jsNumber(value));
+  },
+  *'js_parse_float/1'(_input, value) {
+    yield parseFloat(jsString(value));
+  },
+  *'js_is_nan/1'(_input, value) {
+    yield Number.isNaN(jsNumber(value));
+  },
+  *'js_is_finite/1'(_input, value) {
+    yield Number.isFinite(jsNumber(value));
+  },
+  *'js_number_is_nan/1'(_input, value) {
+    yield Number.isNaN(value);
+  },
+  *'js_number_is_finite/1'(_input, value) {
+    yield Number.isFinite(value);
+  },
+  *'js_to_locale_string/1'(_input, value) {
+    if (value == null || typeof value === 'string') {
+      // A string's own `toLocaleString` gives the string.
+      yield value ?? null;
+      return;
+    }
+    if (typeof value !== 'number' && typeof value !== 'bigint') {
+      throw new JqEvaluateError(
+        'js_to_locale_string takes a number or a string',
+      );
+    }
+    yield EN_US.format(value);
+  },
+  *'js_date/1'(_input, value) {
+    yield jsDate(value);
+  },
+  *'js_date_utc/1'(_input, parts) {
+    if (!Array.isArray(parts)) {
+      throw new JqEvaluateError('js_date_utc takes a list');
+    }
+    // A year, a month, a day, hours, minutes, seconds and milliseconds.
+    const [year, ...rest] = parts.slice(0, 7).map(jsNumber);
+    yield Date.UTC(year, ...rest);
   },
   *'js_abs/1'(_input, value) {
     yield Math.abs(jsNumber(value));
