@@ -19,6 +19,7 @@ import type { AutomationAdmissionChecks } from '../automation-admission.ts';
 import type { OAuthProviderCleanup } from './oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from '../ai-batches.ts';
 import type { CreateIndexVisitProducer } from '../index-runner/index-visit-producer.ts';
+import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
 export type * from './lint.ts';
 export * from '#lint-task';
 export * from './full-reindex.ts';
@@ -72,6 +73,9 @@ export interface TaskArgs {
   // passes default to the browser visit; a test harness chooses another.
   createIndexVisitProducer?: CreateIndexVisitProducer;
   definitionLookup: DefinitionLookup;
+  // Builds the Node indexer's definition entries. Optional: without it a
+  // `shadow_index` job builds none.
+  nodeDefinitions?: NodeDefinitions;
   virtualNetwork: VirtualNetwork;
   log: LoggerInstance;
   matrixURL: string;

@@ -1,3 +1,5 @@
+// Meters jstat before any formula below can call it.
+import './jstat-metering.ts';
 import {
   excelBetaDist,
   excelBetaInv,

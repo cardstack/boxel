@@ -7,6 +7,9 @@ export function submittedForm(event: Event) {
   let data = new FormData(form);
   return {
     value: (name: string) => String(data.get(name) ?? ''),
+    // Whether a field no longer holds what was submitted.
+    changed: () =>
+      [...new FormData(form)].some(([name, value]) => value !== data.get(name)),
     focus: (name: string) =>
       (form.elements.namedItem(name) as HTMLElement | null)?.focus(),
   };

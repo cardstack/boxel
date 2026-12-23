@@ -30,6 +30,7 @@ import {
 } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
 import { JqArgumentError } from '../../jqtools/errors.ts';
 import { deepClone } from '../../jqtools/evaluate/utils/utils.ts';
+import { chargeWork } from '../../jqtools/evaluate/runtimeState.ts';
 import { cardBehind } from './card-input.ts';
 
 /** A stand-in card's display name, for a card that has no class to read. */
@@ -252,6 +253,10 @@ const WHITESPACE = /\s+/g;
  * whitespace collapsed to single spaces. `words(markdownText(Body))` counts
  * its words.
  */
+// Units of `chargeWork` per character `markdownText` reads: about 1.4µs at
+// about 50ns a unit.
+const MARKDOWN_WORK_PER_CHARACTER = 28;
+
 function markdownText(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
@@ -341,6 +346,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield formatNumber(value, decimals);
   },
   'markdownText/1': function* (_input, value) {
+    // Its regular expressions run in one call that the clock can't stop, at
+    // about 1.4µs per character on Node 24, so the call is charged by length
+    // before it runs and a body too long for the budget never starts.
+    if (typeof value === 'string') {
+      chargeWork(value.length * MARKDOWN_WORK_PER_CHARACTER);
+    }
     yield markdownText(value);
   },
 };

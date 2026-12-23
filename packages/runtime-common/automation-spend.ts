@@ -25,9 +25,17 @@ import {
 // when the batch was billed, not by when its run was created.
 const CHARGE_LAG_SECONDS = 2 * 24 * 60 * 60;
 
+// The UTC day `since` (unix seconds) falls in.
+function utcDate(since: number): Expression {
+  return ['(to_timestamp(', param(since), ") AT TIME ZONE 'UTC')::date"];
+}
+
 // What the automation was charged since `since` (unix seconds), across every
 // charge kind that names it: everything its runs were charged, leaving out
-// Previews and Run nows, plus its batches and its storage.
+// Previews and Run nows, plus its batches, its storage, and what its runs'
+// file traffic costs from the UTC day `since` falls in. Traffic can cost most of an
+// automation's day and is charged the day after, so it counts on the day it
+// happened, charged so far or not, and its charge isn't counted.
 export async function automationCreditsSince(
   querier: Querier,
   automationId: string,
@@ -110,7 +118,15 @@ export async function automationCreditsSinceFor(
     param(since),
     'GROUP BY l.automation_id',
   ] as Expression)) as { automation_id: string; spent: unknown }[];
-  for (let row of [...runs, ...batches, ...storage]) {
+  let traffic = (await querier([
+    'SELECT automation_id, SUM(credits) AS spent FROM automation_file_traffic_days',
+    'WHERE NOT by_hand AND automation_id IN',
+    ...ids,
+    'AND day >=',
+    ...utcDate(since),
+    'GROUP BY automation_id',
+  ] as Expression)) as { automation_id: string; spent: unknown }[];
+  for (let row of [...runs, ...batches, ...storage, ...traffic]) {
     spent.set(
       row.automation_id,
       (spent.get(row.automation_id) ?? 0) + Number(row.spent ?? 0),
@@ -159,14 +175,16 @@ export function utcMonthStart(now: number): number {
 
 // The kinds an automation's cost is split into for a reader: its AI requests
 // (batched or not), its runs' prerender-tab time, the data its runs' outside
-// calls downloaded, the indexing its runs' saved files caused, and its
-// storage. A charge of a kind the ledger gains later reads as `other`.
+// calls downloaded, the indexing its runs' saved files caused, its storage,
+// and the file system traffic its runs caused. A charge of a kind the ledger
+// gains later reads as `other`.
 export const AUTOMATION_COST_KINDS = [
   'ai',
   'runTime',
   'outsideCalls',
   'indexing',
   'storage',
+  'fileTraffic',
 ] as const;
 export type AutomationCostKind =
   | (typeof AUTOMATION_COST_KINDS)[number]
@@ -185,7 +203,8 @@ export interface AutomationDayCredits {
 // What the automation was charged on each UTC day since `since` (unix
 // seconds, the start of a UTC day), keyed by the day as `YYYY-MM-DD`. A day
 // with no charge and no run is absent. Each charge counts on the day the
-// ledger wrote it, and the charges counted are exactly the ones
+// ledger wrote it, except file traffic, which counts on the day it happened,
+// charged so far or not, and the charges counted are exactly the ones
 // `automationCreditsSince` counts, so a day's credits summed over its kinds
 // is what that function answers for the span of the day.
 //
@@ -315,6 +334,18 @@ async function creditsByDay(
         param(since),
         'GROUP BY 1',
       ] as Expression)) as { day: string; credits: unknown }[]);
+  let traffic = (await querier([
+    "SELECT to_char(day, 'YYYY-MM-DD') AS day, SUM(credits) AS credits",
+    'FROM automation_file_traffic_days WHERE automation_id =',
+    param(automationId),
+    'AND day >=',
+    ...utcDate(since),
+    'AND',
+    ...(scope.counted
+      ? ['NOT by_hand']
+      : ['by_hand AND realm =', param(scope.realm)]),
+    'GROUP BY 1',
+  ] as Expression)) as { day: string; credits: unknown }[];
   let started = (await querier([
     "SELECT to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,",
     'COUNT(*) AS runs FROM automation_runs r',
@@ -368,6 +399,9 @@ async function creditsByDay(
   }
   for (let row of storage) {
     add(row.day, 'storage', Number(row.credits ?? 0));
+  }
+  for (let row of traffic) {
+    add(row.day, 'fileTraffic', Number(row.credits ?? 0));
   }
   for (let row of started) {
     dayOf(row.day).runs = Number(row.runs ?? 0);

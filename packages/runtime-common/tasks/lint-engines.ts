@@ -194,6 +194,9 @@ async function initESLint(): Promise<any> {
             ],
           },
         ],
+        // Off, a warning or an error, by the indexing rollout stage
+        // (ADR 066 §1.10).
+        ...boxelPlugin.configs.definitions.rules,
         '@cardstack/boxel/no-css-position-fixed': 'warn',
         '@cardstack/boxel/no-forbidden-head-tags': 'warn',
         '@cardstack/boxel/no-literal-realm-urls': 'error',

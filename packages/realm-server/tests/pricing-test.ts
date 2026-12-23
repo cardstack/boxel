@@ -24,6 +24,8 @@ function validEnv(): Record<string, string> {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: '2',
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   };
@@ -63,6 +65,8 @@ module(basename(import.meta.filename), function () {
         usdPerDownloadedGb: 0.045,
         usdPerFileStorageGbMonth: 0.3,
         usdPerDatabaseStorageGbMonth: 0.115,
+        usdPerFileReadGb: 0.03,
+        usdPerFileWrittenGb: 0.06,
         margin: 2,
         minimumBalanceFloorCredits: 1000,
       });

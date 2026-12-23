@@ -49,18 +49,27 @@ export async function parseModuleIR(
   moduleURL: string,
   source: string,
 ): Promise<ModuleIR> {
-  let contentHash = computeContentHash(source);
-  let hasTemplates = source.includes('<template');
-  // Outside the try: content-tag failing to load says nothing about the
-  // module, and must not be stored as its parse error.
-  if (hasTemplates) {
+  // content-tag failing to load says nothing about the module, and must not
+  // be stored as its parse error.
+  if (hasTemplates(source)) {
     await loadContentTag();
   }
+  return parseModuleIRSync(moduleURL, source);
+}
+
+function hasTemplates(source: string): boolean {
+  return source.includes('<template');
+}
+
+// `parseModuleIR` for a caller that can't wait, such as an ESLint rule.
+// content-tag must be loaded already (see `contentTagPreprocessor`).
+export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
+  let contentHash = computeContentHash(source);
   let file: t.File;
   let program: NodePath<t.Program>;
   let templates: Templates = new Map();
   try {
-    let js = hasTemplates ? blankTemplates(source, templates) : source;
+    let js = hasTemplates(source) ? blankTemplates(source, templates) : source;
     file = babelParse(js, {
       ...getBabelOptions(),
       tokens: false,
