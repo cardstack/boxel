@@ -1406,6 +1406,12 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
         .dom('[data-test-file-chooser-preview-error]')
         .hasText("Couldn't load a preview of README.txt.");
       assert
+        .dom('[data-test-file-chooser-preview-status]')
+        .hasText(
+          "Couldn't load a preview of README.txt.",
+          'the always-present status region announces the failure',
+        );
+      assert
         .dom('[data-test-file-chooser-preview-file]')
         .doesNotExist('no stale preview stands in for the failed file');
 
@@ -1413,6 +1419,10 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
       await click('[data-test-file-chooser-preview-retry]');
 
       assert.dom('[data-test-file-chooser-preview-error]').doesNotExist();
+      assert
+        .dom('[data-test-file-tree-nav]')
+        .isFocused('trying again leaves the keyboard in the tree');
+      assert.dom('[data-test-file-chooser-preview-status]').hasText('');
       assert
         .dom(
           `[data-test-file-chooser-preview-file="${testRealmURL}README.txt"]`,

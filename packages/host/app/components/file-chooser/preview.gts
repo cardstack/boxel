@@ -19,7 +19,7 @@ interface Signature {
     fileName?: string;
     isLoading: boolean;
     hasError: boolean;
-    onRetry: () => void;
+    onRetry: (event: Event) => void;
   };
 }
 
@@ -34,9 +34,20 @@ const FileChooserPreview: TemplateOnlyComponent<Signature> = <template>
     data-test-file-chooser-preview
     ...attributes
   >
+    {{! Always present and filled only on failure: screen readers often
+        skip a live region that arrives with its text already in it. }}
+    <p
+      class='boxel-sr-only'
+      role='status'
+      data-test-file-chooser-preview-status
+    >{{#if @hasError}}Couldn't load a preview of {{@fileName}}.{{/if}}</p>
     {{#if @hasError}}
       <div class='failed'>
-        <p class='message' role='status' data-test-file-chooser-preview-error>
+        <p
+          class='message'
+          aria-hidden='true'
+          data-test-file-chooser-preview-error
+        >
           Couldn't load a preview of
           {{@fileName}}.
         </p>

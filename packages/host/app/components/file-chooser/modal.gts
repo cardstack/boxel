@@ -322,12 +322,17 @@ export default class FileChooserModal extends Component<Signature> {
   }
 
   // Choosing the same file again doesn't move the cursor, so a failed
-  // preview offers its own retry.
+  // preview offers its own retry. Retrying removes the button, so focus goes
+  // back to the tree first rather than falling to the page.
   @action
-  private retryPreview() {
+  private retryPreview(event: Event) {
     if (!this.previewPath || !this.previewRealm) {
       return;
     }
+    (event.currentTarget as HTMLElement | null)
+      ?.closest('[data-file-chooser-browser]')
+      ?.querySelector<HTMLElement>('[data-file-tree-nav]')
+      ?.focus();
     this.previewFailed = false;
     this.loadPreview.perform(this.previewRealm, this.previewPath);
   }
@@ -689,7 +694,7 @@ export default class FileChooserModal extends Component<Signature> {
               @label='Choose File'
               @tag='div'
             >
-              <div class='browser'>
+              <div class='browser' data-file-chooser-browser>
                 <div class='tree-box'>
                   {{#if chooser.selectedRealm}}
                     {{! Force recreation when realm changes or chooser reopens }}
