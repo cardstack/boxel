@@ -4683,6 +4683,27 @@ module('Integration | card-basics', function (hooks) {
       );
     });
 
+    test('the address atom hides its pin icon from assistive tech', async function (assert) {
+      class Person extends CardDef {
+        @field home = contains(AddressField);
+        static isolated = class Isolated extends Component<typeof this> {
+          <template>
+            <div data-test-address-atom><@fields.home @format='atom' /></div>
+          </template>
+        };
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      await renderCard(
+        loader,
+        new Person({ home: new AddressField({ city: 'Sampletown' }) }),
+        'isolated',
+      );
+      assert.dom('[data-test-address-atom]').containsText('Sampletown');
+      assert
+        .dom('[data-test-address-atom] svg')
+        .hasAttribute('aria-hidden', 'true');
+    });
+
     test('the amount field reports an amount out of range and keeps its last good value', async function (assert) {
       class Product extends CardDef {
         @field price = contains(AmountWithCurrency);

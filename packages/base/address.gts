@@ -46,7 +46,8 @@ class Atom extends Component<typeof AddressField> {
   <template>
     <EntityDisplay @title={{this.label}}>
       <:visual>
-        <MapPinIcon />
+        {{! decorative: the title beside it names the address }}
+        <MapPinIcon aria-hidden='true' />
       </:visual>
     </EntityDisplay>
   </template>
