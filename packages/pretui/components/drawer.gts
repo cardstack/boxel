@@ -130,6 +130,8 @@ export class Drawer extends Component<DrawerSignature> {
           gap: var(--space-4, 11px);
           padding: var(--_pretui-drawer-pad);
           height: 100%;
+          /* a bottom drawer has a max-height but no height, so 100% can't bound it */
+          max-height: inherit;
           box-sizing: border-box;
           align-content: start;
         }
