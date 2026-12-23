@@ -42,6 +42,8 @@ import {
 import { loadHostURLs } from '@cardstack/host/resources/host-urls';
 
 import type HostModeService from '@cardstack/host/services/host-mode-service';
+import type HostURLService from '@cardstack/host/services/host-url-service';
+import type MessageService from '@cardstack/host/services/message-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
@@ -86,11 +88,15 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private realm: RealmService;
   @service declare private hostModeService: HostModeService;
   @service declare private toolService: ToolService;
+  @service declare private hostUrlService: HostURLService;
+  @service declare private messageService: MessageService;
 
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
   @tracked private previewSize: PreviewSize = 'fill';
   @tracked private viewer: Viewer = 'author';
+  // Counts the changes that may change what a visitor is let see.
+  @tracked private accessChanges = 0;
 
   private setPreviewSize = (size: string) => {
     this.previewSize = size as PreviewSize;
@@ -103,6 +109,39 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   private get previewsAsVisitor() {
     return this.viewer === 'visitor';
   }
+
+  // Changes whenever what a visitor may see could have changed: the realm's
+  // host URLs, an index pass in the realm (a policy or realm.json edit is
+  // in force only once the realm has indexed it), or the Host URLs dialog
+  // closing, which covers a change to who may read the realm, since that
+  // sends no event. The visitor's frame holds no session, so it hears none
+  // of the realm's events itself, and draws the page again on this.
+  private get visitorAccessKey() {
+    let hostURLs = this.realmURL
+      ? this.hostUrlService
+          .hostURLsFor(this.realmURL)
+          .map(({ url }) => url)
+          .sort()
+          .join(' ')
+      : '';
+    return `${this.accessChanges} ${hostURLs}`;
+  }
+
+  private watchRealmAccess = modifier(
+    (_element: HTMLElement, [realmURL]: [string | undefined]) => {
+      if (!realmURL) {
+        return;
+      }
+      return this.messageService.subscribe(realmURL, (event) => {
+        if (
+          event.eventName === 'index' &&
+          (event.indexType === 'incremental' || event.indexType === 'full')
+        ) {
+          this.accessChanges++;
+        }
+      });
+    },
+  );
 
   // Cards opened in the preview become the trail, so leaving host submode,
   // publishing and Open Site all start from the page the person is on.
@@ -123,6 +162,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @action
   closePublishRealmModal() {
     this.hostModeService.publishDialogRealm = undefined;
+    this.accessChanges++;
   }
 
   get isPublishRealmModalOpen() {
@@ -492,6 +532,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @stack={{this.operatorModeStateService.hostModeStack}}
           @device={{this.previewSize}}
           @visitor={{this.previewsAsVisitor}}
+          @visitorAccessKey={{this.visitorAccessKey}}
+          {{this.watchRealmAccess this.realmURL}}
           @onNavigate={{this.followPreview}}
           @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
           class='host-submode-content'

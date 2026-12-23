@@ -59,6 +59,9 @@ interface Signature {
     onNavigate: (primaryCardId: string | null, stack: string[]) => void;
     // Shows the page as a visitor who isn't signed in sees it.
     visitor?: boolean;
+    // Changes when what a visitor may see could have changed, which draws
+    // the visitor's frame again.
+    visitorAccessKey?: string;
     // Offered when there is no card to preview.
     openInteractSubmode: () => void;
   };
@@ -94,7 +97,7 @@ export default class DevicePreview extends Component<Signature> {
     | undefined;
 
   private get loadKey() {
-    return `${this.viewer} ${this.frameSrc}`;
+    return `${this.frameKeys[0]} ${this.frameSrc}`;
   }
 
   private get isLoading() {
@@ -110,9 +113,15 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   // A frame keeps the session it booted with, so a change of viewer draws
-  // a new one, which opens on the cards the last one had open.
+  // a new one, which opens on the cards the last one had open. So does a
+  // change to what a visitor may see: the author's frame hears the realm's
+  // events and follows them, and the visitor's hears none.
   private get frameKeys() {
-    return [this.viewer];
+    return [
+      this.args.visitor
+        ? `visitor ${this.args.visitorAccessKey ?? ''}`
+        : 'author',
+    ];
   }
 
   private get size() {
