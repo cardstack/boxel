@@ -5,7 +5,8 @@ description: >-
   server's own telemetry — the `boxel:operations` JSON channel (`kind`-less
   execution lines for operations that run a program, plus `policy-decision`,
   `policy-search-scope`, `policy-compile`, `policy-snapshot-read`,
-  `capability-check` and `anonymous-request` records), the `realm:policy`
+  `capability-check`, `lint-admission` and `anonymous-request` records), the
+  `realm:policy`
   warnings (compile issues, predicate faults, withheld policy-card visits),
   and the "Policy Decisions" Grafana dashboard (uid `boxel-policy-decisions`).
   Answers the operator's questions rather than a realm owner's: (1) why did
@@ -68,6 +69,7 @@ Two places, and they are read differently.
 | `policy-compile`       | read of a realm's policy card by its cache — a compile or a revalidation                   | `policy.ts`                                                  |
 | `policy-snapshot-read` | evaluation of a predicate annotated `snapshot: true` (judged against the index row)        | `gate.ts`                                                    |
 | `capability-check`     | successful capability check, by `POST <realm>/_capabilities` or over `/mcp`                | the `checkCapabilities` procedure in `check-capabilities.ts` |
+| `lint-admission`       | lint request from a verified user the ACL refused, admitted or refused by the policy       | `realm.ts` `#policyGrantsModuleUpdate`                       |
 | `anonymous-request`    | request from a caller who isn't signed in that reached a realm's anonymous admission       | `anonymous-admission.ts`                                     |
 
 **`realm:policy`** — plain-text warnings from the policy compiler and the gate, plus one from the search handler on `realm-server:search`. The logger name is **not printed on the line**: the realm server writes the bare message, so `|= "realm:policy"` matches nothing. Filter on the message text instead:
@@ -90,7 +92,7 @@ Each of these produces a believable wrong conclusion.
 
 ### 1. An absent decision line means the gate was never reached
 
-A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes), or by an archived realm's seal. It never means "the policy allowed it silently".
+A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
 
 ### 2. What the caller saw depends on `coarseDeclined`, not on the reason
 
@@ -310,6 +312,8 @@ sum by (realmURL, coarseDeclined) (sum_over_time(<ops> | kind="capability-check"
 ```
 
 A check is advisory: the gate decides again at invocation. A view showing a control the user then can't use is a check that answered from state that changed before the call, or a `conditional` pair.
+
+**Lint admissions** — one `lint-admission` line per `QUERY <realm>/_lint` from a verified user the realm ACL refused. Lint admits such a caller only where the policy grants them `update` on module source under some path (a grant on `GtsFileDef` or `TsFileDef`; one on `FileDef` reaches no module). Fields: `realmURL`, `actor`, `admitted`, `policyUnreadable` (the policy couldn't be read far enough to answer, so the caller got the ACL's refusal; a `could not read which modules the policy of …` warning names the error), `totalMs`. The paths granted are not recorded. A caller the ACL allows and a caller who isn't signed in never reach the policy here and write no line.
 
 ## Execution lines: a `transform` operation refused, slow, or reading nothing
 

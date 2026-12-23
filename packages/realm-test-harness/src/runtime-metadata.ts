@@ -68,6 +68,7 @@ export function readSupportMetadata():
       `Unable to parse software-factory support metadata at ${metadataFile}: ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 }
@@ -97,6 +98,7 @@ export function readPreparedTemplateMetadata(
       `Unable to parse software-factory template metadata at ${metadataFile}: ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 }

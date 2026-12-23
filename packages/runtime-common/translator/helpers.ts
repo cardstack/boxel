@@ -324,7 +324,7 @@ async function readHelperModule({
   let js = source;
   if (source.includes('<template')) {
     await loadContentTag();
-    js = blankTemplates(source, new Set());
+    js = blankTemplates(source, new Map());
   }
   let program = programPath(
     babelParse(js, { ...getBabelOptions(), tokens: false }),
