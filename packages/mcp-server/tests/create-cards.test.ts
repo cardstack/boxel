@@ -295,6 +295,7 @@ test("a second send still running at the call's time limit says the cards may be
     outcomes: {},
     limits: { ...DEFAULT_LIMITS, callTimeoutMs: 100 },
     docs: NO_DOCS,
+    telemetry: { toolCall() {}, toolThrew() {} },
     tools: [createCardsTool],
   });
   let response = await handler(
@@ -314,7 +315,7 @@ test("a second send still running at the call's time limit says the cards may be
     WRITER,
   );
   assert.ok(response instanceof Response);
-  let { result } = await response.json();
+  let { result } = (await response.json()) as { result: any };
   assert.equal(sends, 2);
   assert.equal(result.structuredContent.saved, 'unknown');
   assert.equal(result.structuredContent.next, MINTED_UNKNOWN_NEXT);
