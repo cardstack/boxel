@@ -123,7 +123,10 @@ their defaults:
   combinatorics, and the jstat routines (`bridge/jstat-metering.ts`). A
   native sort calls `chargeSort` first, for about n·log2(n) comparisons;
   array subtraction and `contains` charge a unit per comparison they may
-  make.
+  make. Before any native builtin runs, the evaluator charges a unit per 64
+  characters of each string of 4,096 characters or more it's given
+  (`chargeStringScan`), so a builtin that scans a long string in one step
+  can't run 1,024 steps between two reads of the clock.
 - **Regex runs on re2js** (`utils/regex.ts`), which matches in linear time,
   so a match is charged before it runs at
   `ceil((length + 1) × programSize / 4)` units, and the clock is checked
@@ -154,8 +157,8 @@ their defaults:
   characters they can write per character read and the time they take per
   character: `@uri` writes up to nine. JSON encoding (`tojson`, `tostring`,
   `@json`, `@text`) calls `chargeJsonEncoding`, which measures the output
-  exactly, escapes included, when six times the value's size could pass
-  `maxAllocation`.
+  exactly, escapes included, when six times the value's characters could
+  pass `maxAllocation`.
 - **The fuzz suite is the check.** `tests/unit/runtime-budget-fuzz-cli.ts`
   runs every registered native builtin with hostile arguments, generated
   programs, and a fixed list of attacks, in a child process with a 512 MB

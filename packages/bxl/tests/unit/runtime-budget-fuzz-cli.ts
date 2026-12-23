@@ -199,6 +199,14 @@ function attackCases(): Case[] {
       'array containment',
       '[range(0;30000)] as $a | $a | contains($a | reverse)',
     ],
+    [
+      'string containment repeated within one call',
+      '("ab" * 15000000 + "c") as $s | [$s] | contains([range(0;200) | "abc"])',
+    ],
+    [
+      'a long string scanned once a step',
+      '("ab" * 15000000) as $s | [range(0;2000) | $s | utf8bytelength] | length',
+    ],
     ['JSON escaping that grows text', '("\\u0001" * 31000000) | tojson'],
     [
       'text format of a value with escapes',

@@ -128,6 +128,9 @@ function containsValue(haystack: unknown, needle: unknown): boolean {
     case Type.string: {
       const haystackString = haystack as string;
       const needleString = needle as string;
+      // `includes` scans the haystack, which a long array of needles can
+      // repeat many times within one call.
+      chargeWork(haystackString.length >> 6);
       return needleString.length === 0 || haystackString.includes(needleString);
     }
     default:

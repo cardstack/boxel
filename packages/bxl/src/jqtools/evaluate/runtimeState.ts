@@ -400,6 +400,23 @@ export function chargeSort(length: number, comparisonsPerUnit = 1): void {
   chargeWork(Math.ceil((length * Math.log2(length)) / comparisonsPerUnit));
 }
 
+// The shortest string a builtin is charged for reading. Below it, a scan
+// costs less than a step.
+const SCANNED_STRING = 4096;
+
+/**
+ * Charges a builtin for reading a string it's given, before it runs, at the
+ * rate `compare` charges a string: a unit for each 64 characters. A builtin
+ * that scans a long string within one step, such as `contains` or
+ * `utf8bytelength`, then spends steps in proportion, and the clock is read
+ * before the next scan instead of 1,024 scans later.
+ */
+export function chargeStringScan(value: unknown): void {
+  if (typeof value === 'string' && value.length >= SCANNED_STRING) {
+    chargeWork(value.length >> 6);
+  }
+}
+
 /**
  * Charges `units` of work a builtin does within one evaluator step, such as
  * the elements a deep comparison visits or the positions a search tries, so
@@ -700,21 +717,45 @@ const JSON_SCALAR = 24;
 
 /**
  * Charges the string `JSON.stringify(value)` will build before it's built.
- * Escaping writes at most six times a value's estimated size, so only a value
- * whose output could pass the allocation limit is measured exactly first.
- * Anything smaller is charged once it's built, as any created value is.
+ * Escaping writes at most six characters for each one it reads, so only a
+ * value whose output could pass the allocation limit is measured exactly
+ * first. Anything smaller is charged once it's built, as any created value is.
  */
 export function chargeJsonEncoding(value: unknown): void {
   const context = currentRuntimeContext();
   if (!context || !isFiniteLimit(context.limits.maxAllocation)) return;
-  const bound =
-    typeof value === 'string'
-      ? sizeOfString(value.length) * JSON_GROWTH
-      : value !== null && typeof value === 'object'
-        ? measure(value, context.sizes) * JSON_GROWTH
-        : 0;
-  if (bound <= context.limits.maxAllocation) return;
+  const characters =
+    (context.limits.maxAllocation - STRING_HEADER) / STRING_CHAR;
+  if (jsonBoundLeft(value, characters) >= 0) return;
   chargeAllocation(sizeOfString(jsonLength(value, new WeakMap())));
+}
+
+// What's left of `left` characters after the most JSON could write for
+// `value`, stopping once it's negative. Every part it visits takes at least
+// one character, so it visits at most `left` parts, however many times a
+// shared part appears.
+function jsonBoundLeft(value: unknown, left: number): number {
+  if (typeof value === 'string') return left - value.length * JSON_GROWTH - 2;
+  if (value === null || typeof value !== 'object') return left - JSON_SCALAR;
+  if ((value as Record<symbol, unknown>)[LAZY_VIEW_TARGET] !== undefined) {
+    return left - JSON_SCALAR;
+  }
+  left -= 2;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (left < 0) return left;
+      left = jsonBoundLeft(item, left - 1);
+    }
+  } else {
+    for (const key of Object.keys(value)) {
+      if (left < 0) return left;
+      left = jsonBoundLeft(
+        (value as Record<string, unknown>)[key],
+        left - key.length * JSON_GROWTH - 4,
+      );
+    }
+  }
+  return left;
 }
 
 // The characters `JSON.stringify` writes for `value`, counting a part as

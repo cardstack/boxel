@@ -72,6 +72,7 @@ import type { ResolvedBuiltinRegistry } from './filters/registry.ts';
 import { resolveCoreRegistry } from './filters/registry.ts';
 import {
   chargeCreated,
+  chargeStringScan,
   checkRuntimeBudget,
   enterCall,
   exitCall,
@@ -354,6 +355,7 @@ class Environment {
     }
 
     if (arity === 0) {
+      chargeStringScan(item.value);
       for (const nativeItem of nativeFilter(item)) {
         checkRuntimeBudget();
         chargeCreated(nativeItem.value);
@@ -368,6 +370,8 @@ class Environment {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
       for (const a0 of arg0) {
         checkRuntimeBudget();
+        chargeStringScan(item.value);
+        chargeStringScan(a0.value);
         for (const nativeItem of nativeFilter(item, a0)) {
           checkRuntimeBudget();
           chargeCreated(nativeItem.value);
@@ -383,6 +387,9 @@ class Environment {
       for (const a0 of arg0) {
         for (const a1 of arg1) {
           checkRuntimeBudget();
+          chargeStringScan(item.value);
+          chargeStringScan(a0.value);
+          chargeStringScan(a1.value);
           for (const nativeItem of nativeFilter(item, a0, a1)) {
             checkRuntimeBudget();
             chargeCreated(nativeItem.value);
@@ -400,6 +407,8 @@ class Environment {
     }
     for (const combination of generateCombinations(argSets)) {
       checkRuntimeBudget();
+      chargeStringScan(item.value);
+      for (const arg of combination) chargeStringScan(arg.value);
       for (const nativeItem of nativeFilter(item, ...combination)) {
         checkRuntimeBudget();
         chargeCreated(nativeItem.value);
@@ -415,6 +424,7 @@ class Environment {
     item: Item,
   ): ItemIterator {
     if (arity === 0) {
+      chargeStringScan(item.value);
       for (const value of bareFilter(item.value)) {
         checkRuntimeBudget();
         yield createItem(chargeCreated(value));
@@ -428,6 +438,8 @@ class Environment {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
       for (const a0 of arg0) {
         checkRuntimeBudget();
+        chargeStringScan(item.value);
+        chargeStringScan(a0.value);
         for (const value of bareFilter(item.value, a0.value)) {
           checkRuntimeBudget();
           yield createItem(chargeCreated(value));
@@ -442,6 +454,9 @@ class Environment {
       for (const a0 of arg0) {
         for (const a1 of arg1) {
           checkRuntimeBudget();
+          chargeStringScan(item.value);
+          chargeStringScan(a0.value);
+          chargeStringScan(a1.value);
           for (const value of bareFilter(item.value, a0.value, a1.value)) {
             checkRuntimeBudget();
             yield createItem(chargeCreated(value));
@@ -458,6 +473,8 @@ class Environment {
     }
     for (const combination of generateCombinations(argSets)) {
       checkRuntimeBudget();
+      chargeStringScan(item.value);
+      for (const arg of combination) chargeStringScan(arg.value);
       for (const value of bareFilter(
         item.value,
         ...combination.map((arg) => arg.value),
