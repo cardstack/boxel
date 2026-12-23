@@ -738,7 +738,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the notice ends once the automation runs again');
     });
 
-    test('an automation paused for its files says how many files an automation can keep', async function (assert) {
+    test('an automation paused for its files says how many files an automation can keep, and which folder is fullest', async function (assert) {
       answer = {
         status: 200,
         data: [
@@ -753,6 +753,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
               operation: null,
               shareId: null,
               credential: null,
+              folder: { path: 'cards/', files: 10243 },
             },
           }),
         ],
@@ -764,7 +765,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'An automation can keep up to 10,000 files in one folder, and 25,000 files in all.',
+          'An automation can keep up to 10,000 files in one folder, and 25,000 files in all. The fullest is the folder “cards/”, with 10,243 files the automation created.',
         );
     });
 
