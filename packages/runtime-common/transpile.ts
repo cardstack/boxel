@@ -151,11 +151,11 @@ export async function transpileJS(
 // canonical name of the realm that serves it, followed by its path. When
 // given, every exported class is tagged with it (see
 // export-identity-plugin.ts).
-export const transpileModule: ModuleCompiler = async function (
-  content,
-  debugFilename,
-  identity,
-) {
+export async function transpileModule(
+  content: string,
+  debugFilename: string,
+  identity?: { moduleIdentifier: string },
+): Promise<CompiledModule> {
   const contentIsAllWhitespace = content.match(/^\s*$/);
 
   if (contentIsAllWhitespace) {
@@ -209,4 +209,4 @@ export const transpileModule: ModuleCompiler = async function (
   }
 
   return { code: src, importSpecifiers };
-};
+}
