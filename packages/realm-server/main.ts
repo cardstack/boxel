@@ -113,6 +113,7 @@ import { checkPricingAtStartup } from './lib/pricing.ts';
 import { recordCurrentPricing } from './lib/metered-charge.ts';
 import { startRecordingFileTraffic } from './lib/file-traffic.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { ModuleCompilePool } from './lib/module-compile-pool.ts';
 import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
 import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
@@ -771,10 +772,14 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // before a search storm — not only inside saturation windows.
   // The session table is read on a connection of its own, outside the pool,
   // so a starved pool cannot silence the reading that explains it.
+  // Compiles every mounted realm's modules on worker threads, so a large
+  // module's compile holds up only its own request.
+  let moduleCompilePool = new ModuleCompilePool();
   let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
     sessionStats: sessionSampling.latest,
+    compilePoolStats: () => moduleCompilePool.takeStats(),
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;
@@ -1019,6 +1024,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
           transpilerIdentity: transpilerId,
+          moduleCompiler: moduleCompilePool.compile,
           cardSizeLimitBytes: sizeLimits.card,
           fileSizeLimitBytes: sizeLimits.file,
           audioSizeLimitBytes: sizeLimits.audio,
