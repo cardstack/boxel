@@ -3128,7 +3128,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     test('answers as the delete routes do', async function (assert) {
       // 125 removals through each transport, each waiting on its own index
       // pass, take longer than the default minute.
-      assert.timeout(300_000);
+      assert.timeout(600_000);
       let origin = new URL(realmURLOf('private')).origin;
       let registry = buildRegistry(origin);
       let mcp = registry.find(
@@ -3170,6 +3170,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ['a file that is not there', 'deleteFile', 'missing.md'],
         ['a card removal of a file', 'deleteCard', 'note.md'],
       ];
+      // A file the realm is part-way through writing, which each removal
+      // answers as a path holding nothing, removing nothing. The route
+      // refuses every OAuth token there before any procedure runs (route
+      // choice's partial-write descriptor admits none), so `/mcp`, which
+      // skips route choice, is held to its own answer for a missing path.
+      let partials: [Removal, string][] = [
+        ['deleteFile', 'missing.md'],
+        ['deleteCard', 'missing'],
+      ];
       let removed = 0;
       for (let kind of REALM_KINDS) {
         let target = started.realms[kind];
@@ -3190,9 +3199,17 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         });
         let fixtures = new Map<string, string>();
         let first = removed;
-        for (let i = 0; i < callers.length * removals.length * 2; i++) {
+        for (
+          let i = 0;
+          i < callers.length * (removals.length * 2 + partials.length);
+          i++
+        ) {
           fixtures.set(`removal-${first + i}/note.md`, '# Note\n');
           fixtures.set(`removal-${first + i}/card.json`, card);
+          fixtures.set(
+            `removal-${first + i}/note.md.boxel-partial`,
+            '# Half\n',
+          );
         }
         await target.writeMany(fixtures);
         for (let [label, token] of callers) {
@@ -3266,6 +3283,26 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
                 : { removed: true },
               route,
               `${at}: ${response.status}`,
+            );
+          }
+          for (let [call, missing] of partials) {
+            let dir = `removal-${removed++}`;
+            let answer = async (name: string) => {
+              let outcome = await access[call](
+                {
+                  url: `${target.url}${dir}/${name}`,
+                  writeId: 'w-clear-delete',
+                },
+                caller,
+              );
+              return isRealmRefusal(outcome)
+                ? { refused: outcome.refused }
+                : { removed: true };
+            };
+            assert.deepEqual(
+              await answer('note.md.boxel-partial'),
+              await answer(missing),
+              `${kind} | ${label} | ${call} of a partly written file answers as a missing path`,
             );
           }
         }

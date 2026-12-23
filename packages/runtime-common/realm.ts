@@ -20778,16 +20778,24 @@ export class Realm {
         { code: 'not-found', id: url },
         `${localName} not found`,
       );
+    // A file the realm is part-way through assembling is not one it serves,
+    // as route choice answers it over HTTP: removing it could land in the
+    // middle of the write that owns it. Its path resolves to nothing, so it
+    // is refused as a path holding nothing is, the policy gate's refusal
+    // included.
+    let partial = isPartialWritePath(localName);
     if (run) {
       // The path resolves among the files the run sees, with the fallbacks
       // the realm's resolution tries, in its order.
       let path: LocalPath | undefined;
-      for (let candidate of [
-        localName,
-        ...[...executableExtensions, '.json'].map(
-          (extension) => `${localName}${extension}` as LocalPath,
-        ),
-      ]) {
+      for (let candidate of partial
+        ? []
+        : [
+            localName,
+            ...[...executableExtensions, '.json'].map(
+              (extension) => `${localName}${extension}` as LocalPath,
+            ),
+          ]) {
         if (await this.#runSees(run, candidate)) {
           path = candidate;
           break;
@@ -20823,10 +20831,12 @@ export class Realm {
         path,
       );
     }
-    let handle = await this.getFileWithFallbacks(localName, [
-      ...executableExtensions,
-      '.json',
-    ]);
+    let handle = partial
+      ? undefined
+      : await this.getFileWithFallbacks(localName, [
+          ...executableExtensions,
+          '.json',
+        ]);
     let declined = this.#coarseDeclined(requestContext) !== 'none';
     if (!handle && !declined) {
       return missing();
@@ -25325,6 +25335,18 @@ export class Realm {
         () => ({ kind: 'instance', url: url.href }),
         'delete',
       );
+      // A file the realm is part-way through assembling holds no card, and
+      // is not one it serves (see `#deleteFile`): it is answered as a path
+      // holding nothing, once the gate has admitted the caller.
+      if (isPartialWritePath(requestedPath)) {
+        return await admission.answer(
+          workRefusal(
+            clearance,
+            { code: 'not-found', id: callURL },
+            `${requestedPath} not found`,
+          ),
+        );
+      }
       // A run's removal is judged against the files as the run sees them,
       // its staged ones included.
       if (
