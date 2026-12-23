@@ -334,7 +334,7 @@ module('Integration | authorize', function (hooks) {
           'Once shared, example.com’s use of your data is governed by its own terms and privacy policy, not Boxel’s.',
         );
       assert
-        .dom('[data-test-authorize-renew] input')
+        .dom('[data-test-authorize-renew]')
         .isChecked('keeping the connection for 30 days is the default');
       assert.dom('[data-test-authorize-expiry]').doesNotExist();
       assert
@@ -443,7 +443,7 @@ module('Integration | authorize', function (hooks) {
         body: { ticket: TICKET },
       }));
       await open();
-      await click('[data-test-authorize-renew] input');
+      await click('[data-test-authorize-renew]');
       assert
         .dom('[data-test-authorize-expiry]')
         .hasText(
