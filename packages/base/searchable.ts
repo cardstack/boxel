@@ -164,11 +164,13 @@ function brokenLinkSentinel(
 
 // Targeted load of a link target by reference: reuse a fully-deserialized
 // resident instance when present, else load + deserialize the document (the
-// same load path the lazy link getter uses). The store load is not itself
-// dependency-tracked; callers record each expanded target in the `dependencies`
-// set instead. A missing / broken target resolves to a terminal sentinel; the
-// store may surface that either as a returned `CardError` or a thrown rejection
-// (e.g. a 404 / invalid-URL on the load path), so both are captured.
+// same load path the lazy link getter uses). The store tracks each load as a
+// dependency of its kind, so a file link has to load as a file: loaded as a
+// card, `notes.txt` would be tracked as `notes.txt.json`. A resident needs no
+// load, so callers also record each expanded target in the `dependencies` set.
+// A missing / broken target resolves to a terminal sentinel; the store may
+// surface that either as a returned `CardError` or a thrown rejection (e.g. a
+// 404 / invalid-URL on the load path), so both are captured.
 //
 // The document load is `untracked`: this function awaits it and the walk
 // folds the target straight into the doc it returns, so the store's
@@ -178,28 +180,35 @@ function brokenLinkSentinel(
 // confirmation pass.
 async function loadSearchableTarget(
   store: CardStore,
+  field: Field<BaseDefConstructor>,
   reference: string,
 ): Promise<SearchableTargetResult> {
-  let resident = store.getCard(reference);
+  let isFileLink = isFileDef(field.card);
+  // A `FileDef` is marked saved from its class body, so only the store can say
+  // whether the one it holds finished deserializing.
+  let resident = isFileLink
+    ? store.canReuseResidentInstance?.(reference)
+      ? store.getFileMeta(reference)
+      : undefined
+    : store.getCard(reference);
   if (resident && (resident as any)[isSavedInstance] === true) {
-    return { status: 'loaded', card: resident };
+    return { status: 'loaded', card: resident as CardDef };
   }
   try {
-    let cardDoc = await store.loadCardDocument(reference, { untracked: true });
-    if (isCardError(cardDoc)) {
+    let doc = isFileLink
+      ? await store.loadFileMetaDocument(reference, { untracked: true })
+      : await store.loadCardDocument(reference, { untracked: true });
+    if (isCardError(doc)) {
       return {
         status: 'broken',
-        sentinel: brokenLinkSentinel(reference, cardDoc),
+        sentinel: brokenLinkSentinel(reference, doc),
       };
     }
     return {
       status: 'loaded',
-      card: (await createFromSerialized(
-        cardDoc.data,
-        cardDoc,
-        cardDoc.data.id!,
-        { store },
-      )) as CardDef,
+      card: (await createFromSerialized(doc.data, doc, doc.data.id!, {
+        store,
+      })) as CardDef,
     };
   } catch (err) {
     return { status: 'broken', sentinel: brokenLinkSentinel(reference, err) };
@@ -469,7 +478,7 @@ async function searchableLink(
     // degrade an expandable searchable link to `{ id }`.
     let resolvedRef = makeAbsoluteURL(rawValue.reference);
     let loadStart = timings?.linkLoads ? performance.now() : 0;
-    let result = await loadSearchableTarget(store, resolvedRef);
+    let result = await loadSearchableTarget(store, field, resolvedRef);
     timings?.linkLoads?.push({
       path,
       target: resolvedRef,
@@ -556,7 +565,7 @@ async function searchableLinksToMany(
           // Resolve a relative reference before the load — see `searchableLink`.
           let resolvedRef = makeAbsoluteURL(item.reference);
           let loadStart = timings?.linkLoads ? performance.now() : 0;
-          let result = await loadSearchableTarget(store, resolvedRef);
+          let result = await loadSearchableTarget(store, field, resolvedRef);
           timings?.linkLoads?.push({
             path,
             target: resolvedRef,
