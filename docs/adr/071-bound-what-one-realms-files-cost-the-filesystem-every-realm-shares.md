@@ -14,6 +14,7 @@ scope:
   - packages/runtime-common/directory-view-refresher.ts
   - packages/runtime-common/automation-files.ts
   - packages/runtime-common/automation-declaration.ts
+  - packages/runtime-common/card-operations/dry-run-revert.ts
 ---
 
 # 071. Bound what one realm's files cost the filesystem every realm shares
@@ -58,7 +59,9 @@ folder, since the limit is checked once a run has ended.
 
 An endpoint that reads every file of a realm for one request MUST limit how
 often each caller may ask, signed in or not, and how often callers who aren't
-signed in may ask together. It MUST refuse a caller it can't count.
+signed in may ask together. It MUST count a signed-in caller by address as
+well as by account, since accounts are free to make. A larger realm MUST count
+for more. The endpoint MUST refuse a caller it can't count.
 
 ## 2. Rationale
 
@@ -81,7 +84,9 @@ takes, and a hundred thousand small files take almost none.
 
 The filesystem bills each byte read, with no ceiling on the total. Anyone can
 ask for the archive of a public realm, and one small request reads the whole
-realm, so without a limit the bill is the caller's to choose.
+realm. The limit stops a caller from repeating that request over and over. It
+doesn't bound the bill as a whole, since a realm's files can also be read one
+at a time.
 
 ## 3. Considered options
 
