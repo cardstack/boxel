@@ -22,6 +22,7 @@ import {
   SHADOW_INDEX_JOB_TIMEOUT_SEC,
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
+import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import {
   PgQueuePublisher,
@@ -30,6 +31,7 @@ import {
 } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { ModuleCacheInvalidationListener } from '../lib/module-cache-invalidation-listener.ts';
+import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   createVirtualNetwork,
   realmSecretSeed,
@@ -180,6 +182,7 @@ module(basename(import.meta.filename), function (hooks) {
       virtualNetwork,
       matrixServerName: 'localhost',
       indexerVersion,
+      lookupIconModuleIR: lookupPlatformIconModuleIR,
       async getAuthedFetch({ realmUsername }) {
         return (async (input: URL, init?: RequestInit) => {
           fetched.push(`${realmUsername} ${input.href}`);
@@ -346,6 +349,54 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(
       definitionIn(await nodeRow(`${clinic}orphan.gts`), 'Orphan'),
       'and the next build finds it',
+    );
+  });
+
+  test('a definition holds its icon, and one the platform does not have is an error', async function (assert) {
+    let source = (icon: string) => `
+      import { CardDef } from "@cardstack/base/card-api";
+      import Icon from "@cardstack/boxel-icons/${icon}";
+      export class Iconic extends CardDef {
+        static icon = Icon;
+      }
+    `;
+    let sources: Record<string, string> = {
+      [`${clinic}iconic.gts`]: source('captions'),
+      [`${clinic}iconless.gts`]: source('no-such-icon'),
+    };
+    onFetch = async (url) =>
+      sources[url]
+        ? new Response(sources[url], {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let built = await nodeDefinitions.build(Object.keys(sources));
+    assert.strictEqual(built.errors, 1, 'one error');
+    assert.strictEqual(built.failed, 0, 'no failures');
+
+    let iconic = await nodeRow(`${clinic}iconic.gts`);
+    let { icon } = definitionIn(iconic, 'Iconic')!
+      .definition as ResolvedDefinition;
+    assert.strictEqual(icon?.kind, 'literal');
+    let svg = icon?.kind === 'literal' ? icon.svg : '';
+    assert.true(svg.startsWith('<svg'), 'its markup');
+    assert.deepEqual(
+      iconic!.deps.filter((dep) => dep.includes('boxel-icons')),
+      [],
+      'the icon’s module is not a dep',
+    );
+
+    let iconless = await nodeRow(`${clinic}iconless.gts`);
+    assert.strictEqual(
+      iconless?.error_doc?.error.status,
+      500,
+      'it does not read as the module itself being missing',
+    );
+    assert.true(
+      iconless?.error_doc?.error.message.includes(
+        '@cardstack/boxel-icons/no-such-icon',
+      ),
+      'the error names the icon',
     );
   });
 
@@ -629,6 +680,7 @@ module(basename(import.meta.filename), function (hooks) {
                 matrixServerName: 'localhost',
                 getAuthedFetch,
                 indexerVersion: VERSION,
+                lookupIconModuleIR: lookupPlatformIconModuleIR,
               })
           : undefined,
       });

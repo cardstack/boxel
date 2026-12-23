@@ -3,7 +3,9 @@ import type { DefinitionBuildResult } from '../definition-builder.ts';
 import { resolveModuleDefinitions } from '../definition-resolver/resolve.ts';
 import type {
   LowerOperations,
+  ResolutionError,
   ResolvedDefinition,
+  ResolverContext,
 } from '../definition-resolver/types.ts';
 import {
   executableExtensions,
@@ -53,10 +55,11 @@ export interface BuildEntryContext {
   ): Promise<ModuleIR | 'missing' | 'non-realm'>;
   // A module's URL without its extension, spelled as the definition cache
   // records a dep. Undefined for one in a realm this server doesn't know.
-  depFor(identifier: RealmResourceIdentifier): string | undefined;
+  depFor(identifier: ResolutionError['module']): string | undefined;
   // The internal key a `types` list and an entry's `definitions` use.
   keyFor(ref: CodeRef): string;
   lowerOperations: LowerOperations;
+  lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
 }
 
 // Builds the entry of the module at `moduleURL`, whose canonical identifier is
@@ -69,7 +72,13 @@ export interface BuildEntryContext {
 export async function buildDefinitionEntry(
   moduleURL: string,
   identifier: RealmResourceIdentifier,
-  { readModule, depFor, keyFor, lowerOperations }: BuildEntryContext,
+  {
+    readModule,
+    depFor,
+    keyFor,
+    lowerOperations,
+    lookupIconModuleIR,
+  }: BuildEntryContext,
 ): Promise<DefinitionBuildResult> {
   let self = depFor(identifier) ?? trimExecutableExtension(moduleURL);
   let reached = new Map<string, ModuleIR | 'missing'>();
@@ -113,6 +122,7 @@ export async function buildDefinitionEntry(
       return found;
     },
     lowerOperations,
+    lookupIconModuleIR,
   });
   let error =
     'error' in resolved
@@ -121,6 +131,9 @@ export async function buildDefinitionEntry(
           'error' in entry ? [entry.error] : [],
         )[0];
   if (error) {
+    // A platform icon's module is never among those reached, so one that is
+    // missing is a 500. A 404 that names no dep would tell the lookup that
+    // the module being built doesn't exist.
     let culprit = reached.get(depFor(error.module) ?? '');
     let status = culprit === 'missing' ? 404 : culprit?.parseError ? 406 : 500;
     return errorEntry(error.message, status);

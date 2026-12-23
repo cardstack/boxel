@@ -57,6 +57,7 @@ import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
 import { MCP_MAX_BODY_BYTES, MCP_SERVER_NAME } from '../handlers/handle-mcp.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-workspaces';
+import { CREATE_FILES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-files';
 import { LIST_FILES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-files';
 import { CARD_SCHEMA_TOOL_NAME } from '@cardstack/mcp-server/src/tools/card-schema';
 import { SEARCH_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search-cards';
@@ -66,6 +67,7 @@ import { DOCS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/docs';
 import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
 import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_TOOL_NAME } from '@cardstack/mcp-server/src/tools/check';
+import { CREATE_WORKSPACE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-workspace';
 import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-file';
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -177,6 +179,10 @@ const SERVER_READ_TOOLS = [
   FETCH_TOOL_NAME,
   CHECK_TOOL_NAME,
 ];
+
+// The server's own write tools, which only a `boxel:write` token is listed,
+// after the read tools.
+const SERVER_WRITE_TOOLS = [CREATE_FILES_TOOL_NAME];
 
 module(basename(import.meta.filename), function (hooks) {
   let server: Server | undefined;
@@ -399,6 +405,8 @@ module(basename(import.meta.filename), function (hooks) {
         'boxel:write',
         [
           ...SERVER_READ_TOOLS,
+          CREATE_WORKSPACE_TOOL_NAME,
+          ...SERVER_WRITE_TOOLS,
           UPLOAD_FILE_TOOL_NAME,
           EDIT_FILE_TOOL_NAME,
           'test_write',

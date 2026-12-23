@@ -24,7 +24,10 @@ import {
 } from '../index.ts';
 import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
-import type { LowerOperations } from '../definition-resolver/types.ts';
+import type {
+  LowerOperations,
+  ResolverContext,
+} from '../definition-resolver/types.ts';
 import { getMatrixUsername } from '../matrix-client.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
@@ -67,6 +70,8 @@ interface NodeDefinitionsArgs {
   matrixServerName: string;
   getAuthedFetch: TaskArgs['getAuthedFetch'];
   indexerVersion: string;
+  // Reads the platform's icon modules, which are files of this repository.
+  lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
 }
 
 // Reads modules as IR, each as the realm that owns it reads its own files.
@@ -301,14 +306,16 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
   readonly version: string;
   #modules: RealmModules;
   #virtualNetwork: VirtualNetwork;
+  #lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
 
   constructor(
     modules: RealmModules,
-    { virtualNetwork, indexerVersion }: NodeDefinitionsArgs,
+    { virtualNetwork, indexerVersion, lookupIconModuleIR }: NodeDefinitionsArgs,
   ) {
     this.#modules = modules;
     this.#virtualNetwork = virtualNetwork;
     this.version = indexerVersion;
+    this.#lookupIconModuleIR = lookupIconModuleIR;
   }
 
   async build({
@@ -327,6 +334,7 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
       depFor: (module) => this.#modules.depFor(module),
       keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
       lowerOperations: lowerOperationDeclarations as LowerOperations,
+      lookupIconModuleIR: this.#lookupIconModuleIR,
     });
     return { ...entry, startedAt };
   }

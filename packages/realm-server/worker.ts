@@ -63,6 +63,7 @@ import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-fa
 import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
 import { initIndexerVersion } from './lib/indexer-version.ts';
 import { getInstanceId } from './lib/instance-id.ts';
+import { lookupPlatformIconModuleIR } from './lib/platform-icon-modules.ts';
 import { matrixServerNameFromEnv } from './utils/matrix-server-name.ts';
 import { checkPricingAtStartup } from './lib/pricing.ts';
 import {
@@ -343,6 +344,7 @@ let autoMigrate = migrateDB || undefined;
               matrixServerName: matrixServerNameFromEnv(),
               getAuthedFetch,
               indexerVersion: indexerVersion(),
+              lookupIconModuleIR: lookupPlatformIconModuleIR,
             })
         : undefined,
   });
