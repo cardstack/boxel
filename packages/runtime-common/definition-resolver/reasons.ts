@@ -53,6 +53,14 @@ export function contains(outer: Span, inner: Span): boolean {
   return outer.start <= inner.start && inner.end <= outer.end;
 }
 
+export function isUnread(value: unknown): value is Unread {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { kind?: unknown }).kind === 'unread'
+  );
+}
+
 function isMarker(value: unknown, marker: Unread): boolean {
   let { kind, span } = (value ?? {}) as Partial<Unread>;
   return (

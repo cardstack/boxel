@@ -6,7 +6,6 @@ import type {
   JsonLike,
   ModuleIR,
   Ref,
-  Unread,
   UnreadReason,
 } from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
@@ -21,17 +20,21 @@ import {
   moduleOf,
   ResolutionFailure,
   type Lineage,
+  type ResolvedField,
   type Target,
 } from './class-graph.ts';
+import { FormulaResolver, HelperTable } from './formulas.ts';
 import {
   codeOf,
   contains,
   fieldTypeReasons,
+  isUnread,
   lineageReasons,
   ReasonList,
 } from './reasons.ts';
 import type {
   ResolvedDefinition,
+  ResolvedFieldDefinition,
   ResolvedModule,
   ResolvedModuleDefinitions,
   ResolverContext,
@@ -87,22 +90,7 @@ function resolutionErrorOf(error: unknown) {
   throw error;
 }
 
-// A field as a definition has it: the nearest declaration of its name.
-interface ResolvedField {
-  field: FieldIR;
-  // The place in the lineage of the class that declares it.
-  owner: number;
-  // Undefined when the type is a marker.
-  type?: FieldType;
-}
-
-interface FieldType {
-  target: Target;
-  // Set for a class.
-  lineage?: Lineage;
-}
-
-// Everything a definition holds but its operations.
+// Everything a definition holds but its operations and its formulas.
 interface Shape {
   definition: Definition;
   lineage: Lineage;
@@ -116,9 +104,11 @@ interface Shape {
 class DefinitionResolver {
   #graph: ClassGraph;
   #context: ResolverContext;
+  #formulas: FormulaResolver;
 
   constructor(graph: ClassGraph, context: ResolverContext) {
     this.#graph = graph;
+    this.#formulas = new FormulaResolver(graph);
     this.#context = context;
   }
 
@@ -132,6 +122,7 @@ class DefinitionResolver {
       return {
         ...baseDefDefinition(),
         extends: [],
+        helpers: {},
         route: 'browser',
         translation: { status: 'authored' },
       };
@@ -150,6 +141,7 @@ class DefinitionResolver {
     let { depth } = familyOf(lineage);
     return {
       ...shape.definition,
+      ...(await this.#computedFieldsOf(shape)),
       ...(operations ? { operations } : {}),
       extends: [
         ...shape.refs.slice(1, depth),
@@ -164,23 +156,38 @@ class DefinitionResolver {
     };
   }
 
+  // The definition's fields with their formulas, and the helpers those reach.
+  async #computedFieldsOf({
+    definition,
+    lineage,
+    refOf,
+  }: Shape): Promise<
+    Pick<ResolvedDefinition, 'fields' | 'fieldDefs' | 'helpers'>
+  > {
+    let helpers = new HelperTable();
+    let entries: [string, ResolvedFieldDefinition][] = [];
+    for (let [name, id] of Object.entries(definition.fields)) {
+      let computed = await this.#formulas.computedField(
+        lineage,
+        name,
+        refOf,
+        helpers,
+      );
+      entries.push([
+        name,
+        { ...definition.fieldDefs[id], ...(computed ? { computed } : {}) },
+      ]);
+    }
+    return { ...internFieldDefinitions(entries), helpers: helpers.entries };
+  }
+
   async #shapeOf(lineage: Lineage, codeRef: CodeRef): Promise<Shape> {
-    let fields = new Map<string, ResolvedField>();
+    let fields = await this.#graph.fields(lineage);
     // The order the card API reads a class's fields in: its own, then each
     // ancestor's, with a redeclared name read again where it recurs.
-    let readOrder: string[] = [];
-    for (let [owner, { ir, cls }] of lineage.classes.entries()) {
-      for (let field of cls.fields) {
-        readOrder.push(field.name);
-        if (!fields.has(field.name)) {
-          fields.set(field.name, {
-            field,
-            owner,
-            type: await this.#fieldTypeOf(field, ir),
-          });
-        }
-      }
-    }
+    let readOrder = lineage.classes.flatMap(({ cls }) =>
+      cls.fields.map(({ name }) => name),
+    );
 
     // A class with no identity of its own is named by a field that holds it.
     // When several do, the card API names it by the last one it read.
@@ -233,19 +240,6 @@ class DefinitionResolver {
       fields,
       refOf,
     };
-  }
-
-  async #fieldTypeOf(
-    field: FieldIR,
-    ir: ModuleIR,
-  ): Promise<FieldType | undefined> {
-    if (field.type.kind === 'unread') {
-      return undefined;
-    }
-    let target = await this.#graph.resolve(field.type, ir);
-    return target.kind === 'class'
-      ? { target, lineage: await this.#graph.lineage(target) }
-      : { target };
   }
 
   // The type's `@operation` declarations, an ancestor's included, lowered
@@ -395,6 +389,15 @@ class DefinitionResolver {
       reasons,
     );
     for (let [name, { field, owner, type }] of fields) {
+      let { ir } = lineage.classes[owner];
+      for (let reason of await this.#formulas.reasons(field, ir, refOf)) {
+        reasons.add(reason.ir, {
+          code: reason.code,
+          field: through ?? name,
+          at: owner === 0 && through === undefined ? undefined : refs[owner],
+          span: reason.span,
+        });
+      }
       if (!type) {
         // The marker in its place is among the reasons above.
         continue;
@@ -402,7 +405,7 @@ class DefinitionResolver {
       let { target } = type;
       let reachedBy = through ?? name;
       if (target.kind === 'non-realm' || target.kind === 'other') {
-        reasons.add(lineage.classes[owner].ir, {
+        reasons.add(ir, {
           code: codeOf(target.kind),
           field: reachedBy,
           at: owner === 0 && through === undefined ? undefined : refs[owner],
@@ -509,15 +512,6 @@ function isDefinition({ classes, end }: Lineage): boolean {
             DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
         ),
     )
-  );
-}
-
-function isUnread(value: JsonLike | Unread): value is Unread {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    (value as { kind?: unknown }).kind === 'unread'
   );
 }
 
