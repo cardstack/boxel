@@ -393,6 +393,11 @@ export const slug = (s) => s.trim();`;
       to: "import { b, /* about C */ C } from './x';\nimport { bxl, jq } from '@cardstack/bxl';",
       body: 'computeVia() { return this.n as C; }',
     },
+    'keeps an import with a comment in it, and a comment beside one': {
+      from: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\n// about d\nimport { D } from './d'; // d",
+      to: "import { bxl, jq } from '@cardstack/bxl';\nimport { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\n// about d\n // d",
+      body: 'computeVia() { return this.n as A | C | D; }',
+    },
     'keeps an import that a type or a template still uses, or nothing did': {
       from: "import { A } from './a';\nimport { B } from './b';\nimport { C } from './c';",
       to: "import { A } from './a';\nimport { B } from './b';\nimport { C } from './c';\nimport { bxl, jq } from '@cardstack/bxl';",

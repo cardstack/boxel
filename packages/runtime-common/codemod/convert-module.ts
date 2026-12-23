@@ -152,6 +152,7 @@ async function rewrite(
   converted: ConvertedField[],
 ): Promise<string> {
   let { program, js } = await parseProgram(source);
+  let comments = (program.parent as t.File).comments ?? [];
   let names = new NameUses(program, source, js, converted);
   let declarations = program.node.body.filter(
     (statement) => statement.type === 'ImportDeclaration',
@@ -190,7 +191,7 @@ async function rewrite(
     text: `${methods.has(span.start) ? 'computeVia: ' : ''}${bxl}(${jq}\`${formula}\`)`,
   }));
   for (let declaration of declarations) {
-    edits.push(...withoutSpecifiers(source, declaration, unused));
+    edits.push(...withoutSpecifiers(source, declaration, unused, comments));
   }
   if (added.length > 0) {
     edits.push(addImports(source, declarations, unused, added));
@@ -265,19 +266,25 @@ class NameUses {
 type Specifier = t.ImportDeclaration['specifiers'][number];
 
 // Removes the unused specifiers of an import, or all of it when none is left.
-// A specifier that can't be cut out without a comment beside it stays.
+// What can't be cut out without a comment in it or beside it stays.
 function withoutSpecifiers(
   source: string,
   declaration: t.ImportDeclaration,
   unused: Set<Specifier>,
+  comments: t.Comment[],
 ): Edit[] {
+  let hasComment = (span: Span) =>
+    comments.some((c) => span.start <= c.start! && c.end! <= span.end);
   let { specifiers } = declaration;
   let isKept = (specifier: Specifier) => !unused.has(specifier);
   if (specifiers.every(isKept)) {
     return [];
   }
   if (!specifiers.some(isKept)) {
-    return [{ span: wholeLines(source, spanOf(declaration)), text: '' }];
+    let span = spanOf(declaration);
+    return hasComment(span)
+      ? []
+      : [{ span: wholeLines(source, span), text: '' }];
   }
   let spans: Span[] = [];
   let named = specifiers.filter((s) => s.type === 'ImportSpecifier');
@@ -305,22 +312,8 @@ function withoutSpecifiers(
     spans.push({ start: leading[0].end!, end: leading[1].end! });
   }
   return spans
-    .filter((span) => !hasComment(source, span, specifiers))
+    .filter((span) => !hasComment(span))
     .map((span) => ({ span, text: '' }));
-}
-
-// Whether a span holds anything but specifiers and the punctuation between
-// them.
-function hasComment(source: string, span: Span, specifiers: Specifier[]) {
-  let rest = '';
-  let offset = span.start;
-  for (let { start, end } of specifiers) {
-    if (span.start <= start! && end! <= span.end) {
-      rest += source.slice(offset, start!);
-      offset = end!;
-    }
-  }
-  return !/^[\s,{}]*$/.test(rest + source.slice(offset, span.end));
 }
 
 // A statement's span, with its line break when nothing else is on its lines.
@@ -331,7 +324,8 @@ function wholeLines(source: string, { start, end }: Span): Span {
 }
 
 // Adds specifiers to the module's import from `@cardstack/bxl`, or, when it
-// has none with braces, an import after the last one, written as that one is.
+// has none with braces, an import after the last one still in use, written as
+// that one is.
 function addImports(
   source: string,
   declarations: t.ImportDeclaration[],
