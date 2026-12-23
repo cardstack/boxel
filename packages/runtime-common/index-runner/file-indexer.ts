@@ -87,7 +87,6 @@ export async function performFileIndexing({
   let fileDefCodeRef = resolveFileDefCodeRef(new URL(fileURL));
 
   let extractResult: FileExtractResponse | undefined = precomputedExtractResult;
-  let uncaughtError: Error | undefined;
 
   let missingMessageFallback = `File extract error for ${fileURL} produced no error message (upstream entry-construction site dropped the underlying extract error text)`;
   let normalizeToErrorEntry = (
@@ -131,10 +130,7 @@ export async function performFileIndexing({
   };
 
   if (!extractResult || extractResult.status === 'error') {
-    let renderError = normalizeToErrorEntry(
-      extractResult?.error,
-      uncaughtError,
-    );
+    let renderError = normalizeToErrorEntry(extractResult?.error, undefined);
     let relationshipDeps = dependencyResolver.extractDirectRelationshipDeps(
       extractResult?.resource ?? null,
       entryURL,

@@ -492,7 +492,10 @@ import {
   type AdmissionSubject,
 } from './card-operations/executors.ts';
 import { checkCapabilities } from './card-operations/capabilities.ts';
-import type { PolicyRoute } from './card-operations/telemetry.ts';
+import {
+  emitLintAdmission,
+  type PolicyRoute,
+} from './card-operations/telemetry.ts';
 import {
   runOutputTransform,
   type TransformContext,
@@ -1002,7 +1005,12 @@ import {
   computeContentHashFromRanges,
   isSampledContentHash,
 } from './content-hash.ts';
-import { resolveFileDefCodeRef, urlNamesFile } from './file-def-code-ref.ts';
+import {
+  FILEDEF_CODE_REF_BY_EXTENSION,
+  resolveFileDefCodeRef,
+  urlNamesFile,
+} from './file-def-code-ref.ts';
+import { grantedPaths } from './card-operations/granted-paths.ts';
 
 import type { Utils } from './matrix-backend-authentication.ts';
 import {
@@ -1822,6 +1830,12 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // `ANONYMOUS_AUTOMATION_VIEW`). The answer runs nothing a grant admits, so an
 // archived realm gives it as it does while active, as `_info` does.
 //
+// `_lint` consumes it too, and resolves no operation: it lints only the
+// source it is sent, and admits, of the verified users the ACL refuses, only
+// those the realm's policy lets update a module, who lint a module before
+// they save it (see `RouteOptions.admitsOnlyModuleWriters`). Everyone else
+// is refused as the ACL refuses them.
+//
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
 // declared (or by its procedure's descriptor, as `_indexing-errors` is), or
@@ -1843,9 +1857,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   code, as `_dependencies` analyzes it, and no grant reaches code.
 // - `_host-routes` answers the realm's whole validated route tree, which is
 //   as visible as the realm and names no one card.
-// - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
-//   modules for code mode, which a caller works in only with the realm's own
-//   read.
+// - `_dependencies` and `_card-dependencies` analyze the realm's modules for
+//   code mode, which a caller works in only with the realm's own read.
 // - `_sign-capture-urls` signs the URLs of the capture serve, which the ACL
 //   alone admits a caller to.
 //
@@ -4063,6 +4076,10 @@ export interface RouteFacts {
   headAsksRead?: RouteOptions['headAsksRead'];
   // Clear settles the call's write lane (see `RouteOptions.settlesWriteLane`).
   settlesWriteLane?: true;
+  // Clear admits a verified user the ACL refused only where the realm's
+  // policy lets them update a module (see
+  // `RouteOptions.admitsOnlyModuleWriters`).
+  admitsOnlyModuleWriters?: true;
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -4737,6 +4754,7 @@ export type DispatchDescription =
       anonymous?: AnonymousRouteOptions;
       headAsksRead?: RouteOptions['headAsksRead'];
       settlesWriteLane?: true;
+      admitsOnlyModuleWriters?: true;
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -5254,6 +5272,10 @@ export class Realm {
   #virtualNetwork: VirtualNetwork;
   #canonicalPaths: RealmPaths;
   #moduleEtagVariant: string;
+  // Whether `#moduleEtagVariant` names the installed transpiler packages. When
+  // it does, a shared-cache row compiled by other packages can't match a
+  // request, so a bulk clear leaves the shared cache alone.
+  #moduleEtagNamesTranspiler: boolean;
   #realmFor: ((url: URL) => Promise<ServedRealm | undefined>) | undefined;
   #callApi: CallApiSender | undefined;
   #policyWriteAuditor: PolicyWriteAuditor | undefined;
@@ -5590,6 +5612,7 @@ export class Realm {
     this.#moduleEtagVariant = transpilerIdentity
       ? `${MODULE_ETAG_VARIANT}-${transpilerIdentity}-${canonicalName}`
       : `${MODULE_ETAG_VARIANT}-${canonicalName}`;
+    this.#moduleEtagNamesTranspiler = Boolean(transpilerIdentity);
     this.#realmSecretSeed = secretSeed;
     this.#dbAdapter = dbAdapter;
     this.#adapter = adapter;
@@ -5772,7 +5795,7 @@ export class Realm {
         this.searchEntriesResponse.bind(this),
         SEARCH_READ,
       )
-      // Answered on the realm ACL alone, as `_lint` and `_mtimes` are.
+      // Answered on the realm ACL alone, as `_mtimes` is.
       .get(
         '/_types',
         SupportedMimeType.CardTypeSummary,
@@ -6661,7 +6684,7 @@ export class Realm {
     // — so a throw or hang in clearRealmDefinitions left the transpile-
     // cache rows live and the broadcasts unsent, and clients kept being
     // served pre-reindex bytes. Reorder so the synchronous, no-upstream-
-    // dependency work (L1 wipe, fire-and-forget L2 tombstone, broadcasts)
+    // dependency work (L1 wipe, any L2 tombstone, broadcasts)
     // happens first, and the awaited clearRealmDefinitions runs last
     // where its rejection or stall can no longer block the rest. The
     // broadcast helpers are fire-and-forget by design (the adapter call
@@ -7360,7 +7383,7 @@ export class Realm {
 
   __testOnlyClearCaches() {
     this.#dropAllSourceCacheEntries();
-    this.#dropAllTranspiledModuleCacheEntries();
+    this.#dropAllTranspiledModuleCacheEntries({ includingSharedCache: true });
     // Reset the transpile counter so each test reasons about its own
     // delta. Production never reads this counter — only the CS-11029
     // dedup tests do (CS-11029).
@@ -7536,15 +7559,30 @@ export class Realm {
   // just-cleared map (CS-11028). The per-path map is cleared because the
   // generations it held are no longer reachable — the global counter is
   // what catches in-flight snapshots after a wipe.
-  #dropAllTranspiledModuleCacheEntries(): void {
+  //
+  // The shared cache (`module_transpile_cache`) is emptied only when this
+  // realm's module validator doesn't name the transpiler packages, or when
+  // the caller asks for it. A shared row is served only when its validator
+  // matches the one built from the file as it now stands, and that validator
+  // names the transpiler packages, so a row compiled from an earlier version
+  // of the file or by other packages is compiled over like a miss. Keeping
+  // the rows spares every replica from compiling each module again after a
+  // from-scratch index or a deploy. Without the packages in the validator, a
+  // row an earlier installation compiled would match after an upgrade, so
+  // the rows go.
+  #dropAllTranspiledModuleCacheEntries(
+    opts: { includingSharedCache?: boolean } = {},
+  ): void {
     this.#transpiledModuleCache.clear();
     this.#transpiledModuleCacheGenerations.clear();
     this.#transpiledModuleCacheGlobalGeneration += 1;
     // CS-11029: same reason as #dropTranspiledModuleEntry — post-wipe
     // callers must not join a stale transpile.
     this.#inFlightTranspiles.clear();
-    // CS-11030: fire-and-forget bulk DELETE for the realm's L2 rows.
-    void this.#deleteAllTranspileCacheRows();
+    if (opts.includingSharedCache || !this.#moduleEtagNamesTranspiler) {
+      // CS-11030: fire-and-forget bulk DELETE for the realm's L2 rows.
+      void this.#deleteAllTranspileCacheRows();
+    }
   }
 
   #bumpTranspiledModuleCacheGeneration(path: LocalPath): void {
@@ -13357,13 +13395,18 @@ export class Realm {
   //   caller's address (see `#admitsAnonymous`). Any other request that
   //   authenticated nobody is told to authenticate, whatever its path names
   //   and whatever the policy holds.
+  // - On a route that admits only module writers, the policy lets the caller
+  //   update a module (see `RouteOptions.admitsOnlyModuleWriters`).
   //
   // `source` is what anonymous admission reads of an HTTP call's request; an
   // `/mcp` call has none, and is never anonymous.
   async #admitsDespiteCoarseRefusal(
     source: AnonymousSource | undefined,
     requestContext: RequestContext,
-    dispatch: Pick<RouteFacts, 'anonymous' | 'admitsVerifiedNonReaders'>,
+    dispatch: Pick<
+      RouteFacts,
+      'anonymous' | 'admitsVerifiedNonReaders' | 'admitsOnlyModuleWriters'
+    >,
   ): Promise<boolean> {
     if (this.#testOnlyCoarseAdmission && source) {
       return await this.#testOnlyCoarseAdmission(requestContext);
@@ -13377,11 +13420,55 @@ export class Realm {
     if (
       await this.#policyJudges(requestContext.coarseRefusal, requestContext)
     ) {
-      return true;
+      return dispatch.admitsOnlyModuleWriters
+        ? await this.#policyGrantsModuleUpdate(requestContext)
+        : true;
     }
     return dispatch.anonymous && source
       ? await this.#admitsAnonymous(source, requestContext, dispatch.anonymous)
       : false;
+  }
+
+  // Whether the realm's policy lets the call's user update at least one module
+  // somewhere in the realm (see `RouteOptions.admitsOnlyModuleWriters`): a
+  // grant of `update` on the module types admits them under some path. Asking
+  // about `GtsFileDef` asks about `TsFileDef` too, since it descends from it,
+  // so a grant on either counts. A grant limited to paths that hold no module
+  // yet still counts: what it admits is a path, and the route that asks reads
+  // nothing of the realm. A policy that can't be read this far grants nothing,
+  // so the caller is refused as the ACL refuses them.
+  async #policyGrantsModuleUpdate(
+    requestContext: RequestContext,
+  ): Promise<boolean> {
+    let actor = requestContext.authenticatedUser;
+    if (!actor) {
+      return false;
+    }
+    let started = Date.now();
+    let admitted = false;
+    let policyUnreadable = false;
+    try {
+      let granted = await grantedPaths(this.operationCore, {
+        operation: 'update',
+        type: FILEDEF_CODE_REF_BY_EXTENSION['.gts'],
+        actor,
+      });
+      admitted = granted.kind !== 'none';
+    } catch (e: unknown) {
+      policyUnreadable = true;
+      this.#log.warn(
+        `could not read which modules the policy of ${this.url} lets ${actor} update, so it admits them to nothing: ${String(e)}`,
+      );
+    }
+    emitLintAdmission({
+      kind: 'lint-admission',
+      realmURL: this.url,
+      actor,
+      admitted,
+      policyUnreadable,
+      totalMs: Date.now() - started,
+    });
+    return admitted;
   }
 
   // Whether the realm's policy admits a request that authenticated nobody, and
@@ -13539,7 +13626,9 @@ export class Realm {
   // - A request that authenticated nobody, on a route that consumes the ACL's
   //   outcome, is shown as told to authenticate in the form the route's own
   //   refusals take: an `actor-required` error. It gets the same answer for a
-  //   path that names a card and one that names nothing.
+  //   path that names a card and one that names nothing. A route that admits
+  //   only module writers runs no operation, so it has no such form, and
+  //   such a request gets the ACL's own answer there.
   // - A caller the ACL does not let read the realm, on a coarse-read-only
   //   route, is shown as told nothing is there. That is what such a caller is
   //   told of a card no grant admits, and of a card that does not exist, so
@@ -13557,7 +13646,8 @@ export class Realm {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
       refusal?.declined === 'acl-unauthenticated' &&
-      dispatch.consumesCoarseOutcome;
+      dispatch.consumesCoarseOutcome &&
+      !dispatch.admitsOnlyModuleWriters;
     let unreadable =
       refusal?.declined === 'acl-insufficient' &&
       dispatch.coarseReadOnly === true &&

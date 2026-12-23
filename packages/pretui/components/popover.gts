@@ -42,7 +42,7 @@ export interface PopoverSignature {
  * things. This is the 46f065-popover fork's rule — the overlay owns
  * dismissal, full stop — and the same idiom `MorphingPopover` already uses.
  *
- * Every dismissal path returns focus to the trigger.
+ * Escape, the backdrop and the yielded `close` return focus to the trigger.
  *
  * **Hybrid since 2026-08-13.** It was uncontrolled-only and emitted no event
  * at all: a parent could neither open it nor learn that it had opened, which
@@ -73,9 +73,42 @@ export class Popover extends Component<PopoverSignature> {
     }
     emit([this.args.onOpenChange], next);
   }
+  // Set when the trigger opens the panel, so focus follows the reader in.
+  // A panel opened by the parent alone (controlled @open, @defaultOpen on
+  // first render) leaves focus where it is.
+  private focusOnOpen = false;
   toggle = () => {
-    this.setOpen(!this.open);
+    let next = !this.open;
+    this.focusOnOpen = next;
+    this.setOpen(next);
+    if (next) {
+      // A controlled parent that declines the open must not leave the flag
+      // set for an open it starts later; an accepted open has inserted the
+      // panel, and spent the flag, by the next frame.
+      requestAnimationFrame(() => (this.focusOnOpen = false));
+    }
   };
+  // Focus MOVE on open (APG non-modal dialog): the first control the
+  // keyboard can reach, or the panel itself when it holds none. A frame
+  // late, so a control that focuses itself on insert (EmojiPicker's search)
+  // keeps it, and preventScroll so the page doesn't jump before the panel is
+  // placed.
+  focusPanel = modifier((panel: HTMLElement) => {
+    if (!this.focusOnOpen) return;
+    this.focusOnOpen = false;
+    let frame = requestAnimationFrame(() => {
+      if (panel.contains(document.activeElement)) return;
+      // A hidden control (visibility: hidden) matches FOCUSABLE but ignores
+      // focus(), so each candidate is tried until one takes it.
+      for (let el of panel.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+        if (el.tabIndex < 0) continue;
+        el.focus({ preventScroll: true });
+        if (document.activeElement === el) return;
+      }
+      panel.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   close = () => {
     if (!this.open) return;
     this.setOpen(false);
@@ -129,6 +162,8 @@ export class Popover extends Component<PopoverSignature> {
             aria-label={{if @label @label 'Popover'}}
             tabindex='-1'
             {{listenDocumentCapture 'keydown' this.onKey}}
+            {{this.focusPanel}}
+            data-test-pretui-popover-panel
           >
             {{yield this.close}}
           </div>
@@ -162,17 +197,17 @@ export class Popover extends Component<PopoverSignature> {
           width: var(--pretui-popover-width, auto);
           min-width: var(--pretui-popover-min-width, 200px);
           max-width: var(--pretui-popover-max-width, min(360px, calc(100vw - 16px)));
-          /* The documented exception to "never remove an outline without a
-             :focus-visible replacement": the panel is tabindex='-1' and is only
-             ever focused programmatically on open, so :focus-visible never
-             matches it and a ring here would only be a stray box around a
-             region the user did not tab to. Every focusable thing INSIDE the
-             panel keeps its own ring. */
+          /* The panel takes focus only on open, and only when no control in
+             it takes focus; a mouse open shows no ring, a keyboard open does. */
           outline: none;
           opacity: 1;
           transform: none;
           transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
             transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        .pretui-popover-panel:focus-visible {
+          outline: 2px solid var(--ring);
+          outline-offset: 2px;
         }
         @starting-style {
           .pretui-popover-panel {

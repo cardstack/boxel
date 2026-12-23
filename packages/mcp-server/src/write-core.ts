@@ -12,6 +12,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
+  Limits,
   McpCallReport,
   McpCaller,
   ToolContext,
@@ -23,7 +24,7 @@ import {
   type Outcome,
   type RealmRefusal,
 } from './realm-access.ts';
-import { boundedResult } from './limits.ts';
+import { boundedResult, longestFitting } from './limits.ts';
 import { refusedResult, toolResult } from './tool-results.ts';
 import {
   anyReading,
@@ -77,8 +78,26 @@ export interface WriteRequest {
   files: readonly WriteFile[];
   // The tool's realm call, sent with the write's id as its client request id
   // and the files' URLs in the order `files` names them. It answers what was
-  // saved, or the realm's refusal.
-  save(writeId: string, urls: readonly string[]): Promise<Outcome<SavedFile[]>>;
+  // saved, or the realm's refusal, or a refusal it knows wrote nothing (such
+  // as of a body it failed to read), which is passed on as it is.
+  save(
+    writeId: string,
+    urls: readonly string[],
+  ): Promise<Outcome<SavedFile[]> | { nothingWritten: RealmRefusal }>;
+  // What the tool adds to a saved write's answer, if anything.
+  extra?: AnswerExtra;
+}
+
+// Fields a tool adds to a saved write's answer, placed before the check's
+// findings: `fields`, or, where they and every finding don't fit the size
+// limit together, the list `ifTooLarge.list` of `ifTooLarge.items`, with
+// `ifTooLarge.next` added to what the model is told. That list keeps as many
+// of its first items as fit beside every finding, and says how many it has
+// in all, as `<list>Count`, when it is cut, so the saved write always
+// answers. The findings come first, since the model can read the rest back.
+export interface AnswerExtra {
+  fields: Record<string, unknown>;
+  ifTooLarge: { list: string; items: readonly unknown[]; next: string };
 }
 
 // What the model is told after a refusal that a retried write causes, when
@@ -111,13 +130,9 @@ export async function saveThenCheck<C extends McpCaller>(
   report: McpCallReport,
   request: WriteRequest,
 ): Promise<CallToolResult> {
-  let targets = targetsOf(request.workspace, request.files);
+  let targets = checkBeforeSending(request, limits);
   if (isRealmRefusal(targets)) {
     return refusedResult(targets, report);
-  }
-  let oversize = oversizeRefusal(request, limits.writeBytes);
-  if (oversize) {
-    return refusedResult(oversize, report);
   }
   if (Date.now() >= deadline) {
     // The handler has answered this call already, saying nothing was written
@@ -129,21 +144,17 @@ export async function saveThenCheck<C extends McpCaller>(
   // Before the save is awaited, so a call still saving at the time limit
   // names its write (`writeTimedOut`).
   report.writeId = writeId;
-  let saved: Outcome<SavedFile[]>;
+  let saved: Outcome<SavedFile[]> | { nothingWritten: RealmRefusal };
   try {
     saved = await request.save(writeId, targets.urls);
   } catch {
     return toolResult(unknownSave(writeId));
   }
+  if ('nothingWritten' in saved) {
+    return refusedResult(saved.nothingWritten, report);
+  }
   if (isRealmRefusal(saved)) {
-    // A save the access could not complete (`unavailable`) may have committed
-    // before it failed, so the model reads before writing again, whatever
-    // else the access says to do (such as when to call again).
-    let next =
-      saved.refused === 'unavailable'
-        ? [UNKNOWN_NEXT, saved.next].filter(Boolean).join(' ')
-        : (saved.next ?? RETRY_NEXT[saved.refused]);
-    return refusedResult({ ...saved, ...(next ? { next } : {}) }, report);
+    return refusedResult(refusalWithNext(saved), report);
   }
   let budgetMs = Math.max(
     0,
@@ -185,13 +196,54 @@ export async function saveThenCheck<C extends McpCaller>(
   // of the answer.
   let { errors, ...rest } = check;
   let base = { ...rest, writeId };
-  let answer = {
-    ...boundedSaved(saved, base, limits.resultBytes, report),
+  let bounded = boundedSaved(saved, base, limits.resultBytes, report);
+  let answer: Record<string, unknown> = {
+    ...bounded,
     ...base,
+    ...request.extra?.fields,
   };
+  if (
+    request.extra &&
+    jsonBytes({ ...answer, ...(errors ? { errors } : {}) }) > limits.resultBytes
+  ) {
+    let { list, items, next } = request.extra.ifTooLarge;
+    let withItems = (count: number) => ({
+      ...bounded,
+      ...base,
+      next: base.next + next,
+      [list]: items.slice(0, count),
+      ...(count < items.length ? { [`${list}Count`]: items.length } : {}),
+    });
+    let count = longestFitting(
+      items.length,
+      (count) =>
+        jsonBytes({ ...withItems(count), ...(errors ? { errors } : {}) }) <=
+        limits.resultBytes,
+    );
+    if (count < items.length) {
+      report.truncated = true;
+    }
+    answer = withItems(count);
+  }
   return errors
     ? boundedResult({ ...answer, errors }, 'errors', report, limits)
     : toolResult(answer);
+}
+
+// The workspace's URL and each file's URL in it, or the refusal of a path no
+// write names (W8) or of a file over the realm's size limit for its kind
+// (W9): what the core checks before anything is sent. A tool that does work
+// of its own on the files first, such as linting them, checks them with this
+// before it starts.
+export function checkBeforeSending(
+  request: Pick<WriteRequest, 'workspace' | 'kind' | 'files'>,
+  limits: Pick<Limits, 'writeBytes'>,
+): { workspace: string; urls: string[] } | RealmRefusal {
+  let targets = writeTargets(request.workspace, request.files);
+  if (isRealmRefusal(targets)) {
+    return targets;
+  }
+  return oversizeRefusal(request, limits.writeBytes) ?? targets;
 }
 
 // The answer when the call runs past its time limit while it writes: the
@@ -203,6 +255,25 @@ export function writeTimedOut(report: McpCallReport): CallToolResult {
     return refusedResult(NOTHING_WRITTEN, report);
   }
   return toolResult(unknownSave(report.writeId));
+}
+
+// A refusal of a write, with what the model should do next. A save the
+// access could not complete (`unavailable`) may have committed before it
+// failed, so the model reads before writing again, whatever else the access
+// says to do (such as when to call again). Otherwise the access's own `next`
+// stands, else the retry wording for a refusal a retry causes (W5). A write
+// tool that answers its own refusals, as `boxel_create_workspace` does, words
+// them through this too, with its own wording in place of the core's.
+export function refusalWithNext(
+  refusal: RealmRefusal,
+  wording: Partial<Record<RealmRefusal['refused'], string>> = {},
+): RealmRefusal {
+  let own = wording[refusal.refused];
+  let next =
+    refusal.refused === 'unavailable'
+      ? [own ?? UNKNOWN_NEXT, refusal.next].filter(Boolean).join(' ')
+      : (refusal.next ?? own ?? RETRY_NEXT[refusal.refused]);
+  return next ? { ...refusal, next } : refusal;
 }
 
 // The files saved that fit in half the result's size limit, with the rest of
@@ -251,10 +322,12 @@ function unknownSave(writeId: string) {
 // refusal of a path no write names (ADR 070 §1.6): one outside the workspace, a
 // folder, a workspace endpoint (a first segment starting `_`), or one inside
 // `.history/` or `.git/`, however the realm would read it. A `_` deeper down
-// names an ordinary file, such as `styles/_variables.scss`.
-function targetsOf(
+// names an ordinary file, such as `styles/_variables.scss`. A tool that reads
+// a file before writing it checks its path here first, so nothing is sent for
+// a path no write names.
+export function writeTargets(
   workspace: string,
-  files: readonly WriteFile[],
+  files: readonly Pick<WriteFile, 'path'>[],
 ): { workspace: string; urls: string[] } | RealmRefusal {
   if (!isHttpURL(workspace)) {
     return pathRefusal(
@@ -346,7 +419,7 @@ function pathRefusal(message: string): RealmRefusal {
 // The refusal of the first file over the realm's size limit for its kind
 // (ADR 070 §1.6), so it isn't sent to be refused there.
 function oversizeRefusal(
-  { kind, files }: WriteRequest,
+  { kind, files }: Pick<WriteRequest, 'kind' | 'files'>,
   limits: WriteByteLimits,
 ): RealmRefusal | undefined {
   for (let { path, bytes } of files) {
@@ -421,7 +494,7 @@ export const FILE_EXTENSIONS = [
   'yml',
 ];
 
-function fileLimitFor(path: string, limits: WriteByteLimits): number {
+export function fileLimitFor(path: string, limits: WriteByteLimits): number {
   let name = path.slice(path.lastIndexOf('/') + 1);
   if (!name.includes('.')) {
     // No extension: the realm reads it as `application/octet-stream`.

@@ -27,7 +27,9 @@ import {
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
 import {
+  setLintAdmissionSink,
   setPolicyDecisionSink,
+  type LintAdmissionEvent,
   type PolicyDecisionEvent,
 } from '@cardstack/runtime-common/card-operations';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -44,6 +46,19 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { warmLintThread } from './helpers/lint-thread.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
+import { insertBoxelApiAccessToken } from './server-endpoints/helpers.ts';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import { resolveOAuthAccessToken } from '../lib/oauth-provider/lookup.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  oauthIssuer,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 
 // The verbatim writes — the card+source write, its octet-stream spelling, the
 // card+source removal and `/_atomic` — reach the policy gate for a caller the
@@ -183,6 +198,17 @@ const ASSET_RULES: Rule[] = [
     targetType: FILE_DEF,
     grants: [{ operation: 'update', paths: ['assets/'] }],
   },
+];
+
+// Module source's update through `TsFileDef` alone, which reaches a `.gts`
+// module because `GtsFileDef` descends from it.
+const SCRIPT_RULES: Rule[] = [
+  { targetType: TS_FILE_DEF, grants: [{ operation: 'update' }] },
+];
+
+// A bulletin's read alone, which lets a caller write nothing.
+const READ_RULES: Rule[] = [
+  { targetType: BULLETIN, grants: [{ operation: 'read' }] },
 ];
 
 function policyCard(rules: Rule[]) {
@@ -332,6 +358,8 @@ module(basename(import.meta.filename), function (hooks) {
             'policies/education.json': policyCard(EDUCATION_RULES),
             'policies/files.json': policyCard(FILE_RULES),
             'policies/assets.json': policyCard(ASSET_RULES),
+            'policies/readers.json': policyCard(READ_RULES),
+            'policies/scripts.json': policyCard(SCRIPT_RULES),
           },
           permissions: {
             [ORG_ADMIN]: ['read', 'write', 'realm-owner'],
@@ -907,6 +935,164 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
   });
+  // Lint is what a caller runs on a module before saving it, so a caller the
+  // ACL refuses lints only where the policy lets them update a module.
+  module('/_lint', function (hooks) {
+    warmLintThread(hooks);
+
+    // What the realm logs of each admission the policy decides, without the
+    // time it took.
+    let admissions: Omit<LintAdmissionEvent, 'totalMs'>[];
+    hooks.beforeEach(function () {
+      admissions = [];
+      setLintAdmissionSink(({ totalMs: _t, ...event }) =>
+        admissions.push(event),
+      );
+    });
+    hooks.afterEach(function () {
+      setLintAdmissionSink(undefined);
+    });
+
+    function admission(admitted: boolean) {
+      return {
+        kind: 'lint-admission',
+        realmURL: EDUCATION,
+        actor: TEACHER,
+        admitted,
+        policyUnreadable: false,
+      };
+    }
+
+    const UNUSED_IMPORT = `import { CardDef, FieldDef } from '@cardstack/base/card-api';
+
+export class Flyer extends CardDef {}
+`;
+
+    function lint(auth: string | undefined) {
+      let call = request
+        .post(path('_lint'))
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', SupportedMimeType.JSON)
+        .set('X-Filename', 'flyer.gts');
+      return (auth ? call.set('Authorization', auth) : call).send(
+        UNUSED_IMPORT,
+      );
+    }
+
+    test('a caller the policy lets update a module lints one, and gets the autofixed text', async function (assert) {
+      let response = await lint(AUTH.teacher());
+      assert.strictEqual(response.status, 200, status(response));
+      assert.strictEqual(
+        (response.body as { output: string }).output,
+        `import { CardDef } from '@cardstack/base/card-api';
+
+export class Flyer extends CardDef {}
+`,
+      );
+      let admin = await lint(AUTH.admin());
+      assert.deepEqual(
+        response.body,
+        admin.body,
+        'the answer a caller the ACL allows gets',
+      );
+      assert.deepEqual(
+        admissions,
+        [admission(true)],
+        'the policy’s admission is logged, and a caller the ACL allows never reaches it',
+      );
+    });
+
+    test('a grant on TsFileDef alone admits a lint of a .gts module', async function (assert) {
+      await pointAt('policies/scripts');
+      let response = await lint(AUTH.teacher());
+      assert.strictEqual(response.status, 200, status(response));
+      assert.deepEqual(admissions, [admission(true)]);
+    });
+
+    test('the connector lints for a caller the policy lets update a module, as the route does', async function (assert) {
+      let origin = new URL(EDUCATION).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let { token } = await insertBoxelApiAccessToken(
+        db,
+        TEACHER,
+        'boxel:read boxel:write',
+        { origin },
+      );
+      let lookup = await resolveOAuthAccessToken(
+        db,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let access = inProcessRealmAccess(
+        inProcessHostFor(db, origin, async () => education),
+      );
+      let connector = await access.lint(
+        { realm: EDUCATION, filename: 'flyer.gts', source: UNUSED_IMPORT },
+        {
+          scopes: lookup.caller.scopes,
+          oauthCaller: lookup.caller,
+          requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        },
+      );
+      let route = await lint(AUTH.teacher());
+      assert.strictEqual(route.status, 200, status(route));
+      assert.deepEqual(connector, route.body, 'the report the route answers');
+    });
+
+    test('a caller the policy lets only read is refused, as the realm ACL refuses them', async function (assert) {
+      await pointAt('policies/readers');
+      let response = await lint(AUTH.teacher());
+      assert.strictEqual(response.status, 403, status(response));
+      let anonymous = await lint(undefined);
+      assert.strictEqual(
+        anonymous.status,
+        401,
+        `a caller who isn't signed in is told to authenticate: ${status(anonymous)}`,
+      );
+      let reader = await lint(AUTH.reader());
+      assert.strictEqual(
+        reader.status,
+        200,
+        `a caller the ACL lets read lints: ${status(reader)}`,
+      );
+      assert.deepEqual(
+        admissions,
+        [admission(false)],
+        'the refusal is logged, and neither a caller who isn’t signed in nor one the ACL allows reaches the policy',
+      );
+    });
+
+    test('a grant on FileDef reaches no module, so it admits no lint', async function (assert) {
+      await pointAt('policies/assets');
+      let response = await lint(AUTH.teacher());
+      assert.strictEqual(response.status, 403, status(response));
+      let paths = await request
+        .post(`${new URL(EDUCATION).pathname}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.reader())
+        .send({
+          grantedPaths: [
+            { type: GTS_FILE_DEF, operation: 'update' },
+            { type: FILE_DEF, operation: 'update' },
+          ],
+        });
+      assert.strictEqual(paths.status, 200, status(paths));
+      assert.deepEqual(
+        (paths.body as { grantedPaths: { paths: unknown }[] }).grantedPaths.map(
+          (answer) => answer.paths,
+        ),
+        ['none', ['assets/']],
+        'the paths the policy grants a module’s update are the ones a write is admitted under',
+      );
+    });
+  });
+
   module('the write lock', function () {
     test('a predicate the gate admitted is judged again against the card the lock finds', async function (assert) {
       betweenGateAndLock(() =>
