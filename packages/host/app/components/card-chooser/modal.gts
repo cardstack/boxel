@@ -126,6 +126,7 @@ export default class CardChooserModal extends Component<Signature> {
             @initialSelectedRealms={{this.initialSelectedRealmsForPanel}}
             @initialSelectedTypes={{this.initialSelectedTypesForPanel}}
             @lockSelectedRealms={{state.lockConsumingRealm}}
+            @currentRealm={{this.currentRealmForPanel}}
             @cardsOnly={{true}}
             as |Bar Content|
           >
@@ -316,6 +317,13 @@ export default class CardChooserModal extends Component<Signature> {
       return undefined;
     }
     return this.state.request.opts?.offerToCreate;
+  }
+
+  // The realm the results mark "Current workspace", so the realm picker
+  // marks the same one.
+  private get currentRealmForPanel(): string | undefined {
+    let offer = this.offerToCreateArg;
+    return offer?.realmURL?.href ?? offer?.relativeTo?.href;
   }
 
   private get goButtonText(): string {
