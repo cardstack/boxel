@@ -19,12 +19,15 @@ import {
   Deferred,
   baseRealm,
   MAX_LINT_SOURCE_BYTES,
+  REALM_EVENTS_HEADER,
+  SupportedMimeType,
   type Realm,
   rri,
   type SingleCardDocument,
 } from '@cardstack/runtime-common';
 
 import type MonacoService from '@cardstack/host/services/monaco-service';
+import type NetworkService from '@cardstack/host/services/network';
 
 import { RecentFiles } from '@cardstack/host/utils/local-storage-keys';
 
@@ -1054,6 +1057,247 @@ module('Acceptance | code submode | editor tests', function (hooks) {
       .dom(`[data-test-field="cardInfo-theme"] [data-test-card="${themeId}"]`)
       .doesNotExist();
     assert.dom('[data-test-add-new="theme"]').exists();
+  });
+
+  module('when the file changed after the tab loaded it', function (hooks) {
+    const FILE = `${testRealmURL}README.txt`;
+    const OTHER_FILE = `${testRealmURL}large-module.ts`;
+
+    let network: NetworkService;
+    let originalFetch: NetworkService['authedFetch'];
+
+    hooks.beforeEach(async function () {
+      network = getService('network');
+      originalFetch = network.authedFetch;
+      await visitOperatorMode({ submode: 'code', codePath: FILE });
+      await waitFor('[data-test-editor]');
+      await settled();
+    });
+
+    function interceptFetch(fetch: NetworkService['authedFetch']) {
+      Object.defineProperty(network, 'authedFetch', {
+        configurable: true,
+        value: fetch,
+      });
+    }
+
+    function restoreFetch() {
+      delete (network as { authedFetch?: unknown }).authedFetch;
+    }
+
+    // A write no open tab hears about, as a platform rewrite makes.
+    async function writeSilently(content: string) {
+      let response = await originalFetch(FILE, {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.CardSource,
+          [REALM_EVENTS_HEADER]: 'none',
+        },
+        body: content,
+      });
+      if (!response.ok) {
+        throw new Error(`silent write failed: ${response.status}`);
+      }
+    }
+
+    async function storedText() {
+      let response = await originalFetch(FILE, {
+        headers: { Accept: SupportedMimeType.CardSource },
+      });
+      return await response.text();
+    }
+
+    async function edit(content: string) {
+      setMonacoContent(content);
+      await settled();
+    }
+
+    async function openFile(url: string) {
+      await getService('operator-mode-state-service').updateCodePath(
+        new URL(url),
+      );
+      await settled();
+    }
+
+    test('a save based on the older version is refused, and later edits are not saved over the newer one', async function (assert) {
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+
+      assert.strictEqual(await storedText(), 'from elsewhere');
+      assert.strictEqual(getMonacoContent(), 'my edit');
+      await waitFor('[data-test-save-error]');
+      assert.dom('[data-test-save-error]').hasText('Not saved');
+
+      await edit('my longer edit');
+      assert.strictEqual(
+        await storedText(),
+        'from elsewhere',
+        'an autosave after the refusal writes nothing',
+      );
+      assert.strictEqual(getMonacoContent(), 'my longer edit');
+      assert.dom('[data-test-refused-save]').exists();
+    });
+
+    test('loading the newer version replaces the edits, and saving works again', async function (assert) {
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+
+      await click('[data-test-load-newer-version]');
+      assert.dom('[data-test-refused-save]').doesNotExist();
+      assert.strictEqual(getMonacoContent(), 'from elsewhere');
+      assert.strictEqual(await storedText(), 'from elsewhere');
+
+      await edit('from elsewhere, then me');
+      assert.dom('[data-test-refused-save]').doesNotExist();
+      assert.strictEqual(await storedText(), 'from elsewhere, then me');
+    });
+
+    test('saving over the newer version stores the edits as they are now, and saving works again', async function (assert) {
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+      await edit('my longer edit');
+
+      await click('[data-test-save-over-newer-version]');
+      assert.dom('[data-test-refused-save]').doesNotExist();
+      assert.strictEqual(getMonacoContent(), 'my longer edit');
+      assert.strictEqual(await storedText(), 'my longer edit');
+
+      await edit('my last edit');
+      assert.dom('[data-test-refused-save]').doesNotExist();
+      assert.strictEqual(await storedText(), 'my last edit');
+    });
+
+    test('edits stay in the editor when the newer version cannot be loaded', async function (assert) {
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+
+      interceptFetch(async () => {
+        throw new Error('offline');
+      });
+      try {
+        await click('[data-test-load-newer-version]');
+        await waitFor('[data-test-refused-save-error]');
+      } finally {
+        restoreFetch();
+      }
+      assert.strictEqual(getMonacoContent(), 'my edit');
+      assert
+        .dom('[data-test-load-newer-version]')
+        .isFocused('keyboard focus stays on the button for another try');
+
+      await click('[data-test-load-newer-version]');
+      assert.strictEqual(getMonacoContent(), 'from elsewhere');
+    });
+
+    test('a save made while the one before it is in flight is not refused', async function (assert) {
+      let release = new Deferred<void>();
+      let posts = 0;
+      interceptFetch(async (input, init) => {
+        let response = await originalFetch(input, init);
+        if (init?.method === 'POST' && String(input) === FILE) {
+          posts++;
+          if (posts === 1) {
+            await release.promise;
+          }
+        }
+        return response;
+      });
+      try {
+        setMonacoContent('first');
+        await waitUntil(() => posts === 1);
+        setMonacoContent('second');
+        // long enough for the second autosave to be asked for
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        release.fulfill();
+        await waitUntil(() => posts === 2);
+        await settled();
+      } finally {
+        restoreFetch();
+      }
+      assert.dom('[data-test-refused-save]').doesNotExist();
+      assert.strictEqual(await storedText(), 'second');
+      assert.strictEqual(getMonacoContent(), 'second');
+    });
+
+    test('an edit waiting to be saved is kept when a realm event loads a newer version', async function (assert) {
+      // Only closing the file saves the edits here.
+      getService('environment-service').autoSaveDelayMs = 60_000;
+      let newerVersionRead = false;
+      interceptFetch(async (input, init) => {
+        let response = await originalFetch(input, init);
+        if (String(input) === FILE && (init?.method ?? 'GET') === 'GET') {
+          newerVersionRead ||=
+            (await response.clone().text()) === 'from elsewhere';
+        }
+        return response;
+      });
+      try {
+        setMonacoContent('my edit');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await realm.write('README.txt', 'from elsewhere');
+        await waitUntil(() => newerVersionRead, { timeout: 10_000 });
+        // long enough for the editor to render what was read
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      } finally {
+        restoreFetch();
+      }
+      assert.strictEqual(getMonacoContent(), 'my edit');
+
+      setMonacoContent('my longer edit');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await openFile(OTHER_FILE);
+      await waitFor('[data-test-action-failure-toaster] [role="alert"]');
+      assert.strictEqual(await storedText(), 'from elsewhere');
+
+      await openFile(FILE);
+      await waitFor('[data-test-refused-save]');
+      assert.strictEqual(getMonacoContent(), 'my longer edit');
+    });
+
+    test('a save refused as the file closes keeps the edits, and says so', async function (assert) {
+      getService('environment-service').autoSaveDelayMs = 60_000;
+      await writeSilently('from elsewhere');
+      setMonacoContent('my edit');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await openFile(OTHER_FILE);
+
+      await waitFor('[data-test-action-failure-toaster] [role="alert"]');
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .includesText("Boxel hasn't saved your edits to README.txt");
+      assert.strictEqual(await storedText(), 'from elsewhere');
+
+      await click(
+        [
+          ...document.querySelectorAll(
+            '[data-test-action-failure-toaster] button',
+          ),
+        ].find((button) => button.textContent?.includes('Review edits'))!,
+      );
+      await waitFor('[data-test-refused-save]');
+      assert.strictEqual(getMonacoContent(), 'my edit');
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .doesNotIncludeText('README.txt');
+    });
+
+    test('a file closed with refused edits still showing keeps them', async function (assert) {
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+      await openFile(OTHER_FILE);
+
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .includesText("Boxel hasn't saved your edits to README.txt");
+      await openFile(FILE);
+      assert.dom('[data-test-refused-save]').exists();
+      assert.strictEqual(getMonacoContent(), 'my edit');
+    });
   });
 
   module('when the user lacks write permissions', function (hooks) {

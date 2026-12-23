@@ -29,6 +29,7 @@ import {
   CommandContextName,
   type getCard as GetCardType,
   type Query,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 
 import AccountSwitchFailed from '@cardstack/host/components/matrix/account-switch-failed';
@@ -45,6 +46,7 @@ import type ActionFailuresService from '@cardstack/host/services/action-failures
 import type MarkdownEmbedChooserService from '@cardstack/host/services/markdown-embed-chooser';
 import type MessageService from '@cardstack/host/services/message-service';
 
+import { SourceChangedError } from '../../services/open-file-saves';
 import CardChooserModal from '../card-chooser/modal';
 import FileChooserModal from '../file-chooser/modal';
 import HostToaster from '../host-toaster';
@@ -59,6 +61,11 @@ import PolicyAuditConfirmationModal from './policy-audit-confirmation-modal';
 import type CapabilitiesService from '../../services/capabilities';
 import type CardService from '../../services/card-service';
 import type MatrixService from '../../services/matrix-service';
+
+import type {
+  FileVersion,
+  default as OpenFileSavesService,
+} from '../../services/open-file-saves';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type { SerializedState as OperatorModeSerializedState } from '../../services/operator-mode-state-service';
 import type RealmServerService from '../../services/realm-server';
@@ -102,6 +109,7 @@ export default class OperatorModeContainer extends Component<Signature> {
   @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare matrixService: MatrixService;
+  @service declare private openFileSaves: OpenFileSavesService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private messageService: MessageService;
   @service declare private markdownEmbedChooser: MarkdownEmbedChooserService;
@@ -217,11 +225,24 @@ export default class OperatorModeContainer extends Component<Signature> {
     };
   }
 
-  private saveSource = task(async (url: URL, content: string) => {
-    await this.withTestWaiters(async () => {
-      await this.cardService.saveSource(url, content, 'editor');
-    });
-  });
+  private saveSource = task(
+    async (
+      id: RealmResourceIdentifier,
+      content: string,
+      version: FileVersion,
+    ) => {
+      await this.withTestWaiters(async () => {
+        try {
+          await this.openFileSaves.save(id, content, version);
+        } catch (error) {
+          // The service keeps the text and tells the person.
+          if (!(error instanceof SourceChangedError)) {
+            throw error;
+          }
+        }
+      });
+    },
+  );
 
   private async withTestWaiters<T>(cb: () => Promise<T>) {
     let token = waiter.beginAsync();

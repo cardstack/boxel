@@ -5,7 +5,7 @@ import { service } from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 
 import { parse } from 'date-fns';
-import { keepLatestTask, restartableTask } from 'ember-concurrency';
+import { didCancel, keepLatestTask, task } from 'ember-concurrency';
 import { Resource } from 'ember-modify-based-class-resource';
 
 import {
@@ -19,6 +19,10 @@ import {
 import type CardService from '@cardstack/host/services/card-service';
 import type { SaveType } from '@cardstack/host/services/card-service';
 
+import type {
+  FileVersion,
+  default as OpenFileSavesService,
+} from '@cardstack/host/services/open-file-saves';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
@@ -89,6 +93,17 @@ interface Args {
   };
 }
 
+interface WriteOptions {
+  flushLoader?: boolean;
+  saveType?: SaveType;
+  clientRequestId?: string;
+  // The version the content is based on, when the file may have been read
+  // again since. Defaults to the version loaded now.
+  version?: FileVersion;
+  // Saves over a newer version of the file.
+  overwrite?: boolean;
+}
+
 export interface Loading {
   state: 'loading';
 }
@@ -111,14 +126,11 @@ export interface Ready {
   lastModified: string | undefined;
   realmURL: string;
   size: number; // size in bytes
-  write(
-    content: string,
-    opts?: {
-      flushLoader?: boolean;
-      saveType?: SaveType;
-      clientRequestId?: string;
-    },
-  ): Promise<void>;
+  version: FileVersion;
+  write(content: string, opts?: WriteOptions): Promise<void>;
+  // Replaces edits whose save was refused with the file as it is now. Throws,
+  // keeping the edits, when the file can't be read.
+  loadNewerVersion(): Promise<void>;
   lastModifiedAsDate?: Date;
   isBinary?: boolean;
   writing?: Promise<void>;
@@ -132,6 +144,9 @@ class _FileResource extends Resource<Args> {
   private onRedirect?: ((url: string) => void) | undefined;
   private subscription: { url: string; unsubscribe: () => void } | undefined;
   writing: Promise<void> | undefined;
+  // Set while the next completed read is to replace edits whose save was
+  // refused.
+  private discardRefusedText = false;
 
   @tracked private innerState: FileResource = {
     state: 'loading',
@@ -141,6 +156,7 @@ class _FileResource extends Resource<Args> {
   @service declare private network: NetworkService;
   @service declare private messageService: MessageService;
   @service declare private cardService: CardService;
+  @service declare private openFileSaves: OpenFileSavesService;
   @service declare private recentFilesService: RecentFilesService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
@@ -176,6 +192,9 @@ class _FileResource extends Resource<Args> {
   modify(_positional: never[], named: Args['named']) {
     let { url, onStateChange, onRedirect } = named;
 
+    if (url !== this._url) {
+      this.discardRefusedText = false;
+    }
     this._url = url;
     this.onStateChange = onStateChange;
     this.onRedirect = onRedirect;
@@ -231,11 +250,25 @@ class _FileResource extends Resource<Args> {
   // cancelled response happened to land after the restart's response.
   // Queuing the latest extra perform keeps state writes sequential.
   private read = keepLatestTask(async (opts?: { force?: boolean }) => {
-    let response;
+    let url = this._url;
+    let id = this.network.virtualNetwork.unresolveURL(url);
+    let response: Response;
+    let buffer: ArrayBuffer;
     try {
-      response = await this.network.authedFetch(this._url, {
-        headers: { Accept: SupportedMimeType.CardSource },
-      });
+      // A read that overlaps a save of the same file can answer with the text
+      // from before it, so it waits for the save, and one a save started
+      // during is made again.
+      let lastSave: Promise<void> | undefined;
+      do {
+        lastSave = this.openFileSaves.lastSave(id);
+        await lastSave;
+        response = await this.network.authedFetch(url, {
+          headers: { Accept: SupportedMimeType.CardSource },
+        });
+        buffer = response.ok
+          ? await response.arrayBuffer()
+          : new ArrayBuffer(0);
+      } while (this.openFileSaves.lastSave(id) !== lastSave);
 
       if (!response.ok) {
         log.error(
@@ -243,6 +276,14 @@ class _FileResource extends Resource<Args> {
             response.statusText
           } - ${await response.text()}`,
         );
+        if (response.status === 404 && this.discardRefusedText) {
+          this.endRefusal(id);
+        }
+        // An editor holding refused edits stays open, so they can still be
+        // saved.
+        if (this.isShowingRefusedText(id)) {
+          return;
+        }
         if (response.status === 404) {
           this.updateState({ state: 'not-found', url: rri(this._url) });
         } else {
@@ -251,15 +292,22 @@ class _FileResource extends Resource<Args> {
         return;
       }
     } catch (err: any) {
+      if (didCancel(err)) {
+        throw err;
+      }
       log.error(`Could not get file ${this._url}, err: ${err.message}`);
+      if (this.isShowingRefusedText(id)) {
+        return;
+      }
       this.updateState({ state: 'not-found', url: rri(this._url) });
       return;
     }
 
     let lastModified = response.headers.get('last-modified') || undefined;
+    let etag = response.headers.get('etag') || undefined;
 
     // The short-circuit skips a no-op state update when nothing has changed.
-    // Two guards both have to hold:
+    // Three guards all have to hold:
     //   1. Same URL as the prior state. Last-Modified is only unix-second
     //      precision (formatRFC7231(fileRef.lastModified * 1000) where
     //      fileRef.lastModified is unixTime(Date.now()) in both the
@@ -267,7 +315,9 @@ class _FileResource extends Resource<Args> {
     //      written within the same wall-clock second carry identical
     //      headers — without the URL guard, navigating between such files
     //      would leave innerState pointing at the prior file.
-    //   2. force !== true. An invalidation-driven read passes force: true
+    //   2. Same version as the prior state, for the same reason: a rewrite
+    //      of one file within the second keeps its Last-Modified.
+    //   3. force !== true. An invalidation-driven read passes force: true
     //      because the realm has authoritatively told us the file changed,
     //      which outranks our cached timestamp — same reason same-second
     //      rewrites of the SAME file would otherwise be skipped.
@@ -276,6 +326,7 @@ class _FileResource extends Resource<Args> {
       lastModified &&
       this.innerState.state === 'ready' &&
       this.innerState.url === rri(response.url) &&
+      this.innerState.version.etag === etag &&
       this.innerState.lastModified === lastModified
     ) {
       return;
@@ -287,7 +338,6 @@ class _FileResource extends Resource<Args> {
       throw new Error('Missing x-boxel-realm-url header in response.');
     }
 
-    let buffer = await response.arrayBuffer();
     let size = buffer.byteLength;
     let content = decodeUtf8(buffer);
 
@@ -302,23 +352,67 @@ class _FileResource extends Resource<Args> {
       name: rawName ? decodeURIComponent(rawName) : rawName!,
       size,
       url: rri(response.url),
-      write(
-        content: string,
-        opts?: {
-          flushLoader?: boolean;
-          saveType?: SaveType;
-          clientRequestId?: string;
-        },
-      ) {
+      version: { etag },
+      write(content: string, opts?: WriteOptions) {
         self.writing = self.writeTask
           .unlinked() // If the component which performs this task from within another task is destroyed, for example the "add field" modal, we want this task to continue running
           .perform(this, content, opts);
         return self.writing;
       },
+      loadNewerVersion: () => this.replaceRefusedText(),
     });
+    if (this.discardRefusedText) {
+      this.endRefusal(id);
+    }
 
     this.setSubscription(realmURL, this.onRealmInvalidation);
   });
+
+  private resetLoaderForNewerModule(url: string) {
+    if (
+      hasExecutableExtension(url) &&
+      this.loaderService.loader.isModuleLoaded(url)
+    ) {
+      this.loaderService.resetLoader({
+        clearFetchCache: true,
+        reason: 'file-resource-external-invalidation',
+        codeChange: true,
+      });
+    }
+  }
+
+  private isShowingRefusedText(id: RealmResourceIdentifier): boolean {
+    return (
+      this.innerState.state === 'ready' &&
+      this.openFileSaves.refusedText(id) !== undefined
+    );
+  }
+
+  private endRefusal(id: RealmResourceIdentifier) {
+    this.discardRefusedText = false;
+    this.openFileSaves.discardRefusedText(id);
+  }
+
+  private async replaceRefusedText() {
+    let url = this._url;
+    this.discardRefusedText = true;
+    this.resetLoaderForNewerModule(url);
+    try {
+      await this.read.perform({ force: true });
+    } catch (error) {
+      // A read asked for by a realm event took this one's place, and discards
+      // the edits instead.
+      if (didCancel(error)) {
+        return;
+      }
+      throw error;
+    }
+    let id = this.network.virtualNetwork.unresolveURL(url);
+    if (this.openFileSaves.refusedText(id) !== undefined) {
+      this.discardRefusedText = false;
+      throw new Error(`Could not load the newer version of ${url}`);
+    }
+  }
 
   // Whether a write under this request id leaves this resource needing to
   // re-read its file.
@@ -448,78 +542,76 @@ class _FileResource extends Resource<Args> {
         // body. The store only covers realms it subscribed to (i.e. ones
         // it loaded a card instance from), so code-mode-only browsing of
         // a .gts whose realm has no loaded instance relies on this path.
-        if (
-          hasExecutableExtension(normalizedURL) &&
-          this.loaderService.loader.isModuleLoaded(normalizedURL)
-        ) {
-          this.loaderService.resetLoader({
-            clearFetchCache: true,
-            reason: 'file-resource-external-invalidation',
-            codeChange: true,
-          });
-        }
+        this.resetLoaderForNewerModule(normalizedURL);
         this.read.perform({ force: true });
       }
     }
   };
 
-  writeTask = restartableTask(
-    async (
-      state: Ready,
-      content: string,
-      opts?: {
-        flushLoader?: boolean;
-        saveType?: SaveType;
-        clientRequestId?: string;
-      },
-    ) => {
+  writeTask = task(
+    async (state: Ready, content: string, opts?: WriteOptions) => {
+      // `state` is this resource, whose getters answer for whichever file is
+      // open by the time they are read.
+      let fileURL = this._url;
+      let { url, name, realmURL, write, loadNewerVersion } = state;
+      let version = opts?.version ?? state.version;
       // Capture before saveSource which may call resetLoader(), replacing
       // the loader with a fresh clone that has no loaded modules.
       let moduleWasLoaded =
-        opts?.flushLoader &&
-        this.loaderService.loader.isModuleLoaded(this._url);
-      let response = await this.cardService.saveSource(
-        new URL(this._url),
-        content,
-        opts?.saveType ?? 'editor',
-        {
-          resetLoader: opts?.flushLoader,
-          clientRequestId: opts?.clientRequestId,
-        },
-      );
-      // A rendered card only picks up new code when the store re-establishes
-      // it: a card resource reads the store, not the loader, so flushing the
-      // loader alone leaves an open preview on the superseded class. The
-      // realm's index event drives a second, later pass, but waiting for it
-      // would hold the preview stale until indexing completes — and gating
-      // this pass on the store's realm subscription would withhold it exactly
-      // when a preview is on screen, since an open playground is itself what
-      // subscribes the realm. The moduleWasLoaded gate is the one that
-      // belongs here: a write to a module nothing imported has no rendered
-      // consumers to refresh.
-      if (moduleWasLoaded) {
-        this.store.refreshReferencesForCodeChange('file write', {
-          triggerModule: this._url,
-          realm: state.realmURL,
-        });
-      }
-      if (this.innerState.state === 'not-found') {
-        // TODO think about the "unauthorized" scenario
-        throw new Error(
-          'this should be impossible--we are creating the specified path',
-        );
-      }
-      let size = utf8ByteLength(content);
+        opts?.flushLoader && this.loaderService.loader.isModuleLoaded(fileURL);
+      let onSaved = (response: Response) => {
+        // A rendered card only picks up new code when the store re-establishes
+        // it: a card resource reads the store, not the loader, so flushing the
+        // loader alone leaves an open preview on the superseded class. The
+        // realm's index event drives a second, later pass, but waiting for it
+        // would hold the preview stale until indexing completes — and gating
+        // this pass on the store's realm subscription would withhold it exactly
+        // when a preview is on screen, since an open playground is itself what
+        // subscribes the realm. The moduleWasLoaded gate is the one that
+        // belongs here: a write to a module nothing imported has no rendered
+        // consumers to refresh.
+        if (moduleWasLoaded) {
+          this.store.refreshReferencesForCodeChange('file write', {
+            triggerModule: fileURL,
+            realm: realmURL,
+          });
+        }
+        if (this._url !== fileURL) {
+          return;
+        }
+        if (this.innerState.state === 'not-found') {
+          // TODO think about the "unauthorized" scenario
+          throw new Error(
+            'this should be impossible--we are creating the specified path',
+          );
+        }
+        let size = utf8ByteLength(content);
 
-      this.updateState({
-        state: 'ready',
-        content,
-        lastModified: response.headers.get('last-modified') || undefined,
-        url: state.url,
-        name: state.name,
-        size,
-        write: state.write,
-        realmURL: state.realmURL,
+        this.updateState({
+          state: 'ready',
+          content,
+          lastModified: response.headers.get('last-modified') || undefined,
+          url,
+          name,
+          size,
+          version,
+          write,
+          loadNewerVersion,
+          realmURL,
+        });
+        // The realm names no version when it may have stored something other
+        // than the text it was sent.
+        if (!version.etag) {
+          this.read.perform({ force: true });
+        }
+      };
+      let id = this.network.virtualNetwork.unresolveURL(fileURL);
+      await this.openFileSaves.save(id, content, version, {
+        saveType: opts?.saveType,
+        resetLoader: opts?.flushLoader,
+        clientRequestId: opts?.clientRequestId,
+        overwrite: opts?.overwrite,
+        onSaved,
       });
     },
   );
@@ -569,8 +661,16 @@ class _FileResource extends Resource<Args> {
     return (this.innerState as Ready).realmURL;
   }
 
+  get version() {
+    return (this.innerState as Ready).version;
+  }
+
   get write() {
     return (this.innerState as Ready).write;
+  }
+
+  get loadNewerVersion() {
+    return (this.innerState as Ready).loadNewerVersion;
   }
 }
 
