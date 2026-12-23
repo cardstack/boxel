@@ -329,13 +329,13 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a changed import is listed as a module, and a changed card dep as a difference', async function (assert) {
-    let theme = 'http://other-realm/Theme/1';
+    let theme = 'http://other-realm/Theme/1.json';
     let base = ['@cardstack/base/card-api', `${realm}person`];
     await index(
       card,
       person({
         deps: [...base, `${realm}helpers`, theme],
-        links: [`${theme}.json`],
+        links: [theme],
       }),
     );
     await index(otherCard, person({ deps: [...base, `${realm}helpers`] }));
@@ -343,7 +343,7 @@ module(basename(import.meta.filename), function (hooks) {
     let onlyImports = await compareAfter(async () => {
       await index(
         card,
-        person({ deps: [...converted, theme], links: [`${theme}.json`] }),
+        person({ deps: [...converted, theme], links: [theme] }),
       );
       await index(otherCard, person({ deps: converted }));
     });
@@ -354,7 +354,7 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
 
     let lostCard = await compareAfter(() =>
-      index(card, person({ deps: converted, links: [`${theme}.json`] })),
+      index(card, person({ deps: converted, links: [theme] })),
     );
     assert.false(isUnchanged(lostCard));
     assert.deepEqual(lostCard.changed, [
@@ -401,19 +401,19 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('the spelling of a card the browser read is not a difference', async function (assert) {
-    // The browser's rows spell a linked card differently depending on which
-    // cards the tab had already loaded.
-    let read = `${realm}Person/9`;
+  test('the spelling of a loaded link is not a difference', async function (assert) {
+    // The browser spells a link by its target's id when the tab had loaded the
+    // target, and as the card's file has it otherwise.
+    let read = `${realm}Person/9.json`;
     let asStored = person({
       friend: './9.json',
       deps: [`${realm}person`, read],
-      links: [`${read}.json`],
+      links: [read],
     });
     let asLoaded = person({
       friend: './9',
-      deps: [`${realm}person`, read, `${read}.json`],
-      links: [`${read}.json`],
+      deps: [`${realm}person`, read],
+      links: [read],
     });
     for (let [was, is] of [
       [asStored, asLoaded],
@@ -424,6 +424,22 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(isUnchanged(comparison), describeComparison(comparison));
       assert.deepEqual(comparison.modules, []);
     }
+
+    // A dep is matched exactly when a card changes, so its spelling counts.
+    let bare = read.replace(/\.json$/, '');
+    let respelledDep = await compareAfter(() =>
+      index(card, { ...asStored, deps: [`${realm}person`, bare] }),
+    );
+    assert.deepEqual(respelledDep.changed, [
+      {
+        url: card,
+        differences: [
+          { column: 'deps', path: '', url: read },
+          { column: 'deps', path: '', url: bare },
+        ],
+      },
+    ]);
+    await index(card, asStored);
 
     let otherFriend = await compareAfter(() =>
       index(card, { ...asStored, friend: './8' }),

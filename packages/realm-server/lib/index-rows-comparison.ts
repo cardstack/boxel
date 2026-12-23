@@ -146,11 +146,13 @@ export async function readIndexRows(
   };
 }
 
-// The rows' deps that name a card or a file. A card is spelled with `.json`,
-// or without an extension as a module is, so the index says which one a dep
-// is: it holds a row for each card and file of every realm on the server, and
-// a module's row is under its URL with the extension. A link's target is a
-// card or file with or without a row, since the link can be broken.
+// The rows' deps that name a card or a file. A module is spelled without its
+// extension, but its last segment can still hold a dot, as a package's version
+// does, so the index says which a dep is: it holds a row for each card and file
+// of every realm on the server, and a module's row is under its URL with the
+// extension. A card spelled without its `.json` counts as a card, so an indexer
+// that starts doing that shows as a difference and not as a module. A link's
+// target is a card or file with or without a row, since the link can be broken.
 async function cardAndFileDeps(
   dbAdapter: DBAdapter,
   rows: CardRow[],
