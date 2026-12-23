@@ -746,10 +746,10 @@ module(basename(import.meta.filename), function () {
           '*': ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        moduleCompiler: async (source, debugFilename, identity) => {
+        moduleCompiler: async (source, debugFilename, identity, hooks) => {
           inFlight.add(debugFilename);
           try {
-            return await pool.compile(source, debugFilename, identity);
+            return await pool.compile(source, debugFilename, identity, hooks);
           } finally {
             inFlight.delete(debugFilename);
           }

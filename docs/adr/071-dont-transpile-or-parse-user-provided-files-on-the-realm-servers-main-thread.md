@@ -42,13 +42,19 @@ thread. It MUST do that work on a worker thread instead.
 The threads that do this work MUST form a pool with a fixed maximum size,
 shared by every realm the process serves. Work that arrives while every thread
 is busy MUST wait in a queue, and MUST NOT start a thread beyond the maximum.
-Threads SHOULD start on demand.
+Threads SHOULD start on demand, and SHOULD exit once they have been idle for a
+while, since a thread keeps the memory of the largest file it handled. Each
+thread SHOULD have a heap limit of its own. Work waiting for a thread, or
+running on one, MUST NOT hold a database connection, or a queue of compiles
+can take every connection from requests that compile nothing.
 
 ### 1.4. A thread changes where work runs, not its outcome
 
 A transpile or parse on a thread MUST give the caller the same result, and the
 same error, as running it in-process would. A thread that dies MUST fail only
-the work it was running.
+the work it was running. Work on a thread MUST have a time limit: work that
+runs past it MUST stop its thread and fail with an error naming the file, so
+work that never ends can't hold a thread for the life of the process.
 
 ### 1.5. Collect facts during the compile
 

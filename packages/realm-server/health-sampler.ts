@@ -12,6 +12,7 @@ import {
 } from './prerender/heap-telemetry.ts';
 import { realmEventDispatcher } from './realm-event-dispatcher.ts';
 import type { SessionStats } from '@cardstack/postgres';
+import type { ModuleCompilePoolWindowStats } from './lib/module-compile-pool.ts';
 
 // Periodically samples the realm-server process's event-loop health, in-flight
 // search count, and heap usage, emitting a `realm:health` line every interval.
@@ -61,6 +62,9 @@ export interface HealthSamplerOptions {
   // its own connection, since a query would block this synchronous line and a
   // pooled connection is what a starved pool cannot give it.
   sessionStats?: () => SessionStats | undefined;
+  // The module compile threads' state at the sample, and what their queue did
+  // since the last one. Each call starts a new window.
+  compilePoolStats?: () => ModuleCompilePoolWindowStats;
 }
 
 export function startHealthSampler(
@@ -102,13 +106,24 @@ export function startHealthSampler(
     let heap = heapTelemetry();
     let connections = opts.connectionStats?.();
     let sessions = opts.sessionStats?.();
-    // Module compiles finished in this window, with their wall times. A large
-    // compile's transform runs on this thread, so lag that matches
-    // `transpileMs` was most likely spent compiling, not waiting on searches or
-    // the database. The times are wall time, not time the thread was held:
-    // overlapping compiles each count their whole span, so `total` can exceed
-    // the window. Read it beside `eventLoopLagMs`, not instead of it.
+    // Module compiles finished in this window, with their wall times from
+    // the moment each got a compile thread, so time spent waiting for one is
+    // left out. Compiles run on the compile threads (ADR 071), so
+    // `transpileMs` says how busy they were, not how long this thread was
+    // held: lag that rises with it points at the work around a compile, such
+    // as reading the source or writing the cache, not at the transform.
+    // Overlapping compiles each count their whole span, so `total` can exceed
+    // the window.
+    //
+    // `compileThreads` is busy/started threads at the sample. `compileQueued`
+    // is how many compiles were waiting for a thread then, `compileQueuedMax`
+    // the most that waited at once in the window, and `compileWaitMsMax` the
+    // longest any compile that got a thread in the window had waited for it:
+    // a wait that climbs means the pool is too small for the load.
+    // `compileThreadFailures` counts compiles failed because their thread
+    // died, ran out of memory or ran past the time limit.
     let compiles = takeModuleCompileStats();
+    let compilePool = opts.compilePoolStats?.();
     // The realm event line toward synapse. `realmEventQueueAgeMs` is how long
     // the oldest event still waiting to start has waited — the delay a
     // subscriber sees on top of the send itself — and is the number to alert
@@ -136,6 +151,13 @@ export function startHealthSampler(
           : '') +
         `transpiles=${compiles.count} ` +
         `transpileMs(total/max)=${compiles.totalMs.toFixed(0)}/${compiles.maxMs.toFixed(0)} ` +
+        (compilePool
+          ? `compileThreads=${compilePool.busyThreads}/${compilePool.threads} ` +
+            `compileQueued=${compilePool.queued} ` +
+            `compileQueuedMax=${compilePool.queuedMax} ` +
+            `compileWaitMsMax=${compilePool.waitMsMax.toFixed(0)} ` +
+            `compileThreadFailures=${compilePool.threadFailures} `
+          : '') +
         `realmEventsQueued=${realmEvents.queuedEvents} ` +
         `realmEventQueuedKB=${(realmEvents.queuedBytes / 1024).toFixed(0)} ` +
         `realmEventQueueAgeMs=${realmEvents.oldestQueuedMs.toFixed(0)} ` +

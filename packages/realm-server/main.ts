@@ -770,10 +770,14 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // before a search storm — not only inside saturation windows.
   // The session table is read on a connection of its own, outside the pool,
   // so a starved pool cannot silence the reading that explains it.
+  // Compiles every mounted realm's modules on worker threads, so a large
+  // module's compile holds up only its own request.
+  let moduleCompilePool = new ModuleCompilePool();
   let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
     sessionStats: sessionSampling.latest,
+    compilePoolStats: () => moduleCompilePool.takeStats(),
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;
@@ -865,10 +869,6 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
       `Could not compute the transpiler identity; cached module compiles are checked against TRANSPILE_VERSION alone: ${String(e)}`,
     );
   }
-
-  // Compiles every mounted realm's modules on worker threads, so a large
-  // module's compile holds up only its own request.
-  let moduleCompilePool = new ModuleCompilePool();
 
   if (SKIP_MODULES_CACHE_CLEAR_ON_STARTUP) {
     log.info('Skipping modules cache clear on startup (opted out via env)');

@@ -1639,6 +1639,10 @@ const CACHE_MISS_VALUE = 'miss';
 // a second transpile before the winner finishes.
 const MODULE_TRANSPILE_CACHE_TABLE = 'module_transpile_cache';
 const COALESCE_NOTIFY_WAIT_MS = 180_000;
+// How long a coordinated compile's lease outlives a holder that stops
+// renewing it. The holder renews every third of this while it compiles, so
+// it bounds only how long a holder that died keeps its peers waiting.
+const TRANSPILE_LEASE_MS = 30_000;
 
 // Smallest batch write that takes a hold on its realm's render lane. Below
 // this the write is over in well under the time a render pass takes to start,
@@ -14423,9 +14427,12 @@ export class Realm {
   //   1. read module_transpile_cache — a peer (or this process on a
   //      prior request that fell out of the in-memory cache) may have
   //      already produced the bytes; just return them.
-  //   2. (with coordinator) tryAcquireAndRun: winner re-reads the DB,
+  //   2. (with coordinator) tryLeaseAndRun: winner re-reads the DB,
   //      transpiles on miss, persists to module_transpile_cache, and
-  //      emits NOTIFY before commit; losers waitForKey + re-read.
+  //      releases its lease with a NOTIFY; losers waitForKey + re-read.
+  //      The lease holds no database connection while the compile waits
+  //      for a compile thread and runs, so a queue of compiles can't empty
+  //      the pool under requests that compile nothing.
   //   3. (no coordinator, or loser fell through) run #materializeAndTranspile
   //      directly. The L2 DB write still happens — sqlite deployments
   //      simply skip the cross-process coalesce.
@@ -14482,17 +14489,14 @@ export class Realm {
     }
 
     let coalesceKey = `transpile|${this.url}|${canonicalPath}`;
-    let attempt = await coordinator.tryAcquireAndRun(
+    let attempt = await coordinator.tryLeaseAndRun(
       coalesceKey,
-      async (querier) => {
+      TRANSPILE_LEASE_MS,
+      async () => {
         // Winner path: a peer may have written between our miss and our
-        // lock acquisition; re-read so we don't redo their work AND
-        // refresh our captured generation in case a tombstone landed.
-        // Run the re-read and the persist on the coordinator's pinned
-        // querier so this whole coordinated transpile holds exactly one
-        // pool connection — the lock connection — rather than pinning it
-        // and then checking out more for these queries.
-        let recheck = await this.#readTranspileCacheRow(canonicalPath, querier);
+        // claim; re-read so we don't redo their work AND refresh our
+        // captured generation in case a tombstone landed.
+        let recheck = await this.#readTranspileCacheRow(canonicalPath);
         if (recheck?.result && recheck.result.headers.etag === etag) {
           return recheck.result;
         }
@@ -14501,7 +14505,6 @@ export class Realm {
           canonicalPath,
           result,
           recheck?.generation ?? 0,
-          querier,
         );
         return result;
       },
@@ -14532,19 +14535,14 @@ export class Realm {
     return result;
   }
 
-  async #readTranspileCacheRow(
-    canonicalPath: string,
-    // When provided (winner path), reads run on the coordinator's pinned
-    // lock connection; otherwise they fall back to the shared pool.
-    querier?: Querier,
-  ): Promise<
+  async #readTranspileCacheRow(canonicalPath: string): Promise<
     | {
         result?: ModuleTranspileResult;
         generation: number;
       }
     | undefined
   > {
-    let runQuery = querier ?? dbAdapterQuerier(this.#dbAdapter);
+    let runQuery = dbAdapterQuerier(this.#dbAdapter);
     let rows = (await runQuery([
       'SELECT body, headers, dependency_keys, generation',
       'FROM',
@@ -14620,27 +14618,9 @@ export class Realm {
     canonicalPath: string,
     result: ModuleTranspileResult,
     capturedGeneration: number,
-    // When provided (winner path), the UPSERT runs on the coordinator's
-    // pinned lock connection — so it commits with the lock + NOTIFY and
-    // doesn't check out a second pool client. Otherwise it falls back to
-    // the shared pool, autocommitting on its own connection.
-    querier?: Querier,
   ): Promise<void> {
-    let runQuery = querier ?? dbAdapterQuerier(this.#dbAdapter);
-    // On the pinned-querier path this UPSERT runs inside the
-    // coordinator's lock transaction. L2 persistence is best-effort, but
-    // a pg error here would abort that transaction and break the
-    // coordinator's following pg_notify + COMMIT — failing a request that
-    // could otherwise serve the already-transpiled bytes. Wrap the write
-    // in a savepoint so a failure rolls back just this statement and
-    // leaves the enclosing transaction usable. On the shared adapter each
-    // query autocommits on its own connection, so no savepoint is needed.
-    let inLockTransaction = querier != null;
-    const savepoint = 'transpile_cache_write';
+    let runQuery = dbAdapterQuerier(this.#dbAdapter);
     try {
-      if (inLockTransaction) {
-        await runQuery([`SAVEPOINT ${savepoint}`]);
-      }
       // INSERT a row at `capturedGeneration`. On conflict, UPDATE only
       // if the row's current generation is still <= capturedGeneration.
       // If an invalidate has tombstoned-and-bumped the row past that
@@ -14682,25 +14662,11 @@ export class Realm {
         'created_at = EXCLUDED.created_at',
         `WHERE ${MODULE_TRANSPILE_CACHE_TABLE}.generation <= EXCLUDED.generation`,
       ]);
-      if (inLockTransaction) {
-        await runQuery([`RELEASE SAVEPOINT ${savepoint}`]);
-      }
     } catch (err: unknown) {
       // L2 persistence is best-effort. A transient pg failure must not
       // break the response the caller is about to serve — they already
       // have the bytes in memory. Log and move on; the next reader will
       // re-try the write.
-      if (inLockTransaction) {
-        // Roll back just the failed write so the coordinator's enclosing
-        // lock transaction stays usable for its pg_notify + COMMIT.
-        try {
-          await runQuery([`ROLLBACK TO SAVEPOINT ${savepoint}`]);
-        } catch (rollbackErr: unknown) {
-          this.#log.warn(
-            `ROLLBACK TO SAVEPOINT after ${MODULE_TRANSPILE_CACHE_TABLE} write failure failed for ${this.url}${canonicalPath}: ${String(rollbackErr)}`,
-          );
-        }
-      }
       this.#log.warn(
         `${MODULE_TRANSPILE_CACHE_TABLE} insert failed for ${this.url}${canonicalPath}: ${String(err)}`,
       );
@@ -14840,10 +14806,7 @@ export class Realm {
     //
     // Nothing below reads the realm's own record of the path — the validator
     // is built from the file itself — so the read is told to leave that row
-    // alone. Here that is a requirement and not a saving: a coordinated
-    // compile runs this inside a window where it holds one pool connection
-    // pinned, and a second checkout from inside that window is what the
-    // coordination exists to prevent.
+    // alone, which saves a query on every compile.
     let stored = await this.#readStoredSource(caller, fileRef.path, {
       skipStoredFileMeta: true,
       route: byteRoute('module'),
@@ -14880,6 +14843,10 @@ export class Realm {
     let transpiled: string;
     let importSpecifiers: string[];
     let compileStart = 0;
+    // When the compile itself began. The realm server's compile threads move
+    // it past `compileStart` by however long the module waited for a free
+    // thread; the in-process compiler starts at once.
+    let startedAt = 0;
     try {
       // Force an absolute path so babel's internal path.resolve doesn't depend
       // on process.cwd(), which differs between node and browser shims and was
@@ -14894,6 +14861,7 @@ export class Realm {
       }
       this.#transpileCallCount += 1;
       compileStart = performance.now();
+      startedAt = compileStart;
       // The module's exported classes are tagged with its canonical
       // identifier, without the executable extension.
       // Called without a receiver, so a compile error's stack names the
@@ -14907,15 +14875,24 @@ export class Realm {
             this.#canonicalPaths.fileRRI(fileRef.path),
           ),
         },
+        {
+          onStart: () => {
+            startedAt = performance.now();
+          },
+        },
       ));
     } catch (err: any) {
       // A compile that fails can hold the thread as long as one that
       // succeeds, so it is recorded too. Nothing is recorded when the failure
       // came before the compile started.
       if (compileStart > 0) {
-        this.#recordCompile(canonicalPath, source.length, compileStart, {
-          failed: true,
-        });
+        this.#recordCompile(
+          canonicalPath,
+          source.length,
+          compileStart,
+          startedAt,
+          { failed: true },
+        );
       }
       let cardError =
         err instanceof CardError
@@ -14949,7 +14926,7 @@ export class Realm {
       this.paths,
       this.#virtualNetwork,
     );
-    this.#recordCompile(canonicalPath, source.length, compileStart);
+    this.#recordCompile(canonicalPath, source.length, compileStart, startedAt);
 
     return {
       kind: 'module',
@@ -14960,25 +14937,29 @@ export class Realm {
     };
   }
 
-  // Record one real compile: the wall time from the start of the transpile
-  // through the dependency keys of its output, or to the point where the
-  // transpile threw. With the in-process compiler the transform runs on the
-  // calling thread, so for a large module this is about how long the compile
-  // kept the process from answering anything else. With the realm server's
-  // compile threads it is how long the module's request waited, including any
-  // wait for a free thread. Logged at info when it is long enough to be felt.
-  // `sourceChars` is the decoded source's length in UTF-16 code units, not its
-  // size on disk.
+  // Record one real compile. `ms` is the wall time from the start of the
+  // compile itself through the dependency keys of its output, or to the point
+  // where the compile threw; `waitMs` is how long the module waited for a free
+  // compile thread before that, and is 0 with the in-process compiler. With
+  // the in-process compiler the transform runs on the calling thread, so for a
+  // large module `ms` is about how long the compile kept the process from
+  // answering anything else. The compile durations the health line reports
+  // count `ms` only. Logged at info when the module's request waited long
+  // enough, in all, to be felt. `sourceChars` is the decoded source's length
+  // in UTF-16 code units, not its size on disk.
   #recordCompile(
     canonicalPath: string,
     sourceChars: number,
-    start: number,
+    requestedAt: number,
+    startedAt: number,
     opts: { failed?: boolean } = {},
   ) {
-    let durationMs = performance.now() - start;
+    let now = performance.now();
+    let durationMs = now - startedAt;
+    let waitMs = startedAt - requestedAt;
     recordModuleCompile(durationMs);
-    let line = `${opts.failed ? 'compile failed' : 'compiled'} ${canonicalPath} sourceChars=${sourceChars} ms=${Math.round(durationMs)}`;
-    if (durationMs >= SLOW_MODULE_COMPILE_MS) {
+    let line = `${opts.failed ? 'compile failed' : 'compiled'} ${canonicalPath} sourceChars=${sourceChars} ms=${Math.round(durationMs)} waitMs=${Math.round(waitMs)}`;
+    if (now - requestedAt >= SLOW_MODULE_COMPILE_MS) {
       this.#compileLog.info(line);
     } else {
       this.#compileLog.debug(line);

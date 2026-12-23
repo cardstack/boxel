@@ -106,10 +106,13 @@ export interface CompiledModule {
 
 // Compiles a module's source. The realm server supplies one that runs
 // `transpileModule` on a worker thread; everywhere else calls it directly.
+// A compiler that queues compiles calls `hooks.onStart` when this one leaves
+// the queue and starts; one that doesn't queue may not call it.
 export type ModuleCompiler = (
   content: string,
   debugFilename: string,
   identity?: { moduleIdentifier: string },
+  hooks?: { onStart?: () => void },
 ) => Promise<CompiledModule>;
 
 // Records the specifiers of the compiled module's declarations, read off the
