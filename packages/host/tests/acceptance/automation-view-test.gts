@@ -1346,7 +1346,7 @@ module('Acceptance | automation view', function (hooks) {
       [
         { state: 'paused', pauseReason: 'too-many-files' },
         'Paused',
-        'Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to 10,000 files in one folder, and 25,000 files in all. Boxel runs nothing until a realm administrator deletes files the automation created, changes the automation so that the automation creates fewer files, and resumes the automation.',
+        'Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to 10,000 files in one folder, and 25,000 files in all. A realm administrator can resume the automation after deleting enough of the files the automation created to bring the automation under both limits. Changing the automation so that the automation creates fewer files keeps the automation from pausing again.',
       ],
       [
         { state: 'waiting-for-credits', pauseReason: null },
