@@ -147,7 +147,7 @@ A module may export any number of definitions, and a class doesn't have to be ex
 
 The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
 
-The second argument of `enumField` is an object literal with no spread. Its `displayName` follows the same rule as a class's, and its `options` may be any JavaScript.
+The second argument of `enumField` is an object literal with no spread. Its `displayName` and `icon` follow the same rules as a class's, and its `options` may be any JavaScript.
 
 ```ts
 export const Priority = markDefinition(
@@ -239,7 +239,7 @@ export class Order extends CardDef {
 
 ### `non-literal-display-name`
 
-`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName`.
+`static displayName`, and the `displayName` of an `enumField`, is a string literal. A definition without one inherits its parent's. An `enumField` whose second argument is a variable or holds a spread gets this code too, because the parser can't tell whether it sets a `displayName` or an `icon`.
 
 **Allowed**
 
@@ -263,7 +263,7 @@ export class Invoice extends CardDef {
 
 ### `non-literal-icon`
 
-`static icon` is the name of a component. The best custom icon is a template in the module that holds one `<svg>` of fixed markup, because its markup can be read without rendering it. An icon imported from `@cardstack/boxel-icons` is written the same way. A template written inline or a call isn't a name, so it is rejected. So is a string, which doesn't work as an icon in the browser either.
+`static icon`, and the `icon` of an `enumField`, is the name of a component. The best custom icon is a constant that holds a template with one `<svg>` of fixed markup, because its markup can be read without rendering it. That means only SVG elements, with no `{{…}}`, component, HTML, `<style>` or `<script>` inside. Any other component is allowed too, but has to be rendered. Icons imported from `@cardstack/boxel-icons` are already in the fixed form. A template written inline or a call isn't a name, so it is rejected. So is a string, which doesn't work as an icon in the browser either.
 
 **Allowed**
 
