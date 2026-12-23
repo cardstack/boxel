@@ -80,6 +80,10 @@ export type GetMenuItemParams = {
   // item goes to (the instance's JSON in the playground, the definition
   // module in the preview), which needs read access to that file's realm.
   canOpenInCodeMode?: boolean;
+  // Set by the host when the playground's card is defined somewhere other than
+  // the definition code mode has open, such as a subclass, and code mode can
+  // open that module.
+  canOpenDefinitionInCodeMode?: boolean;
 } & MenuContext;
 
 function makeWorkspacePinItem(
@@ -115,6 +119,28 @@ function makeHistoryItem(
     action: () =>
       new OpenCardHistoryTool(params.toolContext).execute({ cardId }),
     icon: HistoryIcon,
+  };
+}
+
+// Opens the module that defines the card, with the card's class selected so a
+// module declaring several things inspects the right one.
+function makeOpenDefinitionItem(
+  card: CardDef,
+  params: GetMenuItemParams,
+  label: string,
+): MenuItemOptions | undefined {
+  let codeRef = resolveAdoptsFrom(card);
+  if (!codeRef) {
+    return undefined;
+  }
+  return {
+    label,
+    action: async () => {
+      await new UpdateCodePathWithSelectionTool(params.toolContext).execute({
+        codeRef,
+      });
+    },
+    icon: CodeIcon,
   };
 }
 
@@ -253,19 +279,11 @@ export function getDefaultCardMenuItems(
     });
   }
   if (params.menuContext === 'code-mode-preview') {
-    // Opens the module that defines the previewed instance, with the card's
-    // class selected so a module declaring several things inspects the right one.
-    let definition = resolveAdoptsFrom(card);
-    if (definition && params.canOpenInCodeMode) {
-      menuItems.push({
-        label: 'Open in Code Mode',
-        action: async () => {
-          await new UpdateCodePathWithSelectionTool(params.toolContext).execute(
-            { codeRef: definition },
-          );
-        },
-        icon: CodeIcon,
-      });
+    let definitionItem = params.canOpenInCodeMode
+      ? makeOpenDefinitionItem(card, params, 'Open in Code Mode')
+      : undefined;
+    if (definitionItem) {
+      menuItems.push(definitionItem);
     }
     let historyItem = makeHistoryItem(card, params);
     if (historyItem) {
@@ -300,6 +318,12 @@ export function getDefaultCardMenuItems(
         },
         icon: CodeIcon,
       });
+    }
+    let definitionItem = params.canOpenDefinitionInCodeMode
+      ? makeOpenDefinitionItem(card, params, 'Open Definition in Code Mode')
+      : undefined;
+    if (definitionItem) {
+      menuItems.push(definitionItem);
     }
     menuItems = [...menuItems, ...getSampleDataMenuItems(card, params)];
     if (cardId && !isWorkspaceIndexCard(card)) {

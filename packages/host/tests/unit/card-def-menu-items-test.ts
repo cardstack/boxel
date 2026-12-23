@@ -445,6 +445,33 @@ module('Unit | CardDef menu items', function (hooks) {
     );
   });
 
+  test('code-mode-playground offers the definition only when the host says code mode can open it', function (assert: Assert) {
+    let card = new DummyCard(
+      'https://example.com/realm/SpecialAuthor/card-6',
+      'Six',
+    ) as unknown as CardDef;
+    (card as any)[meta] = {
+      adoptsFrom: { module: '../special-author', name: 'SpecialAuthor' },
+    };
+    let labelsWith = (canOpenDefinitionInCodeMode: boolean) =>
+      getDefaultCardMenuItems(card, {
+        canEdit: true,
+        cardCrudFunctions: {},
+        menuContext: 'code-mode-playground',
+        toolContext: {} as any,
+        format: 'isolated',
+        canOpenInCodeMode: true,
+        canOpenDefinitionInCodeMode,
+      }).map((i: MenuItemOptions) => i.label);
+
+    assert.true(labelsWith(true).includes('Open Definition in Code Mode'));
+    assert.false(labelsWith(false).includes('Open Definition in Code Mode'));
+    assert.true(
+      labelsWith(false).includes('Open in Code Mode'),
+      'the instance JSON is offered either way',
+    );
+  });
+
   test('code-mode-preview offers Open in Code Mode for the definition module only when code mode can open it', function (assert: Assert) {
     let card = new DummyCard(
       'https://example.com/realm/Author/card-5',
