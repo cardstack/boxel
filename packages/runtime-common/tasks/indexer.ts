@@ -9,8 +9,19 @@ import {
   incrementalCompletionThatFits,
   userIdFromUsername,
   fetchUserPermissions,
+  realmPolicyCardNamed,
   type RealmPermissions,
 } from '../index.ts';
+import { notePubliclyReadablePrerenderPolicyFingerprint } from '../publicly-readable-prerender.ts';
+import {
+  addExplicitParens,
+  param,
+  query,
+  separatedByCommas,
+  type Expression,
+} from '../expression.ts';
+import type { DBAdapter } from '../db.ts';
+import type { VirtualNetwork } from '../virtual-network.ts';
 import {
   handedOffResult,
   systemInitiatedPriority,
@@ -937,6 +948,12 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       startedAt,
       committedAt: currentRun.committedAt,
     });
+    await notePubliclyReadablePrerenderAccessChanges({
+      dbAdapter,
+      virtualNetwork,
+      invalidations,
+      log,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed from-scratch indexing for realm ${
@@ -1237,6 +1254,12 @@ const incrementalIndex: Task<
       startedAt,
       committedAt: currentRun.committedAt,
     });
+    await notePubliclyReadablePrerenderAccessChanges({
+      dbAdapter,
+      virtualNetwork,
+      invalidations,
+      log,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
@@ -1531,4 +1554,121 @@ export function ensureRealmOwnerPermissions(
   existing.add('realm-owner');
   next[realmURL] = [...existing];
   return next;
+}
+
+// After an index pass commits: what a visitor who isn't signed in may read in a
+// realm with a host URL changes with the realm's `realm.json` and with the
+// policy card it names, which can be stored in another realm. So when a pass
+// indexed either for some such realm, the content the index now holds for both
+// is recorded, and where it differs from what was recorded before, the realm's
+// publicly readable prerender epoch is bumped: its publicly readable prerenders
+// stop being served, and the reconcile sweep renders them again (see
+// `publicly-readable-prerender.ts`). A pass that indexed them with the content
+// they already had, as a from-scratch pass does, bumps nothing. The realm's
+// public permission row is followed by a database trigger instead.
+//
+// Best-effort: a failure is logged and the pass's result stands. So the
+// every-minute reconcile sweep runs this too, with no `invalidations`, over
+// every hosted realm: a change a pass committed but whose check here failed,
+// or never ran because the worker stopped, moves the epoch within a minute.
+export async function notePubliclyReadablePrerenderAccessChanges({
+  dbAdapter,
+  virtualNetwork,
+  invalidations,
+  log,
+}: {
+  dbAdapter: DBAdapter;
+  virtualNetwork: VirtualNetwork;
+  invalidations?: string[];
+  log: { warn: (message: string) => void; info: (message: string) => void };
+}): Promise<void> {
+  if (dbAdapter.kind !== 'pg' || invalidations?.length === 0) {
+    return;
+  }
+  try {
+    let indexed = invalidations
+      ? new Set(
+          invalidations.flatMap((url) => [url, url.replace(/\.json$/, '')]),
+        )
+      : undefined;
+    let hosted = (await query(dbAdapter, [
+      `SELECT hosted.realm_url, i.pristine_doc, i.source_content_hash
+         FROM (
+           SELECT DISTINCT r.url AS realm_url
+             FROM realm_host_urls h
+             JOIN realm_registry r ON r.id = h.realm_id
+         ) hosted
+         LEFT JOIN boxel_index i
+           ON i.realm_url = hosted.realm_url
+          AND i.url = hosted.realm_url || 'realm.json'
+          AND i.type = 'instance'
+          AND i.is_deleted IS NOT TRUE`,
+    ])) as {
+      realm_url: string;
+      pristine_doc: { attributes?: { policy?: unknown } } | null;
+      source_content_hash: string | null;
+    }[];
+    let checked = hosted.flatMap(
+      ({ realm_url, pristine_doc, source_content_hash }) => {
+        let configURL = new URL('realm.json', realm_url).href;
+        let policyCard = realmPolicyCardNamed(
+          pristine_doc?.attributes?.policy,
+          virtualNetwork,
+        );
+        if (
+          indexed &&
+          !indexed.has(configURL) &&
+          (policyCard === undefined || !indexed.has(policyCard))
+        ) {
+          return [];
+        }
+        return [{ realm_url, source_content_hash, policyCard }];
+      },
+    );
+    let policyCards = [
+      ...new Set(
+        checked.flatMap(({ policyCard }) =>
+          policyCard === undefined ? [] : [`${policyCard}.json`],
+        ),
+      ),
+    ];
+    let policyHashes = new Map<string, string | null>();
+    if (policyCards.length > 0) {
+      let rows = (await query(dbAdapter, [
+        `SELECT url, source_content_hash FROM boxel_index WHERE type = 'instance' AND is_deleted IS NOT TRUE AND url IN`,
+        ...(addExplicitParens(
+          separatedByCommas(
+            policyCards.map((url) => [param(url)]),
+          ) as Expression,
+        ) as Expression),
+      ])) as { url: string; source_content_hash: string | null }[];
+      for (let row of rows) {
+        policyHashes.set(row.url, row.source_content_hash);
+      }
+    }
+    for (let { realm_url, source_content_hash, policyCard } of checked) {
+      let fingerprint = JSON.stringify([
+        source_content_hash,
+        policyCard ?? null,
+        policyCard === undefined
+          ? null
+          : (policyHashes.get(`${policyCard}.json`) ?? null),
+      ]);
+      if (
+        await notePubliclyReadablePrerenderPolicyFingerprint(
+          dbAdapter,
+          realm_url,
+          fingerprint,
+        )
+      ) {
+        log.info(
+          `what a visitor who isn't signed in may read in ${realm_url} may have changed, so its publicly readable prerenders are rendered again`,
+        );
+      }
+    }
+  } catch (e) {
+    log.warn(
+      `could not tell whether this pass changed what a visitor who isn't signed in may read in a realm with a host URL: ${(e as Error)?.message}`,
+    );
+  }
 }
