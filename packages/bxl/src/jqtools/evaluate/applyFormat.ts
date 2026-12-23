@@ -2,7 +2,12 @@ import type { FormatAst } from '../parser/AST.ts';
 import { JqEvaluateError } from '../errors.ts';
 import { notDefinedError } from './evaluateErrors.ts';
 import { toString, Type, typeOf } from './utils/utils.ts';
-import { chargeAllocation, chargeWork, sizeOfString } from './runtimeState.ts';
+import {
+  chargeAllocation,
+  chargeJsonEncoding,
+  chargeWork,
+  sizeOfString,
+} from './runtimeState.ts';
 
 // For each format that can make its output much larger than its input, or
 // that loops over its input in JavaScript, the most characters it can write
@@ -48,6 +53,7 @@ function typeDescription(value: unknown): string {
 }
 
 function jsonEncode(value: unknown): string {
+  chargeJsonEncoding(value);
   const encoded = JSON.stringify(value);
   return encoded ?? 'null';
 }

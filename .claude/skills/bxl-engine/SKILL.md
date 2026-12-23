@@ -121,7 +121,9 @@ their defaults:
   or over a count its arguments give, calls `chargeWork` so it spends the
   step budget in proportion: deep comparison, `indices`, the Excel
   combinatorics, and the jstat routines (`bridge/jstat-metering.ts`). A
-  native sort calls `chargeSort` first, for about n·log2(n) comparisons.
+  native sort calls `chargeSort` first, for about n·log2(n) comparisons;
+  array subtraction and `contains` charge a unit per comparison they may
+  make.
 - **Regex runs on re2js** (`utils/regex.ts`), which matches in linear time,
   so a match is charged before it runs at
   `ceil((length + 1) × programSize / 4)` units, and the clock is checked
@@ -150,7 +152,10 @@ their defaults:
   `(?s:...)` group still excludes line terminators.
 - **Formats are charged before they run** (`applyFormat.ts`), for the most
   characters they can write per character read and the time they take per
-  character: `@uri` writes up to nine.
+  character: `@uri` writes up to nine. JSON encoding (`tojson`, `tostring`,
+  `@json`, `@text`) calls `chargeJsonEncoding`, which measures the output
+  exactly, escapes included, when six times the value's size could pass
+  `maxAllocation`.
 - **The fuzz suite is the check.** `tests/unit/runtime-budget-fuzz-cli.ts`
   runs every registered native builtin with hostile arguments, generated
   programs, and a fixed list of attacks, in a child process with a 512 MB

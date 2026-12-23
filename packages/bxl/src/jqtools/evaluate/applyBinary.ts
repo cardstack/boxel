@@ -35,6 +35,7 @@ import {
   chargeAllocation,
   chargeConcatenated,
   chargeCreated,
+  chargeWork,
   checkRuntimeBudget,
   sizeOfStringArray,
 } from './runtimeState.ts';
@@ -127,14 +128,15 @@ export function applyNormalBinaryOperator(
         case Type.number:
           return left - right;
         case Type.array:
-          // Set subtraction
+          // Set subtraction, charged a work unit for each comparison it
+          // may make, as a native sort is.
           return chargeCreated(
-            left.filter(
-              (leftItem: any) =>
-                !right.some(
-                  (rightItem: any) => compare(leftItem, rightItem) === 0,
-                ),
-            ),
+            left.filter((leftItem: any) => {
+              chargeWork(right.length);
+              return !right.some(
+                (rightItem: any) => compare(leftItem, rightItem) === 0,
+              );
+            }),
           );
         default:
           throw cannotApplyOperatorToError(op, left, right);

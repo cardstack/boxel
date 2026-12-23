@@ -4,6 +4,7 @@ import { compare } from '../compare.ts';
 import type { RegexMatch } from './regex.ts';
 import {
   chargeAllocation,
+  chargeJsonEncoding,
   chargeSort,
   chargeWork,
   sizeOfNumberArray,
@@ -203,6 +204,7 @@ export function toString(val: any): string {
       return val;
     case Type.array:
     case Type.object:
+      chargeJsonEncoding(val);
       return JSON.stringify(val);
   }
 }

@@ -194,6 +194,16 @@ function attackCases(): Case[] {
       'TEXTJOIN("y" * 20000; false; [range(0; 100000)])',
     ],
     ['format that grows text', '.big * 30 | @base64'],
+    ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
+    [
+      'array containment',
+      '[range(0;30000)] as $a | $a | contains($a | reverse)',
+    ],
+    ['JSON escaping that grows text', '("\\u0001" * 31000000) | tojson'],
+    [
+      'text format of a value with escapes',
+      '{a: ("\\u0001" * 31000000)} | @text',
+    ],
     [
       // What a run holds this way is bounded by what it can build within
       // its time budget, which grows with CPU speed. 40 levels of 4 MB fit

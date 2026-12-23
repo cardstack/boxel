@@ -45,7 +45,9 @@ import {
 import {
   chargeAllocation,
   chargeCreated,
+  chargeJsonEncoding,
   chargeSort,
+  chargeWork,
   checkRuntimeBudget,
   emitDebugMessage,
   emitStderrChunk,
@@ -116,11 +118,13 @@ function containsValue(haystack: unknown, needle: unknown): boolean {
           containsValue((haystack as Record<string, unknown>)[key], value),
       );
     case Type.array:
-      return (needle as unknown[]).every((needleItem) =>
-        (haystack as unknown[]).some((haystackItem) =>
+      // A work unit for each comparison it may make, as a native sort is.
+      return (needle as unknown[]).every((needleItem) => {
+        chargeWork((haystack as unknown[]).length);
+        return (haystack as unknown[]).some((haystackItem) =>
           containsValue(haystackItem, needleItem),
-        ),
-      );
+        );
+      });
     case Type.string: {
       const haystackString = haystack as string;
       const needleString = needle as string;
@@ -1335,6 +1339,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       );
     },
     *'tojson/0'(input: unknown) {
+      chargeJsonEncoding(input);
       const encoded = JSON.stringify(input);
       if (encoded === undefined) {
         throw new JqEvaluateError('Value cannot be serialized as JSON');

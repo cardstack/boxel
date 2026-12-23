@@ -392,12 +392,6 @@ function checkClock(context: RuntimeContext): void {
 const WORK_PER_STEP = 8;
 
 /**
- * Charges `units` of work a builtin does within one evaluator step, such as
- * the elements a deep comparison visits or the positions a search tries, so
- * a builtin over large values spends the step budget in proportion to its
- * work instead of costing one step however long it runs.
- */
-/**
  * Charges a native sort of `length` items before it runs, as about
  * n·log2(n) comparisons, `comparisonsPerUnit` of them to a work unit.
  */
@@ -406,6 +400,12 @@ export function chargeSort(length: number, comparisonsPerUnit = 1): void {
   chargeWork(Math.ceil((length * Math.log2(length)) / comparisonsPerUnit));
 }
 
+/**
+ * Charges `units` of work a builtin does within one evaluator step, such as
+ * the elements a deep comparison visits or the positions a search tries, so
+ * a builtin over large values spends the step budget in proportion to its
+ * work instead of costing one step however long it runs.
+ */
 export function chargeWork(units: number): void {
   const context = currentRuntimeContext();
   if (!context) return;
@@ -690,6 +690,79 @@ export function chargeCreated<T>(value: T): T {
     if (context) chargeAllocation(measure(value, context.sizes));
   }
   return value;
+}
+
+// The most characters JSON writes for one character it reads: a control
+// character becomes `\u00XX`.
+const JSON_GROWTH = 6;
+// The most characters JSON writes for a number, `true`, `false` or `null`.
+const JSON_SCALAR = 24;
+
+/**
+ * Charges the string `JSON.stringify(value)` will build before it's built.
+ * Escaping writes at most six times a value's estimated size, so only a value
+ * whose output could pass the allocation limit is measured exactly first.
+ * Anything smaller is charged once it's built, as any created value is.
+ */
+export function chargeJsonEncoding(value: unknown): void {
+  const context = currentRuntimeContext();
+  if (!context || !isFiniteLimit(context.limits.maxAllocation)) return;
+  const bound =
+    typeof value === 'string'
+      ? sizeOfString(value.length) * JSON_GROWTH
+      : value !== null && typeof value === 'object'
+        ? measure(value, context.sizes) * JSON_GROWTH
+        : 0;
+  if (bound <= context.limits.maxAllocation) return;
+  chargeAllocation(sizeOfString(jsonLength(value, new WeakMap())));
+}
+
+// The characters `JSON.stringify` writes for `value`, counting a part as
+// many times as it appears, as the output does.
+function jsonLength(value: unknown, lengths: WeakMap<object, number>): number {
+  if (typeof value === 'string') return jsonStringLength(value);
+  if (value === null || typeof value !== 'object') return JSON_SCALAR;
+  if ((value as Record<symbol, unknown>)[LAZY_VIEW_TARGET] !== undefined) {
+    return JSON_SCALAR;
+  }
+  const known = lengths.get(value);
+  if (known !== undefined) return known;
+  if (++measuredSinceClock >= 4096) {
+    measuredSinceClock = 0;
+    checkRuntimeClock();
+  }
+  // A cyclic input reaches this object again; JSON.stringify throws on it.
+  lengths.set(value, 0);
+  let length = 2;
+  if (Array.isArray(value)) {
+    for (const item of value) length += jsonLength(item, lengths) + 1;
+  } else {
+    for (const [key, item] of Object.entries(value)) {
+      length += jsonStringLength(key) + jsonLength(item, lengths) + 2;
+    }
+  }
+  lengths.set(value, length);
+  return length;
+}
+
+// The characters JSON writes for a string, its quotes included: a quote or
+// backslash gains a backslash, and a control character or a lone surrogate
+// is written as six characters.
+function jsonStringLength(text: string): number {
+  let length = text.length + 2;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20) {
+      length += JSON_GROWTH - 1;
+    } else if (code === 0x22 || code === 0x5c) {
+      length += 1;
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      const next = text.charCodeAt(i + 1);
+      if (code < 0xdc00 && next >= 0xdc00 && next <= 0xdfff) i++;
+      else length += JSON_GROWTH - 1;
+    }
+  }
+  return length;
 }
 
 export function emitDebugMessage(message: string) {
