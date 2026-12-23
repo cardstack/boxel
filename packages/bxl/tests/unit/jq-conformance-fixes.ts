@@ -136,6 +136,15 @@ ok(
 deepStrictEqual(outputs('[.[] | test("\\\\s")]', ['\u00a0', '\u000b', 'x']), [
   [true, true, false],
 ]);
+deepStrictEqual(
+  outputs('[.[] | [test("[\\\\S]"), test("[^\\\\S]")]]', ['\u00a0', 'x']),
+  [
+    [
+      [false, true],
+      [true, false],
+    ],
+  ],
+);
 deepStrictEqual(outputs('test("a.b")', 'a\rb'), [false]);
 deepStrictEqual(outputs('test("a.b"; "s")', 'a\rb'), [true]);
 deepStrictEqual(outputs('[test("[^]"), test("[]")]', '\n'), [[true, false]]);

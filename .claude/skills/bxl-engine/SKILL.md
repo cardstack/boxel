@@ -120,7 +120,8 @@ their defaults:
 - **Charge loops inside one builtin.** A builtin that loops over its input,
   or over a count its arguments give, calls `chargeWork` so it spends the
   step budget in proportion: deep comparison, `indices`, the Excel
-  combinatorics, and the jstat routines (`bridge/jstat-metering.ts`).
+  combinatorics, and the jstat routines (`bridge/jstat-metering.ts`). A
+  native sort calls `chargeSort` first, for about n·log2(n) comparisons.
 - **Regex runs on re2js** (`utils/regex.ts`), which matches in linear time,
   so a match is charged before it runs at
   `ceil((length + 1) × programSize / 4)` units, and the clock is checked
@@ -131,7 +132,10 @@ their defaults:
   busy heap. A run can still hold many values under `maxAllocation` by
   binding them in a recursion, so every value of 256 KB or more checks the
   clock when it's charged, and a run holds at most what it can build in
-  `maxMillis`: about 360 MB in the fastest case measured.
+  `maxMillis`. That grows with CPU speed: about 360 MB on a Linux machine
+  and 700 to 950 MB on an Apple M1 Max in the fastest case measured. The
+  fuzz suite's recursion attack holds at most 160 MB of strings even if it
+  finishes, so it passes in a 512 MB heap on any machine.
 - **A lazy card view counts as one slot.** Sizing a value never walks a view
   from `materializeCardInput` (`LAZY_VIEW_TARGET`): its fields are read on
   demand, some computed, and walking them would run fields the formula never
@@ -141,8 +145,9 @@ their defaults:
   instructions before re2js compiles it; re2js's own limit is 1.4 million,
   seconds and gigabytes. The cache holds at most 50,000 instructions in all.
   `toRe2Syntax` makes `\s`, `\S`, `.`, `[]` and `[^]` match what JavaScript's
-  would; `^` and `$` under `m` still meet only at `\n`, and `i` folds case by
-  Unicode's rules.
+  would, inside a class too; `^` and `$` under `m` still meet only at `\n`,
+  `i` folds case by Unicode's rules, and a `.` inside a pattern's own
+  `(?s:...)` group still excludes line terminators.
 - **Formats are charged before they run** (`applyFormat.ts`), for the most
   characters they can write per character read and the time they take per
   character: `@uri` writes up to nine.

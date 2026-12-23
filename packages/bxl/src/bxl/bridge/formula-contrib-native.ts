@@ -27,6 +27,7 @@ import {
 import { compare } from '../../jqtools/evaluate/compare.ts';
 import {
   chargeAllocation,
+  chargeSort,
   chargeWork,
   sizeOfString,
 } from '../../jqtools/evaluate/runtimeState.ts';
@@ -42,6 +43,25 @@ import {
 import type { Item, ItemIterator } from '../../jqtools/evaluate/utils/utils.ts';
 import { createItem, isTrue } from '../../jqtools/evaluate/utils/utils.ts';
 import { JqValueError } from '../../jqtools/errors.ts';
+
+// Comparing two numbers takes about a quarter of a work unit.
+const NUMBER_COMPARISONS_PER_UNIT = 4;
+
+// Sorts numbers in place, charged before the sort runs.
+function sortNumbers(nums: number[], descending = false): number[] {
+  chargeSort(nums.length, NUMBER_COMPARISONS_PER_UNIT);
+  return nums.sort(descending ? (a, b) => b - a : (a, b) => a - b);
+}
+
+// The finite numbers among Excel arguments, sorted.
+function sortedFiniteNumbers(values: unknown, descending = false): number[] {
+  return sortNumbers(
+    flattenExcelArgs(values).filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v),
+    ),
+    descending,
+  );
+}
 
 function asRowObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -2200,25 +2220,19 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   // ═══════════════════════════════════════════════════════════════
 
   *'MEDIAN/1'(_input, values) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     if (nums.length === 0) throwExcelError(EXCEL_ERROR.num);
     const mid = Math.floor(nums.length / 2);
     yield nums.length % 2 !== 0 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
   },
   *'LARGE/2'(_input, values, k) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => b - a);
+    const nums = sortedFiniteNumbers(values, true);
     const kk = Math.floor(parseExcelNumber(k));
     if (kk < 1 || kk > nums.length) throwExcelError(EXCEL_ERROR.num);
     yield nums[kk - 1];
   },
   *'SMALL/2'(_input, values, k) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     const kk = Math.floor(parseExcelNumber(k));
     if (kk < 1 || kk > nums.length) throwExcelError(EXCEL_ERROR.num);
     yield nums[kk - 1];
@@ -2392,7 +2406,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     const nums = flattenExcelArgs(ref).filter(
       (v): v is number => typeof v === 'number' && Number.isFinite(v),
     );
-    const sorted = [...nums].sort((a, b) => b - a); // descending by default
+    const sorted = sortNumbers([...nums], true); // descending by default
     const idx = sorted.indexOf(n);
     if (idx === -1) throwExcelError(EXCEL_ERROR.na);
     yield idx + 1;
@@ -2403,9 +2417,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
       (v): v is number => typeof v === 'number' && Number.isFinite(v),
     );
     const asc = parseExcelNumber(order) !== 0;
-    const sorted = asc
-      ? [...nums].sort((a, b) => a - b)
-      : [...nums].sort((a, b) => b - a);
+    const sorted = asc ? sortNumbers([...nums]) : sortNumbers([...nums], true);
     const idx = sorted.indexOf(n);
     if (idx === -1) throwExcelError(EXCEL_ERROR.na);
     yield idx + 1;
@@ -2415,7 +2427,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     const nums = flattenExcelArgs(ref).filter(
       (v): v is number => typeof v === 'number' && Number.isFinite(v),
     );
-    const sorted = [...nums].sort((a, b) => b - a);
+    const sorted = sortNumbers([...nums], true);
     const indices = sorted.reduce<number[]>((acc, v, i) => {
       if (v === n) acc.push(i + 1);
       return acc;
@@ -2424,9 +2436,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield indices.reduce((a, b) => a + b, 0) / indices.length;
   },
   *'PERCENTILE_INC/2'(_input, values, k) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     const kk = parseExcelNumber(k);
     if (kk < 0 || kk > 1 || nums.length === 0) throwExcelError(EXCEL_ERROR.num);
     const n = nums.length;
@@ -2440,9 +2450,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     }
   },
   *'QUARTILE_INC/2'(_input, values, quart) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     const q = Math.floor(parseExcelNumber(quart));
     if (q < 0 || q > 4 || nums.length === 0) throwExcelError(EXCEL_ERROR.num);
     const kk = q * 0.25;
@@ -2489,9 +2497,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield nums.length / recipSum;
   },
   *'TRIMMEAN/2'(_input, values, percent) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     const pct = parseExcelNumber(percent);
     if (pct < 0 || pct >= 1 || nums.length === 0)
       throwExcelError(EXCEL_ERROR.num);
@@ -2632,9 +2638,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   // ═══════════════════════════════════════════════════════════════
 
   *'PERCENTILE_EXC/2'(_input, values, k) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     const kk = parseExcelNumber(k);
     const n = nums.length;
     if (kk <= 1 / (n + 1) || kk >= n / (n + 1) || n === 0)
@@ -2649,9 +2653,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     }
   },
   *'QUARTILE_EXC/2'(_input, values, quart) {
-    const nums = flattenExcelArgs(values)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(values);
     const q = Math.floor(parseExcelNumber(quart));
     if (q < 1 || q > 3 || nums.length === 0) throwExcelError(EXCEL_ERROR.num);
     const kk = q * 0.25;
@@ -2668,9 +2670,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     }
   },
   *'PERCENTRANK_INC/2'(_input, array, x) {
-    const nums = flattenExcelArgs(array)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(array);
     const xVal = parseExcelNumber(x);
     const n = nums.length;
     if (n === 0 || xVal < nums[0] || xVal > nums[n - 1])
@@ -2692,9 +2692,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield 0;
   },
   *'PERCENTRANK_EXC/2'(_input, array, x) {
-    const nums = flattenExcelArgs(array)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .sort((a, b) => a - b);
+    const nums = sortedFiniteNumbers(array);
     const xVal = parseExcelNumber(x);
     const n = nums.length;
     if (n === 0 || xVal < nums[0] || xVal > nums[n - 1])

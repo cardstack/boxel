@@ -4,6 +4,7 @@ import { compare } from '../compare.ts';
 import type { RegexMatch } from './regex.ts';
 import {
   chargeAllocation,
+  chargeSort,
   chargeWork,
   sizeOfNumberArray,
   sizeOfString,
@@ -593,6 +594,7 @@ export function has(value: any[] | Record<string, any>, key: string | number) {
 }
 
 export function sort(values: any[]) {
+  chargeSort(values.length);
   return values.sort(compare);
 }
 

@@ -210,8 +210,11 @@ reliably, because the heap holds garbage until V8 collects it, and a
 collection is V8's choice: on a heap above half its limit, a limit on growth
 failed ordinary formulas holding under 1 MB in 4 to 12 runs of 20 [14]. So
 each large value checks the clock instead, and a run holds at most what it
-can build in its time budget: about 300 MB in the fastest case measured
-[14], which the process frees when the run ends.
+can build in its time budget. That bound grows with CPU speed: in the
+fastest case measured it was about 360 MB on a Linux machine and 700 to
+950 MB on an Apple M1 Max [14]. The process frees it when the run ends, and
+it fits several times over in the 4 GB heap the realm server runs with in
+CI, which sets no heap limit of its own.
 
 ## 3. Considered options
 
@@ -325,8 +328,10 @@ can build in its time budget: about 300 MB in the fastest case measured
     spaces stopped `[range(0; 5000; 1) | tostring | . + "abc"] | length` in
     4 of 20 runs and a 3,000-step `reduce` appending to a list in 7 of 20.
     With no heap limit, a recursion binding a large value at each level held
-    at most 360 MB at once before the time budget stopped it, across
-    `tojson`, string slices and concatenation, `@html` and `@uri`.
+    at most 360 MB at once on a Linux machine before the time budget stopped
+    it, across `tojson`, string slices and concatenation, `@html` and
+    `@uri`; on an Apple M1 Max with Node 24.22.1 the same recursion reached
+    700 MB of resident memory with a 1 GB heap and 950 MB with a 2 GB heap.
 
 ## 5. Remediation
 

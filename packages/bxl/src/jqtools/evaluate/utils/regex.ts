@@ -126,13 +126,18 @@ const JS_SPACE =
 // What JavaScript's `.` matches without the `s` flag. RE2's matches `\r`,
 // `\u2028` and `\u2029` too.
 const JS_DOT = '[^\\n\\r\\x{2028}\\x{2029}]';
+// Everything but JavaScript's whitespace, written out as ranges, for a `\S`
+// inside a class, where a negated class can't be nested.
+const JS_NON_SPACE =
+  '\\x{00}-\\x{08}\\x{0e}-\\x{1f}\\x{21}-\\x{9f}\\x{a1}-\\x{167f}\\x{1681}-\\x{1fff}\\x{200b}-\\x{2027}\\x{202a}-\\x{202e}\\x{2030}-\\x{205e}\\x{2060}-\\x{2fff}\\x{3001}-\\x{fefe}\\x{ff00}-\\x{10ffff}';
 
 /**
  * A JavaScript pattern in RE2's syntax, so it matches what JavaScript's would
  * where RE2 reads the same text differently: `\s` and `\S` mean JavaScript's
  * whitespace, `.` excludes every line terminator, `[^]` matches anything, and
  * a `\u0041` or `\u{41}` escape is spelled `\x{41}`. With the `m` flag, `^`
- * and `$` still meet only at `\n`, and `i` folds case by Unicode's rules.
+ * and `$` still meet only at `\n`, `i` folds case by Unicode's rules, and
+ * a `.` inside an inline `(?s:...)` group still excludes line terminators.
  */
 function toRe2Syntax(pattern: string, dotAll: boolean): string {
   let out = '';
@@ -143,8 +148,8 @@ function toRe2Syntax(pattern: string, dotAll: boolean): string {
       const next = pattern[i + 1];
       if (next === 's') {
         out += inClass ? JS_SPACE : `[${JS_SPACE}]`;
-      } else if (next === 'S' && !inClass) {
-        out += `[^${JS_SPACE}]`;
+      } else if (next === 'S') {
+        out += inClass ? JS_NON_SPACE : `[^${JS_SPACE}]`;
       } else if (next === 'u') {
         const unicode = /^u(?:\{([0-9a-fA-F]+)\}|([0-9a-fA-F]{4}))/.exec(
           pattern.slice(i + 1, i + 12),

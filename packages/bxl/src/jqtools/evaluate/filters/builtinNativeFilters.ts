@@ -45,6 +45,7 @@ import {
 import {
   chargeAllocation,
   chargeCreated,
+  chargeSort,
   checkRuntimeBudget,
   emitDebugMessage,
   emitStderrChunk,
@@ -631,6 +632,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield -assertNumber(input);
     },
     *'_group_by_impl/1'(input: any[], ref: any[][]) {
+      chargeSort(input.length);
       const items = input
         .map((value, i) => ({ value, ref: ref[i] }))
         .sort((a, b) => compare(a.ref, b.ref));
@@ -715,6 +717,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield input[bestIndex];
     },
     *'_sort_by_impl/1'(input: any[], ref: any[][]) {
+      chargeSort(input.length);
       yield input
         .map((item, i) => ({ item, ref: ref[i] }))
         .sort((a, b) => compare(a.ref, b.ref))
@@ -1251,6 +1254,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       // The input can be a live card array (where an in-place sort would
       // mutate card state and fire its change subscribers) or a read-only
       // lazy view that rejects writes outright.
+      chargeSort((input as unknown[]).length);
       yield [...(input as unknown[])].sort(compare);
     },
     *'split/1'(input, split) {

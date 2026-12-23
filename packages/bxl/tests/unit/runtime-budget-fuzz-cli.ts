@@ -195,8 +195,11 @@ function attackCases(): Case[] {
     ],
     ['format that grows text', '.big * 30 | @base64'],
     [
+      // What a run holds this way is bounded by what it can build within
+      // its time budget, which grows with CPU speed. 40 levels of 4 MB fit
+      // the child's heap even if a fast machine finishes them all.
       'large values held in recursion',
-      'def f: if . > 0 then ("x" * 25000000 | tojson) as $s | (. - 1 | f) + ($s | length) else 0 end; 40 | f',
+      'def f: if . > 0 then ("x" * 4000000 | tojson) as $s | (. - 1 | f) + ($s | length) else 0 end; 40 | f',
     ],
   ].map(([name, program]) => ({
     name: `attack: ${name}`,

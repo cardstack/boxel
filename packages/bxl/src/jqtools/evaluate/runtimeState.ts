@@ -397,6 +397,15 @@ const WORK_PER_STEP = 8;
  * a builtin over large values spends the step budget in proportion to its
  * work instead of costing one step however long it runs.
  */
+/**
+ * Charges a native sort of `length` items before it runs, as about
+ * n·log2(n) comparisons, `comparisonsPerUnit` of them to a work unit.
+ */
+export function chargeSort(length: number, comparisonsPerUnit = 1): void {
+  if (length < 2) return;
+  chargeWork(Math.ceil((length * Math.log2(length)) / comparisonsPerUnit));
+}
+
 export function chargeWork(units: number): void {
   const context = currentRuntimeContext();
   if (!context) return;
