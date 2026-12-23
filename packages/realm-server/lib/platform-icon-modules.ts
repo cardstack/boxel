@@ -15,7 +15,8 @@ const SOURCES: Record<string, URL> = {
 };
 
 // The source can't change while the process runs, so each module is parsed
-// once.
+// once. One that doesn't exist isn't kept: realm authors choose those names, so
+// there is no limit to them.
 const parsed = new Map<string, Promise<ModuleIR | 'missing'>>();
 
 // The definition resolver's reader of the platform's icon modules, which it
@@ -26,7 +27,10 @@ export const lookupPlatformIconModuleIR: ResolverContext['lookupIconModuleIR'] =
     if (!pending) {
       pending = readIconModule(identifier);
       parsed.set(identifier, pending);
-      pending.catch(() => parsed.delete(identifier));
+      pending.then(
+        (ir) => ir === 'missing' && parsed.delete(identifier),
+        () => parsed.delete(identifier),
+      );
     }
     return pending;
   };
@@ -46,7 +50,9 @@ async function readIconModule(
       'utf8',
     );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    let { code } = error as NodeJS.ErrnoException;
+    // A name too long to be a file's names none.
+    if (code === 'ENOENT' || code === 'ENAMETOOLONG') {
       return 'missing';
     }
     throw error;

@@ -85,9 +85,14 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
 
 // The platform's icon modules, and the index that re-exports `boxel-ui`'s. No
 // realm serves them, so they hold no definitions, but an icon's markup is read
-// from them (ADR 066 §1.4).
+// from them (ADR 066 §1.4). A name that isn't a plain one never gets this far,
+// so none leads out of the packages' icon directories.
 const PLATFORM_ICON_MODULE =
   /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons(\/[\w-]+)?)$/;
+// Those a realm's module can import. The host serves `boxel-ui`'s icons only
+// through their index.
+const IMPORTABLE_ICON_MODULE =
+  /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons)$/;
 
 // Where a name is declared: in the module whose IR this is, under `local`.
 type Declaration =
@@ -142,7 +147,7 @@ export class ClassGraph {
     let identifier = realmModule(specifier, from);
     if (identifier === undefined && forIcon) {
       let icon = canonical(specifier);
-      identifier = PLATFORM_ICON_MODULE.test(icon) ? icon : undefined;
+      identifier = IMPORTABLE_ICON_MODULE.test(icon) ? icon : undefined;
     }
     if (identifier === undefined) {
       return undefined;
@@ -201,9 +206,19 @@ export class ClassGraph {
       return undefined;
     }
     let source = await this.#import(icon.specifier, ir, true);
-    let found =
-      source &&
-      (await this.#findDeclaration(source, exportNamedBy(icon), true));
+    if (!source) {
+      return undefined;
+    }
+    let name = exportNamedBy(icon);
+    let found = await this.#findDeclaration(source, name, true);
+    if (!found && PLATFORM_ICON_MODULE.test(moduleOf(source))) {
+      // The host's packages throw for a name they don't export. A realm's
+      // module gives undefined.
+      throw new ResolutionFailure(
+        moduleOf(source),
+        `${moduleOf(source)} does not export ${name}`,
+      );
+    }
     return found?.kind === 'declared' ? found.ir.icons[found.local] : undefined;
   }
 

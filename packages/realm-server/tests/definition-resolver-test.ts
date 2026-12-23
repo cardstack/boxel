@@ -938,9 +938,6 @@ export { Shape as Form } from './types';
       assert.true('name' in inline.fields);
     });
 
-    // Realm definitions are built on the base realm's, which are read with
-    // the same parser. A base module that hides part of a definition from it
-    // would reject every definition that reaches it.
     test('takes the icon of the nearest class that declares one', async function (assert) {
       let files = {
         'icons.gts': `
@@ -949,13 +946,14 @@ const Dot = <template><svg viewBox='0 0 2 2' ...attributes><circle r='1' /></svg
 export const Square = <template><svg viewBox='0 0 4 4'><rect width='4' height='4' /></svg></template>;
 export { Dot, Palette as Paint };
 export default Dot;
+export * from '@cardstack/boxel-ui/icons';
 `,
         'cards.gts': `
 ${CARD_API}
 import enumField from '@cardstack/base/enum';
 import Abacus from '@cardstack/boxel-icons/abacus';
 import { BoxelIcon } from '@cardstack/boxel-ui/icons';
-import Dot, { Paint } from './icons';
+import Dot, { AiBw, Paint } from './icons';
 import * as icons from './icons';
 
 const Own = <template><svg viewBox='0 0 1 1' ...attributes><path d='M0 0h1' /></svg></template>;
@@ -967,6 +965,7 @@ export class FromPrivate extends Private {}
 export class RealmDefault extends CardDef { static icon = Dot; }
 export class RealmNamespace extends Local { static icon = icons.Square; }
 export class ReExported extends CardDef { static icon = Paint; }
+export class ThroughStar extends CardDef { static icon = AiBw; }
 export class Platform extends CardDef { static icon = Abacus; }
 export class PlatformIndex extends CardDef { static icon = BoxelIcon; }
 export const Level = enumField(StringField, { icon: Dot, options: [] });
@@ -995,6 +994,10 @@ export class Bare extends CardDef {}
         ReExported: [
           await markupOf(`${boxelIcons}palette`),
           { module, name: 'ReExported' },
+        ],
+        ThroughStar: [
+          await markupOf('@cardstack/boxel-ui/icons/ai-bw'),
+          { module, name: 'ThroughStar' },
         ],
         Platform: [
           await markupOf(`${boxelIcons}abacus`),
@@ -1080,16 +1083,20 @@ export class NoIcon extends BaseDef {}
       );
     });
 
-    test('gives an error for an icon whose module does not exist', async function (assert) {
+    test("gives an error for an icon a tab can't load", async function (assert) {
       let definitions = await resolveAll(
         {
           'cards.gts': `
 ${CARD_API}
 import Gone from './gone';
 import NoSuchIcon from '@cardstack/boxel-icons/no-such-icon';
+import LongIcon from '@cardstack/boxel-icons/${'a'.repeat(300)}';
+import { Misspelled } from '@cardstack/boxel-ui/icons';
 export class A extends CardDef { static icon = Gone; }
 export class B extends CardDef { static icon = NoSuchIcon; }
-export class C extends CardDef {}
+export class C extends CardDef { static icon = LongIcon; }
+export class D extends CardDef { static icon = Misspelled; }
+export class E extends CardDef {}
 `,
         },
         'cards.gts',
@@ -1103,7 +1110,56 @@ export class C extends CardDef {}
         errorModule('B'),
         '@cardstack/boxel-icons/no-such-icon',
       );
-      assert.strictEqual(errorModule('C'), undefined);
+      assert.strictEqual(
+        errorModule('C'),
+        `@cardstack/boxel-icons/${'a'.repeat(300)}`,
+      );
+      assert.strictEqual(errorModule('D'), '@cardstack/boxel-ui/icons');
+      assert.strictEqual(errorModule('E'), undefined);
+    });
+
+    test('reads no module of an icon package but the icons a realm can import', async function (assert) {
+      let files = {
+        'cards.gts': `
+${CARD_API}
+import Climbs from '@cardstack/boxel-icons/../../../secret';
+import Nested from '@cardstack/boxel-icons/nested/icon';
+import AiBw from '@cardstack/boxel-ui/icons/ai-bw';
+import { Button } from '@cardstack/boxel-ui/components';
+export class A extends CardDef { static icon = Climbs; }
+export class B extends CardDef { static icon = Nested; }
+export class C extends CardDef { static icon = AiBw; }
+export class D extends CardDef { static icon = Button; }
+`,
+      };
+      let asked = new Set<string>();
+      let context = contextFor(REALM, files);
+      let result = await resolveModuleDefinitions(
+        await parseModuleIR(`${REALM}cards.gts`, files['cards.gts']),
+        {
+          ...context,
+          lookupIconModuleIR(identifier) {
+            asked.add(identifier);
+            return context.lookupIconModuleIR(identifier);
+          },
+        },
+      );
+      let definitions = 'error' in result ? {} : result.definitions;
+      let kinds = Object.entries(definitions).map(([name, entry]) => [
+        name,
+        'definition' in entry ? entry.definition.icon?.kind : 'error',
+      ]);
+      assert.deepEqual(kinds, [
+        ['A', 'pending'],
+        ['B', 'pending'],
+        ['C', 'pending'],
+        ['D', 'pending'],
+      ]);
+      assert.deepEqual(
+        [...asked],
+        ['@cardstack/boxel-icons/captions'],
+        'only the icon of CardDef is read',
+      );
     });
 
     test('still rejects a parent imported from an icon module', async function (assert) {
@@ -1124,6 +1180,9 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
       );
     });
 
+    // Realm definitions are built on the base realm's, which are read with
+    // the same parser. A base module that hides part of a definition from it
+    // would reject every definition that reaches it.
     test('reads every base realm definition in full', async function (assert) {
       let dir = REPO_REALMS['@cardstack/base/'];
       let problems: unknown[] = [];
