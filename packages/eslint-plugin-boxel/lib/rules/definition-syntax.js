@@ -17,7 +17,8 @@ const REASONS = {
     'A `@field` must be set to a direct call to `contains`, `containsMany`, `linksTo` or `linksToMany`.',
   'non-reference-type':
     "A field's type must be the name of a class, a member of a namespace import or an `enumField(…)` call. A link also takes `() => Name`.",
-  'js-compute': '`computeVia` must be a BXL formula, not JavaScript.',
+  'js-compute':
+    '`computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal.',
   'bxl-interpolation':
     "A BXL formula must be fixed text, with no JavaScript `${…}` or `+`. BXL's own `\\(…)` is fine.",
   'bxl-string-form':
@@ -30,7 +31,8 @@ const REASONS = {
     'A field takes only the options `computeVia`, `searchable`, `query`, `description`, `eager` and `configuration`.',
   'non-literal-option':
     '`searchable`, `query`, `description` and `eager` must be literal values. `searchable` is never `false`.',
-  'non-literal-display-name': '`displayName` must be a string literal.',
+  'non-literal-display-name':
+    '`displayName` must be a string literal, and the second argument of `enumField` an object literal with no spread.',
   'non-literal-icon':
     '`icon` must be the name of a component. Assign a template to a constant and name that.',
   'serializer-override':
@@ -47,9 +49,9 @@ const REASONS = {
 // The parser is TypeScript, so it is loaded when the rule first runs rather
 // than with the plugin: an editor whose Node can't run TypeScript can still
 // load every other rule, and a stage that turns this rule off pays nothing.
-let parseModule;
-function moduleParser() {
-  if (!parseModule) {
+let readMarkers;
+function markerReader() {
+  if (!readMarkers) {
     const parserPath = '../../../runtime-common/module-ir/parse.ts';
     const {
       provideContentTag,
@@ -58,9 +60,26 @@ function moduleParser() {
     provideContentTag(
       createRequire(require.resolve(parserPath))('content-tag'),
     );
-    parseModule = require(parserPath).parseModuleIRSync;
+    const { parseModuleIRSync } = require(parserPath);
+    const {
+      definitionMarkers,
+    } = require('../../../runtime-common/definition-resolver/definition-markers.ts');
+    readMarkers = (filename, source) => {
+      try {
+        // A module this parser can't parse has no markers. ESLint's parser or
+        // the compiler says what is wrong with it.
+        return definitionMarkers(parseModuleIRSync(filename, source));
+      } catch (error) {
+        if (error instanceof RangeError) {
+          // Nested too deeply for the parser's stack, though ESLint could read
+          // it. The other rules still have something to say.
+          return [];
+        }
+        throw error;
+      }
+    };
   }
-  return parseModule;
+  return readMarkers;
 }
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -91,10 +110,8 @@ module.exports = {
     return {
       Program() {
         let { sourceCode } = context;
-        // A module this parser can't parse has no markers. ESLint's parser
-        // or the compiler says what is wrong with it.
-        let { unread } = moduleParser()(context.filename, sourceCode.text);
-        for (let { reason, span } of unread) {
+        let markers = markerReader()(context.filename, sourceCode.text);
+        for (let { reason, span } of markers) {
           context.report({
             loc: {
               start: sourceCode.getLocFromIndex(span.start),

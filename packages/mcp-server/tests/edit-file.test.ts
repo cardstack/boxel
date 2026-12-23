@@ -386,6 +386,38 @@ test('a .json file that was already unparseable can be edited in steps', async (
   );
 });
 
+test('a card definition outside the supported syntax is saved, even when lint calls it an error', async () => {
+  let source = 'export const a = 1;\n';
+  let notes = workspace(
+    { 'person.gts': source },
+    {
+      lint: async ({ source }) => ({
+        output: source,
+        fixed: false,
+        messages: [
+          {
+            ruleId: '@cardstack/boxel/definition-syntax',
+            severity: 2,
+            message: '`computeVia` must be a BXL formula',
+            line: 1,
+            column: 1,
+          },
+        ],
+      }),
+    },
+  );
+  let { answer } = await edit(
+    {
+      path: 'person.gts',
+      etag: versionOf(source),
+      edits: [{ oldText: '1', newText: '2' }],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(answer.refused, undefined);
+  assert.equal(notes.files['person.gts'], 'export const a = 2;\n');
+});
+
 test('text autofix changed is the text saved, and comes back as lintFixed', async () => {
   let source = 'export const a = 1;\n';
   let fixedText = 'export const a = 2;\n';

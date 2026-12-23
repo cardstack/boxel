@@ -24,7 +24,9 @@ import { bxl, fx, jq } from '@cardstack/bxl';
 // One module for each reason code, with « » around what the rule reports.
 const REJECTED = {
   'non-literal-extends': `
-    export class Ticket extends «withTimestamps(CardDef)» {}`,
+    export class Ticket extends «withTimestamps(CardDef)» {
+      @field title = contains(StringField);
+    }`,
   'class-factory': `
     export const Status = markDefinition(«statusField(['open'])»);`,
   'field-initializer': `
@@ -170,18 +172,60 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         const stored = field;
       `,
     },
+    // Classes that aren't definitions, whatever they look like.
+    {
+      filename: 'ordinary.gts',
+      code: `
+        import GlimmerComponent from '@glimmer/component';
+        import { Component } from '@cardstack/base/card-api';
+
+        export class NotFound extends Error {}
+        class Widget extends HTMLElement {}
+        export class Panel extends resizable(GlimmerComponent) {}
+        export class Named extends GlimmerComponent {
+          static displayName = NAME;
+        }
+        export const Badge = class extends Component {
+          <template>{{@model.title}}</template>
+        };
+      `,
+    },
     // ESLint's parser accepts this module and this rule's doesn't.
     { filename: 'twice.ts', code: `const a = 1; const a = field;` },
   ],
-  invalid: Object.keys(REJECTED).map((code) => {
-    let { source, span } = rejected(code);
-    return {
-      name: code,
+  invalid: [
+    {
+      name: 'a class only a definition in the module leads to',
       filename: 'card.gts',
-      code: source,
-      errors: [{ messageId: code, ...span }],
-    };
-  }),
+      code: `${IMPORTS}
+        class Stamped extends stamp(FieldDef) {}
+        export class Ticket extends CardDef {
+          @field stamped = contains(Stamped);
+        }
+      `,
+      errors: [{ messageId: 'non-literal-extends' }],
+    },
+    {
+      name: 'a class whose parent another realm module may define',
+      filename: 'card.gts',
+      code: `
+        import { Base } from './base';
+        export class Ticket extends Base {
+          static displayName = NAME;
+        }
+      `,
+      errors: [{ messageId: 'non-literal-display-name' }],
+    },
+    ...Object.keys(REJECTED).map((code) => {
+      let { source, span } = rejected(code);
+      return {
+        name: code,
+        filename: 'card.gts',
+        code: source,
+        errors: [{ messageId: code, ...span }],
+      };
+    }),
+  ],
 });
 
 test('every reason code the parser gives has a message and a case here', () => {

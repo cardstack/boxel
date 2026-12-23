@@ -82,6 +82,22 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
   return cls.local === name && moduleOf(ir) === CARD_API;
 }
 
+const RELATIVE = /^\.{0,2}\//;
+
+// Whether a module specifier may name a module a realm serves, rather than a
+// package or a host module.
+export function namesRealmModule(specifier: string): boolean {
+  return (
+    RELATIVE.test(specifier) ||
+    /^https?:\/\//.test(specifier) ||
+    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
+  );
+}
+
+export function isCardAPISpecifier(specifier: string): boolean {
+  return canonical(specifier) === CARD_API;
+}
+
 // A module specifier as an absolute identifier, or undefined when it names a
 // package or a host module rather than one a realm serves.
 function realmModule(
@@ -89,12 +105,9 @@ function realmModule(
   ir: ModuleIR,
 ): RealmResourceIdentifier | undefined {
   let absolute;
-  if (/^\.{0,2}\//.test(specifier)) {
+  if (RELATIVE.test(specifier)) {
     absolute = resolveRRIReference(specifier, rri(ir.moduleURL));
-  } else if (
-    /^https?:\/\//.test(specifier) ||
-    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-  ) {
+  } else if (namesRealmModule(specifier)) {
     absolute = specifier;
   }
   return absolute === undefined ? undefined : canonical(absolute);

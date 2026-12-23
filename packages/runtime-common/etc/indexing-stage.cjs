@@ -39,4 +39,4 @@ function indexingStage() {
   return stage;
 }
 
-module.exports = { INDEXING_STAGES, indexingStage };
+module.exports = { indexingStage };

@@ -7,7 +7,6 @@ import type {
   ModuleIR,
   Ref,
   Unread,
-  UnreadReason,
 } from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
 import { isSerializerName, type SerializerName } from '../serializers/names.ts';
@@ -25,8 +24,8 @@ import {
 } from './class-graph.ts';
 import {
   codeOf,
-  contains,
   fieldTypeReasons,
+  hasDefinitionMembers,
   lineageReasons,
   ReasonList,
 } from './reasons.ts';
@@ -477,14 +476,6 @@ function serializerNameOf({ classes }: Lineage): SerializerName | undefined {
   return isSerializerName(name) ? name : undefined;
 }
 
-// Markers only a card or field class has.
-const DEFINITION_MARKERS = new Set<UnreadReason>([
-  'field-initializer',
-  'operation-form',
-  'non-literal-serializer',
-  'serializer-override',
-]);
-
 // Whether a class is a card or field definition. A chain that reaches
 // `BaseDef` always is. One that stops anywhere else is usually an ordinary
 // class, such as a component, a command or an error, so it counts only when a
@@ -493,22 +484,7 @@ const DEFINITION_MARKERS = new Set<UnreadReason>([
 function isDefinition({ classes, end }: Lineage): boolean {
   return (
     end === 'base-def' ||
-    classes.some(
-      ({ ir, cls }) =>
-        cls.form === 'enumField' ||
-        cls.fields.length > 0 ||
-        cls.operations.length > 0 ||
-        cls.primitive === true ||
-        cls.serializerName !== undefined ||
-        (cls.extends.kind === 'unread' &&
-          cls.extends.reason === 'class-factory') ||
-        // Commands have display names too, but they extend a package's class.
-        (end !== 'non-realm' && cls.displayName !== undefined) ||
-        ir.unread.some(
-          ({ reason, span }) =>
-            DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
-        ),
-    )
+    classes.some((node) => hasDefinitionMembers(node, end))
   );
 }
 
