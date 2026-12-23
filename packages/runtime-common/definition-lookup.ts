@@ -57,10 +57,6 @@ import { rri, type RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 const MODULES_TABLE = 'modules';
-// Lookups read only the entries the tab builder wrote. Writes take the
-// column defaults (`builder = 'tab'`, no `indexer_version`), and
-// invalidation removes every builder's entries for a module.
-const TAB_BUILDER = 'tab';
 const PREFERRED_EXECUTABLE_EXTENSIONS = ['.gts', '.ts', '.gjs', '.js'];
 // Postgres NOTIFY channel for cross-instance module-cache invalidation
 // (CS-10952). Each invalidation path emits one or more notifications so
@@ -292,6 +288,7 @@ interface WriteToDatabaseCacheParams {
   // `boxel_index.diagnostics`). Lets operators query slow / hung
   // module renders the same way they query slow / hung card renders.
   diagnostics?: Diagnostics;
+  createdAt: number;
 }
 
 export class FilterRefersToNonexistentTypeError extends Error {
@@ -469,6 +466,7 @@ type LoadDefinitionCacheEntryArgs = {
   prerenderUserId: string;
   priority?: number;
   skipErrorPersist?: boolean;
+  notBefore?: number;
 };
 
 type ResolvedLookupContext = {
@@ -513,6 +511,20 @@ export interface PopulateDefinitionCacheEntryArgs {
   cacheUserId: string;
   prerenderUserId: string;
   priority?: number;
+  // Stores a failed build as an error entry, as an on-demand lookup does. Off
+  // for a speculative populate, whose errors no reader asked for.
+  persistErrors?: boolean;
+  // Builds the module again when its entry was created before this time.
+  notBefore?: number;
+}
+
+export interface DefinitionDropOptions {
+  // The generation of the index pass whose settling drops the entries. The
+  // pass's `shadow_index` job starts when it commits, so it may have built
+  // Node entries by the time the pass settles. Those read the source the pass
+  // indexed, and nothing would build them again, so a drop that names the
+  // pass leaves the Node entries whose build started after its commit.
+  committedGeneration?: number;
 }
 
 export type CachedDefinitionEntryResult =
@@ -552,8 +564,14 @@ export interface DefinitionLookup {
   lookupCachedDefinitionEntry(
     codeRef: ResolvedCodeRef,
   ): Promise<CachedDefinitionEntryResult>;
-  invalidate(moduleURL: string): Promise<string[]>;
-  clearRealmDefinitions(resolvedRealmURL: string): Promise<void>;
+  invalidate(
+    moduleURL: string,
+    opts?: DefinitionDropOptions,
+  ): Promise<string[]>;
+  clearRealmDefinitions(
+    resolvedRealmURL: string,
+    opts?: DefinitionDropOptions,
+  ): Promise<void>;
   clearAllDefinitions(): Promise<void>;
   // A counter that moves whenever any definition this lookup serves may have
   // changed, here or in a peer process. A caller that derives an answer from
@@ -661,6 +679,10 @@ function probeAuthKey(headers?: HeadersInit): string {
   return parts.sort().join(',');
 }
 
+// The entries that reach a module, as URLs and aliases, by the builder that
+// wrote them.
+type ConsumersByBuilder = Map<string, Set<string>>;
+
 export class CachingDefinitionLookup implements DefinitionLookup {
   #dbAdapter: DBAdapter;
   #builder: DefinitionBuilder;
@@ -707,19 +729,34 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // PRERENDER_COALESCE_ACROSS_PROCESSES is enabled and the dbAdapter is pg.
   #populateCoordinator?: PopulateCoordinator;
 
+  // A lookup reads and writes only the entries of its own builder: the
+  // prerender tab's, unless it is given another. Invalidation removes every
+  // builder's entries for a module, and each builder's entries that reach it
+  // by that builder's own deps.
   constructor(
     dbAdapter: DBAdapter,
     prerenderer: Prerenderer,
     virtualNetwork: VirtualNetwork,
     createPrerenderAuth: CreatePrerenderAuth,
     populateCoordinator?: PopulateCoordinator,
+  );
+  constructor(
+    dbAdapter: DBAdapter,
+    builder: DefinitionBuilder,
+    virtualNetwork: VirtualNetwork,
+  );
+  constructor(
+    dbAdapter: DBAdapter,
+    source: Prerenderer | DefinitionBuilder,
+    virtualNetwork: VirtualNetwork,
+    createPrerenderAuth?: CreatePrerenderAuth,
+    populateCoordinator?: PopulateCoordinator,
   ) {
     this.#dbAdapter = dbAdapter;
-    this.#builder = new TabDefinitionBuilder(
-      dbAdapter,
-      prerenderer,
-      createPrerenderAuth,
-    );
+    this.#builder =
+      'build' in source
+        ? source
+        : new TabDefinitionBuilder(dbAdapter, source, createPrerenderAuth!);
     this.#fetch = virtualNetwork.fetch;
     this.#virtualNetwork = virtualNetwork;
     this.#populateCoordinator = populateCoordinator;
@@ -836,8 +873,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   async populateDefinitionCacheEntry(
     args: PopulateDefinitionCacheEntryArgs,
   ): Promise<DefinitionCacheEntry | undefined> {
+    let { persistErrors, ...context } = args;
     return await this.loadDefinitionCacheEntry({
-      ...args,
+      ...context,
       moduleURL: canonicalURL(args.moduleURL, undefined, this.#virtualNetwork),
       // Pre-warm is speculative and best-effort: the module pre-warm sweeps
       // every realm `.gts`/`.gjs` to prime sibling card modules, so it
@@ -847,7 +885,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // error persistence here; if a module is genuinely needed and
       // genuinely errors, the on-demand lookup during the visit phase
       // re-derives and caches the error.
-      skipErrorPersist: true,
+      skipErrorPersist: !persistErrors,
     });
   }
 
@@ -1007,16 +1045,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     prerenderUserId,
     priority,
     skipErrorPersist,
-  }: {
-    moduleURL: string;
-    realmURL: string;
-    resolvedRealmURL: string;
-    cacheScope: CacheScope;
-    cacheUserId: string;
-    prerenderUserId: string;
-    priority?: number;
-    skipErrorPersist?: boolean;
-  }): Promise<DefinitionCacheEntry | undefined> {
+    notBefore = 0,
+  }: LoadDefinitionCacheEntryArgs): Promise<DefinitionCacheEntry | undefined> {
+    let isRecent = (entry: DefinitionCacheEntry) =>
+      (entry.createdAt ?? 0) >= notBefore;
+    let isUsable = (entry: DefinitionCacheEntry) =>
+      isRecent(entry) && !this.isExpiredErrorEntry(entry);
     // Real cache-effectiveness signal: a MISS is logged exactly once below,
     // only when the lookup exhausts the cache (primary + every alias/extension
     // candidate) and commits to a prerender. Per-probe DB reads are NOT logged
@@ -1039,7 +1073,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheUserId,
       resolvedRealmURL,
     );
-    if (cached && !this.isExpiredErrorEntry(cached)) {
+    if (cached && isUsable(cached)) {
       return cached;
     }
 
@@ -1054,7 +1088,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           cacheUserId,
           resolvedRealmURL,
         );
-        if (candidateCached && !this.isExpiredErrorEntry(candidateCached)) {
+        if (candidateCached && isUsable(candidateCached)) {
           return candidateCached;
         }
         replaced = candidateCached ?? cached;
@@ -1091,12 +1125,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         // back to whatever the DB currently has — undefined if the wipe
         // just deleted, or a fresher row if a peer has already
         // re-prerendered post-invalidation.
-        return await this.readFromDatabaseCache(
+        let current = await this.readFromDatabaseCache(
           candidateURL,
           cacheScope,
           cacheUserId,
           resolvedRealmURL,
         );
+        return current && isRecent(current) ? current : undefined;
       }
       return await this.persistDefinitionCacheEntry(
         candidateURL,
@@ -1405,7 +1440,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     });
   }
 
-  async invalidate(moduleURL: string): Promise<string[]> {
+  async invalidate(
+    moduleURL: string,
+    opts?: DefinitionDropOptions,
+  ): Promise<string[]> {
     let canonicalModuleURL = canonicalURL(
       moduleURL,
       undefined,
@@ -1415,19 +1453,19 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (!resolvedRealmURL) {
       return [];
     }
-    let visited = new Set<string>();
     let moduleVariants = this.moduleURLVariants(canonicalModuleURL);
-    let invalidations = [...moduleVariants];
-    for (let moduleVariant of moduleVariants) {
-      invalidations.push(
-        ...(await this.calculateInvalidations(
-          moduleVariant,
-          resolvedRealmURL,
-          visited,
-        )),
-      );
-    }
-    let uniqueInvalidations = [...new Set(invalidations)];
+    let consumers: ConsumersByBuilder = new Map();
+    await this.collectConsumers(
+      canonicalModuleURL,
+      resolvedRealmURL,
+      consumers,
+    );
+    let uniqueInvalidations = [
+      ...new Set([
+        ...moduleVariants,
+        ...[...consumers.values()].flatMap((urls) => [...urls]),
+      ]),
+    ];
     // Order matters: bump the affected modules' generations + drop in-flight
     // synchronously BEFORE awaiting the DB delete. Any in-flight prerender
     // for one of these URLs that completes between this point and the
@@ -1440,7 +1478,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // Drops the matching in-flight entries as it bumps.
       this.bumpModuleGeneration(resolvedRealmURL, invalidatedURL);
     }
-    await this.deleteModuleAliases(resolvedRealmURL, uniqueInvalidations);
+    await this.deleteModuleAliases(
+      resolvedRealmURL,
+      moduleVariants,
+      consumers,
+      opts,
+    );
     this.#definitionGeneration++;
     await this.notifyDefinitionCacheInvalidations(
       resolvedRealmURL,
@@ -1449,7 +1492,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return uniqueInvalidations;
   }
 
-  async clearRealmDefinitions(resolvedRealmURL: string): Promise<void> {
+  async clearRealmDefinitions(
+    resolvedRealmURL: string,
+    opts?: DefinitionDropOptions,
+  ): Promise<void> {
     // Realm-scope bump: every in-flight prerender for this realm (any
     // module URL, any scope/user) sees the mismatch at persist time.
     this.bumpRealmGeneration(resolvedRealmURL);
@@ -1459,6 +1505,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       'WHERE',
       ...(every([
         ['resolved_realm_url =', param(resolvedRealmURL)],
+        ...this.exceptBuiltSince(resolvedRealmURL, opts),
       ]) as Expression),
     ]);
     this.#definitionGeneration++;
@@ -1485,7 +1532,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   //
   // Payloads are JSON-encoded so a single invalidate() fan-out (which can
   // include the source URL plus its extension variants plus transitive
-  // consumers from calculateInvalidations()) emits one pg_notify carrying
+  // consumers from collectConsumers()) emits one pg_notify carrying
   // the full URL list instead of one per URL. With M peer processes that
   // turns M*N listener wakeups into M; the listener does the same N bumps
   // either way. Postgres caps NOTIFY payloads at 8000 bytes, so the module
@@ -1996,6 +2043,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
   }
 
+  private ownEntries(): Expression[] {
+    return [
+      ['builder =', param(this.#builder.name)],
+      ['indexer_version =', param(this.#builder.version)],
+    ];
+  }
+
   private async readFromDatabaseCache(
     moduleUrl: string,
     cacheScope: CacheScope,
@@ -2013,7 +2067,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
-          ['builder =', param(TAB_BUILDER)],
+          ...this.ownEntries(),
           any([
             ['url =', param(moduleUrl)],
             ['file_alias =', param(moduleAlias)],
@@ -2093,7 +2147,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(query.resolvedRealmURL)],
           ['cache_scope =', param(query.cacheScope)],
           ['auth_user_id =', param(query.authUserId)],
-          ['builder =', param(TAB_BUILDER)],
+          ...this.ownEntries(),
           any([
             ['url IN', ...moduleList],
             ['file_alias IN', ...moduleList],
@@ -2156,6 +2210,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     cacheScope,
     authUserId,
     diagnostics,
+    createdAt,
   }: WriteToDatabaseCacheParams): Promise<void> {
     await this.query([
       'INSERT INTO',
@@ -2172,6 +2227,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['cache_scope'],
           ['auth_user_id'],
           ['diagnostics'],
+          ['builder'],
+          ['indexer_version'],
         ]),
       ) as Expression),
       'VALUES',
@@ -2191,11 +2248,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
                 : null,
             ),
           ],
-          [param(Date.now())],
+          [param(createdAt)],
           [param(resolvedRealmURL)],
           [param(cacheScope)],
           [param(authUserId)],
           [param(diagnostics ? JSON.stringify(diagnostics) : null)],
+          [param(this.#builder.name)],
+          [param(this.#builder.version)],
         ]),
       ) as Expression),
       'ON CONFLICT ON CONSTRAINT modules_pkey DO UPDATE SET',
@@ -2282,6 +2341,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheScope,
       authUserId: cacheScope === 'public' ? '' : userId,
       diagnostics: flattenPrerenderMeta(response.meta),
+      createdAt: response.startedAt ?? Date.now(),
     });
     return cacheEntry;
   }
@@ -2347,7 +2407,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
-          ['builder =', param(TAB_BUILDER)],
+          ...this.ownEntries(),
           any([
             ['url IN', ...depList],
             ['file_alias IN', ...depList],
@@ -2503,7 +2563,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   private async itemsThatReference(
     moduleAliases: string[],
     resolvedRealmURL: string,
-  ): Promise<{ url: string; alias: string }[]> {
+    builder: string | undefined,
+  ): Promise<{ url: string; alias: string; builder: string }[]> {
     if (moduleAliases.length === 0) {
       return [];
     }
@@ -2513,7 +2574,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       ),
     ) as Expression;
     let rows = (await this.query([
-      'SELECT DISTINCT url, file_alias',
+      'SELECT DISTINCT url, file_alias, builder',
       'FROM',
       MODULES_TABLE,
       dbExpression({
@@ -2526,54 +2587,48 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       ...(every([
         ['resolved_realm_url =', param(resolvedRealmURL)],
         ['dep.value IN', ...moduleAliasList],
+        ...(builder === undefined ? [] : [['builder =', param(builder)]]),
       ]) as Expression),
-    ])) as { url: string; file_alias: string | null }[];
+    ])) as { url: string; file_alias: string | null; builder: string }[];
 
     return rows.map((row) => ({
       url: row.url,
       alias: row.file_alias ?? row.url,
+      builder: row.builder,
     }));
   }
 
-  private async calculateInvalidations(
+  // Adds to `consumers` the entries whose deps lead to a module. Each step
+  // stays among one builder's entries. Builders record different deps for the
+  // same module, and what one records is no reason to drop another's entry.
+  private async collectConsumers(
     moduleAlias: string,
     resolvedRealmURL: string,
-    visited: Set<string>,
-  ): Promise<string[]> {
-    let moduleKey = this.moduleKey(moduleAlias);
-    if (!moduleKey || visited.has(moduleKey)) {
-      return [];
-    }
-    visited.add(moduleKey);
-    let consumers = await this.itemsThatReference(
+    consumers: ConsumersByBuilder,
+    builder?: string,
+  ): Promise<void> {
+    for (let consumer of await this.itemsThatReference(
       this.moduleURLVariants(moduleAlias),
       resolvedRealmURL,
-    );
-    let invalidations: string[] = [];
-    for (let consumer of consumers) {
-      invalidations.push(consumer.url);
-      if (consumer.alias && consumer.alias !== consumer.url) {
-        invalidations.push(consumer.alias);
+      builder,
+    )) {
+      let found = consumers.get(consumer.builder);
+      if (!found) {
+        found = new Set();
+        consumers.set(consumer.builder, found);
       }
-      if (consumer.alias) {
-        invalidations.push(
-          ...(await this.calculateInvalidations(
-            consumer.alias,
-            resolvedRealmURL,
-            visited,
-          )),
-        );
+      if (found.has(consumer.url)) {
+        continue;
       }
+      found.add(consumer.url);
+      found.add(consumer.alias);
+      await this.collectConsumers(
+        consumer.alias,
+        resolvedRealmURL,
+        consumers,
+        consumer.builder,
+      );
     }
-    return invalidations;
-  }
-
-  private moduleKey(moduleURL: string): string | undefined {
-    let canonical = canonicalURL(moduleURL, undefined, this.#virtualNetwork);
-    if (!canonical) {
-      return undefined;
-    }
-    return normalizeExecutableURL(canonical);
   }
 
   private moduleURLVariants(moduleURL: string): string[] {
@@ -2597,16 +2652,49 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return [...variants];
   }
 
+  // Leaves out of a delete the entries `DefinitionDropOptions` says to. A pass
+  // the ledger doesn't list leaves none out.
+  private exceptBuiltSince(
+    resolvedRealmURL: string,
+    { committedGeneration }: DefinitionDropOptions = {},
+  ): Expression[] {
+    if (committedGeneration === undefined) {
+      return [];
+    }
+    return [
+      [
+        `NOT EXISTS (SELECT 1 FROM realm_index_commits c
+           WHERE ${MODULES_TABLE}.builder = 'node'
+             AND ${MODULES_TABLE}.created_at >= c.committed_at
+             AND c.realm_url =`,
+        param(resolvedRealmURL),
+        'AND c.generation =',
+        param(committedGeneration),
+        ')',
+      ],
+    ];
+  }
+
+  // Deletes every builder's entries for `moduleAliases`, and each builder's
+  // own among `consumers`.
   private async deleteModuleAliases(
     resolvedRealmURL: string,
     moduleAliases: string[],
+    consumers: ConsumersByBuilder,
+    opts?: DefinitionDropOptions,
   ): Promise<void> {
     if (moduleAliases.length === 0) {
       return;
     }
-    let aliasList = addExplicitParens(
-      separatedByCommas(moduleAliases.map((alias) => [param(alias)])),
-    ) as Expression;
+    let named = (aliases: Iterable<string>) => {
+      let aliasList = addExplicitParens(
+        separatedByCommas([...aliases].map((alias) => [param(alias)])),
+      ) as Expression;
+      return any([
+        ['url IN', ...aliasList],
+        ['file_alias IN', ...aliasList],
+      ]) as Expression;
+    };
     await this.query([
       'DELETE FROM',
       MODULES_TABLE,
@@ -2614,9 +2702,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       ...(every([
         ['resolved_realm_url =', param(resolvedRealmURL)],
         any([
-          ['url IN', ...aliasList],
-          ['file_alias IN', ...aliasList],
+          named(moduleAliases),
+          ...[...consumers].map(
+            ([builder, urls]) =>
+              every([['builder =', param(builder)], named(urls)]) as Expression,
+          ),
         ]) as Expression,
+        ...this.exceptBuiltSince(resolvedRealmURL, opts),
       ]) as Expression),
     ]);
   }
@@ -2675,12 +2767,18 @@ class RealmScopedDefinitionLookup implements DefinitionLookup {
     });
   }
 
-  async invalidate(moduleURL: string): Promise<string[]> {
-    return await this.#inner.invalidate(moduleURL);
+  async invalidate(
+    moduleURL: string,
+    opts?: DefinitionDropOptions,
+  ): Promise<string[]> {
+    return await this.#inner.invalidate(moduleURL, opts);
   }
 
-  async clearRealmDefinitions(resolvedRealmURL: string): Promise<void> {
-    await this.#inner.clearRealmDefinitions(resolvedRealmURL);
+  async clearRealmDefinitions(
+    resolvedRealmURL: string,
+    opts?: DefinitionDropOptions,
+  ): Promise<void> {
+    await this.#inner.clearRealmDefinitions(resolvedRealmURL, opts);
   }
 
   async clearAllDefinitions(): Promise<void> {

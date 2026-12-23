@@ -31,6 +31,7 @@ import type { MeteredCharges } from './metered-charges.ts';
 import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
+import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
 import * as Tasks from './tasks/index.ts';
 import type {
   WorkerArgs,
@@ -267,6 +268,8 @@ export class Worker {
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
   #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
+  // See `TaskArgs.nodeDefinitions`.
+  readonly nodeDefinitions: NodeDefinitions | undefined;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -307,6 +310,7 @@ export class Worker {
     rewriteRealmFiles,
     prerenderer,
     createIndexVisitProducer,
+    createNodeDefinitions,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -333,6 +337,11 @@ export class Worker {
     prerenderer: Prerenderer;
     // See `TaskArgs.createIndexVisitProducer`.
     createIndexVisitProducer?: CreateIndexVisitProducer;
+    // Makes the worker's `TaskArgs.nodeDefinitions`, which reads realms with
+    // the worker's own sessions.
+    createNodeDefinitions?: (
+      args: Pick<TaskArgs, 'getAuthedFetch'>,
+    ) => NodeDefinitions;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -388,6 +397,9 @@ export class Worker {
     this.#meteredCharges = meteredCharges;
     this.#oauthProviderCleanup = oauthProviderCleanup;
     this.#aiBatchSettlement = aiBatchSettlement;
+    this.nodeDefinitions = createNodeDefinitions?.({
+      getAuthedFetch: this.makeAuthedFetch.bind(this),
+    });
   }
 
   async run() {
@@ -407,6 +419,7 @@ export class Worker {
       prerenderer: this.#prerenderer,
       createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup,
+      nodeDefinitions: this.nodeDefinitions,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
       getAuthedFetch: this.makeAuthedFetch.bind(this),

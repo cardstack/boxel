@@ -82,7 +82,8 @@ function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
 
 // The markers in the classes of a definition's own lineage, and where that
 // lineage leaves the realm. A member a nearer class declares again is out of
-// the definition's reach, so its markers don't count.
+// the definition's reach, so its markers don't count. A display name is the
+// exception: `displayNames` holds every ancestor's own.
 export function lineageReasons(
   lineage: Lineage,
   refs: CodeRef[],
@@ -116,7 +117,11 @@ export function lineageReasons(
               c.operations.some((o) => o.name === operation.name),
             )
           : held.length > 0 &&
-            held.every((member) => nearer.some((c) => c[member] !== undefined));
+            held.every(
+              (member) =>
+                member !== 'displayName' &&
+                nearer.some((c) => c[member] !== undefined),
+            );
       if (!redeclared) {
         reasons.add(ir, {
           code: marker.reason,

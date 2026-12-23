@@ -33,6 +33,13 @@ export interface ShadowJobEvent {
   // Shadow lag: from the latest spawning pass's commit to the job recording
   // its verdicts. Absent when the job saw no spawning pass commit.
   lagMs?: number;
+  // The Node definition entries the job read or built, how many of them hold
+  // an error, how many modules it could store no entry for, and how long it
+  // took. Absent when Node definition builds are off.
+  definitions?: number;
+  definitionErrors?: number;
+  definitionsFailed?: number;
+  definitionsMs?: number;
 }
 
 export type NodeIndexEvent = ShadowJobEvent;

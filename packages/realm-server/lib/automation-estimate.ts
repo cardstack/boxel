@@ -48,7 +48,11 @@ const AVERAGE_MONTH_SECONDS = FOUR_YEARS_SECONDS / MONTHS_IN_FOUR_YEARS;
 const FREQUENT_RUNS_PER_MONTH = 28;
 
 // Charge kinds a run can incur that the estimate doesn't price.
-export const UNCOUNTED_CHARGE_KINDS = ['run_indexing', 'storage'] as const;
+export const UNCOUNTED_CHARGE_KINDS = [
+  'run_indexing',
+  'storage',
+  'file_traffic',
+] as const;
 
 // The caps that bound what one run can cost. A run's compute is bounded by
 // its time limit, its network by the bytes its `callApi` calls may download,

@@ -14,7 +14,7 @@
 // The hash covers everything the code under these paths runs: a realm-server
 // test fails when a file under an input imports, other than as a type, a
 // module outside the inputs or a package not in `INDEXER_VERSION_PACKAGES`.
-// Add the Node indexer's directory, and what it imports, as it lands.
+// Add what the Node indexer imports as it grows.
 
 // Operation lowering, and the files it takes its rules from: which queries,
 // paths, strategies and code refs it accepts, and what it stores for them. The
@@ -62,7 +62,6 @@ export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
   'packages/runtime-common/index-query-engine.ts',
   'packages/runtime-common/index.ts',
   'packages/runtime-common/invalid-query-error.ts',
-  'packages/runtime-common/paths.ts',
   'packages/runtime-common/request-timings.ts',
   'packages/runtime-common/resource-types.ts',
   'packages/runtime-common/search-resource-helpers.ts',
@@ -105,7 +104,16 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
-  'packages/runtime-common/serializers/names.ts',
+  // What the Node definition builder stores for a module.
+  'packages/runtime-common/node-definitions/build-entry.ts',
+  // The Node indexer's row computation, the serializers it runs, and what they
+  // import beyond the above.
+  'packages/runtime-common/node-indexer',
+  'packages/runtime-common/serializers',
+  'packages/runtime-common/internal-key.ts',
+  'packages/runtime-common/paths.ts',
+  'packages/runtime-common/relationship-utils.ts',
+  'packages/runtime-common/url.ts',
   ...INDEXER_VERSION_ICON_MODULES,
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,
@@ -124,8 +132,11 @@ export const INDEXER_VERSION_PACKAGES: readonly {
     names: [
       '@babel/parser',
       '@babel/traverse',
+      'awesome-phonenumber',
       'content-tag',
+      'date-fns',
       'ember-source',
+      'ethers',
       'super-fast-md5',
     ],
   },

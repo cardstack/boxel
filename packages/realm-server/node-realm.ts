@@ -1,4 +1,16 @@
+import {
+  createReadStream,
+  createWriteStream,
+  limitFileOperation,
+  listDirectory,
+  open as openHandle,
+  stat,
+  touchDirectory,
+  type DirectoryEntry,
+} from './lib/limited-fs.ts';
 import { uploadStaging } from './lib/upload-staging.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { countData, countFilesFor, countMetadata } from './lib/file-traffic.ts';
 import type { StagedFile } from '@cardstack/runtime-common/staged-file';
 import type {
   RealmAdapter,
@@ -31,21 +43,18 @@ import {
 import type { ServerResponse } from 'http';
 import sane, { type Watcher } from 'sane';
 
-import type { Dirent, Stats } from 'fs-extra';
+import type { Stats } from 'fs-extra';
 import fsExtra from 'fs-extra';
 const {
-  existsSync,
   writeFileSync,
   appendFileSync,
   statSync,
   ensureDirSync,
   ensureFileSync,
-  createReadStream,
-  createWriteStream,
   renameSync,
   removeSync,
 } = fsExtra;
-import { open as openHandle, stat, type FileHandle } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'path';
 import { Duplex, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -117,7 +126,11 @@ async function openMeasured(absolutePath: string): Promise<OpenedFile> {
   let handle: FileHandle | undefined;
   try {
     handle = await openHandle(absolutePath, 'r');
-    let { size, mtimeMs: lastModifiedMs } = await handle.stat();
+    let opened = handle;
+    countMetadata('read');
+    let { size, mtimeMs: lastModifiedMs } = await limitFileOperation(() =>
+      opened.stat(),
+    );
     if (size === 0) {
       await handle.close();
       return { content: Readable.from([]), size, lastModifiedMs };
@@ -125,7 +138,11 @@ async function openMeasured(absolutePath: string): Promise<OpenedFile> {
     // The stream owns the handle from here and closes it when it ends, fails
     // or is destroyed.
     return {
-      content: handle.createReadStream({ start: 0, end: size - 1 }),
+      content: createReadStream(absolutePath, {
+        start: 0,
+        end: size - 1,
+        handle,
+      }),
       size,
       lastModifiedMs,
     };
@@ -153,6 +170,16 @@ async function* readOpened(
     throw opened.gone;
   }
   yield* opened.content;
+}
+
+// Counts what replacing a file asks of the file system beside the bytes: the
+// staged file's creation and its rename onto the file, the check that no
+// staged file is left, and the replaced file's stat.
+function countReplacement() {
+  countMetadata('written');
+  countMetadata('written');
+  countMetadata('read');
+  countMetadata('read');
 }
 
 export class NodeAdapter implements RealmAdapter {
@@ -212,31 +239,37 @@ export class NodeAdapter implements RealmAdapter {
     }
     let absolutePath = this.pathInRealm(path);
     // Asynchronous on purpose: on a network filesystem a listing is a round
-    // trip, and this generator runs on the request path and in the
-    // cross-instance directory refresh, neither of which may block the event
-    // loop. A missing directory lists as empty.
-    let entries: Dirent[];
+    // trip, and this generator runs on the request path, which must not block
+    // the event loop. A missing directory lists as empty.
+    let entries: DirectoryEntry[];
     try {
-      entries = await fsExtra.readdir(absolutePath, { withFileTypes: true });
+      entries = await listDirectory(absolutePath);
     } catch (err: any) {
       if (err?.code === 'ENOENT') {
         return;
       }
       throw err;
     }
-    for (let entry of entries) {
-      let isDirectory = entry.isDirectory();
-      let isFile = entry.isFile();
-      if (!isDirectory && !isFile) {
-        continue;
-      }
-      let { name } = entry;
-      yield {
-        name,
-        path: join(path, name),
-        kind: isDirectory ? 'directory' : 'file',
-      };
+    for (let { name, kind } of entries) {
+      yield { name, path: join(path, name), kind };
     }
+  }
+
+  // Reading the start of a directory is enough: before the kernel answers it,
+  // it asks the server whether the directory changed, and drops every answer
+  // it cached about the directory's names when it did.
+  async revalidateDirectory(path: LocalPath): Promise<void> {
+    try {
+      await touchDirectory(this.pathInRealm(path));
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+
+  countFilesFor<T>(runId: string | undefined, work: () => T): T {
+    return countFilesFor(runId, work);
   }
 
   private watcher: Watcher | undefined = undefined;
@@ -298,7 +331,12 @@ export class NodeAdapter implements RealmAdapter {
 
   async exists(path: string): Promise<boolean> {
     let absolutePath = this.pathInRealm(path);
-    return existsSync(absolutePath);
+    try {
+      await stat(absolutePath);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async lastModified(path: string): Promise<number | undefined> {
@@ -347,8 +385,13 @@ export class NodeAdapter implements RealmAdapter {
     // `content` is a synchronous getter, so when it is touched first it
     // returns a stream that waits for the open and then delivers what the
     // opened descriptor reads.
+    //
+    // Whoever reads the file opens it, so the open is bound to what this call
+    // is part of, which its operations are counted for.
     let opening: Promise<OpenedFile> | undefined;
-    let open = () => (opening ??= openMeasured(absolutePath));
+    let open = AsyncLocalStorage.bind(
+      () => (opening ??= openMeasured(absolutePath)),
+    );
     let content: Readable | undefined;
     return {
       path,
@@ -424,6 +467,7 @@ export class NodeAdapter implements RealmAdapter {
   ): Promise<AdapterWriteResult> {
     let absolutePath = join(this.realmDir, path);
     await uploadStaging.commit(absolutePath, content);
+    countMetadata('read');
     return {
       path: absolutePath,
       lastModified: lastModifiedSeconds(statSync(absolutePath)),
@@ -452,6 +496,8 @@ export class NodeAdapter implements RealmAdapter {
       renameSync(stagedPath, absolutePath);
     } finally {
       removeSync(stagedPath);
+      countReplacement();
+      countData('written', Buffer.byteLength(contents));
     }
     return {
       path: absolutePath,
@@ -475,6 +521,9 @@ export class NodeAdapter implements RealmAdapter {
     ensureFileSync(absolutePath);
     appendFileSync(absolutePath, contents);
     let stat = statSync(absolutePath);
+    countMetadata('read');
+    countMetadata('read');
+    countData('written', Buffer.byteLength(contents));
     return {
       path: absolutePath,
       lastModified: lastModifiedSeconds(stat),
@@ -506,6 +555,7 @@ export class NodeAdapter implements RealmAdapter {
       renameSync(stagedPath, absolutePath);
     } finally {
       removeSync(stagedPath);
+      countReplacement();
     }
     return {
       path: absolutePath,
@@ -533,6 +583,7 @@ export class NodeAdapter implements RealmAdapter {
   async remove(path: LocalPath): Promise<void> {
     let absolutePath = this.pathInRealm(path);
     removeSync(absolutePath);
+    countMetadata('written');
   }
 
   createStreamingResponse(
