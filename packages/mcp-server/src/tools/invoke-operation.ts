@@ -90,6 +90,9 @@ interface Target {
   // The type a type target names, which the entry names in
   // `data.meta.adoptsFrom`.
   type?: TypeRef;
+  // The type a card target adopts from, where the card could be read, which
+  // the built-in `update`'s patch names in `meta.adoptsFrom`.
+  cardType?: TypeRef;
   // The operations the target's type declares, by name with their base,
   // where its definition could be read.
   definition?: { declared: Record<string, string> };
@@ -317,7 +320,10 @@ async function targetOf<C extends McpCaller>(
     workspace: read.realm,
     href,
     ...(type
-      ? { definition: await definitionOf(realmAccess, caller, type) }
+      ? {
+          cardType: type,
+          definition: await definitionOf(realmAccess, caller, type),
+        }
       : {}),
   };
 }
@@ -363,12 +369,21 @@ function entryOf(
   let data: Record<string, unknown> | undefined = payload
     ? { ...payload }
     : undefined;
+  let meta =
+    typeof data?.meta === 'object' && data.meta !== null
+      ? (data.meta as Record<string, unknown>)
+      : {};
   if (target.type) {
-    let meta =
-      typeof data?.meta === 'object' && data.meta !== null
-        ? (data.meta as Record<string, unknown>)
-        : {};
     data = { ...data, meta: { ...meta, adoptsFrom: target.type } };
+  } else if (
+    data &&
+    name === 'update' &&
+    !target.definition?.declared.update &&
+    target.cardType
+  ) {
+    // The built-in `update` takes a card document, which names the card's
+    // type; a payload that names one of its own keeps it.
+    data = { ...data, meta: { adoptsFrom: target.cardType, ...meta } };
   }
   return {
     op: 'invoke',
@@ -476,6 +491,12 @@ function writeAnswerOf(
       path: fileOf(data.id),
       ...(typeof version === 'string' ? { contentVersion: version } : {}),
     });
+    // A plain write answers the resource it saved with its id, type and
+    // version alone. Anything more is an answer an `output` projected, which
+    // is kept as well.
+    if (!isReceipt(result)) {
+      others.push(result);
+    }
   };
   results.forEach(visit);
   return {
@@ -488,6 +509,19 @@ function writeAnswerOf(
         : {}),
     },
   };
+}
+
+// Whether an entry's answer is only the receipt of a save: `{ data }` whose
+// resource holds its id (or `lid`), type and `meta`, and nothing else, as
+// the realm answers a write.
+function isReceipt(result: unknown): boolean {
+  let keys = Object.keys(result as object);
+  if (keys.length !== 1 || keys[0] !== 'data') {
+    return false;
+  }
+  return Object.keys((result as { data: object }).data).every((key) =>
+    ['id', 'lid', 'type', 'meta'].includes(key),
+  );
 }
 
 // Whether a write's id names a file rather than a card: the target's, where

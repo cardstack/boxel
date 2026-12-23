@@ -390,6 +390,64 @@ test('a delete lists the file it deleted, and a projected answer is passed on as
   assert.deepEqual(answer.saved, []);
   assert.deepEqual(answer.result, { total: 3 });
   assert.equal(answer.checks, 'ok', 'still checked as a write');
+
+  // A projection that names the card it saved keeps the rest of its answer.
+  let cardShaped = {
+    data: { type: 'card', id: CARD, attributes: { answer: 'important' } },
+  };
+  let named = access({
+    operations: [{ name: 'tally', base: 'transform' }],
+    batch: (input) => ({
+      'atomic:results': [cardShaped],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  answer = (await call({ card: CARD, name: 'tally' }, named.realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, [{ path: 'Pet/mango.json' }]);
+  assert.deepEqual(answer.result, cardShaped);
+});
+
+test('a projected answer too large to show is left out, and the write still answers what it saved', async () => {
+  let { realmAccess } = access({
+    operations: [{ name: 'tally', base: 'transform' }],
+    batch: (input) => ({
+      'atomic:results': [
+        { data: { type: 'card', id: CARD, meta: { version: 'v2' } } },
+        { report: 'x'.repeat(DEFAULT_LIMITS.resultBytes + 5_000) },
+      ],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let report: McpCallReport = {};
+  let result = await call({ card: CARD, name: 'tally' }, realmAccess, report);
+  assert.equal(result.isError, undefined, 'answered as a saved write');
+  let answer = result.structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, [
+    { path: 'Pet/mango.json', contentVersion: 'v2' },
+  ]);
+  assert.equal(answer.result, undefined);
+  assert.equal(answer.writeId, report.writeId);
+  assert.match(answer.next as string, /too large to show/);
+  assert.equal(report.truncated, true);
+});
+
+test("the built-in update names the card's type, as the realm reads a card document", async () => {
+  let { realmAccess, seen } = access();
+  await call(
+    {
+      card: CARD,
+      name: 'update',
+      payload: { attributes: { nickname: 'Kiwi' } },
+    },
+    realmAccess,
+  );
+  assert.deepEqual(
+    (seen.batches[0].body['boxel:operations'] as { data?: unknown }[])[0].data,
+    { attributes: { nickname: 'Kiwi' }, meta: { adoptsFrom: PET } },
+  );
 });
 
 test("a read's rows are cut to the size limit, and the rows cut are named", async () => {

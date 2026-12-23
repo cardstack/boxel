@@ -275,6 +275,19 @@ module(basename(import.meta.filename), function (hooks) {
     assert.notOk(typeNext?.includes('update'), typeNext);
   });
 
+  test("the built-in update takes the card's attributes, as the tool describes it", async function (assert) {
+    let answer = await invoke(assert, {
+      card: `${REALM}Pet/mango`,
+      name: 'update',
+      payload: { attributes: { nickname: 'Plum' } },
+    });
+    assert.notOk(answer.isError, JSON.stringify(answer.structuredContent));
+    let stored = JSON.parse(
+      (await realm.operationCore.readFileAsText('Pet/mango.json')) ?? '{}',
+    );
+    assert.strictEqual(stored.data.attributes.nickname, 'Plum');
+  });
+
   test('an operation that sends a request outside the realm is refused', async function (assert) {
     let answer = await invoke(assert, {
       card: `${REALM}calls/today`,

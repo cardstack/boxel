@@ -129,6 +129,11 @@ export const UNKNOWN_NEXT =
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
 
+// What the model is told when a saved write's `result` was too large to
+// answer with.
+export const RESULT_LEFT_OUT =
+  'Its result was too large to show and is left out; read the target to see what it holds.';
+
 // The folders the connector never enters, at any depth. A workspace's own
 // endpoints (`_atomic`, `_search`) are refused too, as a first segment
 // starting `_`.
@@ -217,7 +222,27 @@ export async function saveThenCheck<C extends McpCaller>(
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
-  let base = { ...more, ...rest, writeId };
+  let base: Record<string, unknown> & { next: string } = {
+    ...more,
+    ...rest,
+    writeId,
+  };
+  // A result the save carried, such as one an operation's `output`
+  // projected, is left out where it would take more than the half of the
+  // size limit `saved` doesn't, so the write still answers that it saved.
+  if (
+    more?.result !== undefined &&
+    jsonBytes(base) > Math.floor(limits.resultBytes / 2)
+  ) {
+    let { result: _tooLarge, ...kept } = more;
+    base = {
+      ...kept,
+      ...rest,
+      next: `${rest.next} ${RESULT_LEFT_OUT}`,
+      writeId,
+    };
+    report.truncated = true;
+  }
   let bounded = boundedSaved(saved, base, limits.resultBytes, report);
   let answer: Record<string, unknown> = {
     ...bounded,
