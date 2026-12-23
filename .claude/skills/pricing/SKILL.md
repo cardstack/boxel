@@ -28,8 +28,9 @@ credits = hosting cost in USD × PRICING_MARGIN × 1000
 
 File traffic is priced at what the provider charges on a filesystem it bills
 by traffic, even in an environment whose filesystem it doesn't bill that way
-(ADR 072 §1.2). Production is in EFS bursting mode, so no line of its AWS bill
-matches this charge.
+(ADR 072 §1.2). `cardstack/infra` puts staging's and production's EFS in
+elastic mode, so AWS bills each one for all its traffic, including what no
+automation is charged for.
 
 The two per-second rates spread a whole task's hourly cost over what shares
 it:
