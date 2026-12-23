@@ -5571,6 +5571,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       createdWorkspaces: [...session.createdWorkspaces],
       deletedWorkspaces: [...session.deletedWorkspaces],
       automationActions: [...session.automationActions],
+      hostURLActions: [...session.hostURLActions],
       indexActions: [...session.indexActions],
       activity: [...fixActivity, ...session.activity, ...summaryLines],
       scriptFixes,

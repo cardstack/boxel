@@ -3258,6 +3258,11 @@ await workspaces['del' + 'ete']('${oldWorkspace}');`;
         kind: 'site-name',
         isCanonical: true,
       });
+      assert.deepEqual(
+        result.hostURLActions,
+        [`Mounted ${siteURL}`],
+        'the result names the mount, also for a script that returns nothing',
+      );
     });
 
     test('realm.hostURLs.unmount gives the realm server’s reason unchanged, and the failed run names the mount it made', async function (assert) {
