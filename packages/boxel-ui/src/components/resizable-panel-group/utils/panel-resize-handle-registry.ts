@@ -53,6 +53,12 @@ export function registerResizeHandle(
 
   const count = ownerDocumentCounts.get(ownerDocument) ?? 0;
   ownerDocumentCounts.set(ownerDocument, count + 1);
+  if (count === 0) {
+    // In place before any touch: Safari treats one added during the touch as passive
+    ownerDocument.body.addEventListener('touchmove', preventTouchPan, {
+      passive: false,
+    });
+  }
 
   registeredResizeHandlers.add(data);
 
@@ -69,6 +75,7 @@ export function registerResizeHandle(
 
     if (count === 1) {
       ownerDocumentCounts.delete(ownerDocument);
+      ownerDocument.body.removeEventListener('touchmove', preventTouchPan);
     }
 
     // If the resize handle that is currently unmounting is intersecting with the pointer,
@@ -158,8 +165,15 @@ function handlePointerUp(event: ResizeEvent) {
 
 // A press in the hit margin beside a handle lands on the panel's content, whose
 // touch-action lets the browser pan and cancel the pointer; holding the handle stops that.
+// A second finger is let through so a pinch still zooms.
 function preventTouchPan(event: TouchEvent) {
-  event.preventDefault();
+  if (
+    isPointerDown &&
+    intersectingHandles.length > 0 &&
+    event.touches.length < 2
+  ) {
+    event.preventDefault();
+  }
 }
 
 function recalculateIntersectingHandles({
@@ -293,7 +307,6 @@ function updateListeners() {
     body.removeEventListener('pointerleave', handlePointerMove);
     body.removeEventListener('pointermove', handlePointerMove);
     body.removeEventListener('dblclick', handleDoubleClick);
-    body.removeEventListener('touchmove', preventTouchPan);
   });
 
   window.removeEventListener('pointerup', handlePointerUp);
@@ -309,9 +322,6 @@ function updateListeners() {
             body.addEventListener('contextmenu', handlePointerUp);
             body.addEventListener('pointerleave', handlePointerMove);
             body.addEventListener('pointermove', handlePointerMove);
-            body.addEventListener('touchmove', preventTouchPan, {
-              passive: false,
-            });
           }
         });
       }
