@@ -34,7 +34,7 @@ module('Integration | EmailField', function (hooks) {
     async () => await loader.import('@cardstack/base/card-api'),
   );
 
-  test('edit format uses EmailInput and only persists valid addresses', async function (assert) {
+  test('edit format only persists valid addresses', async function (assert) {
     class ContactCard extends CardDef {
       @field email = contains(EmailField);
     }
@@ -42,7 +42,7 @@ module('Integration | EmailField', function (hooks) {
     let card = new ContactCard({ email: 'alice@email.com' });
     await renderCard(loader, card, 'edit');
 
-    const emailInput = `[data-test-field="email"] [data-test-boxel-email-input]`;
+    const emailInput = `[data-test-field="email"] [data-test-email-input] input`;
 
     assert.dom(emailInput).hasAttribute('type', 'email', 'input type is email');
     assert

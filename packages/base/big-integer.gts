@@ -1,7 +1,9 @@
 import { primitive, Component, FieldDef } from './card-api';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { Field } from '@cardstack/pretui/components/field';
+import { Input } from '@cardstack/pretui/components/input';
+import { not } from '@cardstack/pretui/helpers';
 import { TextInputValidator } from './text-input-validator';
-import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import Number99SmallIcon from '@cardstack/boxel-icons/number-99-small';
 import {
@@ -37,14 +39,29 @@ class View extends Component<typeof BigIntegerField> {
 
 class Edit extends Component<typeof BigIntegerField> {
   <template>
-    <BoxelInput
-      @value={{this.textInputValidator.asString}}
-      @onInput={{this.textInputValidator.onInput}}
-      @errorMessage={{this.textInputValidator.errorMessage}}
-      @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-      @disabled={{not @canEdit}}
-      {{ignoredByPasswordManagers}}
-    />
+    <Field
+      @error={{this.textInputValidator.errorMessage}}
+      @reserveMessage={{false}}
+      class='big-integer-edit'
+      as |controlId describedBy|
+    >
+      <Input
+        @controlId={{controlId}}
+        @describedBy={{describedBy}}
+        @value={{this.textInputValidator.asString}}
+        @onInput={{this.textInputValidator.onInput}}
+        @invalid={{this.textInputValidator.isInvalid}}
+        @disabled={{not @canEdit}}
+        {{ignoredByPasswordManagers}}
+        data-test-big-integer-input
+      />
+    </Field>
+    <style scoped>
+      .big-integer-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+    </style>
   </template>
 
   textInputValidator: TextInputValidator<bigint> = new TextInputValidator(
