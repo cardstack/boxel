@@ -7,7 +7,15 @@
 // * once recording is idle, the files on disk are the files at HEAD.
 
 import { dirname, join } from 'path';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'fs/promises';
 import { tmpdir } from 'os';
 import type { Test, SuperTest } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -275,6 +283,73 @@ export class RecordingRealm {
     }
   }
 
+  // Deletes `path` through the realm server, which records one event.
+  async remove(path: string, { author = WRITER } = {}): Promise<void> {
+    let response = await this.request
+      .delete(`/${path}`)
+      .set('Accept', SupportedMimeType.CardSource)
+      .set('Authorization', this.auth(author));
+    if (response.status !== 204) {
+      throw new Error(
+        `deleting ${path} answered ${response.status}: ${response.text}`,
+      );
+    }
+  }
+
+  // Deletes the realm as the delete-realm handler does: its `delete-realm`
+  // event by `author` and the removal of its registry row commit in one
+  // transaction. The realm's files stay where they are.
+  async deleteRealm({ author = WRITER } = {}): Promise<void> {
+    await this.db.withConnection(async (querier) => {
+      await querier(['BEGIN']);
+      try {
+        let appended = await new PostgresChangeJournal().append(querier, {
+          realmURL: this.realmURL.href,
+          author,
+          channel: 'system',
+          intent: { kind: 'delete-realm' },
+          changes: [],
+        });
+        if (!appended) {
+          throw new Error('the journal took no delete-realm event');
+        }
+        await querier([
+          'DELETE FROM realm_registry WHERE id =',
+          param(this.realmId),
+          '::uuid',
+        ]);
+        await querier(['COMMIT']);
+      } catch (error) {
+        await querier(['ROLLBACK']);
+        throw error;
+      }
+    });
+  }
+
+  // What the realm's history holds: whether it has a repo and a state row,
+  // and how many path state rows.
+  async history(): Promise<{ repo: boolean; state: boolean; paths: number }> {
+    let [state] = await query(this.db, [
+      'SELECT count(*)::int AS count FROM realm_history_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    let [paths] = await query(this.db, [
+      'SELECT count(*)::int AS count FROM realm_history_path_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    let repo = await stat(this.gitDir).then(
+      () => true,
+      () => false,
+    );
+    return {
+      repo,
+      state: Number(state.count) > 0,
+      paths: Number(paths.count),
+    };
+  }
+
   // Writes `files` in one `/_atomic` request, which records one event.
   async batch(
     files: Record<string, string>,
@@ -335,14 +410,19 @@ export class RecordingRealm {
     }
   }
 
-  // Asks the running historian, started with `sweep`, for a sweep, and waits
-  // for one whose walk started after the request to be recorded.
-  async sweep(): Promise<void> {
+  // Asks the running historian, started with `sweep`, for a sweep.
+  async requestSweep(): Promise<void> {
     await query(this.db, [
       'UPDATE realm_history_state SET sweep_requested_at = clock_timestamp() WHERE realm_id =',
       param(this.realmId),
       '::uuid',
     ]);
+  }
+
+  // Asks for a sweep, and waits for one whose walk started after the request
+  // to be recorded.
+  async sweep(): Promise<void> {
+    await this.requestSweep();
     await waitUntil(
       async () => {
         let [row] = await query(this.db, [
@@ -488,11 +568,17 @@ export class RecordingRealm {
     return covered;
   }
 
-  // Asserts that every event is covered by exactly one revision.
-  async assertExactlyOnce(assert: Assert): Promise<void> {
+  // Asserts that every event is covered by exactly one revision, except the
+  // events in `changedNothing`, which are covered by none: a group whose
+  // content equals HEAD, with no path superseded, records no revision.
+  async assertExactlyOnce(
+    assert: Assert,
+    { changedNothing = [] }: { changedNothing?: number[] } = {},
+  ): Promise<void> {
     let wrong: string[] = [];
     for (let [seq, revisions] of await this.coverage()) {
-      if (revisions.length !== 1) {
+      let expected = changedNothing.includes(seq) ? 0 : 1;
+      if (revisions.length !== expected) {
         wrong.push(`event ${seq} is covered by ${revisions.length} revisions`);
       }
     }
@@ -578,14 +664,17 @@ export class RecordingRealm {
   }
 
   // Both checks, once recording is idle.
-  async assertRecordedExactlyOnce(assert: Assert): Promise<void> {
+  async assertRecordedExactlyOnce(
+    assert: Assert,
+    options: { changedNothing?: number[] } = {},
+  ): Promise<void> {
     await this.recorded();
     assert.strictEqual(
       await readMain(this.gitDir),
       await this.head(),
       'the repo and Postgres name the same HEAD',
     );
-    await this.assertExactlyOnce(assert);
+    await this.assertExactlyOnce(assert, options);
     await this.assertDiskMatchesHead(assert);
     await runGit(this.gitDir, ['fsck', '--strict', '--no-dangling']);
   }
