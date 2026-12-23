@@ -3,6 +3,7 @@ import { getOwner } from '@ember/owner';
 import type RouterService from '@ember/routing/router-service';
 
 import { service } from '@ember/service';
+import { waitForPromise } from '@ember/test-waiters';
 import { isDevelopingApp } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
@@ -42,9 +43,11 @@ import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
+import { focusPage } from '@cardstack/host/services/host-link-navigation';
 import type HostLinkNavigationService from '@cardstack/host/services/host-link-navigation';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
+import type NetworkService from '@cardstack/host/services/network';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 
@@ -73,6 +76,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   @service declare private hostModeService: HostModeService;
   @service declare private hostModeStateService: HostModeStateService;
   @service declare private matrixService: MatrixService;
+  @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private router: RouterService;
   @service declare private store: StoreService;
@@ -278,51 +282,70 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // pages of the site navigate inside the app.
   followSiteLinks = modifier(() => this.hostLinkNavigation.install());
 
-  // TODO: remove in CS-9977, with rehydration
+  // The app draws the page itself; it doesn't take over the stored HTML the
+  // server sent.
   removeIsolatedMarkup = modifier(() => {
-    if (typeof document === 'undefined') {
+    removeStoredPage();
+  });
+
+  // On a page served with its stored HTML, the app draws the page out of
+  // sight and keeps the stored HTML on screen until everything its draw
+  // loads (the card's searches and links) has arrived. Then the two swap in
+  // one frame, so a visitor never sees the app's half-loaded draw, such as a
+  // list that is empty until its search returns. A visitor who follows a
+  // link on the stored HTML ends the wait at once: the page they go to shows
+  // its own loading state, from its top. So does one who types or picks a
+  // value on the stored HTML, which can't keep it, so they go on in the app.
+  replaceStoredPage = modifier((element: HTMLElement) => {
+    if (!storedPageRange()) {
       return;
     }
-    let start = document.getElementById('boxel-isolated-start');
-    let end = document.getElementById('boxel-isolated-end');
-    if (!start || !end) {
-      return;
-    }
-
-    // Before hydration the page scrolls at window level; after hydration the
-    // card container becomes the scroll host. Capture both so we cover
-    // whichever is non-zero.
-    let scrollTop = 0;
-    let prerenderedContainer = start.nextElementSibling;
-    if (
-      prerenderedContainer instanceof HTMLElement &&
-      prerenderedContainer !== end
-    ) {
-      scrollTop = Math.max(scrollTop, prerenderedContainer.scrollTop);
-    }
-    scrollTop = Math.max(scrollTop, window.scrollY);
-
-    let node = start.nextSibling;
-    while (node && node !== end) {
-      let next = node.nextSibling;
-      node.parentNode?.removeChild(node);
-      node = next;
-    }
-
-    // Stash the captured offset in a meta element so HostModeCard can pick it
-    // up and apply it once the card content has rendered and the container is
-    // scrollable.
-    if (scrollTop > 0) {
-      let meta = document.head.querySelector(
-        'meta[name="boxel-restore-scroll"]',
-      );
-      if (!meta) {
-        meta = document.createElement('meta');
-        meta.setAttribute('name', 'boxel-restore-scroll');
-        document.head.appendChild(meta);
+    element.setAttribute('data-boxel-drawing-behind-stored-page', '');
+    element.inert = true;
+    let stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopCountingBodies = this.network.countResponseBodies();
+    let swap = ({ keepScroll }: { keepScroll: boolean }) => {
+      if (stop.signal.aborted) {
+        return;
       }
-      meta.setAttribute('content', String(scrollTop));
-    }
+      stop.abort();
+      clearTimeout(timer);
+      stopCountingBodies();
+      this.router.off('routeWillChange', onLeave);
+      document.removeEventListener('input', onInput, true);
+      let hadFocus = storedPageHasFocus();
+      let scrollTop = removeStoredPage();
+      element.removeAttribute('data-boxel-drawing-behind-stored-page');
+      element.inert = false;
+      let page = element.querySelector('[data-host-mode-primary-card]');
+      let scrollHost = page?.querySelector(
+        '[data-host-mode-card-scroll-container]',
+      );
+      if (keepScroll && scrollTop && scrollHost) {
+        scrollHost.scrollTop = scrollTop;
+      }
+      if (hadFocus && page instanceof HTMLElement) {
+        focusPage(page);
+      }
+    };
+    let onLeave = () => swap({ keepScroll: false });
+    let onInput = (event: Event) => {
+      if (isInStoredPage(event.target)) {
+        swap({ keepScroll: true });
+      }
+    };
+    this.router.on('routeWillChange', onLeave);
+    document.addEventListener('input', onInput, true);
+    void waitForPromise(
+      Promise.race([
+        waitForLoadsToSettle(this.store, this.network, stop.signal),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STORED_PAGE_MAX_WAIT_MS);
+        }),
+      ]).finally(() => swap({ keepScroll: true })),
+    );
+    return () => swap({ keepScroll: false });
   });
 
   <template>
@@ -337,7 +360,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         @removeCardFromStack={{this.removeCardFromStack}}
         @viewCard={{this.viewCard}}
         @forceWidePrimaryCard={{true}}
-        {{this.removeIsolatedMarkup}}
+        {{this.replaceStoredPage}}
         {{this.followSiteLinks}}
       />
       <BoxelConnectBar />
@@ -355,6 +378,117 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
 }
 
 export default RouteTemplate(IndexComponent);
+
+// How long the stored HTML may stay on screen while the app's draw of the
+// page waits on its loads: long enough for an ordinary search to answer, and
+// short, since the stored HTML's controls do nothing. A load that takes
+// longer leaves the app's draw showing what it has.
+const STORED_PAGE_MAX_WAIT_MS = 3_000;
+
+// Two frames in a row with no new load, as the prerenderer waits for before
+// it stores a page (`routes/render.ts`), and a cap on how many it tries.
+const SETTLED_FRAMES = 2;
+const MAX_SETTLE_FRAMES = 20;
+const NETWORK_POLL_MS = 16;
+
+function storedPageRange() {
+  if (typeof document === 'undefined') {
+    return undefined;
+  }
+  let start = document.getElementById('boxel-isolated-start');
+  let end = document.getElementById('boxel-isolated-end');
+  if (!start || !end || start.nextElementSibling === end) {
+    return undefined;
+  }
+  return { start, end };
+}
+
+// Removes the stored HTML and returns how far the visitor had scrolled it.
+function removeStoredPage(): number | undefined {
+  let range = storedPageRange();
+  if (!range) {
+    return undefined;
+  }
+  let { start, end } = range;
+
+  // Before hydration the page scrolls at window level; after hydration the
+  // card container becomes the scroll host. Capture both so we cover
+  // whichever is non-zero.
+  let scrollTop = 0;
+  let prerenderedContainer = start.nextElementSibling;
+  if (
+    prerenderedContainer instanceof HTMLElement &&
+    prerenderedContainer !== end
+  ) {
+    scrollTop = Math.max(scrollTop, prerenderedContainer.scrollTop);
+  }
+  scrollTop = Math.max(scrollTop, window.scrollY);
+
+  let node = start.nextSibling;
+  while (node && node !== end) {
+    let next = node.nextSibling;
+    node.parentNode?.removeChild(node);
+    node = next;
+  }
+  return scrollTop;
+}
+
+function storedPageHasFocus() {
+  return isInStoredPage(document.activeElement);
+}
+
+function isInStoredPage(node: EventTarget | null) {
+  let range = storedPageRange();
+  let target = node instanceof Node ? node : undefined;
+  return Boolean(
+    range &&
+    target &&
+    range.start.compareDocumentPosition(target) &
+      Node.DOCUMENT_POSITION_FOLLOWING &&
+    range.end.compareDocumentPosition(target) &
+      Node.DOCUMENT_POSITION_PRECEDING,
+  );
+}
+
+// Settled means the store holds no load and no fetch waits on an answer, for
+// two frames in a row in which nothing new started: a card's own fetches
+// (such as one that counts the realm's cards) don't go through the store.
+async function waitForLoadsToSettle(
+  store: StoreService,
+  network: NetworkService,
+  signal: AbortSignal,
+) {
+  let activity = () =>
+    `${store.loadGeneration}:${network.fetchActivity.started}`;
+  let generation = activity();
+  let settledFrames = 0;
+  for (
+    let frame = 0;
+    frame < MAX_SETTLE_FRAMES &&
+    settledFrames < SETTLED_FRAMES &&
+    !signal.aborted;
+    frame++
+  ) {
+    await store.loaded();
+    await networkIdle(network, signal);
+    // A paint frame, as the prerenderer counts them; `waitForPromise` around
+    // the swap is what lets `settled()` wait for it.
+    // eslint-disable-next-line @cardstack/boxel/no-raf-for-state
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (activity() === generation) {
+      settledFrames++;
+    } else {
+      generation = activity();
+      settledFrames = 0;
+    }
+  }
+}
+
+async function networkIdle(network: NetworkService, signal: AbortSignal) {
+  while (network.fetchActivity.inFlight > 0 && !signal.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, NETWORK_POLL_MS));
+  }
+}
 
 function eventHasValidOrigin(event: MessageEvent) {
   if (isDevelopingApp()) {
