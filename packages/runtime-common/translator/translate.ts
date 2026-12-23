@@ -3,7 +3,13 @@ import type * as t from '@babel/types';
 
 import { getBabelOptions } from '../babel-options.ts';
 import type { Span } from '../module-ir/types.ts';
-import { literalValue, type ConstantValue } from './constants.ts';
+import {
+  inherits,
+  isPrimitive,
+  literalValue,
+  propertiesOf,
+  type ConstantValue,
+} from './constants.ts';
 import type { TranslatorReasonCode } from './reasons.ts';
 
 // Translates a JavaScript `computeVia` body into a BXL formula that gives the
@@ -2141,40 +2147,8 @@ function tableOf(node: t.Node): Out | undefined {
     : undefined;
 }
 
-function isPrimitive(
-  value: ConstantValue | undefined,
-): value is string | number | boolean | null {
-  return value !== undefined && (value === null || typeof value !== 'object');
-}
-
 function isPlainObject(value: ConstantValue): boolean {
   return !isPrimitive(value) && !Array.isArray(value);
-}
-
-// What `values` hold at `key`, or at any key, themselves rather than through
-// a prototype.
-function propertiesOf(
-  values: ConstantValue[],
-  key?: string | number,
-): ConstantValue[] {
-  return values
-    .filter((value) => value !== null)
-    .flatMap((value) => {
-      let held = Object(value);
-      return key === undefined
-        ? Object.getOwnPropertyNames(held).map((name) => held[name])
-        : Object.hasOwn(held, key)
-          ? [held[key]]
-          : [];
-    });
-}
-
-// Whether JavaScript finds `key`, such as `toString`, on the prototype of
-// `value` rather than on `value` itself.
-function inherits(value: ConstantValue, key: string | number): boolean {
-  return (
-    value !== null && key in Object(value) && !Object.hasOwn(Object(value), key)
-  );
 }
 
 function primitive(value: string | number | boolean | null): Out {

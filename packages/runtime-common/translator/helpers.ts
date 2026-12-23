@@ -1,14 +1,24 @@
 import { parse as babelParse } from '@babel/parser';
+import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
 import { bxl, jq } from '@cardstack/bxl';
 
 import { getBabelOptions } from '../babel-options.ts';
-import { loadContentTag } from '../content-tag-loader.ts';
+import {
+  contentTagPreprocessor,
+  loadContentTag,
+} from '../content-tag-loader.ts';
 import { blankTemplates } from '../module-ir/parse.ts';
 import { programPath } from '../module-ir/static-names.ts';
 import { unwrap } from '../module-ir/syntax.ts';
-import type { ImportBinding, ModuleIR } from '../module-ir/types.ts';
-import { changedNames, literalValue, type ConstantValue } from './constants.ts';
+import type { ModuleIR } from '../module-ir/types.ts';
+import {
+  isInTemplate,
+  isTableOnlyRead,
+  literalValue,
+  setTemplateNames,
+  type ConstantValue,
+} from './constants.ts';
 import {
   inSourceOrder,
   parameters,
@@ -113,9 +123,11 @@ export class HelperTranslator {
         let within = helper ? this.#modules.get(helper.module)! : module;
         let found = this.#find(node, within, missing);
         let value = found?.module.constants.get(found.local);
-        return value !== null && typeof value === 'object' && found!.changed()
-          ? undefined
-          : value;
+        return value === null ||
+          typeof value !== 'object' ||
+          this.#isOnlyRead(found!, value, missing)
+          ? value
+          : undefined;
       },
       binds: (name) => module.bindings.has(name),
     });
@@ -212,8 +224,8 @@ export class HelperTranslator {
     if (node.type === 'Identifier') {
       let binding = importOf(node.name);
       found = binding
-        ? this.#importOf(binding, module, missing)
-        : declaredIn(module, node.name);
+        ? this.#exportOf(binding, module, missing)
+        : { module, local: node.name, through: [] };
     } else if (
       node.type === 'MemberExpression' &&
       node.object.type === 'Identifier' &&
@@ -222,41 +234,77 @@ export class HelperTranslator {
     ) {
       let binding = importOf(node.object.name);
       if (binding?.imported === '*') {
-        found = this.#importOf(
-          { ...binding, imported: node.property.name },
-          module,
-          missing,
-        );
+        let { specifier } = binding;
+        let imported = node.property.name;
+        found = this.#exportOf({ specifier, imported }, module, missing);
       }
     }
     return found === 'unreadable' ? undefined : found;
   }
 
-  // What an import of `importer` names, which `importer` may change too.
-  #importOf(
-    binding: ImportBinding,
-    importer: HelperModule,
+  // Whether the module that declares a table, and each one it was found
+  // through, only read it, whatever names they import it by.
+  #isOnlyRead(
+    { module, local, through }: Declared,
+    value: ConstantValue,
     missing: Map<string, MissingImport>,
-    visited?: Set<string>,
-  ): Declared | 'unreadable' | undefined {
-    let found = this.#exportOf(binding, importer, missing, visited);
-    return found && found !== 'unreadable'
-      ? {
-          ...found,
-          changed: () => found.changed() || importer.changes(binding.local),
-        }
-      : found;
+  ): boolean {
+    let isTable = (found: Declared) =>
+      found.module === module && found.local === local;
+    // `path` is an import's name, or a property of a namespace import.
+    let reads = (
+      path: NodePath,
+      found: Declared | 'unreadable' | undefined,
+    ): boolean => {
+      if (!found || found === 'unreadable') {
+        return true;
+      }
+      if (found.local !== '*') {
+        return !isTable(found) || isTableOnlyRead([path], value);
+      }
+      let member = path.parentPath!;
+      return (
+        member.isTSEntityName() ||
+        member.isTSType() ||
+        (path.key === 'object' &&
+          member.isMemberExpression({ computed: false }) &&
+          member.node.property.type === 'Identifier' &&
+          reads(
+            member,
+            this.#exportIn(found.module, member.node.property.name, missing),
+          ))
+      );
+    };
+    return (
+      !module.isInTemplate(local) &&
+      isTableOnlyRead(module.references(local), value) &&
+      through.every((importer) =>
+        importer.ir.imports.every((binding) => {
+          let found = this.#exportOf(binding, importer, missing);
+          if (
+            importer.isInTemplate(binding.local) &&
+            found &&
+            found !== 'unreadable' &&
+            (found.local === '*' || isTable(found))
+          ) {
+            return false;
+          }
+          return importer
+            .references(binding.local)
+            .every((path) => reads(path, found));
+        }),
+      )
+    );
   }
 
-  // The binding a module exports under a name, followed through re-exports,
-  // or `unreadable` for an export that can't be followed to one, or that may
-  // be one. Undefined when the module has no such export. When two `export *`
-  // hold the name the loader installs the last one's.
+  // What `importer` gets by an import or a re-export, or `unreadable` when
+  // the translator can't tell. The module itself, under the name `*`, when
+  // that is what is imported.
   #exportOf(
     { specifier, imported }: { specifier: string; imported: string },
     importer: HelperModule,
     missing: Map<string, MissingImport>,
-    visited = new Set<string>(),
+    visited?: Set<string>,
   ): Declared | 'unreadable' | undefined {
     let from = importer.ir.moduleURL;
     let key = JSON.stringify([from, specifier]);
@@ -265,9 +313,27 @@ export class HelperTranslator {
       return 'unreadable';
     }
     let module = this.#imports.get(key);
-    if (!module || imported === '*') {
+    if (!module) {
       return 'unreadable';
     }
+    let found =
+      imported === '*'
+        ? { module, local: '*', through: [] }
+        : this.#exportIn(module, imported, missing, visited);
+    return found && found !== 'unreadable'
+      ? { ...found, through: [importer, ...found.through] }
+      : found;
+  }
+
+  // The binding a module exports under a name, followed through re-exports.
+  // Undefined when the module has no such export. When two `export *` hold
+  // the name the loader installs the last one's.
+  #exportIn(
+    module: HelperModule,
+    imported: string,
+    missing: Map<string, MissingImport>,
+    visited = new Set<string>(),
+  ): Declared | 'unreadable' | undefined {
     let step = JSON.stringify([module.ir.moduleURL, imported]);
     if (visited.has(step)) {
       return undefined;
@@ -276,13 +342,13 @@ export class HelperTranslator {
     let { exports, imports } = module.ir;
     let entry = exports.find((e) => e.exported === imported);
     if (entry) {
-      if ('from' in entry) {
-        return this.#exportOf(entry.from, module, missing, visited);
-      }
-      let binding = imports.find(({ local }) => local === entry.local);
-      return binding
-        ? this.#importOf(binding, module, missing, visited)
-        : declaredIn(module, entry.local);
+      let source =
+        'from' in entry
+          ? entry.from
+          : imports.find((binding) => binding.local === entry.local);
+      return source
+        ? this.#exportOf(source, module, missing, visited)
+        : { module, local: (entry as { local: string }).local, through: [] };
     }
     if (imported === 'default') {
       return undefined;
@@ -309,12 +375,8 @@ export class HelperTranslator {
 interface Declared {
   module: HelperModule;
   local: string;
-  // Whether a module it was followed through changes the object it holds.
-  changed(): boolean;
-}
-
-function declaredIn(module: HelperModule, local: string): Declared {
-  return { module, local, changed: () => module.changes(local) };
+  // The modules it was found through, which import or re-export it.
+  through: HelperModule[];
 }
 
 interface MissingImport {
@@ -331,8 +393,10 @@ interface HelperModule {
   // Its top-level constants whose value is a literal, or an array or object
   // of literals, by binding.
   constants: ReadonlyMap<string, ConstantValue>;
-  // Whether its code changes the object a top-level name holds.
-  changes(local: string): boolean;
+  // Where its code names a top-level binding.
+  references(local: string): NodePath[];
+  // Whether a template of it has the name in it.
+  isInTemplate(local: string): boolean;
 }
 
 // Whether calls lead from one helper to another.
@@ -364,18 +428,24 @@ async function readHelperModule({
       bindings: new Set(),
       functions: new Map(),
       constants: new Map(),
-      changes: () => false,
+      references: () => [],
+      isInTemplate: () => false,
     };
   }
   let js = source;
+  let templates: string[] = [];
   if (source.includes('<template')) {
     await loadContentTag();
     js = blankTemplates(source, new Map());
+    templates = contentTagPreprocessor()
+      .parse(source)
+      .map(({ contents }) => contents);
   }
   let program = programPath(
     babelParse(js, { ...getBabelOptions(), tokens: false }),
   );
   let { bindings } = program.scope;
+  setTemplateNames(program.scope, templates);
   let found: [string, HelperNode][] = [];
   let constants = new Map<string, ConstantValue>();
   let add = (local: string, value: t.Node | null | undefined) => {
@@ -416,13 +486,13 @@ async function readHelperModule({
       add('default', declaration);
     }
   }
-  let changed: ReadonlySet<string> | undefined;
   let module: HelperModule = {
     ir,
     bindings: new Set(Object.keys(bindings)),
     functions: new Map(),
     constants,
-    changes: (local) => (changed ??= changedNames(program)).has(local),
+    references: (local) => bindings[local]?.referencePaths ?? [],
+    isInTemplate: (local) => isInTemplate(program.scope, local),
   };
   let taken = new Set(module.bindings);
   for (let [local, node] of found) {

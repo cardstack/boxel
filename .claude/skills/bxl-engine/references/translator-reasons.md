@@ -151,10 +151,15 @@ or an array or object of literals, nested to any depth.
 - **A key that may be `null` can't look in a table with a `null` or
   `undefined` key.** JavaScript turns the two into different names, and BXL
   holds both as `null`. `this.x ?? ''` translates.
-- **A table that its module changes is a `free-variable`.** `changedNames`
-  (`constants.ts`) traces each assignment, `delete`, `push`, `Object.assign`
-  and the like back to the constants it can reach, in the module that declares
-  the table and in each one it is imported through.
+- **A table is a constant only when every use of it is a known read.** `const`
+  doesn't stop code from changing what a table holds, so `isTableOnlyRead`
+  (`constants.ts`) goes through each place the declaring module, and each
+  module it is imported through, names the table. Property reads,
+  comparisons, copies, `Object.keys`, `values` and `entries`, `for…of`, and
+  methods such as `map`, `find` and `join` are reads. Any other use, such as
+  passing the table to a function, returning it, storing it or naming it in a
+  template, makes it a `free-variable`, whether or not it changes the table.
+  A primitive, or a table's property that holds one, can be used in any way.
 
 ## Reason codes
 
@@ -247,9 +252,11 @@ matter:
 - **A lookup by an inherited name gives `null`.** With `status` of
   `'toString'`, `LABELS[this.status]` finds a function in JavaScript, which no
   field can hold, and reads `null` in BXL.
-- **A change made in another module isn't seen.** When a module passes its
-  table to a function it imports, and that function changes the table, the
-  formula keeps the values the table was declared with.
+- **A change made by a module off the import chain isn't seen.** The check
+  reads the module that declares a table and the ones the body imports it
+  through. When any other module imports the table and changes it, the formula
+  keeps the values the table was declared with. Row parity catches it when an
+  indexed card's value differs.
 - **A chain of helpers has a depth limit.** An evaluation stops with an error
   when helper calls nest more than 50 deep.
 - **A long list can pass the evaluator's step limit.** An evaluation stops

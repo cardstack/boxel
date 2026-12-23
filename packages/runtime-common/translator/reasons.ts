@@ -31,7 +31,7 @@ export const TRANSLATOR_REASONS = {
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
-    'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table the module changes or an import from a package, or a constant is read before its declaration.',
+    'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',

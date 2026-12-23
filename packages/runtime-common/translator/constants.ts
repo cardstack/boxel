@@ -1,4 +1,4 @@
-import type { Binding, NodePath } from '@babel/traverse';
+import type { NodePath, Scope } from '@babel/traverse';
 import type * as t from '@babel/types';
 
 import { unwrap } from '../module-ir/syntax.ts';
@@ -72,357 +72,321 @@ export function literalValue(node: t.Node): ConstantValue | undefined {
   }
 }
 
-// Methods that change the array they are called on.
-const CHANGING_METHODS = new Set([
-  'copyWithin',
-  'fill',
-  'pop',
-  'push',
-  'reverse',
-  'shift',
-  'sort',
-  'splice',
-  'unshift',
-]);
+// The array methods that change nothing and don't return the array itself,
+// with what their result can hold: the array's items in a new array, one item,
+// or neither. `reduce` is left out, since its accumulator can be an item.
+// `find` and the others in `CALLBACK_METHODS` call their argument with an item.
+const READING_METHODS: Record<string, 'items' | 'item' | 'neither'> = {
+  at: 'item',
+  every: 'neither',
+  filter: 'items',
+  find: 'item',
+  findIndex: 'neither',
+  forEach: 'neither',
+  includes: 'neither',
+  indexOf: 'neither',
+  join: 'neither',
+  map: 'neither',
+  slice: 'items',
+  some: 'neither',
+};
 
-// `Object` and `Reflect` functions that change their first argument.
-const CHANGING_FUNCTIONS = new Set([
-  'assign',
-  'defineProperties',
-  'defineProperty',
-  'deleteProperty',
-  'set',
-  'setPrototypeOf',
-]);
-
-// Methods and functions that give a new list or object, whose items may
-// still be the ones it was made from.
-const COPYING_METHODS = new Set([
-  'concat',
-  'entries',
+const CALLBACK_METHODS = new Set([
+  'every',
   'filter',
-  'flat',
-  'flatMap',
-  'from',
-  'fromEntries',
-  'keys',
+  'find',
+  'findIndex',
+  'forEach',
   'map',
-  'of',
-  'slice',
-  'splice',
-  'toReversed',
-  'toSorted',
-  'toSpliced',
-  'values',
-  'with',
+  'some',
 ]);
 
-// Deeper than any chain of reads in real code; it ends one such as
-// `node = node.next` in a loop.
-const MAX_DEPTH = 10;
+const TEMPLATE_NAMES = 'template-names';
 
-// The names at the top level of a module whose object some code in it
-// changes: a constant's, an import's or a namespace's. Each change is traced
-// back from the value it is made on to the names that value can come from,
-// through local variables, the parameters and results of the module's
-// functions, and the callbacks of list methods. A change made in another
-// module, or through a property of a class or a function from elsewhere,
-// isn't seen.
-export function changedNames(
-  program: NodePath<t.Program>,
-): ReadonlySet<string> {
-  let tracer = new ChangeTracer(program);
-  let changed = (path: NodePath) => tracer.trace(path, 0);
-  // What an assignment to `path` changes: the object of each member in it.
-  let assigned = (path: NodePath): void => {
-    let node = path.node as t.Node | null;
-    switch (node?.type) {
-      case 'MemberExpression':
-        return changed(child(path, 'object'));
-      case 'ArrayPattern':
-        return children(path, 'elements').forEach(assigned);
-      case 'ObjectPattern':
-        return children(path, 'properties').forEach(assigned);
-      case 'ObjectProperty':
-        return assigned(child(path, 'value'));
-      case 'AssignmentPattern':
-        return assigned(child(path, 'left'));
-      case 'RestElement':
-        return assigned(child(path, 'argument'));
-      default:
-        if (node && isWrapper(node)) {
-          assigned(child(path, 'expression'));
-        }
-    }
-  };
-  let call = (path: NodePath) => {
-    let method = calledMethod(path);
-    if (!method) {
-      return;
-    }
-    let { object, name } = method;
-    if (isGlobal(object, 'Object') || isGlobal(object, 'Reflect')) {
-      let [target] = children(path, 'arguments');
-      if (target && CHANGING_FUNCTIONS.has(name)) {
-        changed(target);
-      }
-    } else if (CHANGING_METHODS.has(name)) {
-      changed(object);
-    }
-  };
-  let loop = (path: NodePath) => assigned(child(path, 'left'));
-  program.traverse({
-    AssignmentExpression: loop,
-    ForInStatement: loop,
-    ForOfStatement: loop,
-    UpdateExpression: (path) => assigned(child(path, 'argument')),
-    UnaryExpression: (path) => {
-      if (path.node.operator === 'delete') {
-        assigned(child(path, 'argument'));
-      }
-    },
-    CallExpression: call,
-    OptionalCallExpression: call,
-  });
-  return tracer.names;
+// Records every word in a module's templates, which Babel doesn't read. A
+// template can pass a table to a component or a function that changes it.
+export function setTemplateNames(program: Scope, templates: string[]): void {
+  program.setData(
+    TEMPLATE_NAMES,
+    new Set(
+      templates.flatMap(
+        (template) => template.match(/[\p{ID_Continue}$]+/gu) ?? [],
+      ),
+    ),
+  );
 }
 
-class ChangeTracer {
-  names = new Set<string>();
-  #program: NodePath<t.Program>;
-  #traced = new Map<t.Node | Binding, Set<number>>();
+export function isInTemplate(scope: Scope, name: string): boolean {
+  return !!scope.getData(TEMPLATE_NAMES)?.has(name);
+}
 
-  constructor(program: NodePath<t.Program>) {
-    this.#program = program;
+// Whether a module's code only reads the table `value`, given every place it
+// names it. The modules that import an exported table are checked in turn.
+export function isTableOnlyRead(
+  references: NodePath[],
+  value: ConstantValue,
+): boolean {
+  return references.every(
+    (path) =>
+      path.isExportDeclaration() ||
+      path.parentPath?.isExportSpecifier() ||
+      path.parentPath?.isExportDefaultDeclaration() ||
+      isOnlyRead(path, [value]),
+  );
+}
+
+// Whether nothing done with the value of `path` can change it or keep it
+// where other code could, when that value is one of `among`. Only the uses
+// listed here are known to be reads, so any other gives false. A primitive
+// can't be changed, so what is done with one doesn't matter.
+function isOnlyRead(path: NodePath, among: ConstantValue[]): boolean {
+  let values = among.filter((value) => !isPrimitive(value));
+  if (values.length === 0) {
+    return true;
   }
-
-  // Records the names the changed object can come from, when it is `depth`
-  // properties inside the value of `path`: 0 when it is that value itself. A
-  // list or object the code builds is its own at depth 0, and what it holds
-  // comes from elsewhere.
-  trace(path: NodePath, depth: number): void {
-    let node = path.node as t.Node | null;
-    depth = Math.min(depth, MAX_DEPTH);
-    if (!node || this.#wasTraced(node, depth)) {
-      return;
-    }
-    let each = (key: string, at = depth) =>
-      children(path, key).forEach((item) => this.trace(item, at));
-    switch (node.type) {
-      case 'Identifier':
-        return this.#binding(path.scope.getBinding(node.name), depth);
-      case 'MemberExpression':
-      case 'OptionalMemberExpression':
-        return this.trace(child(path, 'object'), depth + 1);
-      case 'ConditionalExpression':
-        this.trace(child(path, 'consequent'), depth);
-        return this.trace(child(path, 'alternate'), depth);
-      case 'LogicalExpression':
-        this.trace(child(path, 'left'), depth);
-        return this.trace(child(path, 'right'), depth);
-      case 'AssignmentExpression':
-        return this.trace(child(path, 'right'), depth);
-      case 'SequenceExpression':
-        return each('expressions');
-      case 'ArrayExpression':
-        return depth > 0 ? each('elements', depth - 1) : undefined;
-      case 'ObjectExpression':
-        return depth > 0 ? each('properties', depth - 1) : undefined;
-      case 'ObjectProperty':
-        return this.trace(child(path, 'value'), depth);
-      case 'SpreadElement':
-        // The items of what is spread, one level in from it.
-        return this.trace(child(path, 'argument'), depth + 1);
-      case 'NewExpression':
-        return depth > 0 ? each('arguments') : undefined;
-      case 'CallExpression':
-      case 'OptionalCallExpression':
-        return this.#call(path, depth);
-      default:
-        if (isWrapper(node)) {
-          this.trace(child(path, 'expression'), depth);
-        }
-    }
+  let parent = path.parentPath!;
+  let node = parent.node;
+  if (unwrap(node) !== node) {
+    return isOnlyRead(parent, values);
   }
-
-  // The result of a call.
-  #call(path: NodePath, depth: number): void {
-    let method = calledMethod(path);
-    if (!method) {
-      let callee = child(path, 'callee');
-      let fn = isFunction(callee) ? callee : this.#functionNamed(callee);
-      return fn && this.#results(fn, depth);
-    }
-    let { object, name } = method;
-    let copies = COPYING_METHODS.has(name);
-    if (copies && depth === 0) {
-      return;
-    }
-    this.trace(object, depth);
-    for (let argument of children(path, 'arguments')) {
-      let fn = isFunction(argument) ? argument : this.#functionNamed(argument);
-      if (fn) {
-        this.#results(fn, copies ? depth - 1 : depth);
-      } else {
-        this.trace(argument, depth);
-      }
-    }
+  if (parent.isTSType() || parent.isTSEntityName()) {
+    return true;
   }
-
-  // What a function returns.
-  #results(fn: NodePath, depth: number): void {
-    let body = child(fn, 'body');
-    if (!body.isBlockStatement()) {
-      return this.trace(body, depth);
+  switch (node.type) {
+    case 'BinaryExpression':
+    case 'ExpressionStatement':
+    case 'ForInStatement':
+    case 'IfStatement':
+    case 'SwitchCase':
+    case 'SwitchStatement':
+    case 'UnaryExpression':
+      return true;
+    case 'TemplateLiteral':
+      return !parent.parentPath!.isTaggedTemplateExpression();
+    case 'ConditionalExpression':
+      return path.key === 'test' || isOnlyRead(parent, values);
+    case 'LogicalExpression':
+      return isOnlyRead(parent, values);
+    case 'SpreadElement':
+      return propertiesOf(values).every(isPrimitive);
+    case 'VariableDeclarator':
+      return isBindingOnlyRead(parent.get('id') as NodePath, values);
+    case 'ForOfStatement': {
+      let left = parent.get('left') as NodePath;
+      return (
+        left.isVariableDeclaration() &&
+        isBindingOnlyRead(
+          left.get('declarations.0.id') as NodePath,
+          propertiesOf(values),
+        )
+      );
     }
-    body.traverse({
-      Function: (inner) => inner.skip(),
-      ReturnStatement: (statement) =>
-        this.trace(child(statement, 'argument'), depth),
-    });
-  }
-
-  #binding(binding: Binding | undefined, depth: number): void {
-    if (!binding || this.#wasTraced(binding, depth)) {
-      return;
-    }
-    if (binding.scope === this.#program.scope) {
-      this.names.add(binding.identifier.name);
-    }
-    if (binding.kind === 'param') {
-      this.#parameter(binding, depth);
-    }
-    for (let path of [binding.path, ...binding.constantViolations]) {
-      let node = path.node;
-      if (node.type === 'VariableDeclarator') {
-        let loop = path.parentPath?.parentPath;
-        if (loop?.isForOfStatement() || loop?.isForInStatement()) {
-          this.trace(child(loop, 'right'), depth + 1);
-        } else {
-          this.trace(child(path, 'init'), depth + patternDepth(node.id));
-        }
-      } else if (node.type === 'AssignmentExpression') {
-        this.trace(child(path, 'right'), depth + patternDepth(node.left));
-      } else if (node.type === 'ForOfStatement') {
-        this.trace(child(path, 'right'), depth + 1);
-      }
-    }
-  }
-
-  // The arguments a parameter is given where the module calls its function,
-  // or the items of the list whose method calls it.
-  #parameter(binding: Binding, depth: number): void {
-    let fn = binding.scope.path;
-    let index = children(fn, 'params').findIndex((param) =>
-      Object.hasOwn(param.getBindingIdentifiers(), binding.identifier.name),
-    );
-    if (index === -1) {
-      return;
-    }
-    depth += patternDepth((fn.node as t.Function).params[index]);
-    let named = fn.isFunctionDeclaration()
-      ? fn.node.id
-      : fn.parentPath?.isVariableDeclarator()
-        ? fn.parentPath.node.id
-        : undefined;
-    let uses =
-      named?.type === 'Identifier'
-        ? (fn.parentPath!.scope.getBinding(named.name)?.referencePaths ?? [])
-        : [fn];
-    for (let use of uses) {
-      let call = use.parentPath;
-      if (!call?.isCallExpression() && !call?.isOptionalCallExpression()) {
-        continue;
-      }
-      if (use.key === 'callee') {
-        let argument = children(call, 'arguments')[index];
-        if (argument) {
-          this.trace(argument, depth);
-        }
-        continue;
-      }
-      let method = calledMethod(call);
-      if (method) {
-        this.trace(method.object, depth + 1);
-      }
-      for (let argument of children(call, 'arguments')) {
-        if (argument !== use) {
-          this.trace(argument, depth);
-        }
-      }
-    }
-  }
-
-  #functionNamed(path: NodePath): NodePath | undefined {
-    if (!path.isIdentifier()) {
-      return undefined;
-    }
-    let declared = path.scope.getBinding(path.node.name)?.path;
-    let fn = declared?.isVariableDeclarator()
-      ? child(declared, 'init')
-      : declared;
-    return fn && isFunction(fn) ? fn : undefined;
-  }
-
-  #wasTraced(key: t.Node | Binding, depth: number): boolean {
-    let depths = this.#traced.get(key) ?? new Set();
-    this.#traced.set(key, depths);
-    return depths.size === depths.add(depth).size;
+    case 'MemberExpression':
+    case 'OptionalMemberExpression':
+      return path.key === 'property' || isMemberOnlyRead(parent, values);
+    case 'CallExpression':
+    case 'OptionalCallExpression':
+      return isArgumentOnlyRead(parent, values);
+    default:
+      return false;
   }
 }
 
-// How far inside a value the names of a pattern reach: 0 for a plain name.
-function patternDepth(node: t.Node): number {
-  if (node.type === 'AssignmentPattern') {
-    return patternDepth(node.left);
-  }
-  return node.type === 'ObjectPattern' || node.type === 'ArrayPattern' ? 1 : 0;
-}
-
-// The object and name of a method call whose name is written out.
-function calledMethod(
-  path: NodePath,
-): { object: NodePath; name: string } | undefined {
-  let callee = child(path, 'callee');
-  let node = callee.node;
-  if (
-    node.type !== 'MemberExpression' &&
-    node.type !== 'OptionalMemberExpression'
-  ) {
-    return undefined;
-  }
-  let { property, computed } = node;
-  let name =
-    property.type === 'Identifier' && !computed
+// A property read from one of `values`, or a method called on it.
+function isMemberOnlyRead(member: NodePath, values: ConstantValue[]): boolean {
+  let { property, computed } = member.node as t.MemberExpression;
+  let key =
+    !computed && property.type === 'Identifier'
       ? property.name
-      : property.type === 'StringLiteral'
+      : property.type === 'StringLiteral' || property.type === 'NumericLiteral'
         ? property.value
         : undefined;
-  return name === undefined
-    ? undefined
-    : { object: child(callee, 'object'), name };
+  let outer = member;
+  while (unwrap(outer.parent) !== outer.parent) {
+    outer = outer.parentPath!;
+  }
+  let use = outer.parentPath!;
+  if (
+    (use.isCallExpression() || use.isOptionalCallExpression()) &&
+    outer.key === 'callee'
+  ) {
+    return typeof key === 'string' && isMethodOnlyRead(use, key, values);
+  }
+  if (
+    use.isUpdateExpression() ||
+    use.isUnaryExpression({ operator: 'delete' }) ||
+    use.isPattern() ||
+    use.isRestElement() ||
+    (use.isObjectProperty() && use.parentPath.isObjectPattern()) ||
+    ((use.isAssignmentExpression() || use.isForXStatement()) &&
+      outer.key === 'left')
+  ) {
+    return false;
+  }
+  // What a prototype holds is shared by every value of its kind.
+  if (key !== undefined && values.some((value) => inherits(value, key))) {
+    return false;
+  }
+  return isOnlyRead(member, propertiesOf(values, key));
+}
+
+function isMethodOnlyRead(
+  call: NodePath,
+  method: string,
+  values: ConstantValue[],
+): boolean {
+  if (!Object.hasOwn(READING_METHODS, method) || !values.every(Array.isArray)) {
+    return false;
+  }
+  let items = propertiesOf(values);
+  if (CALLBACK_METHODS.has(method)) {
+    let callback = (call.get('arguments') as NodePath[])[0];
+    if (callback?.isArrowFunctionExpression()) {
+      // The third parameter is the array itself.
+      let [item, ...rest] = callback.get('params');
+      if (
+        rest.length > 1 ||
+        [item, ...rest].some((param) => param?.isRestElement()) ||
+        (item && !isBindingOnlyRead(item, items))
+      ) {
+        return false;
+      }
+    } else if (!callback || !isConversion(callback)) {
+      return false;
+    }
+  }
+  switch (READING_METHODS[method]) {
+    case 'items':
+      return isOnlyRead(call, values);
+    case 'item':
+      return isOnlyRead(call, items);
+    default:
+      return true;
+  }
+}
+
+// `values` given to a function of JavaScript's own.
+function isArgumentOnlyRead(call: NodePath, values: ConstantValue[]): boolean {
+  let callee = call.get('callee') as NodePath;
+  if (isConversion(callee)) {
+    return true;
+  }
+  if (!callee.isMemberExpression({ computed: false })) {
+    return false;
+  }
+  let object = callee.get('object') as NodePath;
+  let { name } = callee.node.property as t.Identifier;
+  if (isGlobal(object, 'Object')) {
+    let list =
+      name === 'values'
+        ? Object.values
+        : name === 'entries'
+          ? Object.entries
+          : undefined;
+    return (
+      name === 'keys' ||
+      (!!list &&
+        isOnlyRead(
+          call,
+          values.map((value) => list(Object(value))),
+        ))
+    );
+  }
+  let [, replacer] = call.get('arguments') as NodePath[];
+  return (
+    (isGlobal(object, 'JSON') &&
+      name === 'stringify' &&
+      // A function here is given every object the table holds.
+      (!replacer || replacer.isNullLiteral())) ||
+    (isGlobal(object, 'Array') && name === 'isArray')
+  );
+}
+
+// Whether the names `pattern` gives `values`, or what they hold, are only
+// read.
+function isBindingOnlyRead(
+  pattern: NodePath,
+  values: ConstantValue[],
+): boolean {
+  if (values.every(isPrimitive)) {
+    return true;
+  }
+  if (pattern.isIdentifier()) {
+    let binding = pattern.scope.getBinding(pattern.node.name);
+    // Following a name only forward ends when two are defined by each other.
+    let { end } = pattern.parentPath.isVariableDeclarator()
+      ? pattern.parent
+      : pattern.node;
+    return (
+      !!binding?.constant &&
+      !isInTemplate(pattern.scope, pattern.node.name) &&
+      binding.referencePaths.every(
+        (path) => path.node.start! >= end! && isOnlyRead(path, values),
+      )
+    );
+  }
+  if (pattern.isArrayPattern()) {
+    return (pattern.get('elements') as NodePath[]).every(
+      (element, index) =>
+        !element.node ||
+        isBindingOnlyRead(element, propertiesOf(values, index)),
+    );
+  }
+  return (
+    pattern.isObjectPattern() &&
+    pattern.get('properties').every((property) => {
+      if (!property.isObjectProperty({ computed: false })) {
+        return false;
+      }
+      let { key } = property.node;
+      return (
+        key.type === 'Identifier' &&
+        !values.some((value) => inherits(value, key.name)) &&
+        isBindingOnlyRead(
+          property.get('value') as NodePath,
+          propertiesOf(values, key.name),
+        )
+      );
+    })
+  );
+}
+
+function isConversion(callee: NodePath): boolean {
+  return ['Boolean', 'Number', 'String'].some((name) => isGlobal(callee, name));
 }
 
 function isGlobal(path: NodePath, name: string): boolean {
   return path.isIdentifier({ name }) && !path.scope.hasBinding(name, true);
 }
 
-function isFunction(path: NodePath): boolean {
+export function isPrimitive(
+  value: ConstantValue | undefined,
+): value is string | number | boolean | null {
+  return value !== undefined && (value === null || typeof value !== 'object');
+}
+
+// What `values` hold at `key`, or at any key, themselves rather than through
+// a prototype.
+export function propertiesOf(
+  values: ConstantValue[],
+  key?: string | number,
+): ConstantValue[] {
+  return values
+    .filter((value) => value !== null)
+    .flatMap((value) => {
+      let held = Object(value);
+      return key === undefined
+        ? Object.getOwnPropertyNames(held).map((name) => held[name])
+        : Object.hasOwn(held, key)
+          ? [held[key]]
+          : [];
+    });
+}
+
+// Whether JavaScript finds `key`, such as `toString`, on the prototype of
+// `value` rather than on `value` itself.
+export function inherits(value: ConstantValue, key: string | number): boolean {
   return (
-    path.isFunctionDeclaration() ||
-    path.isFunctionExpression() ||
-    path.isArrowFunctionExpression()
+    value !== null && key in Object(value) && !Object.hasOwn(Object(value), key)
   );
-}
-
-function isWrapper(node: t.Node): boolean {
-  return unwrap(node) !== node;
-}
-
-function child(path: NodePath, key: string): NodePath {
-  return path.get(key) as NodePath;
-}
-
-function children(path: NodePath, key: string): NodePath[] {
-  return path.get(key) as unknown as NodePath[];
 }

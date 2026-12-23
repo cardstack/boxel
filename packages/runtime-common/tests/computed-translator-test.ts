@@ -1472,14 +1472,19 @@ const translatesConstants: Record<
   },
   'tables that code copies, or reads, without changing them': {
     modules: {
-      card: `export const ORDER = ['b', 'a']; const BASE = { a: 1 };
+      card: `export const ORDER = ['b', 'a']; const BASE = { a: 1 }; const ROWS = [{ id: 1, tags: ['x'] }];
         const sorted = [...ORDER].sort(); const keys = Object.keys(BASE).sort();
-        const mapped = ORDER.map((o) => o).reverse(); const merged = Object.assign({}, BASE);
-        const copy = { ...BASE }; copy.b = 2; let n = BASE.a; n += 1;
+        const mapped = ORDER.map((o) => o).reverse(); const text = JSON.stringify(ROWS, null, 2) + \`\${ROWS}\`;
+        const copy = { ...BASE }; copy.b = 2; let n = BASE.a; n += 1; type Row = (typeof ROWS)[number];
+        const rowOf = (id) => { const row = ROWS.find((r) => r.id === id); const { tags } = row; return row?.id + tags.join(); };
+        function ids() { for (const row of ROWS) { if (row.tags.length) return row.id; } return ROWS.filter((r) => r.id).map(({ id }) => id); }
+        const TYPES = { a: { label: 'A', tags: [] } }; const options = Object.entries(TYPES).map(([value, type]) => ({ value, label: type.label }));
+        const [first] = ROWS; const id = first.id; const labels = Object.values(TYPES).map((type) => type.label);
         function show(BASE) { BASE.a = 2; } show({}); class Other { ORDER = []; clear() { this.ORDER.pop(); } }`,
     },
-    source: 'function () { return [ORDER[this.i], BASE[this.k]]; }',
-    bxl: '["b", "a"] as $ORDER | {"a": 1} as $BASE | [js_index($ORDER; .i), js_index($BASE; .k)]',
+    source:
+      'function () { return [ORDER[this.i], BASE[this.k], ROWS[this.i]?.id, TYPES[this.k]?.label]; }',
+    bxl: '["b", "a"] as $ORDER | {"a": 1} as $BASE | [{"id": 1, "tags": ["x"]}] as $ROWS | {"a": {"label": "A", "tags": []}} as $TYPES | [js_index($ORDER; .i), js_index($BASE; .k), js_index(js_index($ROWS; .i); "id"), (js_index($TYPES; .k)).label]',
     inputs: [{ i: 0, k: 'a' }],
   },
 };
@@ -1679,6 +1684,24 @@ const rejectsHelpers: Record<
       ['computed-member', 'this.k'],
     ],
   },
+  'a table that a module changes by another import of it': {
+    modules: {
+      card: `import { A, B, C, D } from './tables'; import { A as other } from './a'; import * as ns from './tables';
+        import * as whole from './d'; import { c } from './tables';
+        other.x = 1; ns.B.x = 1; c.C.x = 1; use(whole);`,
+      tables:
+        "export * from './a'; export const B = { a: 1 }; export { C } from './c'; export * as c from './c'; export * from './d';",
+      a: 'export const A = { a: 1 };',
+      c: 'export const C = { a: 1 };',
+      d: 'export const D = { a: 1 };',
+    },
+    source:
+      'function () { return [A[this.k], B[this.k], C[this.k], D[this.k]]; }',
+    reasons: ['A', 'B', 'C', 'D'].flatMap((name) => [
+      ['free-variable', name],
+      ['computed-member', 'this.k'],
+    ]),
+  },
   'names that hide a namespace import': {
     modules: {
       card: "import * as text from './text'; const show = (text) => text.fmt(1);",
@@ -1783,6 +1806,34 @@ tests['rejects a table that code in its module changes'] = async (assert) => {
     '[1].map(() => T)[0].a = 1;',
     'class Other { static reset() { T.a = 1; } }',
     'let node = T; while (node) { node = node.next; } node.a = 1;',
+    'const a = maybe || b; const b = maybe || a; const c = maybe ? T : a; c.a = 1;',
+    'const a = maybe || b || T; const b = maybe || a;',
+    'function set(t = T) { t.a = 1; } set();',
+    'function set(t) { t.a = 1; } const alias = set; alias(T);',
+    'function set() { this.a = 1; } set.call(T);',
+    'function set() { arguments[0].a = 1; } set(T);',
+    'class Edit { options = T; add() { this.options.a = 1; } }',
+    'class Edit { constructor(t) { t.a = 1; } } new Edit(T);',
+    'const o = { t: T, reset() { this.t.a = 1; } }; o.reset();',
+    'const o = { get t() { return T; } }; o.t.a = 1;',
+    'const o = {}; o.t = T; o.t.a = 1;',
+    'const all = [T]; all.at(0).a = 1;',
+    'T.list.at(0).n = 1;',
+    'T.list.map((item, i, list) => list.pop());',
+    'T.list.reduce((first, item) => { first.n = 1; return first; });',
+    "new Map([['k', T]]).get('k').a = 1;",
+    'Array.prototype.push.call(T.list, 1);',
+    'Reflect.apply(Array.prototype.push, T.list, [1]);',
+    'const { assign } = Object; assign(T, { a: 1 });',
+    'T.list.__proto__.x = 1;',
+    'const tag = (text, t) => { t.a = 1; }; tag`${T}`;',
+    'export const alias = T.list;',
+    'Object.entries(T).forEach(([key, value]) => { value.n = 1; });',
+    'const [[first]] = Object.values(T).filter(Array.isArray); first.n = 1;',
+    'const [...rest] = T.list; rest[0].n = 1;',
+    'JSON.stringify(T, (key, value) => { value.n = 1; return value; });',
+    'const Edit = <template><button {{on "click" (fn change T)}}></button></template>;',
+    'class Edit extends Component { <template><Rows @rows={{rows}} /></template> } const rows = T.list;',
   ]) {
     let modules = {
       card: `const T = { a: 0, list: [{ n: 0 }] }; const U = { a: 0 }; ${change}`,
