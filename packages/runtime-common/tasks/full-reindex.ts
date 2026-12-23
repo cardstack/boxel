@@ -4,7 +4,7 @@ import type { JobInfo } from '../worker.ts';
 
 import {
   jobIdentity,
-  fetchAllRealmsWithOwners,
+  fetchRealmOwnerUserId,
   getMatrixUsername,
   isPublishedRealmAccount,
 } from '../index.ts';
@@ -247,12 +247,11 @@ async function stillInFlight(
 // The user a realm's pass runs as, or null for a realm the sweep skips.
 function reindexTargetFor(
   realmUrl: string,
-  ownerMap: Map<string, string>,
+  ownerUserId: string | undefined,
   matrixServerName: string,
   log: TaskArgs['log'],
   jobInfo: JobInfo | undefined,
 ): RealmReindexTarget | null {
-  let ownerUserId = ownerMap.get(realmUrl);
   if (!ownerUserId) {
     log.warn(
       `${jobIdentity(jobInfo)} skipping realm without owner: ${realmUrl}`,
@@ -314,7 +313,6 @@ export async function advanceFullReindexSweeps(
       in_flight: number[];
       realm_events: boolean;
     }[];
-    let ownerMap: Map<string, string> | undefined;
     let progress: FullReindexSweepProgress[] = [];
     for (let sweep of sweeps) {
       let inFlight = await stillInFlight(
@@ -329,14 +327,11 @@ export async function advanceFullReindexSweeps(
         nextIndex < sweep.realm_urls.length
       ) {
         let realmUrl = sweep.realm_urls[nextIndex++];
-        ownerMap ??= new Map(
-          (await fetchAllRealmsWithOwners(dbAdapter, matrixServerName)).map(
-            (r) => [r.realm_url, r.owner_user_id],
-          ),
-        );
+        // Only this realm's owner, so each advance reads rows in proportion
+        // to the realms it queues rather than the whole fleet.
         let target = reindexTargetFor(
           realmUrl,
-          ownerMap,
+          await fetchRealmOwnerUserId(dbAdapter, realmUrl, matrixServerName),
           matrixServerName,
           log,
           jobInfo,
