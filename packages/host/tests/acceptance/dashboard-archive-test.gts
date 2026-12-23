@@ -54,7 +54,7 @@ const cardsGridIndex = {
 
 async function archiveOwnedWorkspace(realmURL = ownedRealmURL) {
   await click(`[data-test-workspace-menu-trigger="${realmURL}"]`);
-  await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+  await click('[data-test-pretui-menu-item="Archive Workspace"]');
   await click('[data-test-confirm-archive-button]');
 }
 
@@ -137,7 +137,7 @@ module('Acceptance | dashboard archive', function (hooks) {
     await visitOperatorMode({ workspaceChooserOpened: true });
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+    await click('[data-test-pretui-menu-item="Archive Workspace"]');
 
     assert
       .dom(`[data-test-archive-modal="${ownedRealmURL}"]`)
@@ -220,7 +220,7 @@ module('Acceptance | dashboard archive', function (hooks) {
     await visitOperatorMode({ workspaceChooserOpened: true });
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+    await click('[data-test-pretui-menu-item="Archive Workspace"]');
     await click('[data-test-cancel-archive-button]');
 
     assert
@@ -243,7 +243,7 @@ module('Acceptance | dashboard archive', function (hooks) {
     let trigger = `[data-test-workspace-menu-trigger="${ownedRealmURL}"]`;
     let modal = `[data-test-archive-modal="${ownedRealmURL}"]`;
     await click(trigger);
-    await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+    await click('[data-test-pretui-menu-item="Archive Workspace"]');
     assert
       .dom('[data-test-cancel-archive-button]')
       .isFocused('focus opens on Cancel');
@@ -273,7 +273,7 @@ module('Acceptance | dashboard archive', function (hooks) {
 
     let modal = `[data-test-archive-modal="${ownedRealmURL}"]`;
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+    await click('[data-test-pretui-menu-item="Archive Workspace"]');
     await click('[data-test-confirm-archive-button]');
 
     // The browser fires `close` in a task of its own, after `close()` returns.
@@ -326,10 +326,10 @@ module('Acceptance | dashboard archive', function (hooks) {
     await click(`[data-test-workspace-menu-trigger="${readOnlyRealmURL}"]`);
 
     assert
-      .dom('[data-test-boxel-menu-item-text="Archive Workspace"]')
+      .dom('[data-test-pretui-menu-item="Archive Workspace"]')
       .doesNotExist('Archive is absent on a workspace the user may only read');
     assert
-      .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+      .dom('[data-test-pretui-menu-item="Realm Settings"]')
       .exists('the rest of the menu still renders for readers');
   });
 

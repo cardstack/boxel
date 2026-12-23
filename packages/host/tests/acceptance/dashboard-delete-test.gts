@@ -16,6 +16,7 @@ import { SessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys
 
 import { createJWT, testRealmSecretSeed, visitOperatorMode } from '../helpers';
 import {
+  openWorkspaceMenu,
   overrideRealmInfo,
   RECENT_TILES,
   setupDashboardTest,
@@ -117,31 +118,29 @@ export class Person extends CardDef {}
     await visitOperatorMode({ workspaceChooserOpened: true });
     assert.dom('[data-test-dashboard]').exists();
 
-    await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
+    await openWorkspaceMenu(ownedRealmURL);
     assert
-      .dom('[data-test-boxel-menu-item-text="Delete Workspace"]')
+      .dom('[data-test-pretui-menu-item="Delete Workspace"]')
       .exists('an owned workspace offers Delete');
 
-    await click(`[data-test-workspace-menu-trigger="${sharedRealmURL}"]`);
+    await openWorkspaceMenu(sharedRealmURL);
     assert
-      .dom('[data-test-boxel-menu-item-text="Delete Workspace"]')
+      .dom('[data-test-pretui-menu-item="Delete Workspace"]')
       .exists(
         'a workspace shared with the user with write offers Delete, though someone else owns it',
       );
 
-    await click(`[data-test-workspace-menu-trigger="${readOnlyRealmURL}"]`);
+    await openWorkspaceMenu(readOnlyRealmURL);
     assert
-      .dom('[data-test-boxel-menu-item-text="Delete Workspace"]')
+      .dom('[data-test-pretui-menu-item="Delete Workspace"]')
       .doesNotExist('a workspace the user may only read has no Delete');
     assert
-      .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+      .dom('[data-test-pretui-menu-item="Realm Settings"]')
       .exists('the rest of the menu still renders for readers');
 
-    await click(
-      `[data-test-workspace-menu-trigger="${delegatedOwnerRealmURL}"]`,
-    );
+    await openWorkspaceMenu(delegatedOwnerRealmURL);
     assert
-      .dom('[data-test-boxel-menu-item-text="Delete Workspace"]')
+      .dom('[data-test-pretui-menu-item="Delete Workspace"]')
       .exists('a workspace the user co-owns offers Delete');
   });
 
@@ -211,7 +210,7 @@ export class Person extends CardDef {}
     ]);
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+    await click('[data-test-pretui-menu-item="Delete Workspace"]');
 
     await waitFor(`[data-test-delete-modal="${ownedRealmURL}"]`);
     assert.dom(`[data-test-delete-modal="${ownedRealmURL}"]`).exists();
@@ -268,7 +267,7 @@ export class Person extends CardDef {}
 
     let modal = `[data-test-delete-modal="${ownedRealmURL}"]`;
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+    await click('[data-test-pretui-menu-item="Delete Workspace"]');
     await waitFor(modal);
 
     // A write to another workspace makes it the most recently updated.
@@ -322,7 +321,7 @@ export class Person extends CardDef {}
     );
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+    await click('[data-test-pretui-menu-item="Delete Workspace"]');
     await waitFor(`[data-test-delete-modal="${ownedRealmURL}"]`);
     await click('[data-test-confirm-delete-button]');
 

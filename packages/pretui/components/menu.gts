@@ -62,6 +62,10 @@ export interface MenuSignature {
      * itself, so a caller that wires only `{{on 'click' toggle}}` still gets
      * the whole contract. */
     trigger: [open: boolean, toggle: () => void];
+    /** read-only text under the root panel's items, such as when the
+     * subject last changed. It is the panel's description, so a screen
+     * reader reads it as the menu opens; items still can't hold markup. */
+    footer: [];
   };
   Element: HTMLSpanElement;
 }
@@ -601,6 +605,9 @@ export class Menu extends Component<MenuSignature> {
 
   distanceFor = (depth: number): number => (depth === 0 ? 4 : 2);
 
+  footerFor = (depth: number, hasFooter: boolean): boolean =>
+    depth === 0 && hasFooter;
+
   <template>
     <span
       class='pretui-menuwrap'
@@ -646,7 +653,10 @@ export class Menu extends Component<MenuSignature> {
             @parentItem={{this.itemFor level.parentKey}}
             @onEdge={{this.onEdge}}
             @onHidden={{this.closeAway}}
-          />
+            @hasFooter={{this.footerFor level.depth (has-block 'footer')}}
+          >
+            <:footer>{{yield to='footer'}}</:footer>
+          </MenuPanel>
         {{/each}}
       {{/if}}
     </span>

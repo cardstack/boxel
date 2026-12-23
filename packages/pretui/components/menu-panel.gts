@@ -1,5 +1,6 @@
 // Pretui — MenuPanel: one rendered menu level, shared by Menu and Menubar.
 import Component from '@glimmer/component';
+import { guidFor } from '@ember/object/internals';
 import { modifier } from 'ember-modifier';
 import { anchorTo } from '../internal/overlay';
 import { inTopLayer } from '../internal/top-layer';
@@ -36,6 +37,12 @@ export interface MenuPanelSignature {
     /** runs when the browser hides the panel because a list moved it; the
      * owner closes the menu */
     onHidden: () => void;
+    /** draws the `footer` block below the rows */
+    hasFooter?: boolean;
+  };
+  Blocks: {
+    /** read-only text under the rows, such as when the subject last changed */
+    footer: [];
   };
   Element: HTMLElement;
 }
@@ -53,6 +60,7 @@ export interface MenuPanelSignature {
  * between a dropdown and an application menu bar.
  */
 export class MenuPanel extends Component<MenuPanelSignature> {
+  footerId = `${guidFor(this)}-footer`;
   isSeparatorSlot = (slot: Slot): boolean => slot.type === 'separator';
   isRoving = (row: MenuRow): boolean => row.key === this.args.rovingKey;
   isFocusTarget = (row: MenuRow): boolean =>
@@ -64,6 +72,23 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         ? 'true'
         : 'false'
       : undefined;
+
+  /** Hides the footer while its block renders nothing but whitespace, so an
+   * empty one draws no rule or padding. The block can change while the menu
+   * is open, so its contents are watched. */
+  hideWhenBlank = modifier((el: HTMLElement) => {
+    let update = () => {
+      el.hidden = !el.firstElementChild && !el.textContent?.trim();
+    };
+    let observer = new MutationObserver(update);
+    observer.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    update();
+    return () => observer.disconnect();
+  });
 
   captureItem = modifier((el: HTMLElement, [key]: [string]) => {
     this.args.onItemElement?.(key, el);
@@ -99,6 +124,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
       data-menu-panel
       role='menu'
       aria-label={{@level.label}}
+      aria-describedby={{if @hasFooter this.footerId}}
       data-depth={{@level.depth}}
       {{inTopLayer @onHidden}}
       {{anchorTo @anchor @placement @distance false}}
@@ -147,6 +173,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
                     revealIn='[data-menu-panel]'
                   }}
                   {{this.captureItem row.key}}
+                  data-test-pretui-menu-item={{row.label}}
                 >
                   {{#if row.icon}}
                     <row.icon class='pretui-menuicon' role='presentation' />
@@ -169,6 +196,17 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           </li>
         {{/if}}
       {{/each}}
+      {{#if @hasFooter}}
+        {{! Not a row: the panel's description, which a screen reader reads
+            as the menu opens, since arrow keys never reach it. }}
+        <li
+          class='pretui-menufooter'
+          role='none'
+          id={{this.footerId}}
+          {{this.hideWhenBlank}}
+          data-test-pretui-menu-footer
+        >{{yield to='footer'}}</li>
+      {{/if}}
     </menu>
 
     <style scoped>
@@ -218,6 +256,18 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         }
         .pretui-menugroup {
           display: block;
+        }
+        .pretui-menufooter {
+          display: block;
+          margin-block-start: 5px;
+          padding-block: 6px 3px;
+          padding-inline: 8px;
+          border-block-start: 1px solid var(--border);
+          font-size: var(--text-ui-xs, 11px);
+          color: var(--popover-foreground);
+        }
+        .pretui-menufooter[hidden] {
+          display: none;
         }
         .pretui-menugroup[data-labelled='true'] {
           padding-block-start: 3px;
