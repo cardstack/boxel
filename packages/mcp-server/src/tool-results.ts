@@ -42,7 +42,8 @@ export interface ToolRefusal {
 
 // The refusal as the tool's answer, recorded on the call's report by its
 // code (ADR 054 §1.2). What it tells the model to do next, when it may call
-// again, and the errors a tool's own refusal names, are passed on with it.
+// again, the errors a tool's own refusal names, and the cards a batch
+// found stale, are passed on with it.
 export function refusedResult(
   refusal: RealmRefusal | ToolRefusal,
   report: McpCallReport,
@@ -52,11 +53,13 @@ export function refusedResult(
   let retryAfterSeconds =
     'retryAfterSeconds' in refusal ? refusal.retryAfterSeconds : undefined;
   let errors = 'errors' in refusal ? refusal.errors : undefined;
+  let stale = 'stale' in refusal ? refusal.stale : undefined;
   return {
     isError: true,
     ...toolResult({
       refused,
       message,
+      ...(stale !== undefined ? { stale } : {}),
       ...(next !== undefined ? { next } : {}),
       ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       ...(errors !== undefined ? { errors } : {}),
