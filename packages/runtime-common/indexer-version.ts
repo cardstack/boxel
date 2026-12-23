@@ -70,6 +70,22 @@ export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
   'qs',
 ];
 
+// Where the source of the platform's icon modules is, by the specifier each
+// path stands for. The resolver's reader of them finds a module by replacing
+// the specifier with the path and adding `.gts`.
+export const PLATFORM_ICON_SOURCES: Readonly<Record<string, string>> = {
+  '@cardstack/boxel-icons': 'packages/boxel-icons/src/icons',
+  '@cardstack/boxel-ui/icons': 'packages/boxel-ui/src/icons',
+};
+
+// Every file that reader can read: the icons in each directory, and the index
+// next to it. The parser reads them as source, and resolved definitions hold
+// the markup found in them; nothing here runs one, so what they import doesn't
+// matter.
+export const INDEXER_VERSION_ICON_MODULES: readonly string[] = Object.values(
+  PLATFORM_ICON_SOURCES,
+).flatMap((path) => [path, `${path}.gts`]);
+
 // Repo-relative paths whose files are hashed, each a directory walked
 // recursively or a single file. A path that doesn't exist yet still
 // contributes its name, so creating it changes the hash.
@@ -90,6 +106,7 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
   'packages/runtime-common/serializers/names.ts',
+  ...INDEXER_VERSION_ICON_MODULES,
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,
 ];

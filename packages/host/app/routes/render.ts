@@ -376,6 +376,7 @@ export default class RenderRoute extends Route<Model> {
     this.renderErrorState.clear();
     this.currentTransition = transition;
     let parsedOptions = parseRenderRouteOptions(options);
+    this.#authGuard.failOnRefusedData(!parsedOptions.asAnonymousVisitor);
     let canonicalOptions = serializeRenderRouteOptions(parsedOptions);
     this.#setupTransitionHelper(id, nonce, canonicalOptions);
     // Stamp the "consuming realm" — the realm that owns the card being
