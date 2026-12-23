@@ -895,6 +895,97 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(seed.getAttribute('aria-invalid'), 'true', 'and marked invalid');
   });
 
+  test('repairing @json that does not parse to {} emits {}, and undo never emits the stand-in', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1,}';
+    await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '{}');
+    await blur('[data-test-pretui-json-seed]');
+    assert.strictEqual(state.lastJson, '{}', 'the repair is emitted');
+    assert.true(
+      (document.querySelector('[data-test-pretui-json-undo]') as HTMLButtonElement).disabled,
+      'there is no valid document to undo back to',
+    );
+  });
+
+  test('emptying the repair box shows @json and its error again', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1,}';
+    await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '');
+    await blur('[data-test-pretui-json-seed]');
+    const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed.value, '{"a":1,}', 'the text the caller still holds is back');
+    assert.strictEqual(seed.getAttribute('aria-invalid'), 'true', 'with its error');
+    assert.strictEqual(state.lastJson, undefined, 'and nothing was emitted');
+  });
+
+  test('@json that does not parse and arrives after the first render shows its text and error', async function (assert) {
+    const state = new Harness();
+    state.json = '';
+    await render(<template><JsonEditor @json={{state.json}} /></template>);
+    state.json = '{"a":1,}';
+    await settled();
+    const seed = document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed.value, '{"a":1,}', 'the text is shown');
+    assert.strictEqual(seed.getAttribute('aria-invalid'), 'true', 'with its error');
+  });
+
+  test('Ctrl+Z after deleting a draft leaves the document alone', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1}';
+    await render(
+      <template><JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}} /></template>,
+    );
+    await click('[data-json-action="remove"]');
+    await fillIn('[data-test-pretui-json-seed]', '{"draft": tru');
+    await fillIn('[data-test-pretui-json-seed]', '');
+    await triggerKeyEvent('[data-test-pretui-json-seed]', 'keydown', 'Z', { ctrlKey: true });
+    assert.ok(document.querySelector('[data-test-pretui-json-seed]'), 'the paste box stays, for its own undo');
+    assert.strictEqual(state.lastJson, '{}', 'and the removed entry does not come back');
+  });
+
+  test('emptying a filtered document moves focus to Undo', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1}';
+    state.query = 'a';
+    await render(
+      <template>
+        <JsonEditor @json={{state.json}} @query={{state.query}} @expandAll={{true}} @onChange={{state.onChange}} />
+      </template>,
+    );
+    await click('[data-json-action="remove"]');
+    assert.strictEqual(document.activeElement, document.querySelector('[data-test-pretui-json-undo]'));
+  });
+
+  test('emptying the document after focus already fell to the page moves focus into the paste box', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1}';
+    await render(
+      <template><JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}} /></template>,
+    );
+    // What a mouse pick in the type list's popup leaves: focus on the page.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await triggerEvent('[data-json-action="remove"]', 'click');
+    assert.strictEqual(document.activeElement, document.querySelector('[data-test-pretui-json-seed]'));
+  });
+
+  test('a read-only or filtered blank document shows the parse error for @json that does not parse', async function (assert) {
+    await render(
+      <template>
+        <div data-test-a><JsonEditor @json='{"a":1,}' @readonly={{true}} /></div>
+        <div data-test-b><JsonEditor @json='{"a":1,}' @query='a' /></div>
+      </template>,
+    );
+    const parsed = parseJson('{"a":1,}');
+    const expected = parsed.ok ? '' : (parsed.diagnostics[0]?.message ?? '');
+    for (const sel of ['[data-test-a]', '[data-test-b]']) {
+      const text = document.querySelector(sel)?.textContent ?? '';
+      assert.true(expected !== '' && text.includes(expected), `${sel} gives the parser's message`);
+      assert.false(text.includes('This document is empty.'), `${sel} does not call it empty`);
+    }
+  });
+
   test('a readonly editor navigates and copies but never edits', async function (assert) {
     const state = new Harness();
     await render(

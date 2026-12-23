@@ -21,13 +21,22 @@ class JsonEditorUsage extends Component {
 
   json = SAMPLE;
 
+  /** True from an `@onIssue` call to the end of its task, so a warning that
+   * arrives with an edit, such as a duplicate property name, survives that
+   * edit's `@onChange`. */
+  private issueWithEdit = false;
+
   onChange = (json: string) => {
     this.emitted = json;
-    this.issue = '';
+    if (!this.issueWithEdit) {
+      this.issue = '';
+    }
     this.edits = this.edits + 1;
   };
   onIssue = (diagnostics: ReadonlyArray<{ message: string }>) => {
     this.issue = diagnostics[0]?.message ?? '';
+    this.issueWithEdit = true;
+    queueMicrotask(() => (this.issueWithEdit = false));
   };
 
   get emittedPreview(): string {
