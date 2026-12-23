@@ -757,7 +757,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The hosting cost, in USD, of the usage the automation charges priced: each charge's usage at the unit rates of the charge's own pricing version, plus the cost AI providers reported. The stat leaves out a charge with no usage rows or at a pricing version no process recorded; the Cost coverage table counts such charges as unpriced. File traffic is priced at what AWS charges on an EFS filesystem it bills by traffic (ADR 072), so no AWS bill shows it for a filesystem in bursting mode, as production's is.",
+        "description": "The hosting cost, in USD, of the usage the automation charges priced: each charge's usage at the unit rates of the charge's own pricing version, plus the cost AI providers reported. The stat leaves out a charge with no usage rows or at a pricing version no process recorded; the Cost coverage table counts such charges as unpriced. File traffic is priced at what AWS charges on an EFS filesystem it bills by traffic (ADR 072).",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1777,7 +1777,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Credits automation charges drew in each interval, by charge kind: run (a run's compute and network), run_indexing (the indexing a run's writes caused; the last index pass writes the charge), ai and batched_ai (a run's AI requests) storage (daily, per automation, for the files stored) and file_traffic (the part of the storage charge that paid for the data the runs read from and wrote to the shared filesystem).",
+        "description": "Credits automation charges drew in each interval, by charge kind: run (a run's compute and network), run_indexing (the indexing a run's writes caused; the last index pass writes the charge), ai and batched_ai (a run's AI requests), storage (daily, per automation, for the files stored) and file_traffic (the part of the storage charge that paid for the data the runs read from and wrote to the shared filesystem).",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1870,7 +1870,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The hosting cost, in USD, of the usage the automation charges priced, by charge kind: each charge's usage at the unit rates of the charge's own pricing version, and the cost an AI provider reported for an AI charge. file_traffic is the part of the storage charge's cost that is data read and written. File traffic is priced at what AWS charges on an EFS filesystem it bills by traffic (ADR 072), so no AWS bill shows it for a filesystem in bursting mode, as production's is.",
+        "description": "The hosting cost, in USD, of the usage the automation charges priced, by charge kind: each charge's usage at the unit rates of the charge's own pricing version, and the cost an AI provider reported for an AI charge. file_traffic is the part of the storage charge's cost that is data read and written. File traffic is priced at what AWS charges on an EFS filesystem it bills by traffic (ADR 072).",
         "fieldConfig": {
           "defaults": {
             "color": {
