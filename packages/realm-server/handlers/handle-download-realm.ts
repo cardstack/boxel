@@ -1,8 +1,12 @@
 import type Koa from 'koa';
-import type { DBAdapter } from '@cardstack/runtime-common';
+import type { DBAdapter, RateLimitStore } from '@cardstack/runtime-common';
 import {
+  CLIENT_IP_HEADER,
+  counterKey,
+  DBRateLimitStore,
   ensureTrailingSlash,
   fetchUserPermissions,
+  isRateLimitUnavailable,
   logger,
   param,
   query,
@@ -24,6 +28,12 @@ import {
   open,
   stat,
 } from '../lib/limited-fs.ts';
+import {
+  takeFromCallerLimit,
+  tokenBucket,
+  type CallerLimit,
+  type CallerLimitOutcome,
+} from '../lib/oauth-provider/caller-limit.ts';
 import { realmDiskPath } from '../lib/realm-disk-path.ts';
 import { retrieveUserSessionClaim } from '../utils/jwt.ts';
 import {
@@ -33,6 +43,7 @@ import {
 import {
   fetchRequestFromContext,
   sendResponseForBadRequest,
+  sendResponseForError,
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForSystemError,
@@ -41,12 +52,28 @@ import {
 
 const log = logger('download-realm');
 
+// A download reads every file in a realm from the filesystem all realms share,
+// which is billed by the byte, so each caller gets a burst of them that
+// refills evenly over the hour. A signed-in caller is counted by account,
+// wherever they call from.
+const SIGNED_IN_DOWNLOADS = tokenBucket({ requests: 30, windowSeconds: 3600 });
+// Callers who aren't signed in are counted by address, by network and all
+// together, so callers at many addresses are bounded too. Reaching the last
+// refuses none of the signed-in ones.
+const ANONYMOUS_DOWNLOADS: CallerLimit = {
+  perAddress: { requests: 10, windowSeconds: 3600 },
+  perNetwork: { requests: 50, windowSeconds: 3600 },
+  overall: { requests: 500, windowSeconds: 3600 },
+  alertAfter: 250,
+};
+
 export default function handleDownloadRealm({
   dbAdapter,
   realmSecretSeed,
   reconciler,
   realmsRootPath,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let limits = new DBRateLimitStore(dbAdapter);
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let request = await fetchRequestFromContext(ctxt);
     let url = new URL(request.url);
@@ -133,6 +160,7 @@ export default function handleDownloadRealm({
     }
 
     let readableRealms: Set<string>;
+    let user: string | undefined;
     if (!authorization) {
       let publicPermissions = await fetchUserPermissions(dbAdapter, {
         userId: '*',
@@ -156,8 +184,9 @@ export default function handleDownloadRealm({
           realmSecretSeed,
           dbAdapter,
         );
+        user = token.user;
         let permissions = await fetchUserPermissions(dbAdapter, {
-          userId: token.user,
+          userId: user,
           onlyOwnRealms: false,
           includePublicRealms: true,
         });
@@ -194,6 +223,12 @@ export default function handleDownloadRealm({
         ctxt,
         `Realm files not found on disk for ${realmURL}`,
       );
+      return;
+    }
+
+    let taken = await takeDownload(limits, user, ctxt);
+    if (!taken.admitted) {
+      await refuseDownload(ctxt, taken);
       return;
     }
 
@@ -237,6 +272,74 @@ export default function handleDownloadRealm({
       }
     }
   };
+}
+
+// Counts a download against its caller, once nothing else would refuse it.
+async function takeDownload(
+  limits: RateLimitStore,
+  user: string | undefined,
+  ctxt: Koa.Context,
+): Promise<CallerLimitOutcome> {
+  if (user) {
+    let taken = await limits.take(
+      counterKey('realm-download', 'user', user),
+      SIGNED_IN_DOWNLOADS,
+    );
+    if (taken.admitted) {
+      return { admitted: true, busy: false };
+    }
+    return isRateLimitUnavailable(taken)
+      ? { admitted: false, reason: 'unavailable' }
+      : {
+          admitted: false,
+          reason: 'limited',
+          retryAfterSeconds: taken.retryAfterSeconds,
+        };
+  }
+  let address = ctxt.req.headers[CLIENT_IP_HEADER];
+  let taken = await takeFromCallerLimit(
+    limits,
+    'realm-download',
+    typeof address === 'string' ? address : undefined,
+    ANONYMOUS_DOWNLOADS,
+  );
+  if (taken.admitted && taken.busy) {
+    log.warn(
+      `Realm downloads by callers who aren't signed in are above ${ANONYMOUS_DOWNLOADS.alertAfter} of the ${ANONYMOUS_DOWNLOADS.overall.requests} an hour they may make together; at that number they are all refused`,
+    );
+  }
+  return taken;
+}
+
+async function refuseDownload(
+  ctxt: Koa.Context,
+  refusal: Extract<CallerLimitOutcome, { admitted: false }>,
+): Promise<void> {
+  switch (refusal.reason) {
+    case 'limited':
+      ctxt.set('Retry-After', String(refusal.retryAfterSeconds));
+      await sendResponseForError(
+        ctxt,
+        429,
+        'Too Many Requests',
+        'Too many realm downloads; try again later',
+      );
+      return;
+    case 'unknown-address':
+      await sendResponseForForbiddenRequest(
+        ctxt,
+        'Realms cannot be downloaded from this address without signing in',
+      );
+      return;
+    case 'unavailable':
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        'Realm downloads are unavailable right now; try again later',
+      );
+      return;
+  }
 }
 
 // Adds everything in a realm's directory to the archive, one entry at a time:

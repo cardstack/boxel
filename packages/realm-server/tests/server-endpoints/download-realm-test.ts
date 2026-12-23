@@ -61,6 +61,57 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     );
   });
 
+  test('limits how often each caller downloads a realm', async function (assert) {
+    let download = (token?: string) => {
+      let request = context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href });
+      if (token) {
+        request.set('Authorization', `Bearer ${token}`);
+      }
+      return request.buffer(true).parse(binaryParser);
+    };
+    let tokenFor = (user: string) =>
+      createJWT({ user, sessionRoom: '!test:localhost' }, realmSecretSeed);
+
+    // A refused request reads no files, so it isn't counted.
+    let missing = new URL('/missing/', testRealmURL.origin).href;
+    for (let i = 0; i < 12; i++) {
+      await context.request.get('/_download-realm').query({ realm: missing });
+    }
+    for (let i = 1; i <= 10; i++) {
+      assert.strictEqual(
+        (await download()).status,
+        200,
+        `anonymous download ${i} is served`,
+      );
+    }
+    let refused = await download();
+    assert.strictEqual(refused.status, 429, 'the next one is refused');
+    let retryAfter = Number(refused.headers['retry-after']);
+    assert.true(retryAfter > 0, `it says when to try again (${retryAfter}s)`);
+    assert.true(retryAfter <= 360, 'which is when the next download refills');
+
+    let alice = tokenFor('@alice:localhost');
+    for (let i = 1; i <= 30; i++) {
+      assert.strictEqual(
+        (await download(alice)).status,
+        200,
+        `a signed-in caller at that address is served download ${i}`,
+      );
+    }
+    assert.strictEqual(
+      (await download(alice)).status,
+      429,
+      'a signed-in caller has a limit too',
+    );
+    assert.strictEqual(
+      (await download(tokenFor('@bob:localhost'))).status,
+      200,
+      'one account does not use up another',
+    );
+  });
+
   test('requires auth when realm is not public', async function (assert) {
     await context.dbAdapter.execute(
       `DELETE FROM realm_user_permissions WHERE realm_url = '${testRealmURL.href}' AND username = '*'`,

@@ -54,6 +54,12 @@ succeeded or failed. The limit counts files, not bytes or credits.
 The files one run may write MUST be capped at no more than the limit for one
 folder, since the limit is checked once a run has ended.
 
+### 1.4. Reading a whole realm is limited for each caller
+
+An endpoint that reads every file of a realm for one request MUST limit how
+often each caller may ask, signed in or not, and how often callers who aren't
+signed in may ask together. It MUST refuse a caller it can't count.
+
 ## 2. Rationale
 
 Node runs asynchronous file calls and hostname lookups on the same few
@@ -72,6 +78,10 @@ reads.
 
 Credits don't bound the number of files. A file is charged for the bytes it
 takes, and a hundred thousand small files take almost none.
+
+The filesystem bills each byte read, with no ceiling on the total. Anyone can
+ask for the archive of a public realm, and one small request reads the whole
+realm, so without a limit the bill is the caller's to choose.
 
 ## 3. Considered options
 
