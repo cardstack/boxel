@@ -58,7 +58,10 @@ export const createFilesTool: McpTool = {
       'Create new files in one workspace: card definitions (`.gts`), card ' +
       'instances (`.json`) and any other text file. Send every file of a ' +
       'change in one call, up to ' +
-      `${MAX_CREATED_FILES}; never one call per file. Read \`boxel_docs\` ` +
+      `${MAX_CREATED_FILES}; never one call per file. Use it for \`.gts\` ` +
+      'and other files, or when a new card type and its cards must be saved ' +
+      'together; create cards of types that exist with ' +
+      '`boxel_create_cards`. Read `boxel_docs` ' +
       'topic `boxel-mcp` before the first write, and topic `boxel` before ' +
       'writing a `.gts` file. `.gts`, ' +
       '`.ts`, `.js` and `.gjs` files are linted and autofixed first: an ' +
