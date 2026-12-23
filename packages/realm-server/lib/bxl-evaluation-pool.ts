@@ -5,12 +5,12 @@
 // `BxlEvaluator` interface in runtime-common and doesn't know it runs in
 // threads.
 //
-// The budgets cover what BXL's own runtime limits can't. Those limits meter
-// the streaming evaluator's loops, so an infinite `until` already ends in a
-// step-limit error that blanks one field. They don't meter the compiled
-// scalar route, regular expressions, formula preparation or allocation, and
-// nothing on one thread can stop synchronous code running on it. The pool
-// can: it terminates the thread.
+// BXL stops a runaway formula itself (ADR 064 §1.4): its runtime limits
+// meter time, work, regular expressions and allocation on the thread that
+// runs it. The pool's budgets are a second layer over those. They bound a
+// card's time across all its fields, and a heap that the memos of a long
+// pass fill rather than one formula, and the pool can terminate a thread
+// where BXL can only stop at the next check.
 //
 // - **Time.** A card may compute for `timeBudgetMs`, measured as its thread's
 //   own event-loop active time (`eventLoopUtilization`), not wall time. The
@@ -18,9 +18,9 @@
 //   this thread and reads the database, so a slow database never fails a
 //   card; and a stall on this thread never counts against a card that has
 //   already finished. When the budget runs out the card's evaluation answers
-//   `bxl-time-budget`, and the thread, which may be stuck in a regular
-//   expression, is terminated and replaced. A formula run that outlasts BXL's
-//   own `maxMillis` answers the same reason without costing the thread.
+//   `bxl-time-budget`, and the thread is terminated and replaced. A formula
+//   run that outlasts BXL's own `maxMillis` answers the same reason without
+//   costing the thread.
 // - **Memory.** A thread may use `heapLimitMb` of heap, garbage not yet
 //   collected included. The pool samples each working thread's heap every few
 //   milliseconds, and terminates and replaces a thread it finds over the
@@ -115,6 +115,11 @@ export interface BxlEvaluationPoolOptions {
   heapLimitMb?: number;
   libraries?: BuiltinLibraryName[];
   reportIntervalMs?: number;
+  // BXL's own runtime limits for each formula run, in place of its defaults.
+  // Explicit limits take BXL's streaming route for every formula, so the
+  // pool's tests pass them to switch BXL's limits off and reach the pool's
+  // budgets.
+  runtimeLimits?: BxlThreadData['runtimeLimits'];
 }
 
 export interface BxlOverBudgetCount {
@@ -194,6 +199,7 @@ export class BxlEvaluationPool implements BxlEvaluator {
   readonly heapLimitMb: number;
   readonly reportIntervalMs: number;
   #libraries: BuiltinLibraryName[] | undefined;
+  #runtimeLimits: BxlThreadData['runtimeLimits'];
   #threads = new Set<Thread>();
   #queue: Job[] = [];
   #passes = new Map<number, PassState>();
@@ -212,6 +218,7 @@ export class BxlEvaluationPool implements BxlEvaluator {
     heapLimitMb = BXL_THREAD_HEAP_LIMIT_MB,
     libraries,
     reportIntervalMs = BXL_POOL_REPORT_INTERVAL_MS,
+    runtimeLimits,
   }: BxlEvaluationPoolOptions = {}) {
     if (!(threads >= 1)) {
       throw new Error(`a BXL evaluation pool needs at least one thread`);
@@ -221,6 +228,7 @@ export class BxlEvaluationPool implements BxlEvaluator {
     this.heapLimitMb = heapLimitMb;
     this.reportIntervalMs = reportIntervalMs;
     this.#libraries = libraries;
+    this.#runtimeLimits = runtimeLimits;
     this.#window = this.#newWindow();
     this.#reportTimer = setInterval(() => this.report(), reportIntervalMs);
     this.#reportTimer.unref();
@@ -464,7 +472,10 @@ export class BxlEvaluationPool implements BxlEvaluator {
     let worker = new Worker(
       new URL('./bxl-evaluation-thread.ts', import.meta.url),
       {
-        workerData: { libraries: this.#libraries } satisfies BxlThreadData,
+        workerData: {
+          libraries: this.#libraries,
+          runtimeLimits: this.#runtimeLimits,
+        } satisfies BxlThreadData,
         resourceLimits: {
           maxOldGenerationSizeMb: BXL_THREAD_V8_HEAP_LIMIT_MB,
           maxYoungGenerationSizeMb: BXL_THREAD_YOUNG_GENERATION_MB,

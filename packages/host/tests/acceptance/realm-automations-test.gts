@@ -738,6 +738,36 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the notice ends once the automation runs again');
     });
 
+    test('an automation paused for its files says how many files an automation can keep', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(PAUSED.attributes as Record<string, unknown>),
+            pauseReason: 'too-many-files',
+            notice: {
+              reason: 'too-many-files',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-notices]');
+      assert
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
+        .containsText(
+          'An automation can keep up to 10,000 files in one folder, and 25,000 files in all.',
+        );
+    });
+
     test('a notice’s Show on a later page turns to the page that holds the automation in the order the reader is paging through', async function (assert) {
       let a = automationAt;
       let notice = {

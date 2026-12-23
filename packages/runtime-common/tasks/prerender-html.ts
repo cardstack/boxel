@@ -25,6 +25,11 @@ import {
   type IncrementalChange,
 } from './indexer.ts';
 import type { Stats } from '../worker.ts';
+import {
+  advancesFullReindexSweep,
+  fullReindexSweepIdArgs,
+  fullReindexSweepIdOf,
+} from '../jobs/full-reindex-advance.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import {
   addRunIndexingUsage,
@@ -329,6 +334,11 @@ function choosePrerenderHtmlCoalesceDecision(
           // at its start regardless of how many publishes coalesced into it.
           preWarm: existingArgs.preWarm || incomingArgs.preWarm,
           announce: existingArgs.announce || incomingArgs.announce,
+          // Either publish's sweep: the merged job advances it as it ends.
+          ...fullReindexSweepIdArgs(
+            fullReindexSweepIdOf(sameTypeCandidate.args) ??
+              fullReindexSweepIdOf(incoming.args),
+          ),
         },
       },
     };
@@ -388,7 +398,7 @@ registerQueueJobDefinition({
   coalesce: choosePrerenderHtmlCoalesceDecision,
 });
 
-const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
+const runPrerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
   log,
   reportStatus,
   reportProgress,
@@ -574,3 +584,7 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       chargedRunIndexing,
     };
   };
+
+// A render job a sweep's pass spawned enqueues the sweep's next step as it
+// ends.
+const prerenderHtml = advancesFullReindexSweep(runPrerenderHtml);
