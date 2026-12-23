@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { SuperTest, Test } from 'supertest';
-import type { Realm } from '@cardstack/runtime-common';
+import { rri, type Realm } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { INVOKE_OPERATION_TOOL_NAME } from '@cardstack/mcp-server/src/tools/invoke-operation';
 import { MCP_RESOURCE_PATH } from '../lib/oauth-provider/registry.ts';
@@ -15,19 +15,24 @@ import {
   testOAuthProviderConfig,
   testOAuthSecureOriginURL,
 } from './helpers/oauth-provider.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { boxelApiToken } from './helpers/workspace-list.ts';
 
 // ============================================================================
 // `boxel_invoke_operation` through `/mcp`, with tokens the provider holds: a
 // declared operation runs and saves, an unknown name is answered with the
 // names the caller may run, an operation that sends a request outside the
-// realm is refused, and a `boxel:read` token may not call the tool at all.
+// realm is refused, a user the realm's policy grants an operation without
+// `read` runs it, and a `boxel:read` token may not call the tool at all.
 // ============================================================================
 
 const SERVER = 'http://127.0.0.1:4444/';
 const REALM = `${SERVER}mcp-invoke/`;
 const REALM_OWNER = '@node-test_realm:localhost';
 const WRITER = '@mcp-invoke-writer:localhost';
+// A user with no row on the realm, whom its policy lets rename pets and
+// nothing else, not even read them.
+const RENAMER = '@mcp-invoke-renamer:localhost';
 
 const MCP_URL = `${SERVER.slice(0, -1)}${MCP_RESOURCE_PATH}`;
 
@@ -60,14 +65,45 @@ const STATUS_MODULE = `
   }
 `;
 
+const POLICY = JSON.stringify({
+  data: {
+    type: 'card',
+    attributes: {
+      rules: [
+        {
+          targetType: { module: `${REALM}pet`, name: 'Pet' },
+          grants: [{ operation: 'rename', where: `actor() == "${RENAMER}"` }],
+        },
+      ],
+    },
+    meta: {
+      adoptsFrom: {
+        module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+        name: 'RealmPolicy',
+      },
+    },
+  },
+});
+
 const FILES = {
-  'realm.json': realmConfigCardJSON({ name: 'MCP invoke' }),
+  'realm.json': realmConfigCardJSON({
+    name: 'MCP invoke',
+    policy: `${REALM}policies/realm`,
+  }),
+  'policies/realm.json': POLICY,
   'pet.gts': PET_MODULE,
   'status.gts': STATUS_MODULE,
   'Pet/mango.json': JSON.stringify({
     data: {
       type: 'card',
       attributes: { nickname: 'Mango' },
+      meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+    },
+  }),
+  'Pet/pepper.json': JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { nickname: 'Pepper' },
       meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
     },
   }),
@@ -93,6 +129,7 @@ module(basename(import.meta.filename), function (hooks) {
     await ensureMatrixAdminUser();
   });
 
+  setupCatalogTestSubset(hooks);
   setupPermissionedRealmCached(hooks, {
     realmURL: new URL(REALM),
     permissions: {
@@ -115,8 +152,9 @@ module(basename(import.meta.filename), function (hooks) {
     scope: string,
     method: string,
     params: Record<string, unknown> = {},
+    user = WRITER,
   ) {
-    let token = await boxelApiToken(db, WRITER, MCP_URL, scope);
+    let token = await boxelApiToken(db, user, MCP_URL, scope);
     return await request
       .post('/mcp')
       .set('Host', new URL(SERVER).host)
@@ -130,11 +168,14 @@ module(basename(import.meta.filename), function (hooks) {
   async function invoke(
     assert: Assert,
     args: Record<string, unknown>,
+    user = WRITER,
   ): Promise<ToolAnswer> {
-    let response = await rpc('boxel:read boxel:write', 'tools/call', {
-      name: INVOKE_OPERATION_TOOL_NAME,
-      arguments: args,
-    });
+    let response = await rpc(
+      'boxel:read boxel:write',
+      'tools/call',
+      { name: INVOKE_OPERATION_TOOL_NAME, arguments: args },
+      user,
+    );
     assert.strictEqual(response.status, 200, response.text);
     return (response.body as { result: ToolAnswer }).result;
   }
@@ -167,7 +208,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { saved, writeId, checks } = answer.structuredContent!;
     assert.deepEqual(
       (saved as { path: string }[]).map(({ path }) => path),
-      ['Pet/mango'],
+      ['Pet/mango.json'],
     );
     assert.strictEqual(typeof writeId, 'string');
     let checked = ['ok', 'pending'].includes(String(checks));
@@ -200,6 +241,49 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.true(answer.isError);
     assert.strictEqual(answer.structuredContent?.refused, 'forbidden');
+  });
+
+  test("a user the realm's policy grants an operation without read runs it, as the HTTP route would let them", async function (assert) {
+    let read = await rpc(
+      'boxel:read boxel:write',
+      'tools/call',
+      { name: 'boxel_read_card', arguments: { url: `${REALM}Pet/pepper` } },
+      RENAMER,
+    );
+    assert.true(
+      (read.body as { result: ToolAnswer }).result.isError,
+      'the user may not read the card',
+    );
+    let answer = await invoke(
+      assert,
+      {
+        card: `${REALM}Pet/pepper`,
+        name: 'rename',
+        payload: { nickname: 'Salt' },
+      },
+      RENAMER,
+    );
+    assert.notOk(answer.isError, JSON.stringify(answer.structuredContent));
+    let { saved } = answer.structuredContent!;
+    assert.deepEqual(
+      (saved as { path: string }[]).map(({ path }) => path),
+      ['Pet/pepper.json'],
+    );
+    let stored = JSON.parse(
+      (await realm.operationCore.readFileAsText('Pet/pepper.json')) ?? '{}',
+    );
+    assert.strictEqual(stored.data.attributes.nickname, 'Salt');
+
+    let other = await invoke(
+      assert,
+      { card: `${REALM}Pet/pepper`, name: 'delete' },
+      RENAMER,
+    );
+    assert.true(other.isError, 'an operation the policy does not grant');
+    let kept = JSON.parse(
+      (await realm.operationCore.readFileAsText('Pet/pepper.json')) ?? '{}',
+    );
+    assert.strictEqual(kept.data.attributes.nickname, 'Salt', 'not deleted');
   });
 
   test('a boxel:read token is refused 403 insufficient_scope', async function (assert) {

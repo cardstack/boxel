@@ -76,7 +76,20 @@ export interface WriteRequest {
   // The tool's realm call, sent with the write's id as its client request id
   // and the files' URLs in the order `files` names them. It answers what was
   // saved, or the realm's refusal.
-  save(writeId: string, urls: readonly string[]): Promise<Outcome<SavedFile[]>>;
+  save(
+    writeId: string,
+    urls: readonly string[],
+  ): Promise<Outcome<SavedFile[] | SaveAnswer>>;
+}
+
+// What a save that learns what it wrote from the realm's answer answers: the
+// files saved, the workspace that ran it (which the write's check is asked
+// about), and anything else the realm answered (`more`), carried beside
+// `saved`, such as files deleted.
+export interface SaveAnswer {
+  saved: SavedFile[];
+  workspace: string;
+  more?: Record<string, unknown>;
 }
 
 // What the model is told after a refusal that a retried write causes, when
@@ -127,22 +140,25 @@ export async function saveThenCheck<C extends McpCaller>(
   // Before the save is awaited, so a call still saving at the time limit
   // names its write (`writeTimedOut`).
   report.writeId = writeId;
-  let saved: Outcome<SavedFile[]>;
+  let answered: Outcome<SavedFile[] | SaveAnswer>;
   try {
-    saved = await request.save(writeId, targets.urls);
+    answered = await request.save(writeId, targets.urls);
   } catch {
     return toolResult(unknownSave(writeId));
   }
-  if (isRealmRefusal(saved)) {
+  if (isRealmRefusal(answered)) {
     // A save the access could not complete (`unavailable`) may have committed
     // before it failed, so the model reads before writing again, whatever
     // else the access says to do (such as when to call again).
     let next =
-      saved.refused === 'unavailable'
-        ? [UNKNOWN_NEXT, saved.next].filter(Boolean).join(' ')
-        : (saved.next ?? RETRY_NEXT[saved.refused]);
-    return refusedResult({ ...saved, ...(next ? { next } : {}) }, report);
+      answered.refused === 'unavailable'
+        ? [UNKNOWN_NEXT, answered.next].filter(Boolean).join(' ')
+        : (answered.next ?? RETRY_NEXT[answered.refused]);
+    return refusedResult({ ...answered, ...(next ? { next } : {}) }, report);
   }
+  let { saved, workspace, more } = Array.isArray(answered)
+    ? { saved: answered, workspace: targets.workspace, more: undefined }
+    : answered;
   let budgetMs = Math.max(
     0,
     Math.min(
@@ -155,7 +171,7 @@ export async function saveThenCheck<C extends McpCaller>(
     checked = await checkWrites(
       realmAccess,
       caller,
-      { workspace: targets.workspace, writeIds: [writeId] },
+      { workspace, writeIds: [writeId] },
       { budgetMs },
     );
   } catch {
@@ -182,7 +198,7 @@ export async function saveThenCheck<C extends McpCaller>(
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
-  let base = { ...rest, writeId };
+  let base = { ...more, ...rest, writeId };
   let answer = {
     ...boundedSaved(saved, base, limits.resultBytes, report),
     ...base,

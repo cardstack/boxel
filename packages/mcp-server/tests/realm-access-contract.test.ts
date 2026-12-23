@@ -452,7 +452,7 @@ function memoryRealmAccess(
       for (let [path, content] of created) {
         found.files.set(path, content);
       }
-      return { 'atomic:results': results, writeId };
+      return { 'atomic:results': results, writeId, realm: workspace };
     },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),

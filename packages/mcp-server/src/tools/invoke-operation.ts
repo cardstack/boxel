@@ -11,7 +11,9 @@
 // and whether it writes, in which case it goes through the write core (ADR
 // 070 §1.1). Where the definition can't be read (a policy-only caller), a
 // built-in name keeps its own kind, and any other name is sent as a write,
-// which the realm judges as it judges any.
+// which the realm judges as it judges any. Where the card itself can't be
+// read, as a policy that grants an operation without `read` leaves it, the
+// batch is sent on the card's URL and the realm says which workspace ran it.
 //
 // An operation can append, so a retry can write twice: the tool says so and
 // is not annotated idempotent (ADR 070 §1.7). A `callApi` is refused by the
@@ -31,7 +33,13 @@ import {
 import { cardOf } from '../card-results.ts';
 import { isHttpURL } from '../paths.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
-import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
+import { longestFitting } from '../limits.ts';
+import {
+  saveThenCheck,
+  writeTimedOut,
+  type SaveAnswer,
+  type SavedFile,
+} from '../write-core.ts';
 
 export const INVOKE_OPERATION_TOOL_NAME = 'boxel_invoke_operation';
 
@@ -93,7 +101,11 @@ const TYPE_OPERATIONS: readonly string[] = ['create', 'query'];
 
 // What the tool learned about the target before sending the batch.
 interface Target {
+  // The URL the batch is sent on: the workspace's, or, for a card the caller
+  // can't read, the card's own, in whichever workspace holds it.
   workspace: string;
+  // The card couldn't be read, so nothing is known of it but its URL.
+  unread?: true;
   // The card or file's URL; absent for a type target.
   href?: string;
   // The type a type target names, which the entry names in
@@ -116,7 +128,7 @@ export const invokeOperationTool: McpTool = {
       'Rules:',
       "- Name the target with `card` (its URL), or, for an operation that runs on a type rather than a card (a create, a saved search), with `type` (`{ module, name }`, as a card's `type` gives it) and `workspace`.",
       "- `payload` holds a declared operation's params by name. `boxel_card_schema` lists a type's operations with their params. The built-in `update` and `create` take the card's `{ attributes, relationships }` instead, as a card's document gives them.",
-      '- An operation that only reads answers its `result`. One that writes answers what was `saved`, how its check went (`checks`), its `writeId` and what to do `next`, as the other write tools do.',
+      '- An operation that only reads answers its `result`; a long list of rows is cut to fit, with `truncated` and the ids `cut`. One that writes answers what was `saved` (and `deleted`, and any other `result` it gave), how its check went (`checks`), its `writeId` and what to do `next`, as the other write tools do.',
       "- Refused `not-found` for a name the target doesn't have: `next` lists the operations you may run on it.",
       '- Operations that send a request to a service outside Boxel are refused `forbidden`: no tool runs them.',
       `- ${RETRY_WARNING} An operation can append, so running it twice can write twice.`,
@@ -201,9 +213,9 @@ export const invokeOperationTool: McpTool = {
       if (isRealmRefusal(answered)) {
         return refusedResult(answered, report);
       }
-      return toolResult({ result: answered['atomic:results'][0] ?? null });
+      return readResult(answered['atomic:results'][0] ?? null, report, context);
     }
-    return writeThrough(context, caller, report, target.workspace, (writeId) =>
+    return writeThrough(context, caller, report, target, (writeId) =>
       send('write', writeId),
     );
   },
@@ -280,8 +292,11 @@ function inputOf(args: Record<string, unknown>): Input | RealmRefusal {
 }
 
 // The target, with its workspace and, where they can be read, its type's
-// operations. A card is read for its workspace and type; a card the read
-// refuses is refused here, as the batch would be.
+// operations. A card is read for its workspace and type. A policy can grant
+// an operation on a card without its `read`, so a card the read refuses
+// (`forbidden`, or `not-found` as a policy answers a caller it denies) is
+// still sent the batch, on its own URL, as the HTTP route would be, and the
+// realm decides (ADR 057 §1.2).
 async function targetOf<C extends McpCaller>(
   realmAccess: RealmAccess<C>,
   caller: C,
@@ -296,7 +311,11 @@ async function targetOf<C extends McpCaller>(
   }
   let read = await realmAccess.readCard({ url: input.card! }, caller);
   if (isRealmRefusal(read)) {
-    return read;
+    if (read.refused !== 'forbidden' && read.refused !== 'not-found') {
+      return read;
+    }
+    let href = input.card!.replace(/\.json$/, '');
+    return { workspace: href, href, unread: true };
   }
   if (read.realm === undefined) {
     return {
@@ -382,18 +401,55 @@ function entryOf(
   };
 }
 
-// A batch that writes, through the write core: what the realm says it saved
-// is what the answer lists, each card by its path in the workspace with the
-// version a later write names.
+// A read's answer: the entry's result as the realm answered it, with a
+// list of rows (`data`) cut to fit the size limit, each row cut named by its
+// id, since a declared query's page size isn't the model's to shrink.
+function readResult(
+  result: unknown,
+  report: Parameters<McpTool['call']>[2],
+  { limits }: Pick<ToolContext<McpCaller>, 'limits'>,
+): CallToolResult {
+  let { data, ...rest } = (result ?? {}) as { data?: unknown };
+  if (!Array.isArray(data)) {
+    return toolResult({ result });
+  }
+  let rows: unknown[] = data;
+  let bounded = (count: number) => ({
+    result: { ...rest, data: rows.slice(0, count) },
+    ...(count < rows.length
+      ? {
+          truncated: true,
+          cut: rows.slice(count).map((row) => {
+            let id = (row as { id?: unknown } | null)?.id;
+            return typeof id === 'string' ? id : '(a row with no id)';
+          }),
+        }
+      : {}),
+  });
+  let count = longestFitting(
+    rows.length,
+    (count) =>
+      Buffer.byteLength(JSON.stringify(bounded(count)), 'utf8') <=
+      limits.resultBytes,
+  );
+  report.truncated = count < rows.length;
+  return toolResult(bounded(count));
+}
+
+// A batch that writes, through the write core, in the workspace the realm
+// says ran it: what the realm says it saved is what the answer lists, each
+// file by its path in the workspace with the version a later write names;
+// what it deleted is listed in `deleted`; and any other answer, such as one
+// an `output` projected, is passed on as `result`.
 function writeThrough<C extends McpCaller>(
   context: ToolContext<C>,
   caller: C,
   report: Parameters<McpTool['call']>[2],
-  workspace: string,
+  target: Target,
   send: (writeId: string) => Promise<OperationsResults | RealmRefusal>,
 ): Promise<CallToolResult> {
   return saveThenCheck(context, caller, report, {
-    workspace,
+    workspace: target.workspace,
     kind: 'card',
     files: [],
     async save(writeId) {
@@ -401,13 +457,25 @@ function writeThrough<C extends McpCaller>(
       if (isRealmRefusal(answered)) {
         return answered;
       }
-      return savedIn(answered['atomic:results'], workspace);
+      return writeAnswerOf(answered, target);
     },
   });
 }
 
-function savedIn(results: unknown[], workspace: string): SavedFile[] {
+function writeAnswerOf(
+  { 'atomic:results': results, realm: workspace }: OperationsResults,
+  target: Target,
+): SaveAnswer {
+  let pathOf = (url: string) =>
+    url.startsWith(workspace) ? url.slice(workspace.length) : url;
+  // A write answers a file by the id the realm serves it at: a card's
+  // without its `.json`, a file's as it is named. Every other write tool
+  // names the file it wrote, so a card is named by its `.json` file.
+  let fileOf = (id: string) =>
+    isFile(target, id) ? pathOf(id) : `${pathOf(id)}.json`;
   let saved: SavedFile[] = [];
+  let deleted: string[] = [];
+  let others: unknown[] = [];
   let visit = (result: unknown) => {
     if (Array.isArray(result)) {
       result.forEach(visit);
@@ -417,19 +485,47 @@ function savedIn(results: unknown[], workspace: string): SavedFile[] {
       | { id?: unknown; meta?: { version?: unknown } }
       | null
       | undefined;
+    if (data === null && target.href) {
+      // A delete answers `null`: nothing is left to describe.
+      deleted.push(fileOf(target.href));
+      return;
+    }
     if (typeof data?.id !== 'string') {
+      others.push(result);
       return;
     }
     let version = data.meta?.version;
     saved.push({
-      path: data.id.startsWith(workspace)
-        ? data.id.slice(workspace.length)
-        : data.id,
+      path: fileOf(data.id),
       ...(typeof version === 'string' ? { contentVersion: version } : {}),
     });
   };
   results.forEach(visit);
-  return saved;
+  return {
+    saved,
+    workspace,
+    more: {
+      ...(deleted.length > 0 ? { deleted } : {}),
+      ...(others.length > 0
+        ? { result: others.length === 1 ? others[0] : others }
+        : {}),
+    },
+  };
+}
+
+// Whether a write's id names a file rather than a card: the target's, where
+// the read said it is a file. A target the caller couldn't read is known by
+// its URL only, so one whose name ends in an extension other than `.json` is
+// taken for a file.
+function isFile(target: Target, id: string): boolean {
+  if (id !== target.href) {
+    return false;
+  }
+  if (target.unread) {
+    let name = id.slice(id.lastIndexOf('/') + 1);
+    return /\.[^.]+$/.test(name) && !name.endsWith('.json');
+  }
+  return target.file === true;
 }
 
 // A refusal for a name the target doesn't have says which names it does,

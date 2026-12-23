@@ -46,6 +46,8 @@ interface Seen {
   batches: RunOperationsInput[];
   capabilities: CheckCapabilitiesInput[];
   checks: number;
+  // The workspace each write's check asked about.
+  checked: string[];
 }
 
 function access({
@@ -62,17 +64,23 @@ function access({
       },
     ],
     writeId: input.writeId,
+    realm: REALM,
   }),
   allowed = undefined as string[] | undefined,
+  cardRefused = undefined as RealmRefusal | undefined,
 }: {
   operations?: { name: string; base: string }[];
   definitionRefused?: boolean;
+  cardRefused?: RealmRefusal;
   batch?: (input: RunOperationsInput) => Outcome<OperationsResults>;
   allowed?: string[];
 } = {}): { realmAccess: RealmAccess; seen: Seen } {
-  let seen: Seen = { batches: [], capabilities: [], checks: 0 };
+  let seen: Seen = { batches: [], capabilities: [], checks: 0, checked: [] };
   let realmAccess = realmAccessWith({
     async readCard({ url }) {
+      if (cardRefused) {
+        return cardRefused;
+      }
       return {
         url: url.replace(/\.json$/, ''),
         realm: REALM,
@@ -105,8 +113,9 @@ function access({
         })),
       };
     },
-    async indexingErrors({ touchedBy }) {
+    async indexingErrors({ realm, touchedBy }) {
       seen.checks++;
+      seen.checked.push(realm);
       return { data: [], meta: { write: { touchedBy, outcome: 'clean' } } };
     },
   });
@@ -117,10 +126,11 @@ async function call(
   args: Record<string, unknown>,
   realmAccess: RealmAccess,
   report: McpCallReport = {},
+  limits = DEFAULT_LIMITS,
 ) {
   return invokeOperationTool.call(args, WRITER, report, {
     realmAccess,
-    limits: DEFAULT_LIMITS,
+    limits,
     docs: NO_DOCS,
     deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
   });
@@ -175,7 +185,9 @@ test('a declared operation that writes is sent as a write batch on the card, and
   assert.equal(report.writeId, batch.writeId, 'the batch carries the writeId');
   assert.equal(seen.checks, 1, 'the write is checked');
   let answer = result.structuredContent as Record<string, unknown>;
-  assert.deepEqual(answer.saved, [{ path: 'Pet/mango', contentVersion: 'v2' }]);
+  assert.deepEqual(answer.saved, [
+    { path: 'Pet/mango.json', contentVersion: 'v2' },
+  ]);
   assert.equal(answer.checks, 'ok');
   assert.equal(answer.writeId, batch.writeId);
 });
@@ -184,7 +196,11 @@ test('a declared operation that reads is sent as a read batch, answered as it ca
   let rows = { data: [{ type: 'card', id: `${REALM}Pet/kiwi` }] };
   let { realmAccess, seen } = access({
     operations: [{ name: 'siblings', base: 'query' }],
-    batch: (input) => ({ 'atomic:results': [rows], writeId: input.writeId }),
+    batch: (input) => ({
+      'atomic:results': [rows],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
   });
   let report: McpCallReport = {};
   let result = await call(
@@ -341,4 +357,116 @@ test('an unknown name on a type lists only the operations that run on a type', a
     (result.structuredContent as { next?: string }).next,
     'Run one of the operations you may run on it: adopt, create, query.',
   );
+});
+
+test("a card the caller can't read is still sent the batch, on its own URL, as a write in the workspace the realm says ran it", async () => {
+  for (let refused of ['not-found', 'forbidden'] as const) {
+    let { realmAccess, seen } = access({
+      cardRefused: { refused, message: 'not yours to read' },
+    });
+    let result = await call(
+      { card: `${CARD}.json`, name: 'rename', payload: { to: 'Kiwi' } },
+      realmAccess,
+    );
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    let [batch] = seen.batches;
+    assert.equal(batch.realm, CARD, `${refused}: sent on the card's URL`);
+    assert.equal(batch.mode, 'write');
+    assert.deepEqual(batch.body, {
+      'boxel:operations': [
+        {
+          op: 'invoke',
+          'boxel:name': 'rename',
+          href: CARD,
+          data: { to: 'Kiwi' },
+        },
+      ],
+    });
+    assert.deepEqual(seen.checked, [REALM], 'checked in the workspace');
+    assert.deepEqual((result.structuredContent as { saved?: unknown }).saved, [
+      { path: 'Pet/mango.json', contentVersion: 'v2' },
+    ]);
+  }
+});
+
+test('a card read that fails for another reason is refused as it was, and nothing is sent', async () => {
+  let { realmAccess, seen } = access({
+    cardRefused: { refused: 'unavailable', message: 'try again' },
+  });
+  let result = await call({ card: CARD, name: 'rename' }, realmAccess);
+  assert.equal(
+    (result.structuredContent as { refused?: string }).refused,
+    'unavailable',
+  );
+  assert.equal(seen.batches.length, 0);
+});
+
+test('a delete lists the file it deleted, and a projected answer is passed on as `result`', async () => {
+  let deleted = access({
+    batch: (input) => ({
+      'atomic:results': [{ data: null }],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let answer = (await call({ card: CARD, name: 'delete' }, deleted.realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, []);
+  assert.deepEqual(answer.deleted, ['Pet/mango.json']);
+  assert.equal(answer.result, undefined);
+
+  let projected = access({
+    operations: [{ name: 'tally', base: 'transform' }],
+    batch: (input) => ({
+      'atomic:results': [{ total: 3 }],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  answer = (await call({ card: CARD, name: 'tally' }, projected.realmAccess))
+    .structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, []);
+  assert.deepEqual(answer.result, { total: 3 });
+  assert.equal(answer.checks, 'ok', 'still checked as a write');
+});
+
+test("a read's rows are cut to the size limit, and the rows cut are named", async () => {
+  let rows = Array.from({ length: 40 }, (_, index) => ({
+    type: 'card',
+    id: `${REALM}Pet/${index}`,
+    attributes: { notes: 'x'.repeat(200) },
+  }));
+  let { realmAccess } = access({
+    operations: [{ name: 'siblings', base: 'query' }],
+    batch: (input) => ({
+      'atomic:results': [{ data: rows, meta: { page: { total: 40 } } }],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let report: McpCallReport = {};
+  let result = await call(
+    { card: CARD, name: 'siblings' },
+    realmAccess,
+    report,
+    {
+      ...DEFAULT_LIMITS,
+      resultBytes: 3000,
+    },
+  );
+  let answer = result.structuredContent as {
+    result: { data: { id: string }[]; meta: unknown };
+    truncated?: boolean;
+    cut?: string[];
+  };
+  let kept = answer.result.data.length;
+  assert.ok(kept > 0 && kept < 40, `kept ${kept}`);
+  assert.equal(answer.truncated, true);
+  assert.equal(report.truncated, true);
+  assert.deepEqual(answer.result.meta, { page: { total: 40 } }, 'meta kept');
+  assert.deepEqual(
+    answer.cut,
+    rows.slice(kept).map(({ id }) => id),
+  );
+  assert.ok(JSON.stringify(answer).length <= 3000);
 });

@@ -535,9 +535,12 @@ export function inProcessRealmAccess(
               writeId,
             }),
           }),
-          answer: (results) => ({
+          // `realm` may name a card rather than its workspace, so the answer
+          // says which workspace ran the batch.
+          answer: (results, _url, ran) => ({
             'atomic:results': results['atomic:results'],
             writeId,
+            realm: ran.url,
           }),
           failure: OPERATIONS_FAILURE,
         },
