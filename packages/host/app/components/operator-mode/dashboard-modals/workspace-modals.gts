@@ -17,7 +17,7 @@ import type { RealmIdentifier } from '@cardstack/runtime-common';
 import RealmIcon from '@cardstack/host/components/realm-icon';
 import type { EnhancedRealmInfo } from '@cardstack/host/services/realm';
 
-// The tile's Delete, Archive and Duplicate modals. Each is a Pret UI Dialog on
+// The tile's Delete, Archive, and Duplicate modals. Each is a Pret UI Dialog on
 // the native top layer, so the dashboard's size container can't trap it. The
 // browser keeps focus inside it, and Escape calls `@onClose`.
 //
@@ -231,7 +231,7 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
       .delete-modal__workspace-meta {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--boxel-450);
+        color: var(--muted-foreground);
       }
       .delete-modal__warning {
         display: flex;
@@ -252,7 +252,7 @@ export const DeleteWorkspaceModal: TemplateOnlyComponent<DeleteWorkspaceModalSig
       .delete-modal__warning.error {
         border: 1px solid var(--boxel-error-200);
         background-color: rgb(from var(--boxel-error-200) r g b / 8%);
-        color: var(--boxel-error-200);
+        color: var(--destructive-ink);
       }
       .delete-modal__warning-body {
         min-width: 0;
@@ -466,7 +466,7 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
       .archive-modal__workspace-url {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--boxel-450);
+        color: var(--muted-foreground);
         overflow-wrap: break-word;
       }
       .archive-modal__info-box {
@@ -484,7 +484,7 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
         color: var(--boxel-dark);
       }
       .archive-modal__error {
-        color: var(--boxel-danger);
+        color: var(--destructive-ink);
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
         margin: 0;
@@ -498,6 +498,9 @@ export const ArchiveWorkspaceModal: TemplateOnlyComponent<ArchiveWorkspaceModalS
       }
       .archive-modal__actions {
         display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        max-width: 100%;
         gap: var(--boxel-sp-sm);
         align-items: center;
       }
@@ -530,7 +533,6 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
       @onClose={{@onClose}}
       @label='Duplicate Workspace'
       data-theme='light'
-      {{stayOpen}}
       {{returnFocusOnRemove @returnFocusTarget}}
       data-test-duplicate-modal={{@realmIdentifier}}
     >
@@ -687,12 +689,13 @@ export const DuplicateWorkspaceModal: TemplateOnlyComponent<DuplicateWorkspaceMo
         color: var(--boxel-dark);
       }
       .duplicate-modal__error {
-        color: var(--boxel-danger);
+        color: var(--destructive-ink);
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
         margin: 0;
       }
       .duplicate-modal__actions {
+        min-width: 0;
         display: flex;
         flex-wrap: wrap;
         justify-content: flex-end;

@@ -44,7 +44,12 @@ export class Drawer extends Component<DrawerSignature> {
       aria-label={{@label}}
       aria-labelledby={{unless @label (if (has-block 'title') this.titleId)}}
       data-test-pretui-drawer
-      {{modalBehavior this.modal.open this.modal.onCancel this.modal.onClick}}
+      {{modalBehavior
+        this.modal.open
+        this.modal.onCancel
+        this.modal.onPress
+        this.modal.onClick
+      }}
       ...attributes
     >
       <div class='pretui-drawer-inner'>

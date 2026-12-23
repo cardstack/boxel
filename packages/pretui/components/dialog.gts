@@ -55,7 +55,12 @@ export class Dialog extends Component<DialogSignature> {
       aria-label={{@label}}
       aria-labelledby={{unless @label (if (has-block 'title') this.titleId)}}
       data-test-pretui-dialog
-      {{modalBehavior this.modal.open this.modal.onCancel this.modal.onClick}}
+      {{modalBehavior
+        this.modal.open
+        this.modal.onCancel
+        this.modal.onPress
+        this.modal.onClick
+      }}
       ...attributes
     >
       <div class='pretui-dialog-inner'>
@@ -107,6 +112,8 @@ export class Dialog extends Component<DialogSignature> {
         }
         .pretui-dialog-inner {
           display: grid;
+          /* an auto track would grow to the longest unbroken word, past the dialog */
+          grid-template-columns: minmax(0, 1fr);
           gap: var(--space-4, 11px);
           padding: var(--space-6, 19px);
         }
@@ -121,6 +128,7 @@ export class Dialog extends Component<DialogSignature> {
         }
         .pretui-dialog-footer {
           display: flex;
+          flex-wrap: wrap;
           justify-content: flex-end;
           gap: var(--space-3, 8px);
           border-top: 1px solid var(--border);

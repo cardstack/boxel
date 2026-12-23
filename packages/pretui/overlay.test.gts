@@ -7,7 +7,13 @@
 
 import { module, test } from 'qunit';
 import { on } from '@ember/modifier';
-import { render, click, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
+import {
+  render,
+  click,
+  triggerEvent,
+  triggerKeyEvent,
+  waitUntil,
+} from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
@@ -135,6 +141,37 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     );
     await click(drawer);
     assert.strictEqual(sink.last, false, '@onOpenChange fired');
+  });
+
+  // A press inside the panel released on the backdrop, such as a text
+  // selection that runs past the edge, clicks their common ancestor: the
+  // <dialog> itself.
+  test('a drag from inside the panel to the backdrop dismisses neither Dialog nor Drawer', async function (assert) {
+    let sink = new Sink();
+    await render(
+      <template>
+        <Dialog @open={{true}} @onOpenChange={{sink.take}} @label='Dialog'>
+          <:default><p data-test-dialog-text>Text</p></:default>
+        </Dialog>
+        <Drawer @open={{true}} @onOpenChange={{sink.take}} @label='Drawer'>
+          <:default><p data-test-drawer-text>Text</p></:default>
+        </Drawer>
+      </template>,
+    );
+    for (let [text, panel] of [
+      ['[data-test-dialog-text]', '[data-test-pretui-dialog]'],
+      ['[data-test-drawer-text]', '[data-test-pretui-drawer]'],
+    ] as const) {
+      sink.calls = 0;
+      await triggerEvent(text, 'pointerdown');
+      await triggerEvent(panel, 'pointerup');
+      await triggerEvent(panel, 'click');
+      assert.strictEqual(sink.calls, 0, `${panel} stays open after the drag`);
+
+      await triggerEvent(panel, 'pointerdown');
+      await click(panel);
+      assert.strictEqual(sink.calls, 1, `${panel} closes on a backdrop click`);
+    }
   });
 
   test('Drawer wraps its content in the scrolling body', async function (assert) {
