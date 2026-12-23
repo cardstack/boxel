@@ -1,4 +1,11 @@
-import { click, fillIn, settled, triggerKeyEvent } from '@ember/test-helpers';
+import {
+  blur,
+  click,
+  fillIn,
+  focus,
+  settled,
+  triggerKeyEvent,
+} from '@ember/test-helpers';
 
 import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import DateField from '@cardstack/base/date';
@@ -435,6 +442,66 @@ module('Integration | date-time fields', function (hooks) {
       segments('[data-test-datetime-field-time]'),
       ['––', '––', '––'],
       'a clear after an outside value drops the earlier half-typed time',
+    );
+  });
+
+  test('edit mode interactions: a datetime time cleared and left shows the stored time again', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Schedule extends CardDef {
+      @field appointment = contains(DateTimeField);
+    }
+    let card = new Schedule({
+      appointment: new Date(2024, 11, 1, 13, 30),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    const segments = () =>
+      Array.from(
+        document.querySelectorAll(
+          '[data-test-datetime-field-time] [data-segment]',
+        ),
+        (segment) => segment.textContent?.trim(),
+      );
+    for (let part of ['hour', 'minute', 'dayPeriod']) {
+      let selector = `[data-test-datetime-field-time] [data-segment="${part}"]`;
+      await focus(selector);
+      await triggerKeyEvent(selector, 'keydown', 'Backspace');
+    }
+    assert.deepEqual(
+      segments(),
+      ['––', '––', '––'],
+      'the cleared time shows while it is being retyped',
+    );
+
+    await click(
+      '[data-test-datetime-field-time] [data-test-pretui-time-literal]',
+    );
+    assert.deepEqual(
+      segments(),
+      ['––', '––', '––'],
+      'a press between the digits is still retyping',
+    );
+
+    await blur('[data-test-datetime-field-time] [data-segment="hour"]');
+    assert.strictEqual(card.appointment.getHours(), 13);
+    assert.strictEqual(card.appointment.getMinutes(), 30);
+    assert.deepEqual(
+      segments(),
+      ['01', '30', 'PM'],
+      'leaving the control shows the time that is stored',
+    );
+
+    await focus('[data-test-datetime-field-time] [data-segment="hour"]');
+    await triggerKeyEvent(
+      '[data-test-datetime-field-time] [data-segment="hour"]',
+      'keydown',
+      'Backspace',
+    );
+    assert.strictEqual(segments()[0], '––', 'the hour is being retyped');
+    await focus('[data-test-datetime-field-editor]');
+    assert.deepEqual(
+      segments(),
+      ['01', '30', 'PM'],
+      'moving to the date shows the stored time too',
     );
   });
 

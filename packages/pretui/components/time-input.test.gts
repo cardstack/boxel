@@ -235,6 +235,21 @@ module('Pretui | components/time-input', function (hooks) {
     assert.strictEqual(document.activeElement, timeSegs()[1], 'a click on a digit focuses its segment');
   });
 
+  test('TimeInput declines a focus change when its face is pressed', async function (assert) {
+    await render(<template><TimeInput @value='09:30' /></template>);
+    const press = (el: HTMLElement) => {
+      let ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    assert.true(
+      press(q('[data-test-pretui-time-literal]')),
+      'a press between the digits leaves focus where it is',
+    );
+    assert.false(press(timeSegs()[1] as HTMLElement), 'a press on a digit is left alone');
+    assert.false(press(nativeInput()), 'a press on the touch control is left alone');
+  });
+
   test('TimeInput reads a null value as empty, so typing into it is kept', async function (assert) {
     // An owner that keeps what it is told, as a card field does, and starts
     // with no time: null, as a card hands an unset field in.

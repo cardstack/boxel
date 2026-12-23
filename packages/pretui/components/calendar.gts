@@ -495,7 +495,7 @@ export class Calendar extends Component<CalendarSignature> {
         }
         .pretui-cal-day[data-in-range] {
           background: color-mix(in oklch, var(--primary) 14%, var(--card));
-          color: color-mix(in oklch, var(--foreground) 30%, var(--primary));
+          color: var(--primary-ink);
           border-radius: 0;
         }
         .pretui-cal-day[data-selected],

@@ -6,6 +6,7 @@ import { fn } from '@ember/helper';
 // type-only gap: 'ember-modifier' resolves at realm runtime; glint cannot see
 // it here (accepted parse baseline, same as affix.gts / button.gts)
 import { modifier } from 'ember-modifier';
+import { listen } from '../focus';
 
 // Transcribed from wa-time-input's segmented field (the Calendar family's
 // clock — same segmented spinbutton grammar the date pickers speak, applied
@@ -443,6 +444,16 @@ export class TimeInput extends Component<TimeInputSignature> {
     ];
     (segments.find((s) => s.dataset['empty'] === 'true') ?? segments[0])?.focus();
   };
+  // The face itself can't take focus, so a press on it would blur the
+  // segment being typed in and the field would read as left. Focus stays
+  // put until the click moves it. Bound with `listen`, as Autocomplete's
+  // press is: nothing acts on the down edge, it only declines to move focus.
+  handleGroupMouseDown = (ev: Event) => {
+    if (this.args.disabled) return;
+    let target = ev.target as HTMLElement;
+    if (target.closest('[data-segment], [data-time-native]')) return;
+    ev.preventDefault();
+  };
 
   handleSegmentBlur = (_ev: Event) => {
     this.clearBufferState();
@@ -491,6 +502,7 @@ export class TimeInput extends Component<TimeInputSignature> {
       data-disabled={{if @disabled 'true'}}
       data-test-pretui-time-input
       ...attributes
+      {{listen 'mousedown' this.handleGroupMouseDown}}
       {{on 'click' this.handleGroupClick}}
     >
       {{#each this.segmentViews key='part' as |seg|}}
@@ -510,7 +522,11 @@ export class TimeInput extends Component<TimeInputSignature> {
           {{on 'blur' this.handleSegmentBlur}}
         >{{seg.text}}</div>
         {{#if seg.colonAfter}}
-          <span class='pretui-time-literal' aria-hidden='true'>:</span>
+          <span
+            class='pretui-time-literal'
+            aria-hidden='true'
+            data-test-pretui-time-literal
+          >:</span>
         {{/if}}
       {{/each}}
       <input
@@ -566,7 +582,7 @@ export class TimeInput extends Component<TimeInputSignature> {
           user-select: none;
         }
         .pretui-time-seg[data-empty] {
-          color: var(--ink-3, var(--boxel-400));
+          color: var(--muted-foreground);
         }
         /* segments take the native date/time-field treatment — the focused
            segment is HIGHLIGHTED rather than ringed, because a ring inside a
@@ -587,7 +603,7 @@ export class TimeInput extends Component<TimeInputSignature> {
           font-weight: 500;
         }
         .pretui-time-literal {
-          color: var(--ink-3, var(--boxel-400));
+          color: var(--muted-foreground);
         }
         .pretui-time-native {
           display: none;

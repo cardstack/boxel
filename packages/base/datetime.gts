@@ -3,6 +3,7 @@ import GlimmerComponent from '@glimmer/component';
 import { format, parseISO, isValid } from 'date-fns';
 import { concat } from '@ember/helper';
 import { action } from '@ember/object';
+import { on } from '@ember/modifier';
 import { tracked } from '@glimmer/tracking';
 import { fieldLabel } from './helpers/field-label';
 import { formatDateTime } from '@cardstack/boxel-ui/helpers';
@@ -228,6 +229,7 @@ class DateTimeFieldEdit extends Component<typeof DateTimeField> {
             @hourCycle='12'
             @disabled={{not @canEdit}}
             class='time-part'
+            {{on 'focusout' this.endRetype}}
             data-test-datetime-field-time
           />
         </div>
@@ -297,8 +299,9 @@ class DateTimeFieldEdit extends Component<typeof DateTimeField> {
     this.heldFor = key;
   }
 
-  // A date with no time yet starts at midnight. Clearing the date clears the
-  // field but keeps its time for the next date, as does a time being retyped.
+  // A date with no time yet starts at midnight, and a time being retyped
+  // leaves the stored time on a new date. Clearing the date clears the field
+  // but keeps its time for the next date.
   @action setDate(date: string) {
     if (!date) {
       this.hold(this.timePart || this.storedTime, null);
@@ -309,7 +312,7 @@ class DateTimeFieldEdit extends Component<typeof DateTimeField> {
     let parsed = parseISO(`${date}T${held || this.storedTime || '00:00'}`);
     if (isValid(parsed)) {
       this.args.set(parsed);
-      this.hold(held === '' ? '' : undefined, parsed.getTime());
+      this.hold(undefined, parsed.getTime());
     }
   }
 
@@ -322,6 +325,25 @@ class DateTimeFieldEdit extends Component<typeof DateTimeField> {
       this.hold(undefined, parsed.getTime());
     } else {
       this.hold(time, this.storedKey);
+    }
+  }
+
+  // A time left empty or unfinished when focus leaves the time control isn't
+  // stored, so the stored time shows again.
+  @action endRetype(event: Event) {
+    let control = event.currentTarget as HTMLElement;
+    let next = (event as FocusEvent).relatedTarget as Node | null;
+    if (control.contains(next)) {
+      return;
+    }
+    // With nowhere to go, focus that stays on a segment, as when the window
+    // loses focus, isn't leaving.
+    let root = control.getRootNode() as Document | ShadowRoot;
+    if (!next && control.contains(root.activeElement)) {
+      return;
+    }
+    if (this.held === '' && this.storedTime) {
+      this.hold(undefined, this.storedKey);
     }
   }
 }

@@ -5011,7 +5011,7 @@ module('Integration | card-basics', function (hooks) {
         .dom('[data-test-datetime-output]')
         .hasText(
           'Dec 3, 2024, 1:00 PM',
-          'a new date keeps the stored time while the time is being retyped',
+          'a new date keeps the stored time after a retype is left',
         );
 
       await fillIn(dateEditor, '');
