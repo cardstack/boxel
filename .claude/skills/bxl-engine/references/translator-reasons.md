@@ -117,7 +117,9 @@ These stay rejected, because the translation would give another value:
   from a number literal and only adds numbers is known to be one.
 - **`unassigned-variable`.** A `let` with no value is `undefined`, which BXL
   holds as `null`. `let t; for (…) t += x.n;` gives `NaN` in JavaScript and
-  would give a sum in BXL. Reading one without converting it translates.
+  would give a sum in BXL. The same goes for any `undefined` the body names,
+  such as `n = undefined` or `this.a ? undefined : 2`, and for passing one to a
+  helper or as `reduce`'s initial value. Reading one otherwise translates.
 
 ### `===` between two values
 
@@ -260,7 +262,7 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 | `callback-reference`           | passes `map`, `filter` or `reduce` a function that is neither inline nor a helper: a local constant, a method, or a call's result                                                                                                                                                                                                                      | Write the callback inline, or make it a helper                                                                                   |
 | `reduce-without-initial-value` | calls `reduce` without an initial value, which throws on an empty list                                                                                                                                                                                                                                                                                 | Pass the initial value                                                                                                           |
 | `nullable-separator`           | gives `join` a separator that may be `null` or `undefined`: JavaScript joins with "null" for one and a comma for the other, and BXL holds both as `null`                                                                                                                                                                                               | Give it a fallback: `separator ?? ','`                                                                                           |
-| `unassigned-variable`          | converts a variable that may not have been assigned yet to text or a number, where JavaScript converts `undefined` and BXL converts `null`                                                                                                                                                                                                             | Give it a first value, such as `let total = 0`                                                                                   |
+| `unassigned-variable`          | converts a variable that may not have been assigned yet, or another `undefined` the body gives, to text or a number, or passes it to a helper or as `reduce`'s initial value, where JavaScript has `undefined` and BXL has `null`                                                                                                                      | Give it a first value, such as `let total = 0`                                                                                   |
 | `mutation`                     | assigns to a property or a constant, changes a variable from inside a callback other than `forEach`'s, deletes, pushes to a list something else may hold, uses `++` or `--` on a value that may not be a number, or declares a `var` inside a block, which assigns to the function's `var` of that name; see [Loops](#loops-and-variables-that-change) | Rewrite as constants, or a list `reduce`                                                                                         |
 | `loop`                         | has a loop other than `for…of` or `forEach`, leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case                                                                                                                                                                           | A list `map`, `filter` or `reduce`                                                                                               |
 | `try-catch`                    | has a `finally`, a `catch` that does more than return a value, or a `try` block that can throw and wouldn't give `null` there; see [`try` and `catch`](#try-and-catch)                                                                                                                                                                                 | Drop the `try`: the Node indexer turns an evaluation error into `null`, so a fallback the `catch` returned becomes a blank field |
@@ -279,7 +281,7 @@ matter:
   `undefined` to the JavaScript and `null` to BXL, so `price + tax` with `tax`
   omitted gives `price` where JavaScript gives `NaN`, and `String(x)` gives
   `"null"` where it gave `"undefined"`.
-- **So does an `undefined` the code itself makes.** The translator doesn't
+- **So does an `undefined` a helper call makes.** The translator doesn't
   reject either of these, since most uses, such as `b ?? a`, translate
   correctly:
   - An argument a helper call leaves out, for a parameter with no default.

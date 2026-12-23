@@ -202,8 +202,9 @@ class TooLarge extends Error {}
 // compares it by identity and never tells its `null` from another's. `number`
 // is true for a value that is always a number, never a bigint. `fresh` is true
 // for a list the body just built, which nothing else refers to. `unassigned`
-// is true for a variable that may still be the `undefined` it was declared
-// with, which JavaScript converts differently from the `null` BXL has for it.
+// is true for a value that may be an `undefined` the body itself gives, by
+// name or by declaring a variable without a value, which JavaScript converts
+// differently from the `null` BXL has for it.
 interface Out {
   code: string;
   kind: 'bool' | 'string' | 'value';
@@ -277,6 +278,7 @@ type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
 type Scope = ReadonlyMap<string, Out>;
 
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
+const UNDEFINED: Out = { ...NULL, unassigned: true };
 
 // Properties every JavaScript value of some type has, so reading one is never
 // a field read.
@@ -817,7 +819,7 @@ class Translator {
       !fallback ||
       finalizer ||
       throwing.size > 0 ||
-      (canThrow && fallback !== NULL && fallback.kind !== 'string')
+      (canThrow && fallback.code !== 'null' && fallback.kind !== 'string')
     ) {
       this.reject(statement, 'try-catch');
       return rest();
@@ -1090,6 +1092,7 @@ class Translator {
     let current = variable && this.state.get(variable)!;
     if (!variable || !current?.fresh) {
       this.within(scope, object, ...args);
+      this.pushes.delete(node);
       this.reject(node, 'mutation');
       return next();
     }
@@ -1153,12 +1156,14 @@ class Translator {
     for (let name of this.patternNames(id)) {
       headScope.set(name, UNINITIALIZED);
     }
+    let listCalls = this.calls.length;
     let source = this.receiver(right, headScope);
     this.throwsOnNull(statement, source);
     this.goThrough(right, statement, scope);
     return this.iterate(
       statement,
       source.fresh ? term(source) : `js_spread(${source.code})`,
+      listCalls,
       {},
       { item: id },
       ([item], end) => {
@@ -1201,6 +1206,7 @@ class Translator {
     let [argument, ...rest] = args;
     let fn = unwrap(argument) as InlineFunction;
     let [itemParam, indexParam, listParam] = parameters(fn);
+    let listCalls = this.calls.length;
     let source = listParam
       ? this.expression(object, scope)
       : this.receiver(object, scope);
@@ -1222,6 +1228,7 @@ class Translator {
       this.iterate(
         node,
         term(source),
+        listCalls,
         { callback: true },
         { item: itemParam, index: indexParam },
         ([item, index], end) =>
@@ -1235,9 +1242,12 @@ class Translator {
   // changes. `translate` gives the body for one item; its `end` goes on to the
   // next. The body is translated again until what is known of each variable at
   // the start of the body holds after every item, not only the first.
+  // `listCalls` is how many calls were made before the list was translated, so
+  // a dropped loop drops the list's calls too.
   private iterate(
     node: t.Node,
     source: string,
+    listCalls: number,
     loop: Loop,
     params: { item: t.Node | undefined; index?: t.Node },
     translate: (values: Out[], end: () => string) => string,
@@ -1322,7 +1332,7 @@ class Translator {
     this.loop = outerLoop;
     this.departures = departures;
     if (known.size === 0) {
-      this.dropCalls(callCount);
+      this.dropCalls(listCalls);
       this.state = state;
       return next();
     }
@@ -1526,15 +1536,8 @@ class Translator {
         }
         let init = declarator.init
           ? this.expression(declarator.init, inner)
-          : NULL;
-        let isChanged = this.changed.has(id.name);
-        if (
-          isChanged &&
-          (!declarator.init || isUndefined(declarator.init, inner))
-        ) {
-          init = { ...NULL, unassigned: true };
-        }
-        if (isChanged && isConstant(init)) {
+          : UNDEFINED;
+        if (this.changed.has(id.name) && isConstant(init)) {
           this.bindName(inner, id, init, statement.kind === 'const');
           continue;
         }
@@ -1844,11 +1847,11 @@ class Translator {
       return { ...value, fresh: false };
     }
     if (bound) {
-      return bound;
+      return bound.fresh ? { ...bound, fresh: false } : bound;
     }
     switch (node.name) {
       case 'undefined':
-        return NULL;
+        return UNDEFINED;
       case 'NaN':
         return literal('nan');
       case 'Infinity':
@@ -2092,6 +2095,8 @@ class Translator {
         // JavaScript uses the default for `undefined` and not for `null`,
         // and BXL holds both as `null`.
         this.reject(arg.node, 'nullable-argument');
+      } else if (arg.out.unassigned && !arg.rejected) {
+        this.reject(arg.node, 'unassigned-variable');
       }
       return arg.out;
     });
@@ -2253,7 +2258,7 @@ class Translator {
   private reduce(value: Out, args: t.Expression[], scope: Scope): Out {
     let [argument, initial, ...rest] = args;
     let fn = unwrap(argument);
-    let start = initial ? this.expression(initial, scope) : NULL;
+    let start = initial ? this.converted(initial, scope) : NULL;
     this.within(scope, ...rest);
     let helper = this.helper(fn, scope);
     if (!isInlineFunction(fn) && !helper) {

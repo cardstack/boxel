@@ -248,6 +248,10 @@ check("a translated loop leads to its list's elements", () => {
   deepStrictEqual(wholeReads, ['items.price']);
 });
 
+check('spreading a list reads its elements', () => {
+  deepStrictEqual(jqMode('js_spread(.items)').elementReads, ['items']);
+});
+
 check('a list searched for in another reads it whole', () => {
   deepStrictEqual(jqMode('.items[.others]').wholeReads, ['items', 'others']);
   deepStrictEqual(jqMode('.items[[{sku: "a"}]]').wholeReads, ['items']);

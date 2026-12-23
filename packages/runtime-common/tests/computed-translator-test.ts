@@ -1725,13 +1725,14 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     modules: {
       card: `const inner = (n) => n + 1;
         const outer = (n) => inner(n) * 2;
+        const same = (xs) => xs;
         const first = (n) => n;`,
     },
     source:
-      'function () { outer(1); console.log(outer(2)); return first(this.n, outer(3)); }',
+      'function () { outer(1); console.log(outer(2)); for (const x of same(this.xs)) {} same(this.xs).forEach((x) => {}); return first(this.n, outer(3)); }',
     bxl: 'first(.n)',
     helpers: { first: { from: 'card first', bxl: 'def first($n): $n;' } },
-    inputs: [{ n: 4 }],
+    inputs: [{ n: 4, xs: [1] }],
   },
   'a this annotation, which is not a parameter': {
     modules: {
@@ -1826,6 +1827,15 @@ const rejectsHelpers: Record<
     reasons: [
       ['method-call', 'pick(this.a)'],
       ['callback-reference', 'pick'],
+    ],
+  },
+  'a helper argument that may be unassigned': {
+    modules: { card: 'const inc = (a) => a + 1;' },
+    source:
+      'function () { let t; for (const x of this.xs) t = x.n; return inc(t) + inc(this.a ? undefined : 2); }',
+    reasons: [
+      ['unassigned-variable', 't'],
+      ['unassigned-variable', 'this.a ? undefined : 2'],
     ],
   },
   'a list item passed to a default': {
@@ -2426,6 +2436,59 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source:
       'function() { let n; for (const x of this.xs) { n += x; } return n; }',
     reasons: [['unassigned-variable', 'n']],
+  },
+  'an undefined the body names, or copies from a variable': {
+    source:
+      'function() { let m; let n = 1; n = undefined; const o = this.a ? undefined : 2; const p = m; return [n + 1, o + 1, `${p}`]; }',
+    reasons: [
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'o'],
+      ['unassigned-variable', 'p'],
+    ],
+  },
+  'an undefined a later item of a loop assigns': {
+    source:
+      'function() { let n = 1; for (const x of this.xs) { n = undefined; } return n + 1; }',
+    reasons: [['unassigned-variable', 'n']],
+  },
+  'a reduce that starts from an unassigned variable': {
+    source:
+      'function() { let t; for (const x of this.xs) t = x.n; return [1, 2].reduce((sum, x) => sum + x, t); }',
+    reasons: [['unassigned-variable', 't']],
+  },
+  'a push through another name for a list': {
+    source: 'function() { const a = [1]; const b = a; b.push(2); return a; }',
+    reasons: [['mutation', 'b.push(2)']],
+  },
+  'a push through a name each item gives the same list': {
+    source:
+      'function() { const none = []; const rows = []; for (const x of this.xs) { const row = none; row.push(x.n); rows.push(row); } return rows; }',
+    reasons: [['mutation', 'row.push(x.n)']],
+  },
+  'a push onto a list a callback was given': {
+    source:
+      'function() { const a = [1]; const b = a.map((x, i, l) => l); a.push(2); return b; }',
+    reasons: [['mutation', 'a.push(2)']],
+  },
+  'a push onto a list a forEach callback was given': {
+    source:
+      'function() { const a = [1]; let b = null; a.forEach((x, i, l) => { b = l; }); a.push(2); return b; }',
+    reasons: [['mutation', 'a.push(2)']],
+  },
+  'a push onto a list only the first item owns': {
+    source:
+      'function() { let a = []; const rows = []; for (const x of this.xs) { a.push(x.n); rows.push(a); a = this.ys; } return rows; }',
+    reasons: [['mutation', 'a.push(x.n)']],
+  },
+  'an increment of a counter an earlier item made text': {
+    source:
+      'function() { let n = 0; const out = []; for (const x of this.xs) { n++; out.push(n); n = x.s; } return out; }',
+    reasons: [['mutation', 'n++']],
+  },
+  'an increment of a counter that is text two items later': {
+    source:
+      'function() { let n = 0, next = 0; const out = []; for (const x of this.xs) { n++; out.push(n); n = next; next = x.s; } return out; }',
+    reasons: [['mutation', 'n++']],
   },
 };
 
