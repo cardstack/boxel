@@ -18,7 +18,7 @@ Hybrid controlled/uncontrolled — `@checked ?? @internal`, with `@internal` wri
 
 The implementation is a `<button role="switch">` rather than `<input type="checkbox" role="switch">`. That is the one decision worth questioning: the checkbox route keeps native `checked` state, form participation and the platform's own toggle semantics, and it is what React Aria and Web Awesome both do. The button route is simpler to style and is what Radix does. Neither is wrong; the button route just means form submission is entirely on the caller.
 
-The `disabled` guard is doubled — the native `disabled` attribute _and_ an early return in `toggle` — which is belt-and-braces rather than redundant, since `...attributes` could in principle re-enable the element. `type='button'` and `role='switch'` come after `...attributes`, so a caller can't make the switch submit a form or lose its role.
+The `disabled` guard is doubled — the native `disabled` attribute _and_ an early return in `toggle` — which is belt-and-braces rather than redundant, since `...attributes` could in principle re-enable the element. `type='button'`, `role='switch'`, `aria-checked`, and `data-state` come after `...attributes`, so a caller can't make the switch submit a form, lose its role, or show or report the wrong on/off state.
 
 ## Prior art
 
@@ -54,16 +54,16 @@ Gaps:
 
 ## Theming
 
-Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on. Thumb: `--background`, with a 1px edge of `--foreground` at 12% and a `--shadow-ink-mid` drop. Pressed: `--pretui-shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
+Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on. Thumb: `--background`, with a 1px edge of `--foreground` at 12%. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
 
 A theme that sets `--primary` close in luminance to `--input` makes on and off indistinguishable for anyone not perceiving hue; the thumb position is the only other cue.
 
-Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
+Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge and no drop shadow, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, the pressed shadow is the theme's `--shadow-inset`, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
 ## React ecosystem
 
 Immediate on/off setting. **Toggle** is a pressed _button_ (toolbar).
-**Checkbox** is a form value. Accept `isSelected` / `onSelectedChange`
-as aliases of `@checked` / `@onChange`.
+**Checkbox** is a form value. Accepts `@isSelected` / `@selected` as aliases of `@checked`,
+`@isDisabled` of `@disabled`, and `@onChange` of `@onCheckedChange`.

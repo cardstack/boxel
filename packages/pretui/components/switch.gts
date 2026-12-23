@@ -75,19 +75,19 @@ export class Switch extends Component<SwitchSignature> {
   <template>
     <button
       id={{@controlId}}
-      aria-checked={{if this.on 'true' 'false'}}
       class='pretui-switch'
-      data-state={{if this.on 'checked' 'unchecked'}}
       data-size={{this.size}}
       disabled={{this.disabled}}
-      data-test-pretui-switch
       {{on 'click' this.toggle}}
       {{on 'keydown' this.ignoreHeldEnter}}
+      data-test-pretui-switch
       ...attributes
-      {{! after the splat, so a caller can't make the switch submit a form
-        or drop its role }}
+      {{! after the splat, so a caller can't make the switch submit a form,
+        drop its role, or show or report the wrong on/off state }}
       type='button'
       role='switch'
+      aria-checked={{if this.on 'true' 'false'}}
+      data-state={{if this.on 'checked' 'unchecked'}}
     >{{! a span, not VisuallyHidden: a switch's children are presentational,
       and realm lint rejects any component inside one }}
       {{#if @label}}<span
@@ -145,10 +145,7 @@ export class Switch extends Component<SwitchSignature> {
           outline-offset: 2px;
         }
         .pretui-switch:active:not(:disabled) {
-          box-shadow: var(
-            --pretui-shadow-inset,
-            inset 0 1px 2px rgb(0 0 0 / 0.16)
-          );
+          box-shadow: var(--shadow-inset);
         }
         .pretui-switch[data-state='checked'] {
           background-color: var(--primary);
@@ -179,9 +176,8 @@ export class Switch extends Component<SwitchSignature> {
           background-color: var(--background);
           /* the edge keeps the thumb visible in a theme whose --background
              and --input meet; --foreground so it inverts in dark mode */
-          box-shadow:
-            0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
-            0 1px 2px var(--shadow-ink-mid, rgb(0 0 0 / 0.08));
+          box-shadow: 0 0 0 1px
+            color-mix(in oklch, var(--foreground) 12%, transparent);
           transition: transform var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }

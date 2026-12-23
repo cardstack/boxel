@@ -1,5 +1,6 @@
 // Pretui — Switch example gallery.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import { uniqueId } from '@ember/helper';
 import {
   Lab,
   Row,
@@ -19,20 +20,26 @@ const swiPortalLabel = 'Sync with the ' + swiSupplier + ' portal';
 const SwitchPrefs: TemplateOnlyComponent = <template>
   <Stack>
     <Row>
-      <Switch @defaultChecked={{true}} />
-      <Lab>Alert on price changes</Lab>
+      {{#let (uniqueId) as |id|}}
+        <Switch @controlId={{id}} @defaultChecked={{true}} />
+        <Lab><label for={{id}}>Alert on price changes</label></Lab>
+      {{/let}}
     </Row>
     <Row>
-      <Switch />
-      <Lab>Auto-publish the seasonal menu</Lab>
+      {{#let (uniqueId) as |id|}}
+        <Switch @controlId={{id}} />
+        <Lab><label for={{id}}>Auto-publish the seasonal menu</label></Lab>
+      {{/let}}
     </Row>
   </Stack>
 </template>;
 
 const SwitchGuarded: TemplateOnlyComponent = <template>
   <Row>
-    <Switch @disabled={{true}} />
-    <Lab>{{swiPortalLabel}}</Lab>
+    {{#let (uniqueId) as |id|}}
+      <Switch @controlId={{id}} @disabled={{true}} />
+      <Lab><label for={{id}}>{{swiPortalLabel}}</label></Lab>
+    {{/let}}
   </Row>
 </template>;
 

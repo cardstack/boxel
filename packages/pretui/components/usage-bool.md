@@ -40,6 +40,6 @@ Gaps:
 
 ## Theming
 
-**Switch**'s tokens for the control (`--pretui-control-border` / `--input` for the off track, `--primary` for on, `--background` for the thumb, `--shadow-ink-mid`, and the snap duration/easing), **Table**'s for the doc row, plus the property rail's label voice.
+**Switch**'s tokens for the control (`--pretui-control-border` / `--input` for the off track, `--primary` for on, `--background` for the thumb, `--foreground` for its edge, `--shadow-inset` for the pressed track, `--ring` for focus, `--pretui-size-m` for its size, and the snap duration/easing), **Table**'s for the doc row, plus the property rail's label voice.
 
 Nothing of its own. The one thing to check per theme is Switch's on/off distinction at this size: a property list shows many switches at once, most of them off, and if `--primary` and `--input` are close in luminance the on ones do not stand out — which is exactly the reading task this surface exists for.
