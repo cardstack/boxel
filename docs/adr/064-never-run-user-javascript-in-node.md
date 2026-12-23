@@ -83,19 +83,25 @@ itself, before it can stall the thread or exhaust the process's memory:
 2. No value a run creates MAY be larger than an allocation budget, 64 MB by
    default. A builtin whose output can be larger than its inputs MUST charge
    the output's size before it allocates it.
-3. A run MUST NOT grow the heap by more than a heap budget, 64 MB by default,
-   while the heap is above half its limit.
+3. A builtin that builds a value of 256 KB or more MUST check the time
+   budget as it does, so a run holds at most the large values it can build
+   within its time budget. The heap MUST NOT be a budget: it can't tell what
+   a run holds from garbage not yet collected.
 4. A regular expression a formula supplies MUST run on an engine that
-   matches in linear time, and each match MUST be charged to the run before
-   it starts. A builtin's own regular expressions MUST run in time linear in
-   their input, and the builtin MUST charge for that input before it runs
-   them.
-5. A run over a budget MUST fail with an error that `try` can't catch, and
+   matches in linear time. Its compilation MUST be charged before it runs,
+   and a pattern whose program would be too large to compile quickly MUST be
+   refused. Each match MUST be charged before it starts, and the time budget
+   checked after each match of a global search. A builtin's own regular
+   expressions MUST run in time linear in their input, and the builtin MUST
+   charge for that input before it runs them.
+5. A lazy view over a card graph MUST count as one value of fixed size, so
+   sizing what a run builds never reads a field the formula didn't.
+6. A run over a budget MUST fail with an error that `try` can't catch, and
    that costs only the result that run was computing.
-6. BXL's test suite MUST run every native builtin, generated programs and a
+7. BXL's test suite MUST run every native builtin, generated programs and a
    list of known attacks against these budgets, in a process with a small
-   heap, and MUST fail on a crash, a hang, or a value the engine refused to
-   build.
+   heap, and MUST fail on a crash, a case slower than 1 s, or a value the
+   engine refused to build.
 
 A host MAY add a budget of its own around BXL, such as a per-card budget in
 a thread pool, but MUST NOT depend on one to stay up.
@@ -189,8 +195,8 @@ on 134 million characters or `"x" * 40000000` thirty times did, crashing the
 process. And a builtin could loop in proportion to its arguments within one
 step, as deep comparison of a value built by doubling a reference did for
 42 s. With every builtin charged before it allocates or loops, each of these
-now stops with a budget error within about 300 ms, and the fuzz suite holds
-every builtin to that [14].
+now stops with a budget error within about 300 ms [14]. The fuzz suite fails
+any case slower than 1 s, which leaves room for a slow CI machine.
 
 Ordinary formulas cost about what they did before metering: within about
 10%, except regular expressions, which re2js makes 1.1 to 2 times slower,
@@ -198,11 +204,14 @@ Ordinary formulas cost about what they did before metering: within about
 time, about 1.4 times [14]. RE2 has no backreferences or lookahead, and
 no BXL in the base realm, the catalog or the skills uses them [14].
 
-The heap budget counts growth only above half the heap's limit, because the
-heap holds garbage until V8 collects it: an ordinary loop of 5,000
-iterations left more than 64 MB of it, and counting that stopped the loop
-[14]. Above half its limit V8 collects often, and a run that keeps growing
-the heap there is holding what it builds.
+A run can still hold many values, each under the allocation budget, by
+binding them in a recursion. A budget on the heap's growth can't stop that
+reliably, because the heap holds garbage until V8 collects it, and a
+collection is V8's choice: on a heap above half its limit, a limit on growth
+failed ordinary formulas holding under 1 MB in 4 to 12 runs of 20 [14]. So
+each large value checks the clock instead, and a run holds at most what it
+can build in its time budget: about 300 MB in the fastest case measured
+[14], which the process frees when the run ends.
 
 ## 3. Considered options
 
@@ -243,6 +252,10 @@ the heap there is holding what it builds.
   An expression the analysis misjudges runs inline with no budget, so the
   analysis would have to be an allowlist that every builtin change keeps
   correct, and the pool's latency still falls on every expression it routes.
+- **Bound a run's memory by how much the heap grows while it runs.** The
+  heap holds garbage until V8 collects it, so the limit failed ordinary
+  formulas at random once the heap was above half its limit, even counting
+  only the spaces live values move to (§2).
 - **Match regular expressions with V8's linear engine.** It needs a Node
   command-line flag, browsers don't have it, and the `d` flag BXL adds to
   every pattern turns it off.
@@ -296,7 +309,10 @@ the heap there is holding what it builds.
     | `reduce range(0;40) as $i ({}; .a = . \| .b = .a)`            | out of memory | time budget, 302 ms     |
     | deep comparison of a value doubled 30 times                   | 42 s          | allocation budget, 7 ms |
     | `.big \| indices("x" * 1000)`, 1 MB                           | 28 s          | step budget, 243 ms     |
-    | a recursive `def` holding a 50 MB string at each of 40 levels | out of memory | time budget, 277 ms     |
+    | a recursive `def` holding a 50 MB string at each of 40 levels | out of memory | time budget, 271 ms     |
+    | `"x" * 30000000 \| @base64`                                   | 3 s, 1 GB     | allocation budget, 2 ms |
+    | `[match("x.*y\|x"; "g")]` on 80,000 characters                | 4.5 s         | time budget, 256 ms     |
+    | `test("(?:a\|b)?" * 1000000)`                                 | out of memory | refused, 7 ms           |
 
     The same runs timed ordinary formulas on a sample card, such as
     arithmetic, `IF`, a grant predicate, mapping over 20 items and `tojson`,
@@ -304,8 +320,13 @@ the heap there is holding what it builds.
     expression `test` and `sub` at 1.1 to 2 times, and `like` at about 1.5
     times, and building a 2,000-key object by assignment at about 1.4 times.
     A search of the base realm, the catalog and the skills found no
-    pattern using a backreference or lookahead. A loop of 5,000 `range/3`
-    iterations grew Node's heap past 64 MB in garbage before V8 collected it.
+    pattern using a backreference or lookahead. With 700 MB of a 1.4 GB
+    heap in use, a limit of 64 MB on growth of the old and large-object
+    spaces stopped `[range(0; 5000; 1) | tostring | . + "abc"] | length` in
+    4 of 20 runs and a 3,000-step `reduce` appending to a list in 7 of 20.
+    With no heap limit, a recursion binding a large value at each level held
+    at most 360 MB at once before the time budget stopped it, across
+    `tojson`, string slices and concatenation, `@html` and `@uri`.
 
 ## 5. Remediation
 

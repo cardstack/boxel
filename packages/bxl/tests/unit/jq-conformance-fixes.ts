@@ -131,32 +131,31 @@ ok(
   'a value over the allocation limit is refused before it is built',
 );
 
-// The heap limit counts growth only once the heap is above half its limit.
-// A fake heap that grows a megabyte per sample stands in for V8's.
-function growingHeap(): () => number {
-  let used = 0;
-  return () => (used += 1_000_000);
-}
-const heapHeavy = '[range(30000)] | length';
+// Patterns run on RE2 but match what JavaScript's RegExp would where the two
+// read the same text differently.
+deepStrictEqual(outputs('[.[] | test("\\\\s")]', ['\u00a0', '\u000b', 'x']), [
+  [true, true, false],
+]);
+deepStrictEqual(outputs('test("a.b")', 'a\rb'), [false]);
+deepStrictEqual(outputs('test("a.b"; "s")', 'a\rb'), [true]);
+deepStrictEqual(outputs('[test("[^]"), test("[]")]', '\n'), [[true, false]]);
+
+// A regex is refused before it compiles when its repeats would make a program
+// too large to compile quickly, however short its text.
 ok(
-  /grew the heap/.test(
-    message(
-      attempt(heapHeavy, null, {
-        maxHeapGrowth: 5_000_000,
-        heapUsed: growingHeap(),
-      }).error,
-    ),
+  /too large a regex/.test(
+    message(attempt('test("(?:a{0,1000}){0,30}")', 'a').error),
   ),
-  'growth past maxHeapGrowth stops the run',
+  'a pattern whose repeats multiply is refused before it compiles',
 );
-deepStrictEqual(
-  attempt(heapHeavy, null, {
-    maxHeapGrowth: 5_000_000,
-    heapUsed: growingHeap(),
-    heapLimit: 1_000_000_000,
-  }).outputs,
-  [30000],
-  'growth below half the heap limit is never charged',
+deepStrictEqual(outputs('test("^a{0,100}$")', 'aaa'), [true]);
+// A format that writes many characters per character it reads is charged for
+// its output before it builds it.
+ok(
+  /allocation runtime limit/.test(
+    message(attempt('@uri', '/'.repeat(5_000_000)).error),
+  ),
+  '@uri is refused before it builds an output over the limit',
 );
 
 // 6. gsub replaces every occurrence and exposes named captures to the

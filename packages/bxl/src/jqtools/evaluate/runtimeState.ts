@@ -5,9 +5,6 @@ export interface NativeRuntimeDiagnostics {
   debugMessages: string[];
   stderr: string[];
   haltedExitCode?: number;
-  // How much the JavaScript heap grew during the evaluation, in bytes, at the
-  // last sample, where the host exposes its heap.
-  heapGrowth?: number;
 }
 
 export interface NativeRuntimeSignal {
@@ -45,80 +42,9 @@ export interface NativeRuntimeLimits {
   // allocates. The limit depends only on the program and its input, so going
   // over it is an error in the formula.
   maxAllocation?: number;
-  // How much the JavaScript heap may grow while the program runs, which
-  // catches a program that keeps many values alive, each within
-  // `maxAllocation`. Sampled every 1024 steps and after every few megabytes
-  // of large values, from `heapUsed`, or from Node's heap where nothing is
-  // given; a host with no way to read its heap doesn't enforce it.
-  //
-  // The heap holds garbage until V8 collects it, and an ordinary loop can
-  // leave tens of megabytes of it, so the limit applies only while the heap
-  // is above half of `heapLimit`, where V8 collects often and the growth is
-  // mostly live values. Below that, a program's garbage can't run the
-  // process out of memory, and counting it would stop ordinary formulas.
-  // Whether a program goes over this limit can change between runs, as with
-  // `maxMillis`.
-  maxHeapGrowth?: number;
-  heapUsed?: () => number;
-  // The most the heap can hold, in bytes: Node's `heap_size_limit` where
-  // `heapUsed` isn't given. With an explicit `heapUsed` and no `heapLimit`,
-  // `maxHeapGrowth` applies at any heap size.
-  heapLimit?: number;
   maxMillis?: number;
   clock?: NativeRuntimeClock;
   signal?: NativeRuntimeSignal;
-}
-
-interface HostHeap {
-  heapUsed: () => number;
-  // The heap size below which `maxHeapGrowth` isn't enforced.
-  pressureFloor: number;
-}
-
-let nodeHeap: HostHeap | null | undefined;
-
-// Reads V8's heap statistics rather than `process.memoryUsage()`, which also
-// reads the process's resident size from the OS and costs about ten times as
-// much per sample.
-function resolveNodeHeap(): HostHeap | undefined {
-  if (nodeHeap === undefined) {
-    nodeHeap = null;
-    const proc = (
-      globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }
-    ).process;
-    const v8 = proc?.getBuiltinModule?.('node:v8') as
-      | {
-          getHeapStatistics?: () => {
-            used_heap_size: number;
-            heap_size_limit: number;
-          };
-        }
-      | undefined;
-    const getHeapStatistics = v8?.getHeapStatistics;
-    if (typeof getHeapStatistics === 'function') {
-      nodeHeap = {
-        heapUsed: () => getHeapStatistics().used_heap_size,
-        pressureFloor: getHeapStatistics().heap_size_limit / 2,
-      };
-    }
-  }
-  return nodeHeap ?? undefined;
-}
-
-function resolveHostHeap(
-  limits: NativeRuntimeLimits | undefined,
-): HostHeap | undefined {
-  if (limits?.heapUsed) {
-    return {
-      heapUsed: limits.heapUsed,
-      pressureFloor: limits.heapLimit === undefined ? 0 : limits.heapLimit / 2,
-    };
-  }
-  const heap = resolveNodeHeap();
-  if (heap && limits?.heapLimit !== undefined) {
-    return { ...heap, pressureFloor: limits.heapLimit / 2 };
-  }
-  return heap;
 }
 
 export function resolveRuntimeClock(
@@ -142,9 +68,7 @@ export function resolveRuntimeClock(
   return Date.now;
 }
 
-type CountedLimits = Required<
-  Omit<NativeRuntimeLimits, 'signal' | 'clock' | 'heapUsed' | 'heapLimit'>
->;
+type CountedLimits = Required<Omit<NativeRuntimeLimits, 'signal' | 'clock'>>;
 
 const DEFAULT_RUNTIME_LIMITS: CountedLimits = {
   maxSteps: 250_000,
@@ -152,7 +76,6 @@ const DEFAULT_RUNTIME_LIMITS: CountedLimits = {
   maxOutputs: 10_000,
   maxOutputBytes: 5_000_000,
   maxAllocation: 64_000_000,
-  maxHeapGrowth: 64_000_000,
   // BXL runs on the thread that serves requests and runs the index pass
   // (ADR 064 §1.4), so a formula may hold that thread only briefly.
   maxMillis: 250,
@@ -165,14 +88,6 @@ interface RuntimeContext extends NativeRuntimeDiagnostics {
   };
   clock: () => number;
   startMillis: number;
-  heap: HostHeap | undefined;
-  // The heap at the run's first sample, not its start, so a run too short to
-  // be sampled never reads the heap. Growth before that sample is at most one
-  // large value and 1,024 steps' worth of small ones.
-  startHeap: number | undefined;
-  heapGrowth: number | undefined;
-  // Estimated bytes of large values created since the heap was last sampled.
-  sinceHeapSample: number;
   // Each object's size written out in full, for the objects this evaluation
   // has measured. Kept per evaluation, since an input may change between
   // evaluations.
@@ -251,10 +166,6 @@ export function withRuntimeDiagnostics<T>(
     outputs: 0,
     outputBytes: 0,
     work: 0,
-    heap: resolveHostHeap(limits),
-    startHeap: undefined,
-    heapGrowth: undefined,
-    sinceHeapSample: 0,
     sizes: new WeakMap(),
   };
   context.startMillis = context.clock();
@@ -267,7 +178,6 @@ export function withRuntimeDiagnostics<T>(
         debugMessages: [...context.debugMessages],
         stderr: [...context.stderr],
         haltedExitCode: context.haltedExitCode,
-        heapGrowth: context.heapGrowth,
       },
     };
   } catch (error) {
@@ -276,7 +186,6 @@ export function withRuntimeDiagnostics<T>(
         debugMessages: [...context.debugMessages],
         stderr: [...context.stderr],
         haltedExitCode: context.haltedExitCode,
-        heapGrowth: context.heapGrowth,
       },
       error: isStackOverflow(error)
         ? new RuntimeLimitError(
@@ -453,8 +362,16 @@ export function checkRuntimeBudget(units = 1) {
 
   if (context.steps % 1024 < units) {
     checkClock(context);
-    sampleHeap(context);
   }
+}
+
+/**
+ * Checks `maxMillis` now, for a builtin whose steps can each take longer than
+ * their charge says, such as a regex search that scans past where it matches.
+ */
+export function checkRuntimeClock(): void {
+  const context = currentRuntimeContext();
+  if (context) checkClock(context);
 }
 
 function checkClock(context: RuntimeContext): void {
@@ -465,27 +382,6 @@ function checkClock(context: RuntimeContext): void {
     throw new RuntimeLimitError(
       'maxMillis',
       `BXL evaluation exceeded the ${context.limits.maxMillis}ms runtime limit`,
-    );
-  }
-}
-
-function sampleHeap(context: RuntimeContext): void {
-  context.sinceHeapSample = 0;
-  if (!context.heap) return;
-  const used = context.heap.heapUsed();
-  if (context.startHeap === undefined) {
-    context.startHeap = used;
-    return;
-  }
-  context.heapGrowth = used - context.startHeap;
-  if (
-    isFiniteLimit(context.limits.maxHeapGrowth) &&
-    context.heapGrowth > context.limits.maxHeapGrowth &&
-    used > context.heap.pressureFloor
-  ) {
-    throw new RuntimeLimitError(
-      'maxHeapGrowth',
-      `BXL evaluation grew the heap past the ${context.limits.maxHeapGrowth} byte runtime limit`,
     );
   }
 }
@@ -645,6 +541,18 @@ function measurePart(value: unknown, sizes: WeakMap<object, number>): number {
   return measure(value, sizes);
 }
 
+/**
+ * Read on a lazy view over a card graph (`materializeCardInput`), it gives the
+ * view's raw target; on anything else it's `undefined`.
+ */
+export const LAZY_VIEW_TARGET = Symbol('bxl.materializedCardInputTarget');
+
+// A lazy view counts as one object. Its fields are read on demand, some of
+// them computed, so walking it would evaluate every field of every card it
+// reaches and fail on a field the formula never reads. The card graph behind
+// it is the host's, which the run didn't allocate.
+const LAZY_VIEW = OBJECT_HEADER;
+
 // Objects measured since the clock was last checked. Measuring a value made
 // of a million objects takes seconds, so it checks `maxMillis` as it goes.
 let measuredSinceClock = 0;
@@ -655,6 +563,9 @@ function measure(value: unknown, sizes: WeakMap<object, number>): number {
   if (value === null || typeof value !== 'object') return 0;
   const known = sizes.get(value);
   if (known !== undefined) return known;
+  if ((value as Record<symbol, unknown>)[LAZY_VIEW_TARGET] !== undefined) {
+    return LAZY_VIEW;
+  }
   if (++measuredSinceClock >= 4096) {
     measuredSinceClock = 0;
     const context = currentRuntimeContext();
@@ -680,9 +591,8 @@ function measure(value: unknown, sizes: WeakMap<object, number>): number {
   return size;
 }
 
-// Values at least this large count toward the next heap sample.
+// Values at least this large check the clock when they're charged.
 const LARGE_VALUE = 256 * 1024;
-const BYTES_PER_HEAP_SAMPLE = 8 * 1024 * 1024;
 
 /**
  * Checks a value of `size` estimated bytes against `maxAllocation`. A builtin
@@ -702,14 +612,12 @@ export function chargeAllocation(size: number): void {
       `BXL evaluation tried to create a value over the ${context.limits.maxAllocation} byte allocation runtime limit`,
     );
   }
-  if (size >= LARGE_VALUE) {
-    // A large value can take milliseconds to build, so a run that builds
-    // them in few steps checks the clock here too.
-    checkClock(context);
-    if (context.startHeap === undefined) sampleHeap(context);
-    context.sinceHeapSample += size;
-    if (context.sinceHeapSample >= BYTES_PER_HEAP_SAMPLE) sampleHeap(context);
-  }
+  // A large value can take milliseconds to build, so a run that builds them
+  // in few steps checks the clock here too. That also bounds how much a run
+  // can hold at once, to the large values it can build within `maxMillis`:
+  // the heap can't be the bound, since it can't tell what a run holds from
+  // garbage it has yet to collect.
+  if (size >= LARGE_VALUE) checkClock(context);
 }
 
 /**
@@ -754,8 +662,19 @@ export function chargeConcatenated<T extends object>(
  */
 export function chargeCreated<T>(value: T): T {
   if (typeof value === 'string') {
-    if (value.length * STRING_CHAR >= LARGE_VALUE) {
-      chargeAllocation(sizeOfString(value.length));
+    const size = sizeOfString(value.length);
+    if (size >= LARGE_VALUE) {
+      chargeAllocation(size);
+    } else {
+      // A small string matters only under a limit set below LARGE_VALUE.
+      const context = currentRuntimeContext();
+      if (
+        context &&
+        isFiniteLimit(context.limits.maxAllocation) &&
+        size > context.limits.maxAllocation
+      ) {
+        chargeAllocation(size);
+      }
     }
   } else if (value !== null && typeof value === 'object') {
     const context = currentRuntimeContext();

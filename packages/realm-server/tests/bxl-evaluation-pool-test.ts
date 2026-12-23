@@ -23,10 +23,10 @@ const UNMETERED = {
   maxSteps: Infinity,
   maxMillis: Infinity,
   maxAllocation: Infinity,
-  maxHeapGrowth: Infinity,
 };
-// Runs for longer than any test, keeping only its last number.
-const RUNAWAY_LOOP = 'last(range(1e18))';
+// Runs for longer than any test, in about 20 MB of heap, well under the
+// pool's memory budget.
+const RUNAWAY_LOOP = 'any(range(1e18); . < 0)';
 // Doubles an array 40 times in 40 steps, asking for terabytes.
 const RUNAWAY_ALLOCATION = 'reduce range(0; 40) as $i ([0]; . + .) | length';
 // Doubles a string to 134 million characters, then makes an array of them.

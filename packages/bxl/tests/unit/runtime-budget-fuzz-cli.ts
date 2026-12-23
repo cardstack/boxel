@@ -182,6 +182,18 @@ function attackCases(): Case[] {
     ['repeated characters', 'REPT("x"; 500000000)'],
     ['padded radix', 'DEC2BIN(1; 500000000)'],
     ['indices of a long needle', '.big | indices("x" * 1000)'],
+    ['regex whose repeats multiply', '.s | test("(?:a{0,1000}){0,30}")'],
+    ['very long regex', '.s | test("(?:a|b)?" * 1000000)'],
+    ['global match that scans ahead', '.big | [match("x.*y|x"; "g")] | length'],
+    [
+      'substitution that grows text',
+      'SUBSTITUTE("x" * 100000; "x"; "y" * 20000)',
+    ],
+    [
+      'join with a long delimiter',
+      'TEXTJOIN("y" * 20000; false; [range(0; 100000)])',
+    ],
+    ['format that grows text', '.big * 30 | @base64'],
     [
       'large values held in recursion',
       'def f: if . > 0 then ("x" * 25000000 | tojson) as $s | (. - 1 | f) + ($s | length) else 0 end; 40 | f',

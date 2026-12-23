@@ -19,7 +19,7 @@ import {
 } from '@cardstack/bxl';
 import {
   evaluateCardFields,
-  bxlBudgetLimit,
+  isBxlClockLimit,
 } from '@cardstack/runtime-common/bxl-evaluator';
 
 export type BxlThreadRequest =
@@ -41,9 +41,8 @@ export type BxlThreadRequest =
 
 export interface BxlThreadData {
   libraries?: BuiltinLibraryName[];
-  // Only limits that can be posted to a thread: no clock, signal or heap
-  // reader.
-  runtimeLimits?: Omit<NativeRuntimeLimits, 'clock' | 'signal' | 'heapUsed'>;
+  // Only limits that can be posted to a thread: no clock or signal.
+  runtimeLimits?: Omit<NativeRuntimeLimits, 'clock' | 'signal'>;
 }
 
 export type BxlThreadResponse =
@@ -54,14 +53,13 @@ export type BxlThreadResponse =
       evaluationId: number;
       fields: Record<string, LinkedFieldEvaluation>;
     }
-  // `limit`: the BXL budget limit that rejected the pass, if one did. The
-  // pool reports `maxMillis` as the card's time budget and `maxHeapGrowth`
-  // as its memory budget.
+  // `clockLimit`: a formula run outlasted BXL's own `maxMillis`, which the
+  // pool reports as the card's time budget.
   | {
       type: 'error';
       evaluationId: number;
       error: string;
-      limit?: 'maxMillis' | 'maxHeapGrowth';
+      clockLimit: boolean;
     };
 
 // How deep a field's value may nest. Posting a value clones it, and both
@@ -179,7 +177,7 @@ parentPort?.on('message', async (request: BxlThreadRequest) => {
           type: 'error',
           evaluationId,
           error: e instanceof Error ? e.message : String(e),
-          limit: bxlBudgetLimit(e),
+          clockLimit: isBxlClockLimit(e),
         };
       }
       currentEvaluationId = undefined;

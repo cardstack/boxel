@@ -790,6 +790,18 @@ function properValue(textLike: unknown) {
     );
 }
 
+/**
+ * `parts.join(separator)`, charged against the allocation limit at the
+ * joined length before it's built: a short separator between many parts, or
+ * a long one between a few, can make text far longer than its inputs.
+ */
+function chargedJoin(parts: string[], separator: string): string {
+  let length = separator.length * Math.max(0, parts.length - 1);
+  for (const part of parts) length += part.length;
+  chargeAllocation(sizeOfString(length));
+  return parts.join(separator);
+}
+
 function textJoin(
   delimiterLike: unknown,
   ignoreEmptyLike: unknown,
@@ -807,7 +819,7 @@ function textJoin(
   const values = flattenExcelArgs(valuesLike)
     .filter((entry) => !ignoreEmpty || !isExcelBlank(entry))
     .map((entry) => toTextForConcat(entry));
-  return values.join(delimiter);
+  return chargedJoin(values, delimiter);
 }
 
 function logicalRangeValue(valueLike: unknown) {
@@ -1421,14 +1433,16 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield Array.isArray(value[0]) ? value[0].length : value.length;
   },
   *'CONCAT/1'(_input, value) {
-    yield flattenExcelArgs(value)
-      .map((entry) => toTextForConcat(entry))
-      .join('');
+    yield chargedJoin(
+      flattenExcelArgs(value).map((entry) => toTextForConcat(entry)),
+      '',
+    );
   },
   *'CONCATENATE/1'(_input, value) {
-    yield flattenExcelArgs(value)
-      .map((entry) => toTextForConcat(entry))
-      .join('');
+    yield chargedJoin(
+      flattenExcelArgs(value).map((entry) => toTextForConcat(entry)),
+      '',
+    );
   },
   *'COUNT/1'(_input, value) {
     yield countExcelNumbers(value);
@@ -1791,9 +1805,10 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield sumExcelRange(colValues(filteredRows, valueKey));
   },
   *'SUBSTITUTE/3'(_input, text, oldText, newText) {
-    yield parseExcelString(text)
-      .split(parseExcelString(oldText))
-      .join(parseExcelString(newText));
+    yield chargedJoin(
+      parseExcelString(text).split(parseExcelString(oldText)),
+      parseExcelString(newText),
+    );
   },
   *'SUBSTITUTE/4'(_input, text, oldText, newText, instanceNum) {
     const instance = Math.floor(parseExcelNumber(instanceNum));

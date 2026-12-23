@@ -20,8 +20,7 @@
 //   already finished. When the budget runs out the card's evaluation answers
 //   `bxl-time-budget`, and the thread is terminated and replaced. A formula
 //   run that outlasts BXL's own `maxMillis` answers the same reason without
-//   costing the thread, and one that grows the heap past BXL's
-//   `maxHeapGrowth` answers `bxl-memory-budget`.
+//   costing the thread.
 // - **Memory.** A thread may use `heapLimitMb` of heap, garbage not yet
 //   collected included. The pool samples each working thread's heap every few
 //   milliseconds, and terminates and replaces a thread it finds over the
@@ -536,12 +535,10 @@ export class BxlEvaluationPool implements BxlEvaluator {
         );
         return;
       case 'error':
-        if (response.limit) {
+        if (response.clockLimit) {
           this.#finishOverBudget(
             job,
-            response.limit === 'maxMillis'
-              ? 'bxl-time-budget'
-              : 'bxl-memory-budget',
+            'bxl-time-budget',
             response.error,
             this.#computedMs(job),
           );

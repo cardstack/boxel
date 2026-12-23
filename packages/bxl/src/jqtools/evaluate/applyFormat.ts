@@ -2,6 +2,44 @@ import type { FormatAst } from '../parser/AST.ts';
 import { JqEvaluateError } from '../errors.ts';
 import { notDefinedError } from './evaluateErrors.ts';
 import { toString, Type, typeOf } from './utils/utils.ts';
+import { chargeAllocation, chargeWork, sizeOfString } from './runtimeState.ts';
+
+// For each format that can make its output much larger than its input, or
+// that loops over its input in JavaScript, the most characters it can write
+// per character it reads, and the `chargeWork` units it spends per
+// character, measured on Node 24 at about 50ns a unit. A format is charged
+// for both before it runs, so it never builds more than the allocation limit
+// allows or runs long between two checks of the clock.
+const FORMAT_COSTS: Record<string, { growth: number; work: number }> = {
+  html: { growth: 6, work: 1 },
+  uri: { growth: 9, work: 6 },
+  urid: { growth: 1, work: 1 },
+  base64: { growth: 4, work: 2 },
+  base64d: { growth: 1, work: 1 },
+  csv: { growth: 2, work: 1 },
+  tsv: { growth: 2, work: 1 },
+  sh: { growth: 4, work: 1 },
+};
+// What a format may write for one cell or value besides its characters:
+// quotes, a separator, or a number.
+const PER_VALUE = 24;
+
+function chargeFormat(name: string, characters: number, values = 1): void {
+  const cost = FORMAT_COSTS[name];
+  if (!cost) return;
+  chargeAllocation(sizeOfString(characters * cost.growth + values * PER_VALUE));
+  chargeWork(Math.ceil(characters * cost.work));
+}
+
+// The characters of the strings in a csv, tsv or sh row.
+function rowCharacters(value: unknown): [number, number] {
+  const values = Array.isArray(value) ? value : [value];
+  let characters = 0;
+  for (const entry of values) {
+    if (typeof entry === 'string') characters += entry.length;
+  }
+  return [characters, values.length];
+}
 
 const URI_UNRESERVED = /^[A-Za-z0-9\-._~]$/;
 
@@ -123,27 +161,39 @@ function formatShellValue(value: unknown): string {
 }
 
 function formatterFor(name: string): ((value: unknown) => string) | undefined {
-  switch (name.startsWith('@') ? name.slice(1) : name) {
+  const format = name.startsWith('@') ? name.slice(1) : name;
+  // Formats the text form of the value, charged for its length first.
+  const text = (encode: (text: string) => string) => (value: unknown) => {
+    const input = toString(value);
+    chargeFormat(format, input.length);
+    return encode(input);
+  };
+  // Formats a row, charged for the strings in it first.
+  const row = (encode: (value: unknown) => string) => (value: unknown) => {
+    chargeFormat(format, ...rowCharacters(value));
+    return encode(value);
+  };
+  switch (format) {
     case 'text':
       return (value) => toString(value);
     case 'json':
       return (value) => jsonEncode(value);
     case 'html':
-      return (value) => escapeHtml(toString(value));
+      return text(escapeHtml);
     case 'uri':
-      return (value) => percentEncode(toString(value));
+      return text(percentEncode);
     case 'urid':
-      return (value) => percentDecode(toString(value));
+      return text(percentDecode);
     case 'csv':
-      return (value) => formatTabularValue(value, 'csv');
+      return row((value) => formatTabularValue(value, 'csv'));
     case 'tsv':
-      return (value) => formatTabularValue(value, 'tsv');
+      return row((value) => formatTabularValue(value, 'tsv'));
     case 'sh':
-      return (value) => formatShellValue(value);
+      return row(formatShellValue);
     case 'base64':
-      return (value) => encodeBase64(toString(value));
+      return text(encodeBase64);
     case 'base64d':
-      return (value) => decodeBase64(toString(value));
+      return text(decodeBase64);
     default:
       return undefined;
   }
