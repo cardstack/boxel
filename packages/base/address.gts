@@ -182,6 +182,8 @@ class Edit extends Component<typeof AddressField> {
         /* the app's full control size, as the country picker has */
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
+        /* the default field edit template's gap between parts */
+        --pretui-fieldset-gap: var(--boxel-sp-lg);
       }
       .part {
         justify-self: stretch;

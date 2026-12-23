@@ -4653,6 +4653,36 @@ module('Integration | card-basics', function (hooks) {
         .containsText('Lakeside', 'and shows its computed value');
     });
 
+    test('the address edit form spaces its parts as the default field edit template does', async function (assert) {
+      class Pair extends FieldDef {
+        @field first = contains(StringField);
+        @field second = contains(StringField);
+      }
+      class Person extends CardDef {
+        @field home = contains(AddressField);
+        @field pair = contains(Pair);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      await renderCard(loader, new Person(), 'edit');
+
+      let spaceBetween = (field: string, a: string, b: string) => {
+        let rect = (part: string) =>
+          document
+            .querySelector(
+              `[data-test-field="${field}"] [data-test-field="${part}"]`,
+            )!
+            .getBoundingClientRect();
+        return rect(b).top - rect(a).bottom;
+      };
+      let defaultGap = spaceBetween('pair', 'first', 'second');
+      assert.true(defaultGap > 0, 'the default template spaces its parts');
+      assert.strictEqual(
+        spaceBetween('home', 'addressLine1', 'addressLine2'),
+        defaultGap,
+        'the address form spaces its parts the same way',
+      );
+    });
+
     test('the amount field reports an amount out of range and keeps its last good value', async function (assert) {
       class Product extends CardDef {
         @field price = contains(AmountWithCurrency);
