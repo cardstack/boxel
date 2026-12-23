@@ -619,7 +619,11 @@ import {
   getFileWithFallbacks,
   type TextFileRef,
 } from './stream.ts';
-import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
+import {
+  TRANSPILE_VERSION,
+  transpileModule,
+  type ModuleCompiler,
+} from './transpile.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
   AnonymousRouteOptions,
@@ -5262,6 +5266,7 @@ export class Realm {
   // in-memory) — the realm then runs the uncoordinated CS-11029 path
   // and writes nothing to the DB cache.
   #transpileCoordinator?: PopulateCoordinator;
+  #moduleCompiler: ModuleCompiler;
   #cardSizeLimitBytes: number;
   #fileSizeLimitBytes: number;
   #audioSizeLimitBytes: number;
@@ -5522,6 +5527,7 @@ export class Realm {
       videoSizeLimitBytes,
       transpileCoordinator,
       transpilerIdentity,
+      moduleCompiler,
       mediaCacheAdapter,
       cardDocumentCache,
       realmFor,
@@ -5565,6 +5571,11 @@ export class Realm {
       // client, is compiled again rather than served. Without it, only
       // `TRANSPILE_VERSION` marks the transpiler.
       transpilerIdentity?: string;
+      // Compiles the realm's modules. The realm server supplies one that
+      // compiles on worker threads, so a large module doesn't hold up every
+      // other request the process is serving. Without it, modules compile on
+      // the calling thread.
+      moduleCompiler?: ModuleCompiler;
       // The MediaCache object store the `_capture/` route streams from.
       // Optional — a process without one configured serves every capture
       // request as an uncaptured miss.
@@ -5637,6 +5648,7 @@ export class Realm {
     );
     this.#realmServerURL = ensureTrailingSlash(realmServerURL);
     this.#transpileCoordinator = transpileCoordinator;
+    this.#moduleCompiler = moduleCompiler ?? transpileModule;
     this.#cardSizeLimitBytes =
       cardSizeLimitBytes ?? DEFAULT_CARD_SIZE_LIMIT_BYTES;
     this.#fileSizeLimitBytes =
@@ -14866,6 +14878,7 @@ export class Realm {
   ): Promise<ModuleTranspileResult> {
     let canonicalPath = this.paths.fileURL(fileRef.path).href;
     let transpiled: string;
+    let importSpecifiers: string[];
     let compileStart = 0;
     try {
       // Force an absolute path so babel's internal path.resolve doesn't depend
@@ -14883,11 +14896,15 @@ export class Realm {
       compileStart = performance.now();
       // The module's exported classes are tagged with its canonical
       // identifier, without the executable extension.
-      transpiled = await transpileJS(source, debugFilename, {
-        moduleIdentifier: trimExecutableExtension(
-          this.#canonicalPaths.fileRRI(fileRef.path),
-        ),
-      });
+      ({ code: transpiled, importSpecifiers } = await this.#moduleCompiler(
+        source,
+        debugFilename,
+        {
+          moduleIdentifier: trimExecutableExtension(
+            this.#canonicalPaths.fileRRI(fileRef.path),
+          ),
+        },
+      ));
     } catch (err: any) {
       // A compile that fails can hold the thread as long as one that
       // succeeds, so it is recorded too. Nothing is recorded when the failure
@@ -14922,9 +14939,9 @@ export class Realm {
 
     // Compute deps once here so callers (L1 write site, L2 persist)
     // reuse them. Carrying the set through the L2 row lets a peer
-    // skip this scan entirely on a cross-process cache hit.
+    // skip this entirely on a cross-process cache hit.
     let dependencyKeys = extractModuleDependencyKeys(
-      transpiled,
+      importSpecifiers,
       fileRef.path,
       this.paths,
       this.#virtualNetwork,
@@ -14941,14 +14958,14 @@ export class Realm {
   }
 
   // Record one real compile: the wall time from the start of the transpile
-  // through the dependency scan of its output, or to the point where the
-  // transpile threw. The transform's parse and generate run on the calling
-  // thread, so for a large module this is about how long the compile kept the
-  // process from answering anything else. It is wall time, though: the
-  // transpile awaits babel, so if babel yields, other work, including a second
-  // compile, can run inside the span. Logged at info when it is long enough to
-  // be felt by other requests. `sourceChars` is the decoded source's length in
-  // UTF-16 code units, not its size on disk.
+  // through the dependency keys of its output, or to the point where the
+  // transpile threw. With the in-process compiler the transform runs on the
+  // calling thread, so for a large module this is about how long the compile
+  // kept the process from answering anything else. With the realm server's
+  // compile threads it is how long the module's request waited, including any
+  // wait for a free thread. Logged at info when it is long enough to be felt.
+  // `sourceChars` is the decoded source's length in UTF-16 code units, not its
+  // size on disk.
   #recordCompile(
     canonicalPath: string,
     sourceChars: number,

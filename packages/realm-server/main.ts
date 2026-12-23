@@ -112,6 +112,7 @@ import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/ind
 import { checkPricingAtStartup } from './lib/pricing.ts';
 import { recordCurrentPricing } from './lib/metered-charge.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { ModuleCompilePool } from './lib/module-compile-pool.ts';
 import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
 import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
@@ -865,6 +866,10 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     );
   }
 
+  // Compiles every mounted realm's modules on worker threads, so a large
+  // module's compile holds up only its own request.
+  let moduleCompilePool = new ModuleCompilePool();
+
   if (SKIP_MODULES_CACHE_CLEAR_ON_STARTUP) {
     log.info('Skipping modules cache clear on startup (opted out via env)');
   } else {
@@ -1017,6 +1022,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
           transpilerIdentity: transpilerId,
+          moduleCompiler: moduleCompilePool.compile,
           cardSizeLimitBytes: sizeLimits.card,
           fileSizeLimitBytes: sizeLimits.file,
           audioSizeLimitBytes: sizeLimits.audio,

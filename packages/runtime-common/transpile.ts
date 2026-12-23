@@ -97,10 +97,46 @@ export const TRANSPILER_PACKAGES = [
   'super-fast-md5',
 ] as const;
 
-// `identity.moduleIdentifier` names the module in its canonical form: the
-// canonical name of the realm that serves it, followed by its path. When
-// given, every exported class is tagged with it (see
-// export-identity-plugin.ts).
+// A compiled module: its code, and the specifier of every `import` and
+// `export … from` declaration in it.
+export interface CompiledModule {
+  code: string;
+  importSpecifiers: string[];
+}
+
+// Compiles a module's source. The realm server supplies one that runs
+// `transpileModule` on a worker thread; everywhere else calls it directly.
+export type ModuleCompiler = (
+  content: string,
+  debugFilename: string,
+  identity?: { moduleIdentifier: string },
+) => Promise<CompiledModule>;
+
+// Records the specifiers of the compiled module's declarations, read off the
+// finished AST so they match the generated code without parsing it again. It
+// is the last plugin, and `post` runs after every plugin's traversal and
+// earlier plugins' `post`, so imports the other plugins removed (type-only
+// ones) or added (the template compiler's) are already settled. Declarations
+// sit only at the top level of a module. `import()` is not one: the loader
+// plugin rewrites every call into `import.meta.loader.import(…)`.
+function importSpecifiersPlugin(specifiers: string[]) {
+  return () => ({
+    post(file: babel.BabelFile) {
+      for (let node of file.ast.program.body) {
+        if (
+          (node.type === 'ImportDeclaration' ||
+            node.type === 'ExportAllDeclaration' ||
+            node.type === 'ExportNamedDeclaration') &&
+          node.source
+        ) {
+          specifiers.push(node.source.value);
+        }
+      }
+    },
+  });
+}
+
+// The compiled code alone.
 export async function transpileJS(
   content: string,
   debugFilename: string,
@@ -108,10 +144,22 @@ export async function transpileJS(
     moduleIdentifier: string;
   },
 ): Promise<string> {
+  return (await transpileModule(content, debugFilename, identity)).code;
+}
+
+// `identity.moduleIdentifier` names the module in its canonical form: the
+// canonical name of the realm that serves it, followed by its path. When
+// given, every exported class is tagged with it (see
+// export-identity-plugin.ts).
+export const transpileModule: ModuleCompiler = async function (
+  content,
+  debugFilename,
+  identity,
+) {
   const contentIsAllWhitespace = content.match(/^\s*$/);
 
   if (contentIsAllWhitespace) {
-    return '';
+    return { code: '', importSpecifiers: [] };
   }
 
   await loadContentTag();
@@ -133,6 +181,7 @@ export async function transpileJS(
     transforms: [scopedCSSTransform],
   };
 
+  let importSpecifiers: string[] = [];
   const transformed = await babel.transformAsync(content, {
     filename: debugFilename,
     compact: false, // this helps for readability when debugging
@@ -150,6 +199,7 @@ export async function transpileJS(
             ],
           ]
         : []),
+      importSpecifiersPlugin(importSpecifiers),
     ],
     highlightCode: false, // Do not output ANSI color codes in error messages so that the client can display them plainly
   });
@@ -158,5 +208,5 @@ export async function transpileJS(
     throw new Error('bug: should never get here');
   }
 
-  return src;
-}
+  return { code: src, importSpecifiers };
+};
