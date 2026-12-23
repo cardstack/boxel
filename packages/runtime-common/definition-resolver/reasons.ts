@@ -212,3 +212,38 @@ function serializerNameReason(
     });
   }
 }
+
+// Markers only a card or field class has.
+const DEFINITION_MARKERS = new Set<UnreadReason>([
+  'field-initializer',
+  'operation-form',
+  'non-literal-serializer',
+  'serializer-override',
+]);
+
+// Whether a class is a card or field definition. A chain that reaches
+// `BaseDef` always is. One that stops anywhere else is usually an ordinary
+// class, such as a component, a command or an error, so it counts only when a
+// class in it has members that belong to a definition; it is then a
+// definition to reject.
+export function isDefinition({ classes, end }: Lineage): boolean {
+  return (
+    end === 'base-def' ||
+    classes.some(
+      ({ ir, cls }) =>
+        cls.form === 'enumField' ||
+        cls.fields.length > 0 ||
+        cls.operations.length > 0 ||
+        cls.primitive === true ||
+        cls.serializerName !== undefined ||
+        (cls.extends.kind === 'unread' &&
+          cls.extends.reason === 'class-factory') ||
+        // Commands have display names too, but they extend a package's class.
+        (end !== 'non-realm' && cls.displayName !== undefined) ||
+        ir.unread.some(
+          ({ reason, span }) =>
+            DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
+        ),
+    )
+  );
+}

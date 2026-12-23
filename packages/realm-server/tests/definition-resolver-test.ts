@@ -546,6 +546,34 @@ export class Card extends CardDef {
       );
     });
 
+    test('follows each helper once, however many others call it', async function (assert) {
+      let names = Array.from({ length: 40 }, (_, i) => `step${i}`);
+      let helpers = names.map(
+        (name, i) =>
+          `export const ${name} = jq\`def ${name}(x): ${
+            i < 2 ? 'x' : `step${i - 1}(x) + step${i - 2}(x)`
+          };\`;`,
+      );
+      let card = await resolveOne(
+        {
+          'a.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+${helpers.join('\n')}
+export class Card extends CardDef {
+  @field size = contains(StringField);
+  @field last = contains(StringField, {
+    computeVia: bxl.with({ ${names.join(', ')} })(jq\`step39(.size)\`),
+  });
+}`,
+        },
+        'a.gts',
+        'Card',
+      );
+      assert.strictEqual(Object.keys(card.helpers).length, 40);
+      assert.deepEqual(card.helpers.step39.calls, ['step37', 'step38']);
+    });
+
     test('rejects a helper cycle across modules on every definition that reaches it', async function (assert) {
       let files = {
         'x.gts': `import { jq } from '@cardstack/bxl';
@@ -604,16 +632,19 @@ export class Child extends Card {}`,
 export const misnamed = jq\`def other(x): x;\`;
 export const clock = fx\`def clock(x): NOW();\`;
 export const fine = jq\`def fine(x): x;\`;
+export const caller = jq\`def caller(x): fine(x);\`;
 export const value = 3;`;
       let interpolated = `import { jq } from '@cardstack/bxl';
 export const filled = jq\`def filled(x): x * ${'${'}2};\`;`;
       let source = `
 ${CARD_API}
 import { bxl, jq } from '@cardstack/bxl';
-import { misnamed, clock, fine, value } from './helpers';
+import Component from '@glimmer/component';
+import { misnamed, clock, fine, caller, value } from './helpers';
 import { filled } from './interpolated';
 import { packaged } from 'some-package';
 class Hidden extends FieldDef {}
+export class Widget extends Component {}
 export class Misnamed extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ misnamed })\`misnamed(1)\` }); }
 export class Clock extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ clock })\`clock(1)\` }); }
 export class Key extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ ok: fine })\`ok(1)\` }); }
@@ -621,6 +652,8 @@ export class Value extends CardDef { @field f = contains(StringField, { computeV
 export class Packaged extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ packaged })\`packaged(1)\` }); }
 export class Filled extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ filled })\`filled(1)\` }); }
 export class Unknown extends CardDef { @field f = contains(StringField, { computeVia: bxl\`fine(1)\` }); }
+export class Omitted extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ caller })\`caller(1)\` }); }
+export class AsWidget extends CardDef { @field f = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Widget }) }); }
 export class As extends CardDef { @field f = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Hidden }) }); }
 export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: bxl(jq\`{}\`, { as: Hidden }) }); }
 `;
@@ -637,6 +670,8 @@ export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: 
         ['Packaged', 'helper-not-one-def', 'a', 'bxl.with({ packaged'],
         ['Filled', 'bxl-interpolation', 'interpolated', 'jq`def filled'],
         ['Unknown', 'unknown-helper', 'a', 'bxl`fine'],
+        ['Omitted', 'unknown-helper', 'a', 'bxl.with({ caller'],
+        ['AsWidget', 'bxl-options', 'a', 'bxl(jq`{}`'],
         ['As', 'bxl-options', 'a', 'bxl(jq`{}`'],
       ]) {
         let reasons = reasonsOf(await resolveOne(files, 'a.gts', name));
@@ -669,6 +704,8 @@ export class Person extends CardDef {
   @field friend = linksTo(() => Person);
   @field pets = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
   @field petCount = contains(StringField, { computeVia: bxl(jq\`.pets | length\`) });
+  @field jsCount = contains(StringField, { computeVia: function () { return this.pets.length; } });
+  @field clock = contains(StringField, { computeVia: bxl\`NOW()\` });
 }
 export class Broken extends CardDef { @field gone = linksTo(Gone); }`,
         'a.gts': `
@@ -682,6 +719,13 @@ export class Plain extends FieldDef {
 export class Policy extends FieldDef {
   @field label = contains(StringField);
   @field holders = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
+}
+export class Slim extends FieldDef {
+  @field label = contains(StringField);
+  @field who = linksTo(() => Person);
+}
+export class Holder extends FieldDef {
+  @field inner = contains(Policy);
 }
 export class Card extends CardDef {
   @field title = contains(StringField);
@@ -701,12 +745,18 @@ export class Card extends CardDef {
   @field whole = contains(StringField, { computeVia: bxl(jq\`.policy | tostring\`) });
   @field entries = contains(StringField, { computeVia: bxl(jq\`[.policy[]] | length\`) });
   @field asPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: Policy }) });
+  @field nested = contains(Holder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: Holder }) });
+  @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
+  @field byRejected = contains(StringField, { computeVia: bxl(jq\`.owner.clock\`) });
   @field unknown = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
   @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
 
   @field inside = contains(StringField, { computeVia: bxl(jq\`.policy.label\`) });
   @field elements = contains(StringField, { computeVia: bxl(jq\`[.policies[]] | length\`) });
   @field wholePlain = contains(StringField, { computeVia: bxl(jq\`.plain | tostring\`) });
+  @field baseComputed = contains(StringField, { computeVia: bxl(jq\`.owner.cardTitle\`) });
+  @field asSlim = contains(Slim, { computeVia: bxl(jq\`{ who: .owner, label: "x" }\`, { as: Slim }) });
+  @field policyAsSlim = contains(Slim, { computeVia: bxl(jq\`.policy\`, { as: Slim }) });
   @field pastPrimitive = contains(StringField, { computeVia: bxl(jq\`.title.anything\`) });
   @field one = contains(StringField, { computeVia: bxl\`Two\` });
   @field two = contains(StringField, { computeVia: bxl\`One\` });
@@ -725,6 +775,9 @@ export class Card extends CardDef {
         ['whole', 'reads-query-field', 'policy.holders'],
         ['entries', 'reads-query-field', 'policy.holders'],
         ['asPolicy', 'reads-query-field', 'policy.holders'],
+        ['nested', 'reads-query-field', 'policy.holders'],
+        ['byJavaScript', 'unresolved-read', 'owner.jsCount'],
+        ['byRejected', 'unresolved-read', 'owner.clock'],
         ['unknown', 'unresolved-read', 'owner.nickname'],
         ['missing', 'unresolved-read', 'broken.gone'],
       ]) {
@@ -741,6 +794,9 @@ export class Card extends CardDef {
         'inside',
         'elements',
         'wholePlain',
+        'baseComputed',
+        'asSlim',
+        'policyAsSlim',
         'pastPrimitive',
         'one',
       ]) {

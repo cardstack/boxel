@@ -1,13 +1,7 @@
 import type { CodeRef } from '../code-ref.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { internFieldDefinitions } from '../intern-field-definitions.ts';
-import type {
-  FieldIR,
-  JsonLike,
-  ModuleIR,
-  Ref,
-  UnreadReason,
-} from '../module-ir/types.ts';
+import type { FieldIR, JsonLike, ModuleIR, Ref } from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
 import { isSerializerName, type SerializerName } from '../serializers/names.ts';
 import {
@@ -26,8 +20,8 @@ import {
 import { FormulaResolver, HelperTable } from './formulas.ts';
 import {
   codeOf,
-  contains,
   fieldTypeReasons,
+  isDefinition,
   isUnread,
   lineageReasons,
   ReasonList,
@@ -390,7 +384,7 @@ class DefinitionResolver {
     );
     for (let [name, { field, owner, type }] of fields) {
       let { ir } = lineage.classes[owner];
-      for (let reason of await this.#formulas.reasons(field, ir, refOf)) {
+      for (let reason of await this.#formulas.reasons(lineage, name)) {
         reasons.add(reason.ir, {
           code: reason.code,
           field: through ?? name,
@@ -478,41 +472,6 @@ function serializerNameOf({ classes }: Lineage): SerializerName | undefined {
   let name = classes.find(({ cls }) => cls.serializerName !== undefined)?.cls
     .serializerName;
   return isSerializerName(name) ? name : undefined;
-}
-
-// Markers only a card or field class has.
-const DEFINITION_MARKERS = new Set<UnreadReason>([
-  'field-initializer',
-  'operation-form',
-  'non-literal-serializer',
-  'serializer-override',
-]);
-
-// Whether a class is a card or field definition. A chain that reaches
-// `BaseDef` always is. One that stops anywhere else is usually an ordinary
-// class, such as a component, a command or an error, so it counts only when a
-// class in it has members that belong to a definition; it is then a
-// definition to reject.
-function isDefinition({ classes, end }: Lineage): boolean {
-  return (
-    end === 'base-def' ||
-    classes.some(
-      ({ ir, cls }) =>
-        cls.form === 'enumField' ||
-        cls.fields.length > 0 ||
-        cls.operations.length > 0 ||
-        cls.primitive === true ||
-        cls.serializerName !== undefined ||
-        (cls.extends.kind === 'unread' &&
-          cls.extends.reason === 'class-factory') ||
-        // Commands have display names too, but they extend a package's class.
-        (end !== 'non-realm' && cls.displayName !== undefined) ||
-        ir.unread.some(
-          ({ reason, span }) =>
-            DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
-        ),
-    )
-  );
 }
 
 // An author may write a `$def` key of their own, holding anything.
