@@ -11,6 +11,7 @@
 
 import type { McpCaller } from './types.ts';
 import {
+  BodyRefused,
   REALM_ACCESS_CALLS,
   isRealmRefusal,
   type CaptureInput,
@@ -21,7 +22,9 @@ import {
   type CreateWorkspaceInput,
   type LintReport,
   type OperationsResults,
+  type Outcome,
   type RealmAccessCall,
+  type RealmRefusal,
   type SourceFile,
   type Workspace,
 } from './realm-access.ts';
@@ -1304,6 +1307,107 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(file.encoding, 'base64');
       assert.strictEqual(file.content, Buffer.from(bytes).toString('base64'));
       assert.strictEqual(file.version, version);
+    };
+    // A body to open, in two chunks, that counts how often it is opened; or
+    // one refused at opening or after its first chunk.
+    let opening = (
+      chunks: Uint8Array[],
+      refusal?: { at: 'open' | 'read'; refused: RealmRefusal },
+    ) => {
+      let opened = { count: 0 };
+      let open = async () => {
+        opened.count++;
+        if (refusal?.at === 'open') {
+          return refusal.refused;
+        }
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent > 0 && refusal?.at === 'read') {
+              controller.error(new BodyRefused(refusal.refused));
+            } else if (sent < chunks.length) {
+              controller.enqueue(chunks[sent++]);
+            } else {
+              controller.close();
+            }
+          },
+        });
+      };
+      return { opened, open };
+    };
+    let binaryFrom = (
+      caller: C,
+      url: string,
+      open: () => Promise<Outcome<ReadableStream<Uint8Array>>>,
+    ) =>
+      harness.access().writeBinary(
+        {
+          url,
+          contentType: 'application/octet-stream',
+          open,
+          writeId: writeIdOf(),
+        },
+        caller,
+      );
+    tests['writeBinary: a body opened for the write is stored as it was read'] =
+      async (assert) => {
+        let { url, writer: caller } = await writer();
+        let target = writtenIn(url, 'blob.bin');
+        let { opened, open } = opening([
+          new Uint8Array([0xff, 0x00]),
+          new Uint8Array([0x01, 0x80]),
+        ]);
+        let written = await binaryFrom(caller, target, open);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        assert.strictEqual(opened.count, 1);
+        let read = await harness.access().readFile({ url: target }, caller);
+        assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+        assert.strictEqual(
+          (read as SourceFile).content,
+          Buffer.from([0xff, 0x00, 0x01, 0x80]).toString('base64'),
+        );
+      };
+    tests[
+      'writeBinary: a caller who may not write the file never opens its body'
+    ] = async (assert) => {
+      let { url, reader, stranger, readOnlyWriter } = await writer();
+      for (let [caller, code] of [
+        [readOnlyWriter, 'ceiling-exceeded'],
+        [reader, 'forbidden'],
+        [stranger, 'forbidden'],
+      ] as const) {
+        let { opened, open } = opening([new Uint8Array([1])]);
+        await refusedAs(
+          assert,
+          binaryFrom(caller, writtenIn(url, 'blob.bin'), open),
+          code,
+        );
+        assert.strictEqual(opened.count, 0, `${code}: the body was not opened`);
+      }
+    };
+    tests[
+      'writeBinary: a body refused at opening or partway through is the answer, and nothing is stored'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      for (let at of ['open', 'read'] as const) {
+        let target = writtenIn(url, 'blob.bin');
+        let refused: RealmRefusal = {
+          refused: at === 'open' ? 'invalid-input' : 'unavailable',
+          message: `the body was refused at ${at}`,
+          next: 'Nothing was written.',
+        };
+        let { open } = opening([new Uint8Array([1]), new Uint8Array([2])], {
+          at,
+          refused,
+        });
+        let answered = await binaryFrom(caller, target, open);
+        assert.deepEqual(answered, refused, `refused at ${at}`);
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: target }, caller),
+          'not-found',
+        );
+      }
     };
   }
 

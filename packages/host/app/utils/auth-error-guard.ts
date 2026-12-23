@@ -156,11 +156,12 @@ export function authErrorEventMiddleware(
   };
 }
 
-// Reports a request to the render only when the session behind it had expired.
-// It is for a request a render can do without, whose other refusals say
-// something about the realms it names and leave the render to carry on. An
-// expired session says nothing about them, and a render that carried on would
-// record the missing answer as the card's own.
+// Reports a request to the render only when the session behind it had expired
+// or been revoked (`sessionExpired`). It is for a request a render can do
+// without, whose other refusals say something about the realms it names and
+// leave the render to carry on. A session that is over says nothing about them,
+// and a render that carried on would record the missing answer as the card's
+// own.
 //
 // `heldSessionExpired` answers for a caller that leaves an expired session off
 // the request. The server then answers for someone who isn't signed in: it may

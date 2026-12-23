@@ -23,7 +23,7 @@ Dialog gets the focus trap, Escape, background inertness and top-layer stacking 
 
 ## Accessibility
 
-Identical to Dialog: APG **Dialog (Modal)**. `showModal()` supplies the dialog role, modality, the focus trap, Escape and inert background. `@label` is the accessible name and the only labelling route. A heading in `<:title>` is not wired through `aria-labelledby`, so pass `@label` as well.
+Identical to Dialog: APG **Dialog (Modal)**. `showModal()` supplies the dialog role, modality, the focus trap, Escape and inert background. The accessible name comes from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
 ## Theming
 
@@ -35,7 +35,7 @@ Identical to Dialog: `--card`, `--foreground`, `--muted-foreground`, `--border`,
 | -------------------------------------- | ----------------------------- |
 | `open` / `opened`                      | `@open`                       |
 | `onCancel` / `onClose`                 | `@onClose` or `@onOpenChange` |
-| `title`                                | `<:title>` plus `@label`      |
+| `title`                                | `<:title>` or `@label`        |
 | `footer` / `onOk`                      | `<:footer>` with Buttons      |
 | `maskClosable` / `closeOnClickOutside` | `@dismissible`                |
 | `Modal.confirm({...})`                 | **AlertDialog**               |

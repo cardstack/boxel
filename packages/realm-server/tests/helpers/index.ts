@@ -809,6 +809,7 @@ async function cloneTestDBFromTemplate(
     if (e?.message?.includes('does not exist')) {
       throw new Error(
         `template database '${templateDatabaseName}' is missing. Run packages/realm-server/tests/scripts/prepare-test-pg.sh first.`,
+        { cause: e },
       );
     }
     throw e;
@@ -3756,7 +3757,7 @@ export async function withIndexProgressHeartbeat<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let beat = async () => {
     let elapsedS = Math.round((Date.now() - startedAt) / 1000);
-    let detail = '';
+    let detail: string;
     try {
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,

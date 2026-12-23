@@ -66,6 +66,7 @@ export function evaluateBxlBare(
         `runtime-bare contains jq core only; ${missingFormula[1]} is a ` +
           `spreadsheet formula. Import from '@cardstack/bxl/runtime' (or the ` +
           `main '@cardstack/bxl' entry) to enable the formula library.`,
+        { cause: error },
       );
     }
     throw error;

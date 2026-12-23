@@ -230,7 +230,10 @@ test('answers each check with what the model does next, the findings last', asyn
   }
 });
 
-test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async () => {
+test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async (t) => {
+  // The check asks the realm to wait for what is left of the budget by the
+  // clock, so the whole budget is left only while the clock stands still.
+  t.mock.timers.enable({ apis: ['Date'] });
   for (let kind of ['card', 'source'] as const) {
     let { asked } = await write({ kind });
     assert.equal(

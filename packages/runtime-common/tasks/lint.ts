@@ -14,6 +14,7 @@ import type {
 import {
   heartbeatJob,
   jobIdentity,
+  LINT_FAILED_RULE_ID,
   LINT_NOT_RUN_RULE_IDS,
   MAX_LINT_SOURCE_BYTES,
 } from '../index.ts';
@@ -478,10 +479,13 @@ export async function lintArgs(
       output: args.source,
       fixed: false,
       messages: [
-        problem(
-          2,
-          `lint-source: lint failed: ${e instanceof Error ? e.message : String(e)}`,
-        ),
+        {
+          ...problem(
+            2,
+            `lint-source: lint failed: ${e instanceof Error ? e.message : String(e)}`,
+          ),
+          ruleId: LINT_FAILED_RULE_ID,
+        },
       ],
     };
   }
