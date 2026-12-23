@@ -158,6 +158,39 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     assert.strictEqual((await download()).status, 429, 'and uses all of it');
   });
 
+  test('counts a published realm as its source does', async function (assert) {
+    // A published realm's own files have no recorded sizes.
+    let source = new URL('/large-source/', testRealmURL.origin).href;
+    await context.dbAdapter.execute(
+      `UPDATE realm_file_meta SET content_size = NULL
+       WHERE realm_url = '${testRealmURL.href}'`,
+    );
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_file_meta (realm_url, file_path, created_at, content_size)
+       VALUES ('${source}', 'a.bin', 1, 850000000)`,
+    );
+    await context.dbAdapter.execute(
+      `DELETE FROM realm_registry WHERE url = '${testRealmURL.href}'`,
+    );
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username, source_url, pinned)
+       VALUES ('${testRealmURL.href}', 'published', '${uuidv4()}', 'owner', '${source}', false)`,
+    );
+    let download = () =>
+      context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href })
+        .buffer(true)
+        .parse(binaryParser);
+
+    assert.strictEqual((await download()).status, 200, 'the first is served');
+    assert.strictEqual(
+      (await download()).status,
+      429,
+      'the second is refused, since each counts as nine of ten',
+    );
+  });
+
   test('limits signed-in callers by where they call from, however many accounts they use', async function (assert) {
     // Each download counts as 30, an account's whole allowance.
     await context.dbAdapter.execute(

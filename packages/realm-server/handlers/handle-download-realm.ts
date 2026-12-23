@@ -300,14 +300,18 @@ export default function handleDownloadRealm({
 }
 
 // How many downloads a realm counts as, from the sizes recorded for its files.
-// A file written before sizes were recorded adds nothing.
+// A file written before sizes were recorded adds nothing. Publishing copies
+// files without recording sizes, so a published realm counts as its source does.
 async function downloadCost(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<number> {
   let [row] = (await query(dbAdapter, [
-    'SELECT COALESCE(SUM(content_size), 0) AS bytes FROM realm_file_meta WHERE realm_url =',
+    'SELECT COALESCE(SUM(content_size), 0) AS bytes FROM realm_file_meta WHERE realm_url = COALESCE((SELECT source_url FROM realm_registry WHERE url =',
     param(realmURL),
+    '),',
+    param(realmURL),
+    ')',
   ])) as { bytes: string | number }[];
   return Math.max(1, Math.ceil(Number(row.bytes) / BYTES_PER_DOWNLOAD));
 }
