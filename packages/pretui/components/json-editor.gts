@@ -185,13 +185,30 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * `undefined` before they type. An empty string is a deleted draft, which
    * the textarea's own undo can bring back. */
   @tracked private draft: string | undefined = undefined;
+  /** The `@json` and `@value` the draft was typed over. Not tracked: it is
+   * set with the draft, and `typed` compares it with the args it reads. */
+  private draftOver: { json: string | undefined; value: unknown } | undefined;
+  /** The draft counts only for the `@json` it was typed over. */
+  private get typed(): string | undefined {
+    // Read first, always: `draftOver` isn't tracked, so `draft` is what
+    // re-runs this once the reader types.
+    const draft = this.draft;
+    const over = this.draftOver;
+    return over !== undefined && over.json === this.args.json && over.value === this.args.value ? draft : undefined;
+  }
+  /** The box going away, or a new `@json` or `@value` under it, ends the
+   * draft for good, so a later return to the old value doesn't bring it back.
+   * The args are read so that a change to either re-runs the modifier. */
+  endDraft = modifier((_el: Element, [_json, _value]: [string | undefined, unknown]) => () => {
+    this.draftOver = undefined;
+  });
   /** Set on blur only — a half-typed `{` is not an error while you type. */
   @tracked private draftIssue: string | undefined = undefined;
   get seedText(): string {
-    return this.draft ?? this.unparsed?.text ?? '';
+    return this.typed ?? this.unparsed?.text ?? '';
   }
   get seedIssue(): string | undefined {
-    return this.draftIssue ?? (this.draft === undefined ? this.unparsed?.message : undefined);
+    return this.typed === undefined ? this.unparsed?.message : this.draftIssue;
   }
   /** An edit emptied the document while focus was in the grid, which is
    * about to unmount; focus follows to the paste box, or to Undo when
@@ -229,6 +246,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
 
   seedInput = (text: string): void => {
     this.draft = text;
+    this.draftOver = { json: this.args.json, value: this.args.value };
     this.draftIssue = undefined;
     if (text.trim() === '') {
       return;
@@ -254,17 +272,13 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
 
   private readSeed = (): void => {
     this.focusSeed = false;
-    // Nothing typed, so nothing to read: `@json`'s own error stays its own.
-    if (this.draft === undefined) {
+    // Nothing typed over this `@json`, so nothing to read: `@json`'s own
+    // error stays its own, and a newer `@json` replaces the draft.
+    const typed = this.typed;
+    if (typed === undefined) {
       return;
     }
-    // The box went away under the draft, as when `@json` loads a document.
-    if (this.showTree || !this.showSeedInput) {
-      this.draft = undefined;
-      this.draftIssue = undefined;
-      return;
-    }
-    const text = this.draft.trim();
+    const text = typed.trim();
     if (text === '') {
       // An emptied repair box shows `@json` again: the caller still holds it.
       this.draft = undefined;
@@ -298,7 +312,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * deleted it all, the textarea's own undo applies. */
   seedKeydown = (event: Event): void => {
     const ev = event as KeyboardEvent;
-    if (this.draft === undefined && this.seedText === '' && (ev.metaKey || ev.ctrlKey) && (ev.key === 'z' || ev.key === 'Z')) {
+    if (this.typed === undefined && this.seedText === '' && (ev.metaKey || ev.ctrlKey) && (ev.key === 'z' || ev.key === 'Z')) {
       ev.preventDefault();
       if (ev.shiftKey) {
         this.redo();
@@ -351,7 +365,8 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   focusUndo = (hasEmptyBlock: boolean): boolean => hasEmptyBlock && this.focusSeed;
 
   /** A pressed Undo or Redo that disables itself would drop focus to the
-   * page; it goes to the first row, or the paste box when blank. */
+   * page; it goes back to the row that had it (the first row if that one is
+   * gone), or to the paste box when blank. */
   onUndoPress = (event: Event): void => {
     const held = document.activeElement === event.currentTarget;
     this.undo();
@@ -370,7 +385,6 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     if (isEmptyContainer(this.doc)) {
       this.focusSeed = this.showSeedInput;
     } else {
-      this.focusId = undefined;
       this.navigating = true;
     }
   }
@@ -931,6 +945,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
             {{on 'blur' this.seedBlur}}
             {{on 'keydown' this.seedKeydown}}
             {{focusWhen this.focusSeed}}
+            {{this.endDraft @json @value}}
             data-test-pretui-json-seed
           />
         </div>

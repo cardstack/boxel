@@ -811,6 +811,25 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
     assert.strictEqual(seed.getAttribute('aria-invalid'), null, 'and not marked invalid');
   });
 
+  test('a draft left in the paste box counts only for the @json it was typed over', async function (assert) {
+    const state = new Harness();
+    state.json = '';
+    await render(<template><JsonEditor @json={{state.json}} @onChange={{state.onChange}} /></template>);
+    await fillIn('[data-test-pretui-json-seed]', '{"x":');
+    await blurSeed();
+    state.json = '{"loaded":1}';
+    await settled();
+    state.json = '';
+    await settled();
+    const seed = () => document.querySelector('[data-test-pretui-json-seed]') as HTMLTextAreaElement;
+    assert.strictEqual(seed().value, '', 'a blank @json after a loaded one gets an empty box');
+    assert.strictEqual(seed().getAttribute('aria-invalid'), null, 'with no error');
+    state.json = '{"other":1,}';
+    await settled();
+    assert.strictEqual(seed().value, '{"other":1,}', 'a later @json that does not parse shows its own text');
+    assert.strictEqual(state.lastJson, undefined, 'and nothing was emitted');
+  });
+
   test('closing the editor with a number in the paste box neither throws nor emits', async function (assert) {
     const state = new Harness();
     const toggle = new Toggle();
@@ -1050,6 +1069,43 @@ module('Pretui | JsonTree + JsonEditor render', function (hooks) {
       assert.strictEqual(document.activeElement?.getAttribute('role'), 'row', 'and so does Redo');
     });
   }
+
+  test('an Undo that disables itself returns focus to the row that had it, where the reader left it', async function (assert) {
+    const state = new Harness();
+    const doc: Record<string, number> = {};
+    for (let i = 0; i < 80; i++) {
+      doc[`k${i}`] = i;
+    }
+    state.json = JSON.stringify(doc);
+    await render(
+      <template><JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}} /></template>,
+    );
+    const grid = () => document.querySelector('[role="treegrid"]') as HTMLElement;
+    const row = (key: string) =>
+      rows('[role="row"]').find((r) => r.querySelector('[data-json-cell="key"]')?.textContent?.trim() === key);
+    // A fixed height so the list scrolls whatever styles the test page has.
+    grid().style.cssText = 'max-height: 10rem; overflow: auto';
+    await focus(row('k60') as HTMLElement);
+    const id = row('k60')?.getAttribute('data-json-id');
+    await click(row('k60')?.querySelector('[data-json-action="remove"]') as HTMLElement);
+    const scrolled = grid().scrollTop;
+    assert.true(scrolled > 0, 'the list is scrolled down');
+    await click('[data-test-pretui-json-undo]');
+    assert.strictEqual(document.activeElement?.getAttribute('data-json-id'), id, 'focus is back on k60');
+    assert.strictEqual(grid().scrollTop, scrolled, 'and the list did not scroll');
+  });
+
+  test('an Undo that disables itself after its row is gone focuses the first row', async function (assert) {
+    const state = new Harness();
+    state.json = '{"a":1,"b":2}';
+    await render(
+      <template><JsonEditor @json={{state.json}} @expandAll={{true}} @onChange={{state.onChange}} /></template>,
+    );
+    // Adding gives focus to the new row; undo removes it.
+    await click('[data-json-action="add"]');
+    await click('[data-test-pretui-json-undo]');
+    assert.strictEqual(document.activeElement, document.querySelector('[role="row"]'));
+  });
 
   test('a Redo that empties the document and disables itself moves focus into the paste box', async function (assert) {
     const state = new Harness();
