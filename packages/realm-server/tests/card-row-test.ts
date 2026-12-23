@@ -410,7 +410,10 @@ export class Report extends Paper {}
     });
   });
 
-  test('spells links from a card in a realm with a prefix', async function (assert) {
+  // The file's spelling, which is what the browser stores for a link it didn't
+  // load. For one it loaded, the browser stores the target's own id, so
+  // `../themes/dark` would be `@cardstack/catalog/themes/dark`.
+  test('spells links from a card in a realm with a prefix as its file does', async function (assert) {
     let themeOf = async (reference: string) => {
       let { serialized } = await computeCardRow({
         ...inputFor(

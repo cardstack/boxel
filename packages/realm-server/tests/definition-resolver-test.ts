@@ -579,6 +579,76 @@ export class Clean extends CardDef {
       );
     });
 
+    test('rejects every definition of a module that gives a platform function another name', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+const stored = field;
+export class Contact extends CardDef {
+  @stored email = contains(StringField);
+}
+`,
+        'b.gts': `
+${CARD_API}
+import { Contact } from './a';
+export class Customer extends Contact {}
+export class Order extends CardDef {
+  @field contact = linksTo(Contact);
+}
+`,
+      };
+      let contact = await resolveOne(files, 'a.gts', 'Contact');
+      assert.false('email' in contact.fields, 'the parser misses the field');
+      let [reason, ...others] = reasonsOf(contact);
+      assert.deepEqual(others, []);
+      assert.strictEqual(reason.code, 'platform-name-not-static');
+      assert.strictEqual(textAt(files['a.gts'], reason), 'field');
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'b.gts', 'Customer')).map(
+          ({ code, at }) => [code, at],
+        ),
+        [
+          [
+            'platform-name-not-static',
+            { module: rri(`${REALM}a`), name: 'Contact' },
+          ],
+        ],
+        'one that inherits from it is missing the field too',
+      );
+      assert.deepEqual(
+        (await resolveOne(files, 'b.gts', 'Order')).translation,
+        { status: 'authored' },
+        'one that links to it is not',
+      );
+    });
+
+    test('rejects for a marker over a display name and an icon whatever is declared again', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+import enumField from '@cardstack/base/enum';
+import { config } from './config';
+import Icon from '@cardstack/boxel-icons/flag';
+const Tone = enumField(StringField, { ...config });
+export class Named extends Tone { static displayName = 'Named'; }
+export class Drawn extends Tone { static icon = Icon; }
+export class Both extends Tone { static displayName = 'Both'; static icon = Icon; }
+`,
+        'config.ts': `export const config = {};`,
+      };
+      let codes = async (name: string) =>
+        reasonsOf(await resolveOne(files, 'a.gts', name)).map(
+          ({ code }) => code,
+        );
+      assert.deepEqual(await codes('Named'), ['non-literal-display-name']);
+      assert.deepEqual(await codes('Drawn'), ['non-literal-display-name']);
+      assert.deepEqual(
+        await codes('Both'),
+        ['non-literal-display-name'],
+        "`displayNames` still holds the ancestor's",
+      );
+    });
+
     test('gives an error for what cannot be built, and still builds the rest', async function (assert) {
       let files = {
         'a.gts': `

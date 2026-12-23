@@ -116,6 +116,7 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       'awesome-phonenumber',
       'content-tag',
       'date-fns',
+      'ember-source',
       'ethers',
       'super-fast-md5',
     ],
