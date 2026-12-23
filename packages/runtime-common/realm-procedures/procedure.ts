@@ -55,7 +55,7 @@ import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
 import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
-import type { LintArgs, LintResult } from '../tasks/lint.ts';
+import type { LintResult } from '../tasks/lint.ts';
 import type {
   CardCreateDocument,
   CardWritten,
@@ -298,8 +298,14 @@ export interface RealmProcedureHost {
   // instance for the URL.
   cardDependencies(url: URL): Promise<string[]>;
   // Lints and autofixes a module's source under its file name, as the
-  // realm's lint job does, or as the adapter's `lintStub` does in a test.
-  lint(args: Required<LintArgs>): Promise<LintResult>;
+  // realm's lint job does, or as the adapter's `lintStub` does in a test. The
+  // modules it imports are read as `readAs` may read them
+  // (`LintArgs.imports`), and not at all without it.
+  lint(args: {
+    source: string;
+    filename: string;
+    readAs?: string;
+  }): Promise<LintResult>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;

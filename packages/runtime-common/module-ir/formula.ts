@@ -26,6 +26,9 @@ export function readComputeVia(
     return ctx.marker('platform-name-not-static', node);
   }
   if (node.type === 'TaggedTemplateExpression') {
+    if (isAlias(node.tag, ctx)) {
+      return ctx.marker('bxl-string-form', node);
+    }
     let withRefs = withOf(node.tag, ctx);
     if (withRefs === undefined) {
       return ctx.marker('js-compute', value);
@@ -39,7 +42,7 @@ export function readComputeVia(
     return formula('tag', rawText(node.quasi), withRefs, undefined, node);
   }
   if (node.type === 'CallExpression') {
-    if (isStringFormCallee(node.callee, ctx)) {
+    if (isAlias(node.callee, ctx)) {
       return ctx.marker('bxl-string-form', node);
     }
     let withRefs = withOf(node.callee, ctx);
@@ -173,8 +176,8 @@ function helperRefOf(node: t.Node, ctx: ReaderContext): Ref | undefined {
     : ctx.localHelper(node);
 }
 
-// `bxl('…')` and the `expression` and `expr` aliases.
-function isStringFormCallee(callee: t.Node, ctx: ReaderContext): boolean {
+// The `expression` and `expr` aliases of `bxl`, called or used as a tag.
+function isAlias(callee: t.Node, ctx: ReaderContext): boolean {
   let name = ctx.platform.of(callee);
   return (
     name?.module === 'bxl' &&

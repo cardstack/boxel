@@ -198,6 +198,7 @@ import { createWorkspace, deleteWorkspace } from '../lib/workspaces';
 import {
   groupLintIssues,
   isDefinitionSyntaxIssue,
+  lintFilenameOf,
 } from '../utils/lint-formatting';
 import { pruneEmptyQueryParts } from '../utils/search/prune-empty-query';
 
@@ -5786,10 +5787,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
   ): Promise<string | undefined> {
     let issues: string[] = [];
     if (options?.lint !== false && /\.(gts|ts)$/.test(url)) {
+      let realm = this.realm.realmOf(rri(url))!;
       let lint = await new LintAndFixTool(this.toolContext).execute({
-        realm: this.realm.realmOf(rri(url))!,
+        realm,
         fileContent: content,
-        filename: new URL(url).pathname.split('/').pop() || 'input.gts',
+        filename: lintFilenameOf(url, realm),
       });
       let errors = (lint.lintErrors ?? []).filter(
         (issue) => !isDefinitionSyntaxIssue(issue),

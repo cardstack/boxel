@@ -13,7 +13,6 @@ import {
   trimExecutableExtension,
   visibilityOf,
   type CacheScope,
-  type DBAdapter,
   type DefinitionBuilder,
   type DefinitionBuildRequest,
   type DefinitionBuildResult,
@@ -64,11 +63,12 @@ interface Realms {
   access: Map<string, Promise<boolean>>;
 }
 
-interface NodeDefinitionsArgs {
-  dbAdapter: DBAdapter;
-  virtualNetwork: VirtualNetwork;
-  matrixServerName: string;
-  getAuthedFetch: TaskArgs['getAuthedFetch'];
+type RealmModulesArgs = Pick<
+  TaskArgs,
+  'dbAdapter' | 'virtualNetwork' | 'matrixServerName' | 'getAuthedFetch'
+>;
+
+interface NodeDefinitionsArgs extends RealmModulesArgs {
   indexerVersion: string;
   // Reads the platform's icon modules, which are files of this repository.
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
@@ -81,13 +81,13 @@ interface NodeDefinitionsArgs {
 // realms import it, and an IR is never stale: the source is read each time to
 // learn its hash. Nothing outside the Node builder reads an IR, so it is not
 // stored in the `modules` table.
-class RealmModules {
-  #args: NodeDefinitionsArgs;
+export class RealmModules {
+  #args: RealmModulesArgs;
   #realms: Promise<Realms> | undefined;
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
 
-  constructor(args: NodeDefinitionsArgs) {
+  constructor(args: RealmModulesArgs) {
     this.#args = args;
   }
 

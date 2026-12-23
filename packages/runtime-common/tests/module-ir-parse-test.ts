@@ -1608,6 +1608,28 @@ export class Order extends CardDef {
     ]);
   },
 
+  'marks an alias of bxl as bxl-string-form, called or used as a tag': async (
+    assert,
+  ) => {
+    let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import { expr, expression as e } from '@cardstack/bxl';
+import NumberField from '@cardstack/base/number';
+
+export class Line extends CardDef {
+  @field a = contains(NumberField, { computeVia: e('Price * 2') });
+  @field b = contains(NumberField, { computeVia: e\`Price * 3\` });
+  @field c = contains(NumberField, { computeVia: expr\`Price * 4\` });
+}
+`;
+    let ir = await parseModuleIR('https://realm/line.gts', source);
+    assert.deepEqual(
+      ir.classes[0].fields.map((f) => f.options.computeVia),
+      ["e('Price * 2')", 'e`Price * 3`', 'expr`Price * 4`'].map((formula) =>
+        unread('bxl-string-form', at(source, formula)),
+      ),
+    );
+  },
+
   "reads the module's own exported helpers declared above a formula": async (
     assert,
   ) => {

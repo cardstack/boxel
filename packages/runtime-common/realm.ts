@@ -27120,7 +27120,11 @@ export class Realm {
   // Lints a module's source as the realm's lint job does. ESLint does not run
   // well in a browser, so a test adapter can stand in for the job
   // (`RealmAdapter.lintStub`).
-  async #lint({ source, filename }: Required<LintArgs>): Promise<LintResult> {
+  async #lint({
+    source,
+    filename,
+    readAs,
+  }: Parameters<RealmProcedureHost['lint']>[0]): Promise<LintResult> {
     if (this.#adapter.lintStub) {
       return await this.#adapter.lintStub({ source, filename });
     }
@@ -27129,7 +27133,13 @@ export class Realm {
       concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
       timeout: 30,
       priority: userInitiatedPriority,
-      args: { source, filename } satisfies LintArgs,
+      args: {
+        source,
+        filename,
+        ...(readAs === undefined
+          ? {}
+          : { imports: { realmURL: this.url, readAs } }),
+      } satisfies LintArgs,
     });
     return await job.done;
   }

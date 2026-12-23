@@ -58,6 +58,7 @@ import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import LintAndFixTool from '@cardstack/host/tools/lint-and-fix';
 import { applyBoxelFormatting } from '@cardstack/host/utils/editor/boxel-formatter';
+import { lintFilenameOf } from '@cardstack/host/utils/lint-formatting';
 
 import BinaryFileInfo from './binary-file-info';
 
@@ -619,7 +620,7 @@ export default class CodeEditor extends Component<Signature> {
       await applyBoxelFormatting({
         lintAndFix: (input) => lintCommand.execute(input),
         realm: readyFile.realmURL,
-        filename: readyFile.name,
+        filename: lintFilenameOf(readyFile.url, readyFile.realmURL),
         fileContent: content,
         editor: this.monacoService.editor,
         model,
