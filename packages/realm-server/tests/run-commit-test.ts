@@ -5,9 +5,11 @@ import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
 import { readAutomationRunReport } from '@cardstack/runtime-common/automation-manual-runs';
 import {
+  Deferred,
   finishAutomationRun,
   getAutomationRun,
   insertPermissions,
+  REALM_FILE_CHANGES_CHANNEL,
   startAutomationRunAttempt,
 } from '@cardstack/runtime-common';
 import type { Realm } from '@cardstack/runtime-common';
@@ -27,6 +29,7 @@ import {
   realmSecretSeed,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
+import { recordFileTraffic } from '../lib/file-traffic.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { nodeStreamToBuffer } from '../stream.ts';
 
@@ -186,6 +189,79 @@ module(basename(import.meta.filename), function (hooks) {
     ))!;
     return response.status;
   }
+
+  test('the files a run’s calls read and its commit writes count as its automation’s file traffic, and a person’s don’t', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    await dbAdapter.execute(
+      `INSERT INTO automations (automation_id, realm, payer, caps_snapshot, scheduled_since)
+       VALUES ($1, $2, $3, '{}'::jsonb, now())`,
+      { bind: [run.automationId, run.realm, OWNER] },
+    );
+    let traffic = async () => {
+      await recordFileTraffic(dbAdapter);
+      let [row] = (await dbAdapter.execute(
+        `SELECT COALESCE(SUM(read_bytes), 0)::float AS read,
+           COALESCE(SUM(written_bytes), 0)::float AS written
+         FROM automation_file_traffic_days WHERE automation_id = $1`,
+        { bind: [run.automationId] },
+      )) as { read: number; written: number }[];
+      return row;
+    };
+
+    await read(session(), 'notes.txt');
+    assert.deepEqual(await traffic(), { read: 0, written: 0 });
+
+    assert.strictEqual((await read(token, 'notes.txt')).status, 200);
+    let afterRead = await traffic();
+    assert.true(
+      afterRead.read >= 32 * 1024,
+      `the run's read of a file's contents counts: ${afterRead.read}`,
+    );
+    assert.strictEqual(afterRead.written, 0);
+
+    assert.strictEqual(await stage(token, 'new.txt', 'from the run'), 204);
+    let committed = await commit(token);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    let afterCommit = await traffic();
+    assert.true(
+      afterCommit.written >= 32 * 1024,
+      `the commit's write of a file's contents counts: ${afterCommit.written}`,
+    );
+  });
+
+  test('a commit names its run to the other instances, which count their refreshes for it', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let heard: string[] = [];
+    let named = new Deferred<void>();
+    let subscription = await dbAdapter.subscribe(
+      REALM_FILE_CHANGES_CHANNEL,
+      ({ payload }) => {
+        heard.push(payload ?? '');
+        if (payload === `${realm.url}:new.txt`) {
+          named.fulfill();
+        }
+      },
+    );
+    try {
+      assert.strictEqual(await stage(token, 'new.txt', 'from the run'), 204);
+      assert.strictEqual((await commit(token)).status, 200);
+      await named.promise;
+      assert.true(
+        heard.includes(`${run.id} ${realm.url}:new.txt`),
+        heard.join('\n'),
+      );
+    } finally {
+      await subscription.unsubscribe();
+    }
+  });
 
   test('a commit removes each file the run staged the removal of, in the same batch as its writes', async function (assert) {
     let { token, run } = await createAutomationRunToken(
