@@ -1,6 +1,6 @@
 {
   "name": "@cardstack/bxl",
-  "version": "0.7.0-unstable.25",
+  "version": "0.7.0-unstable.26",
   "description": "Boxel Expression Language: readable syntax, linter, formatter, and sandboxed evaluator that compiles to canonical jq.",
   "keywords": [
     "bxl",
@@ -88,6 +88,7 @@
   "dependencies": {
     "bessel": "catalog:",
     "jstat": "catalog:",
+    "re2js": "catalog:",
     "validator": "catalog:"
   },
   "devDependencies": {

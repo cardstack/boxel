@@ -2,11 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { existsSync, readFileSync } from 'fs';
 import { basename } from 'path';
-import {
-  analyzeBxlFormula,
-  BXL_FORMULA_VIOLATION_CODES,
-  type BxlFormulaSource,
-} from '@cardstack/bxl';
+import { BXL_FORMULA_VIOLATION_CODES } from '@cardstack/bxl';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import {
@@ -16,14 +12,14 @@ import {
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import {
   unreadReasons,
-  type FormulaIR,
   type ModuleIR,
 } from '@cardstack/runtime-common/module-ir/types';
+import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 
 // The authoring reference has one entry for each reason code (ADR 066 §1.12).
-// This holds it to the parser, the resolver and the BXL analysis: every code
-// has an entry, every entry has a code, and every example does what the doc
-// says it does.
+// This holds it to the parser and the resolver, which runs the BXL analysis:
+// every code has an entry, every entry has a code, and every example does what
+// the doc says it does.
 
 const doc = readFileSync(
   new URL('../../../docs/card-definition-syntax.md', import.meta.url),
@@ -34,8 +30,6 @@ const ALL_CODES: string[] = [
   ...unreadReasons,
   ...resolverReasons,
   ...BXL_FORMULA_VIOLATION_CODES,
-  // ADR 066 §1.9 gives the resolver this one, which it doesn't report yet.
-  'helper-name-mismatch',
 ];
 
 interface Example {
@@ -113,9 +107,8 @@ const { entries, others } = readDoc(doc);
 const REALM = 'https://realm.example/';
 const BASE_REALM = '@cardstack/base/';
 
-// The codes an example gives, from the parser, the resolver, and the analysis
-// of its helpers and of each formula with the helpers it names. `resolver` holds
-// the resolver's alone.
+// The codes an example gives, from the parser and the resolver. `resolver`
+// holds the resolver's alone.
 async function codesIn({ line, modules }: Example) {
   if (modules.size === 0) {
     throw new Error(`line ${line}: an example with no code block`);
@@ -132,59 +125,12 @@ async function codesIn({ line, modules }: Example) {
   let resolver = new Set<string>();
   for (let ir of irs.values()) {
     ir.unread.forEach(({ reason }) => codes.add(reason));
-    if (ir.helpers.some(({ exported, defName }) => exported !== defName)) {
-      codes.add('helper-name-mismatch');
-    }
     for (let code of await resolverCodes(ir, irs)) {
       codes.add(code);
       resolver.add(code);
     }
-    // A module's helpers may call each other, so they are checked together.
-    analyzeBxlFormula({
-      mode: 'jq',
-      source: '.',
-      with: Object.fromEntries(
-        ir.helpers.map(({ defName, mode, source }) => [
-          defName,
-          { mode, source },
-        ]),
-      ),
-    }).violations.forEach(({ code }) => codes.add(code));
-    for (let { fields } of ir.classes) {
-      for (let { options } of fields) {
-        if (options.computeVia && 'source' in options.computeVia) {
-          analyzeBxlFormula(
-            formulaSource(options.computeVia, ir, irs),
-          ).violations.forEach(({ code }) => codes.add(code));
-        }
-      }
-    }
   }
   return { codes: [...codes].sort(), resolver };
-}
-
-function formulaSource(
-  formula: FormulaIR,
-  ir: ModuleIR,
-  irs: Map<string, ModuleIR>,
-): BxlFormulaSource {
-  let helpers: BxlFormulaSource['with'] = {};
-  for (let [key, ref] of Object.entries(formula.with)) {
-    let source =
-      ref.kind === 'local' ? ir : irs.get(ref.specifier.replace('./', ''));
-    let exported =
-      ref.kind === 'local'
-        ? ref.name
-        : ref.kind === 'import'
-          ? ref.imported
-          : ref.member;
-    let helper = source?.helpers.find((h) => h.exported === exported);
-    if (!helper) {
-      throw new Error(`no helper ${exported} for ${key}`);
-    }
-    helpers[key] = { mode: helper.mode, source: helper.source };
-  }
-  return { mode: formula.mode, source: formula.source, with: helpers };
 }
 
 async function resolverCodes(
@@ -201,6 +147,7 @@ async function resolverCodes(
         ? await baseModule(identifier.slice(BASE_REALM.length))
         : 'non-realm';
     },
+    lookupIconModuleIR: lookupPlatformIconModuleIR,
     lowerOperations:
       lowerOperationDeclarations as ResolverContext['lowerOperations'],
   });
@@ -286,9 +233,7 @@ module(basename(import.meta.filename), function () {
         assert.deepEqual(codes, [code], `line ${example.line}`);
         // Node indexes what the resolver accepts, so it has to reject what the
         // parser marks.
-        if ((unreadReasons as readonly string[]).includes(code)) {
-          assert.true(resolver.has(code), `line ${example.line}: resolver`);
-        }
+        assert.true(resolver.has(code), `line ${example.line}: resolver`);
       }
     });
   }

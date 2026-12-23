@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "b24926be7b5e69c2df2024949b53feeaea4f03d5",
+  "revision": "341bb9b00a0b6b56905cf3249d19bf6cd4368424",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
@@ -61,7 +61,9 @@
       "key-grant-rejection-test",
       "key-limits-test",
       "key-usage-test",
+      "mcp-create-cards-test",
       "mcp-files-and-schema-test",
+      "mcp-update-cards-test",
       "oauth-connections-test",
       "policy-share-audit-test",
       "published-realm-shared-key-test",

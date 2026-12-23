@@ -14,15 +14,14 @@ module(basename(import.meta.filename), function () {
   });
 
   test('refresh lists every ancestor, root first', async function (assert) {
-    let listed: string[] = [];
+    let read: string[] = [];
     let refresher = new DirectoryViewRefresher(async (dir) => {
-      listed.push(dir);
-      return [];
+      read.push(dir);
     });
 
     await refresher.refresh('PersonCard/nested/bob.json');
 
-    assert.deepEqual(listed, ['', 'PersonCard', 'PersonCard/nested']);
+    assert.deepEqual(read, ['', 'PersonCard', 'PersonCard/nested']);
   });
 
   test('concurrent refreshes of one directory never overlap listings and coalesce into fewer listings than refreshes', async function (assert) {
@@ -37,7 +36,6 @@ module(basename(import.meta.filename), function () {
       // A listing takes a round trip; every refresh below arrives during it.
       await new Promise((r) => setTimeout(r, 5));
       inFlight.set(dir, now - 1);
-      return [];
     });
 
     // Five notifications for files in the same directory arrive at once (a
@@ -62,7 +60,7 @@ module(basename(import.meta.filename), function () {
     assert.strictEqual(
       count(''),
       2,
-      'root listed once, then one follow-up for the four that arrived during it',
+      'root read once, then one follow-up for the four that arrived during it',
     );
     let dirBounded = count('PersonCard') <= 3;
     assert.true(
@@ -75,7 +73,7 @@ module(basename(import.meta.filename), function () {
     assert.deepEqual(
       calls,
       ['', 'PersonCard'],
-      'after everything settles a new refresh lists again',
+      'after everything settles a new refresh reads them again',
     );
   });
 
@@ -83,8 +81,8 @@ module(basename(import.meta.filename), function () {
     let resolvers: Array<() => void> = [];
     let refresher = new DirectoryViewRefresher(
       (_dir) =>
-        new Promise<string[]>((resolve) => {
-          resolvers.push(() => resolve([]));
+        new Promise<void>((resolve) => {
+          resolvers.push(() => resolve());
         }),
     );
     let started = () => resolvers.length;
@@ -113,20 +111,19 @@ module(basename(import.meta.filename), function () {
   });
 
   test('one ancestor failing does not stop the rest of the chain', async function (assert) {
-    let listed: string[] = [];
+    let read: string[] = [];
     let refresher = new DirectoryViewRefresher(async (dir) => {
-      listed.push(dir);
+      read.push(dir);
       if (dir === '') {
         throw new Error('root EIO');
       }
-      return [];
     });
 
     await assert.rejects(refresher.refresh('a/b/c.json'), /root EIO/);
     assert.deepEqual(
-      listed,
+      read,
       ['', 'a', 'a/b'],
-      'the parent directories were still listed after the root failed',
+      'the parent directories were still read after the root failed',
     );
   });
 
@@ -134,17 +131,17 @@ module(basename(import.meta.filename), function () {
     let calls = 0;
     let refresher = new DirectoryViewRefresher(
       (_dir) =>
-        new Promise<string[]>((resolve) => {
+        new Promise<void>((resolve) => {
           calls++;
           if (calls > 1) {
-            resolve([]);
+            resolve();
           }
           // the first listing never settles
         }),
       { timeoutMs: 20 },
     );
 
-    await assert.rejects(refresher.refresh('a.json'), /timed out listing ""/);
+    await assert.rejects(refresher.refresh('a.json'), /timed out reading ""/);
     await refresher.refresh('b.json');
     assert.strictEqual(calls, 2, 'the second refresh got a fresh listing');
   });
@@ -156,12 +153,11 @@ module(basename(import.meta.filename), function () {
       if (attempt === 1) {
         throw new Error('EIO');
       }
-      return [];
     });
 
     await assert.rejects(refresher.refresh('x.json'), /EIO/);
     await refresher.refresh('x.json');
-    assert.strictEqual(attempt, 2, 'the second refresh listed again');
+    assert.strictEqual(attempt, 2, 'the second refresh read it again');
   });
 
   module('a path that has not appeared', function () {
@@ -175,92 +171,55 @@ module(basename(import.meta.filename), function () {
       }
     }
 
-    test('is listed again after each delay until its listing shows it', async function (assert) {
-      let listed: string[] = [];
+    test('has its directories read again after each delay until a lookup finds it', async function (assert) {
+      let read: string[] = [];
       let lookups = 0;
-      let parentListings = 0;
       let refresher = new DirectoryViewRefresher(
         async (dir) => {
-          listed.push(dir);
-          // The directory's listing leaves the path out after the refresh
-          // and the first recheck, and shows it after the second.
-          if (dir === 'PersonCard' && ++parentListings >= 3) {
-            return ['alice.json', 'bob.json'];
-          }
-          return dir === 'PersonCard' ? ['alice.json'] : ['PersonCard'];
+          read.push(dir);
         },
         {
-          exists: async () => {
-            lookups++;
-            return true;
-          },
+          // This instance still answers the path as missing after the
+          // refresh and the first recheck, and finds it after the second.
+          exists: async () => ++lookups >= 3,
           recheckDelaysMs: [5, 5, 5],
         },
       );
 
       await refresher.refresh('PersonCard/bob.json');
       assert.deepEqual(
-        listed,
+        read,
         ['', 'PersonCard'],
-        'the refresh resolves after its own listings',
+        'the refresh resolves after its own reads',
       );
 
-      await waitUntil(() => lookups >= 1);
+      await waitUntil(() => lookups >= 3);
       await new Promise((r) => setTimeout(r, 30));
       assert.deepEqual(
-        listed,
+        read,
         ['', 'PersonCard', '', 'PersonCard', '', 'PersonCard'],
-        'two rechecks list the directories again, and none follow once the path appears',
+        'two rechecks read the directories again, and none follow once the path appears',
       );
-      assert.strictEqual(
-        lookups,
-        1,
-        'the path is looked up only once its listing shows it',
-      );
-    });
-
-    test('is listed again while a lookup misses a path its listing shows', async function (assert) {
-      let listed: string[] = [];
-      let lookups = 0;
-      let refresher = new DirectoryViewRefresher(
-        async (dir) => {
-          listed.push(dir);
-          return ['bob.json'];
-        },
-        {
-          // This instance still answers the path as missing after the
-          // refresh, and finds it after the first recheck.
-          exists: async () => ++lookups >= 2,
-          recheckDelaysMs: [5, 5, 5],
-        },
-      );
-
-      await refresher.refresh('bob.json');
-      await waitUntil(() => lookups >= 2);
-      await new Promise((r) => setTimeout(r, 30));
-      assert.deepEqual(listed, ['', ''], 'one recheck, then the path appears');
-      assert.strictEqual(lookups, 2);
+      assert.strictEqual(lookups, 3);
     });
 
     test('is rechecked at most once per delay, and not at all once it appears', async function (assert) {
-      let listed: string[] = [];
+      let read: string[] = [];
       let refresher = new DirectoryViewRefresher(
         async (dir) => {
-          listed.push(dir);
-          return ['bob.json'];
+          read.push(dir);
         },
         { exists: async () => true, recheckDelaysMs: [5, 5] },
       );
 
       await refresher.refresh('bob.json');
       await new Promise((r) => setTimeout(r, 30));
-      assert.deepEqual(listed, [''], 'a path that appears is not rechecked');
+      assert.deepEqual(read, [''], 'a path that appears is not rechecked');
 
       let lookups = 0;
       let removed = new DirectoryViewRefresher(
         async (dir) => {
-          listed.push(dir);
-          return ['bob.json'];
+          read.push(dir);
         },
         {
           exists: async () => {
@@ -270,33 +229,32 @@ module(basename(import.meta.filename), function () {
           recheckDelaysMs: [5, 5],
         },
       );
-      listed = [];
+      read = [];
       await removed.refresh('gone.json');
       // A second refresh of the same path while it is being rechecked
       // shares those rechecks rather than starting more.
       await removed.refresh('gone.json');
       await new Promise((r) => setTimeout(r, 40));
       assert.deepEqual(
-        listed,
+        read,
         ['', '', '', ''],
         'two refreshes plus one recheck per delay, then the rechecks stop',
       );
       assert.strictEqual(
         lookups,
-        0,
-        'a path its listing never shows is never looked up',
+        3,
+        'one lookup after the first refresh and one after each recheck; the second refresh adds none',
       );
     });
 
     test('is not rechecked without a lookup', async function (assert) {
-      let listed: string[] = [];
+      let read: string[] = [];
       let refresher = new DirectoryViewRefresher(async (dir) => {
-        listed.push(dir);
-        return [];
+        read.push(dir);
       });
       await refresher.refresh('bob.json');
       await new Promise((r) => setTimeout(r, 20));
-      assert.deepEqual(listed, ['']);
+      assert.deepEqual(read, ['']);
     });
   });
 });
