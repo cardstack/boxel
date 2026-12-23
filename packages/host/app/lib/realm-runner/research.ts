@@ -927,7 +927,7 @@ export function resolveRequest(
       !RESOLVE_MODEL_ID.test(model))
   ) {
     throw new TypeError(
-      "realm.resolve model must be an OpenRouter model id, such as 'anthropic/claude-haiku-5.5'",
+      "realm.resolve model must be an exact OpenRouter model id, such as 'anthropic/claude-haiku-5.5'. A '~' alias such as '~anthropic/claude-opus-latest' isn't accepted, since the model it points to can change",
     );
   }
   let limits = modelNamed ? RESOLVE_MODEL_LIMITS : RESOLVE_LIMITS;
@@ -935,7 +935,7 @@ export function resolveRequest(
   // told how much more naming one allows.
   let orNameAModel = (larger: string) =>
     modelOptions && !modelNamed
-      ? `. To send more, name a model in the model option: a request that names one takes ${larger}, and realm.resolve takes any model Boxel lists a price for`
+      ? `. To send more, name a model in the model option: a request that names one takes ${larger}, and realm.resolve takes any model Boxel lists a price for, by its exact id`
       : '';
 
   let effort: ResolveReasoningEffort | undefined;

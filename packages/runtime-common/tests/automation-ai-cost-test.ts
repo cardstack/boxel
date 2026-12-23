@@ -299,6 +299,43 @@ const tests = Object.freeze({
     );
   },
 
+  'a request to a model that can output images is refused even when it asks for text':
+    async (assert) => {
+      let imageModel = readOpenRouterModelPrice({
+        modelId: 'google/gemini-3.1-flash-image',
+        contextLength: 65536,
+        pricing: { prompt: '0.0000005', completion: '0.000003' },
+        architecture: {
+          inputModalities: ['image', 'text'],
+          outputModalities: ['image', 'text'],
+        },
+      })!;
+      let request = {
+        model: imageModel.modelId,
+        max_tokens: 2048,
+        messages: MESSAGES,
+      };
+      assert.strictEqual(
+        refusalOf(request, imageModel),
+        'unpriced-input',
+        'the model returns images when the body sets no modalities',
+      );
+      let textModel = readOpenRouterModelPrice({
+        modelId: 'google/gemini-helium',
+        contextLength: 1_048_576,
+        pricing: { prompt: '0.0000005', completion: '0.000003' },
+        architecture: {
+          inputModalities: ['image', 'text'],
+          outputModalities: ['text'],
+        },
+      })!;
+      assert.strictEqual(
+        refusalOf({ ...request, model: textModel.modelId }, textModel),
+        'priced',
+        'a model that reads images but outputs only text is priced',
+      );
+    },
+
   'reads a model’s price from its OpenRouterModel card': async (assert) => {
     assert.deepEqual(
       readOpenRouterModelPrice({
