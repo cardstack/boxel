@@ -102,6 +102,12 @@ class RealmModules {
 
   // The realm on this server that holds a module, with the key its entries
   // are cached under. Undefined when no realm here does.
+  //
+  // TODO: this assumes one realm server (ADR 004 §1.9). A module in a realm on
+  // another server is taken for one that no realm holds, so a definition that
+  // builds on it is rejected. Such a module must be read as the owner of the
+  // realm that imports it, as `CachingDefinitionLookup` does, since this
+  // server can't act as the owner of a realm it doesn't serve.
   async owningRealm(moduleURL: string): Promise<OwningRealm | undefined> {
     let identifier = this.#args.virtualNetwork.unresolveURL(moduleURL);
     return (
