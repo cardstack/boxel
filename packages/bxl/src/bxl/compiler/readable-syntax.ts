@@ -119,9 +119,16 @@ export interface ReadableFunctionCallAnalysis {
 }
 
 export class ReadableSyntaxError extends Error {
-  constructor(message: string) {
+  /**
+   * Where in the source the error is, as a UTF-16 offset. Absent when that
+   * isn't known, or when the source was rewritten before it was read.
+   */
+  position?: number;
+
+  constructor(message: string, position?: number) {
     super(message);
     this.name = 'ReadableSyntaxError';
+    this.position = position;
   }
 }
 
@@ -1299,6 +1306,7 @@ function tokenize(source: string): Token[] {
 
     throw new ReadableSyntaxError(
       `Cannot tokenize character '${char}' at position ${index}`,
+      index,
     );
   }
 
@@ -1467,7 +1475,7 @@ function findMatching(tokens: Token[], start: number): number {
       }
     }
   }
-  throw new ReadableSyntaxError(`Unclosed '${open.value}'`);
+  throw new ReadableSyntaxError(`Unclosed '${open.value}'`, open.start);
 }
 
 function splitTopLevel(
@@ -4088,12 +4096,18 @@ export function compileReadableSyntax(
 ): ReadableSyntaxCompileResult {
   const pre = preprocessReadableSource(source);
   const respelled = respellKeywordFields(pre.source);
-  const tokens = tokenize(respelled);
-  const compiler = new Compiler(tokens, {
-    schema: options.schema,
-    bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
-  });
-  const compiled = compiler.compile(options.schema);
+  let compiled: CompileChunk;
+  try {
+    compiled = new Compiler(tokenize(respelled), {
+      schema: options.schema,
+      bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
+    }).compile(options.schema);
+  } catch (error) {
+    if (error instanceof ReadableSyntaxError && respelled !== source) {
+      error.position = undefined;
+    }
+    throw error;
+  }
   const compiledSource = compiled.needsRootBinding
     ? `. as $root | ${compiled.source}`
     : compiled.source;

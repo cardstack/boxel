@@ -17,6 +17,9 @@ versions may change syntax behavior until `1.0.0`.
   the dotted field paths it reads, directly or through its helpers'
   parameters, the helpers it reaches, and its violations with stable codes,
   without running anything. `BXL_FORMULA_VIOLATION_CODES` lists every code.
+  A violation has the `name` it is about and its `span` in the source when
+  they can be told. `unreadHelpers` names helpers whose source the caller
+  lacks, and leaves out the violations they could explain.
 
 - **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
   or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the

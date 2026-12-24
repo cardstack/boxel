@@ -1,4 +1,4 @@
-import { analyzeBxlFormula, type BxlFormulaAnalysis } from '@cardstack/bxl';
+import type { BxlFormulaAnalysis } from '@cardstack/bxl';
 
 import type { CodeRef } from '../code-ref.ts';
 import type {
@@ -6,7 +6,6 @@ import type {
   FieldIR,
   FormulaIR,
   ModuleIR,
-  Span,
   Unread,
 } from '../module-ir/types.ts';
 import { HelperTranslator } from '../translator/helpers.ts';
@@ -15,43 +14,23 @@ import {
   canonical,
   exportedRefOf,
   inBaseRealm,
-  moduleOf,
   ResolutionFailure,
   type ClassGraph,
   type ClassNode,
   type Lineage,
-  type ModuleAddress,
   type ResolvedField,
   type Target,
 } from './class-graph.ts';
-import { holdsOneDef } from './definition-markers.ts';
-import { contains, isDefinition, isUnread } from './reasons.ts';
-import type {
-  ComputedField,
-  RejectCode,
-  ResolvedHelper,
-  Taint,
-} from './types.ts';
-
-// A place in a module's source.
-interface Place {
-  ir: ModuleAddress;
-  span: Span;
-}
-
-// A reason a formula rejects the definitions that have it. The span is in the
-// formula's module, or a helper's.
-interface FormulaReason extends Place {
-  code: RejectCode;
-}
-
-type Literal = Pick<FormulaIR, 'mode' | 'source'>;
-
-interface HelperNode extends Omit<ResolvedHelper, 'calls'> {
-  // Where a reason about it points: its own literal, or, for one the
-  // translator made, the body that reaches it.
-  at: Place;
-}
+import {
+  analyzeFormula,
+  readAuthoredFormula,
+  type FormulaReason,
+  type HelperNode,
+  type Literal,
+  type PassedHelper,
+} from './formula-reasons.ts';
+import { isDefinition, isUnread } from './reasons.ts';
+import type { ComputedField, ResolvedHelper, Taint } from './types.ts';
 
 // What can be said of a formula from its source and its helpers' alone, so it
 // is the same for every definition that has it.
@@ -242,62 +221,22 @@ export class FormulaResolver {
         ],
       ),
     );
-    return { literal, helpers, ...analyze(literal, helpers, at) };
+    return { literal, helpers, ...analyzeFormula(literal, helpers, at) };
   }
 
   async #readFormula(formula: FormulaIR, ir: ModuleIR): Promise<ReadFormula> {
-    let literal = { mode: formula.mode, source: formula.source };
-    let reasons: FormulaReason[] = [];
-    let helpers = new Map<string, HelperNode>();
-    let misnamed = false;
+    let passed = new Map<string, PassedHelper>();
     for (let [key, ref] of Object.entries(formula.with)) {
-      let target = await this.#graph.resolve(ref, ir);
-      let declaring = target.kind === 'other' ? target.ir : undefined;
-      let helper = target.kind === 'other' ? target.helper : undefined;
-      if (!declaring || !helper) {
-        reasons.push(
-          interpolatedHelper(declaring) ?? {
-            code: 'helper-not-one-def',
-            ir,
-            span: formula.span,
-          },
-        );
-        continue;
-      }
-      helpers.set(key, {
-        defined: { module: moduleOf(declaring), name: helper.exported },
-        mode: helper.mode,
-        source: helper.source,
-        at: { ir: declaring, span: helper.span },
-      });
-      if (helper.exported !== helper.defName) {
-        misnamed = true;
-        reasons.push({
-          code: holdsOneDef(helper)
-            ? 'helper-name-mismatch'
-            : 'helper-not-one-def',
-          ir: declaring,
-          span: helper.span,
-        });
-      }
+      passed.set(key, await this.#graph.resolve(ref, ir));
     }
+    let read = readAuthoredFormula(formula, ir, passed);
     let as = formula.as && (await this.#graph.resolve(formula.as, ir));
     let shape =
       as?.kind === 'class' ? await this.#graph.lineage(as) : undefined;
     if (as && as.kind !== 'base-def' && !(shape && isDefinition(shape))) {
-      reasons.push({ code: 'bxl-options', ir, span: formula.span });
+      read.reasons.push({ code: 'bxl-options', ir, span: formula.span });
     }
-    if (helpers.size < Object.keys(formula.with).length || misnamed) {
-      // The analysis would report the same helpers again, as unknown names or
-      // mismatched keys.
-      return { reasons, literal, helpers, as, shape };
-    }
-    let { reasons: violations, analysis } = analyze(literal, helpers, {
-      ir,
-      span: formula.span,
-    });
-    reasons.push(...violations);
-    return { reasons, literal, helpers, analysis, as, shape };
+    return { ...read, as, shape };
   }
 
   // The first query field or unresolvable path that a computed field's value
@@ -539,30 +478,6 @@ function formulaOf(
     : computeVia;
 }
 
-// `at` is where the formula is.
-function analyze(
-  { mode, source }: Literal,
-  helpers: Map<string, HelperNode>,
-  at: Place,
-): { reasons: FormulaReason[]; analysis: BxlFormulaAnalysis } {
-  let analysis = analyzeBxlFormula({
-    mode,
-    source,
-    with: Object.fromEntries(
-      [...helpers].map(([key, { mode, source }]) => [key, { mode, source }]),
-    ),
-  });
-  let reasons = analysis.violations.map(({ code, helper }) => {
-    // What a helper is called by and what it can call are both up to the
-    // formula's `bxl.with`.
-    let isFormulas = code === 'with-key-mismatch' || code === 'unknown-helper';
-    let node =
-      helper === undefined || isFormulas ? undefined : helpers.get(helper);
-    return { code, ...(node?.at ?? at) };
-  });
-  return { reasons, analysis };
-}
-
 // How much of the value at a path is read: the value without what is inside
 // it, its elements, which are its fields when it isn't a list, everything, or
 // what making it an instance of any of some classes reads.
@@ -628,19 +543,4 @@ async function orUnresolved<T>(pending: Promise<T>): Promise<T | undefined> {
     }
     throw error;
   }
-}
-
-// The parser keeps no entry for a helper literal with a `${…}` in it, only the
-// marker, which nothing ties to the export's name. So a value that isn't a
-// helper is taken for one when its module has such a marker outside every
-// class.
-function interpolatedHelper(
-  ir: ModuleIR | undefined,
-): FormulaReason | undefined {
-  let marker = ir?.unread.find(
-    ({ reason, span }) =>
-      reason === 'bxl-interpolation' &&
-      !ir.classes.some((cls) => contains(cls.span, span)),
-  );
-  return marker && { code: marker.reason, ir: ir!, span: marker.span };
 }

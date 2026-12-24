@@ -1,16 +1,29 @@
-import { analyzeBxlFormula } from '@cardstack/bxl';
+import {
+  BXL_FORMULA_VIOLATION_CODES,
+  type BxlFormulaViolationCode,
+} from '@cardstack/bxl';
 
 import type {
   ClassIR,
-  HelperIR,
+  FormulaIR,
   ModuleIR,
   Span,
   Unread,
 } from '../module-ir/types.ts';
 import { isSerializerName } from '../serializers/names.ts';
-import { isCardAPISpecifier, namesRealmModule } from './class-graph.ts';
+import {
+  isCardAPISpecifier,
+  localTarget,
+  namesRealmModule,
+} from './class-graph.ts';
+import {
+  holdsOneDef,
+  readAuthoredFormula,
+  type PassedHelper,
+} from './formula-reasons.ts';
 import { importedHelperKey, type ImportedHelperNames } from './helper-names.ts';
 import { contains, hasDefinitionMembers } from './reasons.ts';
+import type { RejectCode } from './types.ts';
 
 // The markers of a module that may belong to a card or field definition, for a
 // caller that has only that module, such as lint. The parser marks every class
@@ -43,16 +56,34 @@ export type DefinitionProblem =
   // `span` is the class.
   | { code: 'unknown-serializer'; span: Span; name: string }
   // `span` is the formula.
-  | { code: 'with-key-mismatch'; span: Span; key: string; defName: string };
+  | { code: 'with-key-mismatch'; span: Span; key: string; defName: string }
+  | FormulaProblem;
 
-// The names in a module that the resolver would reject, for the same caller.
-// `imported` has the `def` name of each imported helper the caller could look
-// up. A key for any other imported helper isn't checked.
+// What is wrong inside a formula, or inside a helper this module declares and
+// passes to one.
+export interface FormulaProblem {
+  code: Exclude<BxlFormulaViolationCode, 'with-key-mismatch'>;
+  // The formula, or the helper's literal.
+  span: Span;
+  // The part of the BXL text in `span` that is at fault, as offsets into that
+  // text.
+  inside?: Span;
+  // What the analysis says of it, which `helper-not-one-def` can lack.
+  message?: string;
+  name?: string;
+  helper?: string;
+}
+
+// The names and formulas in a module that the resolver would reject, for the
+// same caller. `imported` has the `def` name of each imported helper the
+// caller could look up. A key for any other imported helper isn't checked. Of
+// a formula with imported helpers, only what they can't change is reported.
 export function definitionProblems(
   ir: ModuleIR,
   imported: ImportedHelperNames = {},
 ): DefinitionProblem[] {
   let problems: DefinitionProblem[] = [];
+  let reported = new Set<string>();
   for (let helper of ir.helpers) {
     let { exported, defName, span } = helper;
     if (exported !== defName && holdsOneDef(helper)) {
@@ -89,9 +120,58 @@ export function definitionProblems(
           });
         }
       }
+      for (let problem of formulaProblems(computeVia, ir)) {
+        // Every formula that passes a helper reports what is wrong with it.
+        let { code, span, inside, name, helper } = problem;
+        let key = JSON.stringify([code, span, inside, name, helper]);
+        if (!reported.has(key)) {
+          reported.add(key);
+          problems.push(problem);
+        }
+      }
     }
   }
   return problems;
+}
+
+function formulaProblems(formula: FormulaIR, ir: ModuleIR): FormulaProblem[] {
+  let passed = new Map(
+    Object.entries(formula.with).map(([key, ref]): [string, PassedHelper] => [
+      key,
+      ref.kind === 'local' ? localTarget(ref.name, ir) : 'unread',
+    ]),
+  );
+  return readAuthoredFormula(formula, ir, passed).reasons.flatMap(
+    ({ code, span, violation }): FormulaProblem[] => {
+      if (!isFormulaCode(code)) {
+        return [];
+      }
+      let { message, name, helper, span: inside } = violation ?? {};
+      return [
+        {
+          code,
+          span,
+          message,
+          name,
+          helper,
+          // A call a helper makes to an unknown name is reported at the
+          // formula, whose text doesn't have it.
+          ...(code === 'unknown-helper' && helper !== undefined
+            ? {}
+            : { inside }),
+        },
+      ];
+    },
+  );
+}
+
+// The other codes a formula gives are the parser's, or a name's that
+// `definitionProblems` checks itself.
+function isFormulaCode(code: RejectCode): code is FormulaProblem['code'] {
+  return (
+    code !== 'with-key-mismatch' &&
+    (BXL_FORMULA_VIOLATION_CODES as readonly string[]).includes(code)
+  );
 }
 
 // Undefined for a helper with no export of its `def` name, whose own
@@ -104,18 +184,6 @@ function localDefName(local: string, ir: ModuleIR): string | undefined {
         (e) => 'local' in e && e.local === local && e.exported === exported,
       ),
   )?.defName;
-}
-
-// Whether an exported literal can be a helper. It can also be a whole formula
-// that starts with a `def` of its own, whose export may have any name. Passing
-// one to `bxl.with` is a `helper-not-one-def`, whatever its name.
-export function holdsOneDef({ defName, mode, source }: HelperIR): boolean {
-  let { violations } = analyzeBxlFormula({
-    mode: 'jq',
-    source: '.',
-    with: { [defName]: { mode, source } },
-  });
-  return !violations.some(({ code }) => code === 'helper-not-one-def');
 }
 
 // The module's classes that may be definitions, and those they lead to.
