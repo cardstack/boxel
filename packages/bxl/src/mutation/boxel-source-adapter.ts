@@ -446,6 +446,9 @@ function projectObject(
           if (!childSchema || childSchema.fields.length === 0) {
             return cloneJson(item) as BxlMutationJson;
           }
+          // An item stored as `null` reads as `null`: the item is there, and
+          // holds no fields to project.
+          if (item === null) return null;
           if (!isRecord(item)) {
             throw sourceError(
               'validate',
@@ -622,6 +625,9 @@ function recordAt(
           `Mutation path ${JSON.stringify(path)} has no source parent.`,
         );
       }
+      // Writing a member of an item stored as `null` makes it an object, as
+      // it does for a contained value below.
+      value[part] ??= {};
       value = value[part];
     } else {
       if (!isRecord(value)) {
@@ -632,7 +638,9 @@ function recordAt(
         );
       }
       let next = value[part];
-      if (next === undefined) {
+      // A contained value stored as `null` reads the same as an absent one, so
+      // writing one of its members creates it the same way.
+      if (next == null) {
         next = {};
         value[part] = next;
       }
