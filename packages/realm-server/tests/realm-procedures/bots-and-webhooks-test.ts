@@ -34,6 +34,7 @@ import {
 } from '../../realm-procedures/procedures/webhook-commands.ts';
 import { insertUser, setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
+import type { RequestDocument } from '../../realm-procedures/procedures/bot-and-webhook-checks.ts';
 
 // ============================================================================
 // The bot and webhook routes' procedures, run through `execute` as every
@@ -78,7 +79,12 @@ const PROCEDURES = {
 };
 
 // The procedures whose input is the request body.
-const BODY_PROCEDURES = [
+const BODY_PROCEDURES: ServerProcedure<
+  { body: RequestDocument },
+  any,
+  'user',
+  any
+>[] = [
   registerBot,
   unregisterBot,
   addBotCommand,
