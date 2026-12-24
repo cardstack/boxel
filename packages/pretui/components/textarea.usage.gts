@@ -95,7 +95,7 @@ export class TextareaUsage extends Component {
         <Args.Bool
           @name='announceErrors'
           @value={{this.announceErrors}}
-          @description='Announce the error row when it appears, through a polite live region. Only for errors set on blur or a submit, never ones that change while the user types.'
+          @description='Announce the error row when it appears, through a polite live region. For an error set on blur or a submit, or one of a few fixed messages shown while an entry is invalid, never for text that changes with each keystroke.'
           @onInput={{this.setAnnounceErrors}}
         />
         <Args.String

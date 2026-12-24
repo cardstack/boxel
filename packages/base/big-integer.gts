@@ -41,6 +41,7 @@ class Edit extends Component<typeof BigIntegerField> {
   <template>
     <Field
       @error={{this.textInputValidator.errorMessage}}
+      @announceErrors={{true}}
       @reserveMessage={{false}}
       class='big-integer-edit'
       as |controlId describedBy|

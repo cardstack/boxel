@@ -41,6 +41,8 @@ export default class WebsiteField extends UrlField {
         }
         .icon {
           flex: none;
+          width: var(--entity-display-icon-size, var(--boxel-icon-sm));
+          height: var(--entity-display-icon-size, var(--boxel-icon-sm));
         }
         a {
           min-width: 0;
