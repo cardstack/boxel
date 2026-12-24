@@ -28,17 +28,19 @@ import {
 // serializer leaves out of what it stores. An attribute is named by its path,
 // a nested field with dots and without the index of a list item, so a field
 // misspelled in every item of a list is named once (`addresses.stret`). A
-// relationship is named by its key without the index of a link in a list, so a
-// field of many links is named once however many links it carries.
+// relationship is named the same way, by its key without list indexes, so a
+// field of many links is named once however many links it carries. A compound
+// or link field sent as something other than an object is named itself.
 export interface DroppedField {
   kind: 'attribute' | 'relationship';
   path: string;
 }
 
-// A relationship key without the index of a link in a list (`friends.1` is
-// `friends`), the name a dropped relationship is reported by.
+// A relationship key without its list indexes (`friends.1` is `friends`,
+// `items.0.author` is `items.author`), the name a dropped relationship is
+// reported by.
 export function relationshipFieldName(key: string): string {
-  return key.replace(/\.\d+$/, '');
+  return key.replace(/\.\d+/g, '');
 }
 
 export default async function serialize({
@@ -286,6 +288,10 @@ async function processAttributes({
             if (!childDef) {
               return item;
             }
+            if (!isFieldObject(item)) {
+              onDropped?.({ kind: 'attribute', path: `${path}${fieldName}` });
+              return {};
+            }
             return await processAttributes({
               attributes: item,
               definition: childDef,
@@ -321,6 +327,11 @@ async function processAttributes({
         result[fieldName] = fieldValue;
         continue;
       }
+      if (!isFieldObject(fieldValue)) {
+        onDropped?.({ kind: 'attribute', path: `${path}${fieldName}` });
+        result[fieldName] = {};
+        continue;
+      }
       result[fieldName] = await processAttributes({
         attributes: fieldValue,
         definition: childDef,
@@ -337,6 +348,15 @@ async function processAttributes({
   }
 
   return result;
+}
+
+// Whether a compound or link field's value is an object whose fields can be
+// walked. Anything else (text, a number, a list) holds none of the fields its
+// type declares, so the field is stored empty and named as dropped once,
+// rather than walked as if each character or item were a field. `null` is
+// left to the walk.
+function isFieldObject(value: unknown): boolean {
+  return value === null || (typeof value === 'object' && !Array.isArray(value));
 }
 
 // Pick the child Definition for a non-primitive field. If the doc
@@ -518,15 +538,15 @@ async function processRelationships({
     // Relationship paths are emitted by the host with optional `.N`
     // suffixes for linksToMany entries (e.g. `friends.0`) and
     // intermediate-card prefixes for nested relationships
-    // (e.g. `inners.0.other`). Strip the numeric indices and resolve
-    // the remaining dotted path through the immediate field maps,
-    // descending into linked card definitions on demand. Polymorphic
-    // overrides live in `metaFields[fieldName].adoptsFrom`; when a
-    // segment has one, the traversal uses it for the next lookup.
-    const cleanedKey = parseRelationshipKey(relationshipKey);
+    // (e.g. `inners.0.other`). The path is resolved through the
+    // immediate field maps, descending into linked card definitions on
+    // demand. Polymorphic overrides live in
+    // `metaFields[fieldName].adoptsFrom`, or in the entry for the item an
+    // index names; when a segment has one, the traversal uses it for the
+    // next lookup.
     const fieldDefinition = await resolveDottedFieldDef(
       definition,
-      cleanedKey,
+      relationshipKey,
       metaFields,
       relativeTo,
       definitionLookup,
@@ -607,7 +627,9 @@ async function processRelationships({
 // card's definition between segments. `metaFields` is the doc's
 // `meta.fields` sub-tree at the root; we walk it in parallel with the
 // path segments so polymorphic per-segment overrides drive the
-// definition lookup.
+// definition lookup. An index after a field (`items.0.author`) picks that
+// item's entry when the field's `meta.fields` entry is a list, so each item
+// of a list of subtypes is resolved by its own type.
 //
 // Returns `undefined` when a segment does not exist on its definition
 // (or descends past a primitive) — the path names nothing the card
@@ -626,9 +648,14 @@ async function resolveDottedFieldDef(
   let current: Pick<Definition, 'fields' | 'fieldDefs'> = rootDefinition;
   let currentMeta = metaFields;
   for (let i = 0; i < segments.length; i++) {
-    let fieldDef = getImmediateFieldDef(current, segments[i]);
+    let name = segments[i];
+    let fieldDef = getImmediateFieldDef(current, name);
     if (!fieldDef) {
       return undefined;
+    }
+    let index: number | undefined;
+    if (/^\d+$/.test(segments[i + 1] ?? '')) {
+      index = Number(segments[++i]);
     }
     if (i === segments.length - 1) {
       return fieldDef;
@@ -636,7 +663,12 @@ async function resolveDottedFieldDef(
     if (fieldDef.isPrimitive) {
       return undefined;
     }
-    let metaForSeg = currentMeta?.[segments[i]];
+    let fieldMeta = currentMeta?.[name];
+    let metaForSeg = Array.isArray(fieldMeta)
+      ? index !== undefined
+        ? fieldMeta[index]
+        : undefined
+      : fieldMeta;
     let polymorphicAdoptsFrom = isMeta(metaForSeg)
       ? metaForSeg.adoptsFrom
       : undefined;
@@ -654,13 +686,6 @@ async function resolveDottedFieldDef(
     currentMeta = isMeta(metaForSeg) ? metaForSeg.fields : undefined;
   }
   return undefined;
-}
-
-function parseRelationshipKey(key: string): string {
-  // chains like "inners.0.other" need to become "inners.other" here. This is a
-  // lossy transformation, it would be better to refactor this so it's
-  // schema-driven and known plural fields strip off their own numeric segments.
-  return key.replace(/\.\d+/g, '');
 }
 
 function processMetaFields({

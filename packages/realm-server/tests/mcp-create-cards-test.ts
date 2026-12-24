@@ -259,6 +259,7 @@ module(basename(import.meta.filename), function (hooks) {
               { street: '3 Side St', stret: '3 Side St' },
             ],
             shout: 'ADA',
+            friend: `${REALM}typos/bob`,
           },
           relationships: {
             frends: { data: [{ lid: 'typos/bob.json' }, { lid: 'typos/bob' }] },
@@ -275,8 +276,8 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.deepEqual(
       ada.droppedAttributes,
-      ['firstNam', 'address.stret', 'addresses.stret'],
-      'a nested field is named by its path, a list item’s once for the list, and a computed field is not named',
+      ['firstNam', 'address.stret', 'addresses.stret', 'friend'],
+      'a nested field is named by its path, a list item’s once for the list, a link sent as text once, and a computed field is not named',
     );
     assert.deepEqual(
       ada.droppedRelationships,

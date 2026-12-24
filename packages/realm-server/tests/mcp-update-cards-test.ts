@@ -92,6 +92,9 @@ const PERSON = `
     @field street = contains(StringField);
     @field city = contains(StringField);
   }
+  export class SignedAddress extends Address {
+    @field author = linksTo(() => Person);
+  }
   export class Person extends CardDef {
     @field firstName = contains(StringField);
     @field nicknames = containsMany(StringField);
@@ -176,6 +179,27 @@ module(basename(import.meta.filename), function (hooks) {
           attributes: {
             ...JSON.parse(person('Dee')).data.attributes,
             middleName: 'Stale',
+          },
+        },
+      }),
+      // Its only link is declared by the subtype of one list item.
+      'Person/eve.json': JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {
+            firstName: 'Eve',
+            addresses: [{ street: '5 Side St', city: 'Bandung' }],
+          },
+          relationships: {
+            'addresses.0.author': { links: { self: './ada' } },
+          },
+          meta: {
+            adoptsFrom: { module: '../person', name: 'Person' },
+            fields: {
+              addresses: [
+                { adoptsFrom: { module: '../person', name: 'SignedAddress' } },
+              ],
+            },
           },
         },
       }),
@@ -353,7 +377,11 @@ module(basename(import.meta.filename), function (hooks) {
           address: { stret: '2 Side St' },
           addresses: [{ stret: '3 Side St' }, { stret: '4 Side St' }],
         },
-        relationships: { bestFrend: { links: { self: `${REALM}Person/cy` } } },
+        relationships: {
+          bestFrend: { links: { self: `${REALM}Person/cy` } },
+          'addresses.0.athor': { links: { self: `${REALM}Person/cy` } },
+          'addresses.1.athor': { links: { self: `${REALM}Person/cy` } },
+        },
         contentVersion: (await stored('Person/dee')).version,
       },
     ]);
@@ -364,12 +392,54 @@ module(basename(import.meta.filename), function (hooks) {
       'addresses.stret',
       'firstNam',
     ]);
-    assert.deepEqual(saved.droppedRelationships, ['bestFrend']);
+    assert.deepEqual(
+      [...saved.droppedRelationships].sort(),
+      ['addresses.athor', 'bestFrend'],
+      'a link misspelled in every list item is named once',
+    );
     assert.ok(answer.next.endsWith(` ${DROPPED_NEXT}`), answer.next);
     let after = await stored('Person/dee');
     assert.strictEqual(after.data.attributes.firstNam, undefined);
     assert.strictEqual(after.data.attributes.address.stret, undefined);
     assert.strictEqual(after.data.relationships.bestFrend, undefined);
+
+    let unwalkable = await update([
+      {
+        path: 'Person/dee',
+        attributes: { 'address.city': 'Jakarta', address: '2 Side St' },
+        contentVersion: after.version,
+      },
+    ]);
+    assert.strictEqual(
+      unwalkable.isError,
+      undefined,
+      JSON.stringify(unwalkable.answer),
+    );
+    assert.deepEqual(
+      [...unwalkable.answer.saved[0].droppedAttributes].sort(),
+      ['address', 'address.city'],
+      'a dotted key is named as sent, and a compound field sent as text is named once',
+    );
+  });
+
+  test('keeps a link a list item’s own subtype declares, though it is the card’s only link', async function (assert) {
+    let { isError, answer } = await update([
+      {
+        path: 'Person/eve',
+        attributes: { firstName: 'Evelyn' },
+        contentVersion: (await stored('Person/eve')).version,
+      },
+    ]);
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    assert.deepEqual(Object.keys(answer.saved[0]).sort(), [
+      'contentVersion',
+      'path',
+    ]);
+    let after = await stored('Person/eve');
+    assert.strictEqual(after.data.attributes.firstName, 'Evelyn');
+    assert.deepEqual(after.data.relationships, {
+      'addresses.0.author': { links: { self: './ada' } },
+    });
   });
 
   test('updates a card from the version `boxel_read_card` gave', async function (assert) {

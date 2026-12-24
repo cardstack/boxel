@@ -2625,7 +2625,8 @@ function droppedFields(sent?: CardResource) {
       );
     }
     // An attribute's path leaves out list indexes, so a list is searched
-    // item by item.
+    // item by item. A key the caller sent with dots in it (`address.street`)
+    // is named by that key, so a key may hold several segments of the path.
     let sentAt = (value: unknown, segments: string[]): boolean => {
       if (segments.length === 0) {
         return true;
@@ -2633,13 +2634,16 @@ function droppedFields(sent?: CardResource) {
       if (Array.isArray(value)) {
         return value.some((item) => sentAt(item, segments));
       }
-      let [segment, ...rest] = segments;
-      return (
-        typeof value === 'object' &&
-        value !== null &&
-        Object.hasOwn(value, segment) &&
-        sentAt((value as Record<string, unknown>)[segment], rest)
-      );
+      if (typeof value !== 'object' || value === null) {
+        return false;
+      }
+      return segments.some((_, i) => {
+        let key = segments.slice(0, i + 1).join('.');
+        return (
+          Object.hasOwn(value, key) &&
+          sentAt((value as Record<string, unknown>)[key], segments.slice(i + 1))
+        );
+      });
     };
     return sentAt(sent.attributes, path.split('.'));
   };
