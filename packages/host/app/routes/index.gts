@@ -277,12 +277,17 @@ export default class Card extends Route {
         // the boot below (the new session is already up).
         this.didMatrixServiceStart = true;
         await this.matrixService.switchAccount(handoff, redeemed);
+        // The confirmation page stays up through the switch: the old account
+        // is signed out before the new one boots, and the sign-in page shown
+        // in between would send the user to the secure origin.
+        controller.pendingSignIn = null;
         // Signed in: the next signed-out arrival is a new one, which
         // redirects, as after <SecureSignIn>'s own sign-in.
         clearRedirectGuard();
         return;
       } catch (e) {
         this.didMatrixServiceStart = didStart;
+        controller.pendingSignIn = null;
         if (e instanceof AccountSwitchError && e.phase === 'redeem') {
           // The token was bad/expired and nothing was torn down, so the current
           // account is intact. Show the "couldn't switch accounts" page instead
@@ -336,7 +341,11 @@ export default class Card extends Route {
     // failure page stays up through the boot (the loading template covers it)
     // rather than flashing the login form, and clears only once we're booted.
     this.operatorModeStateService.operatorModeController.accountSwitchFailed = false;
-    this.operatorModeStateService.operatorModeController.pendingSignIn = null;
+    // A switch the user agreed to clears it itself once the new session is
+    // up; this run may be the switch's own reboot, which comes in between.
+    if (this.matrixService.isLoggedIn) {
+      this.operatorModeStateService.operatorModeController.pendingSignIn = null;
+    }
 
     if (!this.matrixService.isLoggedIn) {
       if (isTesting()) {
