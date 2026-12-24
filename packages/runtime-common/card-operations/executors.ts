@@ -2609,41 +2609,45 @@ function promoteStagedLinks(resource: CardResource, ctx: StagingContext): void {
 // Serialization
 // ---------------------------------------------------------------------------
 
+// Every path the caller sent an attribute at, named as the serializer names a
+// dropped one: dotted, without list indexes. A key sent with dots in it
+// (`address.street`) is named by that key.
+function attributePaths(
+  value: unknown,
+  prefix = '',
+  paths = new Set<string>(),
+): Set<string> {
+  if (Array.isArray(value)) {
+    value.forEach((item) => attributePaths(item, prefix, paths));
+  } else if (typeof value === 'object' && value !== null) {
+    for (let [key, child] of Object.entries(value)) {
+      paths.add(`${prefix}${key}`);
+      attributePaths(child, `${prefix}${key}.`, paths);
+    }
+  }
+  return paths;
+}
+
 // Collects the fields a serialization drops for the staged change to report.
 // Given what the caller sent (an update's patch), it keeps only the fields
-// found there, by the same path the serializer names them by.
+// found there, by the same path the serializer names them by. The sent paths
+// are listed once, so each dropped field is a single lookup however many the
+// caller sent.
 function droppedFields(sent?: CardResource) {
   let attributes = new Set<string>();
   let relationships = new Set<string>();
+  let sentPaths: Record<DroppedField['kind'], Set<string>> | undefined;
   let wasSent = ({ kind, path }: DroppedField): boolean => {
     if (!sent) {
       return true;
     }
-    if (kind === 'relationship') {
-      return Object.keys(sent.relationships ?? {}).some(
-        (key) => relationshipFieldName(key) === path,
-      );
-    }
-    // An attribute's path leaves out list indexes, so a list is searched
-    // item by item. A key the caller sent with dots in it (`address.street`)
-    // is named by that key, so a key may hold several segments of the path.
-    // The path is matched against each key as a prefix, so the cost grows with
-    // the keys sent rather than with the number of dots in the path.
-    let sentAt = (value: unknown, path: string): boolean => {
-      if (Array.isArray(value)) {
-        return value.some((item) => sentAt(item, path));
-      }
-      if (typeof value !== 'object' || value === null) {
-        return false;
-      }
-      return Object.entries(value).some(
-        ([key, child]) =>
-          key === path ||
-          (path.startsWith(`${key}.`) &&
-            sentAt(child, path.slice(key.length + 1))),
-      );
+    sentPaths ??= {
+      attribute: attributePaths(sent.attributes),
+      relationship: new Set(
+        Object.keys(sent.relationships ?? {}).map(relationshipFieldName),
+      ),
     };
-    return sentAt(sent.attributes, path);
+    return sentPaths[kind].has(path);
   };
   return {
     add: (dropped: DroppedField) => {
