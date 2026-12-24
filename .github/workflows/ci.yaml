@@ -152,6 +152,8 @@ jobs:
             bot-runner:
               - *shared
               - 'packages/bot-runner/**'
+              # One test reads the lint messages the submission bot parses.
+              - 'packages/eslint-plugin-boxel/**'
               - 'packages/postgres/**'
             # The package imports only runtime-common (in the shared list) and
             # postgres. A change that adds an import updates this list

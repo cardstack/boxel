@@ -1445,8 +1445,15 @@ module('command runner', () => {
         );
       assert.deepEqual(
         patchAttrs[0],
-        { prCreationError: null, failedStep: null },
-        'retry clears the stale error before running the steps',
+        {
+          prCreationError: null,
+          failedStep: null,
+          lintStatus: 'pending',
+          lintErrors: [],
+          lintWarnings: [],
+          lintWarningCount: null,
+        },
+        'retry clears the stale error and lint findings before running the steps',
       );
       assert.strictEqual(createdBranches.length, 1, 'creates GitHub branch');
       assert.strictEqual(branchWrites.length, 1, 'writes files to branch');
@@ -2032,6 +2039,8 @@ module('command runner', () => {
       lintWarningCount: card.lintWarningCount,
     });
 
+    let patches: Record<string, unknown>[] = [];
+    let collects = true;
     let lint: () => LintOutcome;
     let duringLint: unknown;
     let handler = new PrListingWorkflowHandler({
@@ -2042,6 +2051,13 @@ module('command runner', () => {
           cardResultString: JSON.stringify({ data: { attributes } }),
         });
         if (command.endsWith('/collect-submission-files/default')) {
+          if (!collects) {
+            return {
+              status: 'error',
+              error: 'could not collect',
+              cardResultString: null,
+            };
+          }
           return ready({
             allFileContents: [{ filename: 'component.gts', contents: '' }],
           });
@@ -2064,6 +2080,7 @@ module('command runner', () => {
             patch: { attributes?: Record<string, unknown> };
           };
           Object.assign(card, patch.attributes);
+          patches.push(patch.attributes ?? {});
         }
         return { status: 'ready', cardResultString: null };
       },
@@ -2109,6 +2126,21 @@ module('command runner', () => {
       'a failure records its errors and its warnings',
     );
 
+    collects = false;
+    await assert.rejects(retry(), /could not collect/);
+    assert.deepEqual(
+      { ...lintFields(), failedStep: card.failedStep },
+      {
+        lintStatus: 'pending',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+        failedStep: 'collect-files',
+      },
+      'a retry that fails before it lints shows no earlier findings',
+    );
+    collects = true;
+
     lint = () => {
       throw new Error('lint job timed out');
     };
@@ -2123,15 +2155,16 @@ module('command runner', () => {
       },
       'a retry clears the last run’s warnings before it lints',
     );
+    // The patch itself, because the card was already cleared.
     assert.deepEqual(
-      lintFields(),
+      patches.findLast((patch) => patch.lintStatus === 'failed'),
       {
         lintStatus: 'failed',
         lintErrors: ['lint job timed out'],
         lintWarnings: [],
         lintWarningCount: null,
       },
-      'a lint that crashes leaves no warnings',
+      'a lint that crashes records no warnings',
     );
 
     lint = () => outcome({ lintWarnings: [warning(5)], lintWarningCount: 73 });

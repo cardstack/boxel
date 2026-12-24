@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import {
@@ -248,6 +249,35 @@ module('lint-submission-files', () => {
       [4],
     );
     assert.strictEqual(outcome.lintWarningCount, 1);
+  });
+
+  test('takes the reference link out of every message the rule has', async (assert) => {
+    let { rules } = createRequire(import.meta.url)(
+      '@cardstack/eslint-plugin-boxel',
+    );
+    let messages: [code: string, message: string][] = Object.entries(
+      rules['definition-syntax'].meta.messages,
+    );
+    let { queuePublisher } = makeQueuePublisher({
+      'a.gts': cleanResult({
+        messages: messages.map(([, message]) => ({
+          ...definitionWarning(1),
+          message,
+        })),
+      }),
+    });
+
+    let outcome = await makeLintSubmissionFiles(queuePublisher)(
+      [{ filename: 'a.gts', contents: '' }],
+      OPTS,
+    );
+
+    assert.strictEqual(outcome.lintWarningCount, messages.length);
+    for (let [i, warning] of outcome.lintWarnings.entries()) {
+      let [code] = messages[i];
+      assert.true(warning.referenceUrl?.endsWith(`#${code}`), code);
+      assert.false(warning.message.includes('http'), warning.message);
+    }
   });
 
   test('leaves out the warnings of other rules', async (assert) => {
