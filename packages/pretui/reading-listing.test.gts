@@ -402,19 +402,41 @@ module('Pretui | reading-listing', function (hooks) {
     );
   });
 
-  test('a non-selectable table advertises no selection state at all', async function (assert) {
+  test('a non-selectable table or list marks no row selected, even with @selected', async function (assert) {
+    const picked = ['B-1'];
     await render(
       <template>
-        <DataTable @columns={{COLUMNS}} @rows={{LOTS}} @key={{rowKey}} />
+        <DataTable
+          @columns={{COLUMNS}}
+          @rows={{LOTS}}
+          @key={{rowKey}}
+          @selected={{picked}}
+        />
       </template>,
     );
     assert.false(
       (bodyRows()[0] as HTMLElement).hasAttribute('aria-selected'),
       'no aria-selected when nothing can be selected',
     );
+    assert.false(
+      (bodyRows()[0] as HTMLElement).hasAttribute('data-selected'),
+      'no selected tint without a box to show it',
+    );
     assert.strictEqual(
       tableRoot().querySelector('[data-test-pretui-dt-select]'),
       null,
+    );
+
+    await render(
+      <template>
+        <List @items={{LOTS}} @key={{rowKey}} @selected={{picked}}>
+          <:item as |row|>{{row.tea}}</:item>
+        </List>
+      </template>,
+    );
+    assert.false(
+      (listRows()[0] as HTMLElement).hasAttribute('data-selected'),
+      'a list row without a box carries no selected tint either',
     );
   });
 

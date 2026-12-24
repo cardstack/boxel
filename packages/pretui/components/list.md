@@ -56,7 +56,7 @@ What the component does, from its rendered markup and its tests:
 
 - **The `<ul>` is named** from `@label`.
 - **Exactly one `<li>` is in the tab sequence** (`tabindex='0'`, the rest `-1`), and the stop roves with ArrowDown, ArrowUp, Home and End. Focus arriving by click or by Tab from outside is followed rather than stolen.
-- **Selection is a real `<input type='checkbox'>` or `<input type='radio'>`** with an `aria-label` from `@rowLabel`; radios share one `name`. Space on the focused row toggles it, and the row carries `data-selected` for CSS.
+- **Selection is a real `<input type='checkbox'>` or `<input type='radio'>`** with an `aria-label` from `@rowLabel`; radios share one `name`. Space on the focused row toggles it, and the row carries `data-selected` for CSS while a selection mode is on.
 - **Enter on the focused row calls `@onActivate`** and does not select.
 - **The expander is a native `<button type='button'>`** with `aria-expanded`, an `aria-label` built from `@rowLabel` ("Expand Gyokuro" / "Collapse Gyokuro"), and `aria-controls` naming the detail **only while it is open**, since a collapsed row's detail does not exist. Enter and Space come from the button; the row's own keys are unchanged, and there is no ArrowRight/ArrowLeft expansion, which belongs to a tree grid.
 - **The open detail is a `role='region'`** named "{row label} details".
@@ -67,7 +67,7 @@ The caller's failures to avoid: a row whose only action is a click handler on th
 
 ## Theming
 
-Consumed directly: `--foreground`, `--muted-foreground`, `--card`, `--border`, `--primary`, `--primary-foreground`, `--ring`, `--radius-surface`, `--hover`, `--input`, `--field`, `--text-ui-md`, `--text-ui-sm`, `--track-ui`, `--space-3`, `--space-4`, `--pretui-shadow-hairline`, `--pretui-control-rest`, `--pretui-control-border`, `--pretui-edge-highlight`, `--pretui-selected`.
+Consumed directly: `--foreground`, `--muted-foreground`, `--card`, `--border`, `--primary`, `--primary-foreground`, `--ring`, `--radius-surface`, `--hover`, `--input`, `--field`, `--text-ui-md`, `--text-ui-sm`, `--track-ui`, `--space-3`, `--space-4`, `--pretui-shadow-hairline`, `--pretui-control-rest`, `--pretui-control-border`, `--pretui-edge-highlight`, `--pretui-selected`, `--selected`.
 
 The selection control is drawn by the same declarations **DataTable** uses (15px, 3px radius, `--primary` fill with a `--primary-foreground` check), so a theme that retunes `--pretui-control-rest` and `--pretui-control-border` retunes both listings' checkboxes together. Density is one axis through `@size` on the root `font-size`. Coarse pointers get a 44px row floor and 20px controls without changing the fine-pointer rhythm.
 

@@ -790,7 +790,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
             ? ('true' as const)
             : ('false' as const)
           : undefined,
-        selectedFlag: selected ? 'true' : undefined,
+        selectedFlag: this.selectable && selected ? 'true' : undefined,
         expansion: this.expansion.viewFor(key, index, label),
         label,
         cells: cols.map((col) => {
@@ -1572,7 +1572,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           outline-offset: -2px;
         }
         .pretui-dt-row[data-selected='true'] td {
-          background: var(--pretui-selected, var(--boxel-100));
+          background: var(--pretui-selected, var(--selected));
         }
         /* Pinned cells inherit the row's computed background, so zebra,
            hover and selection all survive the pin. */

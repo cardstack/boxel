@@ -244,7 +244,7 @@ export class List<T> extends Component<ListSignature<T>> {
         row,
         index,
         selected,
-        selectedFlag: selected ? 'true' : undefined,
+        selectedFlag: this.selectable && selected ? 'true' : undefined,
         active: this.cursor.isActive(index),
         api: {
           index,
@@ -547,7 +547,7 @@ export class List<T> extends Component<ListSignature<T>> {
         /* the row's ticked box or checked radio carries selection without
            color; the tint only adds to it */
         .pretui-list-row[data-selected='true'] {
-          background: var(--pretui-selected, var(--boxel-100));
+          background: var(--pretui-selected, var(--selected));
         }
         .pretui-list-pick {
           flex: none;

@@ -225,7 +225,7 @@ export class DataGrid extends Component<DataGridSignature> {
           background: var(--hover, var(--boxel-100));
         }
         .pretui-datagrid tbody tr[data-state='selected'] td {
-          background: var(--pretui-selected, var(--boxel-100));
+          background: var(--pretui-selected, var(--selected));
         }
         .pretui-num {
           text-align: right;
