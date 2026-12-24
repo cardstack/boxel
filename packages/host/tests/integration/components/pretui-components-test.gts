@@ -12,6 +12,7 @@ import { EmailInput } from '@cardstack/pretui/components/email-input';
 import { Field } from '@cardstack/pretui/components/field';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input as PretuiInput } from '@cardstack/pretui/components/input';
+import { Item } from '@cardstack/pretui/components/item';
 import { LayoutControl } from '@cardstack/pretui/components/layout-control';
 import { Menu } from '@cardstack/pretui/components/menu';
 import { NativeSelect } from '@cardstack/pretui/components/native-select';
@@ -556,6 +557,50 @@ module('Integration | pretui components', function (hooks) {
         getComputedStyle(item).color,
         getComputedStyle(probe).color,
         `${theme}: the destructive item is --destructive-ink`,
+      );
+    }
+  });
+
+  test('a narrow Item keeps its text beside the leading slot, and only the trailing slots drop to a line below', async function (assert) {
+    let longTitle = 'Northwind Regional Procurement and Supplier Onboarding';
+    let narrow = htmlSafe('container-type: inline-size; width: 12rem');
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div style={{narrow}}>
+            <Item data-test-plain>
+              <:leading><PlusIcon data-test-lead /></:leading>
+              <:title><span data-test-title>{{longTitle}}</span></:title>
+            </Item>
+            <Item data-test-trailing>
+              <:leading><PlusIcon data-test-lead /></:leading>
+              <:title><span data-test-title>{{longTitle}}</span></:title>
+              <:trailing><span data-test-end>Yesterday</span></:trailing>
+            </Item>
+            <Item data-test-actions>
+              <:leading><PlusIcon data-test-lead /></:leading>
+              <:title><span data-test-title>{{longTitle}}</span></:title>
+              <:actions><span data-test-end>Unshare</span></:actions>
+            </Item>
+          </div>
+        </template>
+      },
+    );
+    let rect = (selector: string) =>
+      document.querySelector(selector)!.getBoundingClientRect();
+
+    for (let row of ['plain', 'trailing', 'actions']) {
+      let lead = rect(`[data-test-${row}] [data-test-lead]`);
+      let text = rect(`[data-test-${row}] [data-test-title]`);
+      let beside = text.left >= lead.right && text.top < lead.bottom;
+      assert.true(beside, `${row}: the title is beside the leading slot`);
+    }
+    for (let row of ['trailing', 'actions']) {
+      let text = rect(`[data-test-${row}] [data-test-title]`);
+      let end = rect(`[data-test-${row}] [data-test-end]`);
+      assert.true(
+        end.top >= text.bottom,
+        `${row}: the slot after the title is on the line below`,
       );
     }
   });

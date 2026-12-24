@@ -22,7 +22,7 @@ If the row represents a record with an avatar and a name, **EntityDisplay** is t
 
 **Title and description truncate to one line** with all four declarations (`min-width: 0`, `overflow`, `text-overflow`, `white-space`), because `min-width: 0` on its own hard-clips instead of ellipsising. The default block does not truncate.
 
-**The narrow-width wrap is a container query on the nearest ancestor container.** Inside **List** that is the row, which is already one. Standalone, give the box that holds the Item `container-type: inline-size` or the trailing slot never wraps under the body.
+**The narrow-width wrap is a container query on the nearest ancestor container.** At 22rem and narrower, trailing and actions drop to a line below when they don't fit beside the text; the text always stays beside the leading slot. Inside **List** that is the row, which is already one. Standalone, give the box that holds the Item `container-type: inline-size` or they never wrap under the body.
 
 ## Prior art
 

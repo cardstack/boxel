@@ -85,30 +85,35 @@ export class Item extends Component<ItemSignature> {
       data-wrap={{if @wrap 'true'}}
       ...attributes
     >
-      {{#if (has-block 'leading')}}
-        <div class='pretui-item-lead'>{{yield to='leading'}}</div>
-      {{/if}}
+      <div class='pretui-item-main'>
+        {{#if (has-block 'leading')}}
+          <div class='pretui-item-lead'>{{yield to='leading'}}</div>
+        {{/if}}
 
-      <div class='pretui-item-body'>
-        {{#if (has-block 'title')}}
-          <span class='pretui-item-title'>{{yield to='title'}}</span>
-        {{else if @title}}
-          {{#if @href}}
-            <a class='pretui-item-title pretui-item-link' href={{@href}}>{{@title}}</a>
-          {{else}}
-            <span class='pretui-item-title'>{{@title}}</span>
+        <div class='pretui-item-body'>
+          {{#if (has-block 'title')}}
+            <span class='pretui-item-title'>{{yield to='title'}}</span>
+          {{else if @title}}
+            {{#if @href}}
+              <a
+                class='pretui-item-title pretui-item-link'
+                href={{@href}}
+              >{{@title}}</a>
+            {{else}}
+              <span class='pretui-item-title'>{{@title}}</span>
+            {{/if}}
           {{/if}}
-        {{/if}}
 
-        {{#if (has-block 'description')}}
-          <span class='pretui-item-desc'>{{yield to='description'}}</span>
-        {{else if @description}}
-          <span class='pretui-item-desc'>{{@description}}</span>
-        {{/if}}
+          {{#if (has-block 'description')}}
+            <span class='pretui-item-desc'>{{yield to='description'}}</span>
+          {{else if @description}}
+            <span class='pretui-item-desc'>{{@description}}</span>
+          {{/if}}
 
-        {{#if (has-block)}}
-          <div class='pretui-item-content'>{{yield}}</div>
-        {{/if}}
+          {{#if (has-block)}}
+            <div class='pretui-item-content'>{{yield}}</div>
+          {{/if}}
+        </div>
       </div>
 
       {{#if (has-block 'trailing')}}
@@ -128,6 +133,15 @@ export class Item extends Component<ItemSignature> {
           font-size: var(--text-ui-md, 12.5px);
           letter-spacing: var(--track-ui, 0.01em);
           color: var(--foreground);
+        }
+        /* The leading slot and the text are one flex item, so when the row
+           wraps the text shrinks beside the slot instead of dropping under it. */
+        .pretui-item-main {
+          flex: 1 1 auto;
+          min-width: 0;
+          display: flex;
+          align-items: inherit;
+          gap: inherit;
         }
         .pretui-item[data-align='start'] {
           align-items: flex-start;
@@ -214,7 +228,8 @@ export class Item extends Component<ItemSignature> {
         }
         /* Unnamed container query on the nearest ancestor container (List's
            row, or whatever the caller made a container). At this width the
-           trailing meta wraps under the body rather than crushing the title. */
+           trailing meta and the actions wrap under the body rather than
+           crushing the title. */
         @container (max-width: 22rem) {
           .pretui-item {
             flex-wrap: wrap;
