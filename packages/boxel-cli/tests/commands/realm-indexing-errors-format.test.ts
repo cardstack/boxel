@@ -107,6 +107,7 @@ describe('realm indexing-errors: a report on one write', () => {
   it('takes --wait in seconds, from 0 to 50, and only with --touched-by', () => {
     expect(parseWaitSeconds('0', 'w1')).toBe(0);
     expect(parseWaitSeconds('2.5', 'w1')).toBe(2500);
+    expect(parseWaitSeconds('.5', 'w1')).toBe(500);
     expect(parseWaitSeconds('50', 'w1')).toBe(50_000);
     expect(parseWaitSeconds('50.5', 'w1')).toMatch(/from 0 to 50/);
     expect(parseWaitSeconds('-1', 'w1')).toMatch(/from 0 to 50/);

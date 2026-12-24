@@ -53,16 +53,16 @@ Client request id: 6f0c2b1e-… (check its indexing: boxel realm indexing-errors
 
 `--json` returns it as `clientRequestId`. Pass it to `--touched-by` to report on that write alone: the findings on every file its indexing rewrote, including the cards and modules that depend on the written file, and none of the realm's older findings. The first line says how the write's indexing went (`meta.write.outcome` in `--json`):
 
-| Outcome         | Meaning                                                                                                 | Next step                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `clean`         | Indexed, no findings.                                                                                   | Done.                                                            |
-| `errors`        | Indexed; the findings follow, one per line.                                                             | Fix them and write again.                                        |
-| `pending`       | Still indexing when the wait ran out.                                                                   | Run it again, or wait longer with `--wait <seconds>` (up to 50). |
-| `index-failed`  | The index job failed; the line gives its reason.                                                        | Fix the cause, or write again.                                   |
-| `incomplete`    | No findings in the part of the indexing the report followed, but there was more than one report covers. | Run the command without `--touched-by` to check the whole realm. |
-| `no-index-pass` | No index job in the realm carries this id.                                                              | Check the id and the realm.                                      |
+| Outcome         | Meaning                                                                                                                     | Next step                                                        |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `clean`         | Indexed, no findings.                                                                                                       | Done.                                                            |
+| `errors`        | Indexed; the findings follow, one per line.                                                                                 | Fix them and write again.                                        |
+| `pending`       | Still indexing when the wait ran out.                                                                                       | Run it again, or wait longer with `--wait <seconds>` (up to 50). |
+| `index-failed`  | The index job failed; the line gives its reason.                                                                            | Fix the cause, or write again.                                   |
+| `incomplete`    | No findings in the part of the indexing the report followed, but its indexing took more index jobs than one report follows. | Run the command without `--touched-by` to check the whole realm. |
+| `no-index-pass` | No index job in the realm carries this id.                                                                                  | Check the id and the realm.                                      |
 
-The command waits up to 10 seconds for the write's indexing by default. The exit code is 0 for every outcome; it is 1 only when the request itself fails.
+The command waits up to 10 seconds for the write's indexing by default. The exit code is 0 for every outcome; it is 1 when the request itself fails or `--wait` is out of range.
 
 <!-- generated:commands:start -->
 

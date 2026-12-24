@@ -214,6 +214,9 @@ export async function indexingErrors(
 
   let endpoint = new URL(`${ensureTrailingSlash(realmUrl)}_indexing-errors`);
   let { touchedBy, waitMs } = options;
+  if (waitMs !== undefined && touchedBy === undefined) {
+    return { ok: false, error: 'waitMs is only taken with touchedBy' };
+  }
   if (touchedBy !== undefined) {
     endpoint.searchParams.set('touchedBy', touchedBy);
     if (waitMs !== undefined) {
@@ -367,7 +370,7 @@ export function parseWaitSeconds(
   if (touchedBy === undefined) {
     return '--wait is only taken with --touched-by';
   }
-  let seconds = /^\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw) : NaN;
+  let seconds = /^(\d+(\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : NaN;
   if (!(seconds <= MAX_WAIT_SECONDS)) {
     return `--wait must be a number of seconds from 0 to ${MAX_WAIT_SECONDS}`;
   }
