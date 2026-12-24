@@ -3044,7 +3044,9 @@ module('Acceptance | code submode tests', function (_hooks) {
       await realm.indexing();
       // The module was last left with the cursor inside `isHourly`, its last
       // declaration, and the selection belongs to another module.
-      setRecentFiles([[testRealmURL, 'employee.gts', { line: 35, column: 5 }]]);
+      setRecentFiles([
+        [testRealmURL, 'employee.gts', { line: 35, column: 5 }, Date.now()],
+      ]);
       await visitOperatorMode({
         submode: 'code',
         codePath: `${testRealmURL}Employee/maya.json`,
