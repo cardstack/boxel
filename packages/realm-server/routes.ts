@@ -17,7 +17,8 @@ import { DBRateLimitStore } from '@cardstack/runtime-common';
 import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import Router from '@koa/router';
-import handleCreateSessionRequest from './handlers/handle-create-session.ts';
+import { serverSessionCodec } from './handlers/handle-create-session.ts';
+import { createServerSession } from './realm-procedures/procedures/create-server-session.ts';
 import type { CreateRealmDeps } from './handlers/create-realm.ts';
 import handleCreateRealmRequest from './handlers/handle-create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
@@ -117,7 +118,8 @@ import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journ
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
 import handlePostDeployment from './handlers/handle-post-deployment.ts';
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
-import handleRealmAuth from './handlers/handle-realm-auth.ts';
+import { realmAuthCodec } from './handlers/handle-realm-auth.ts';
+import { mintRealmSessions } from './realm-procedures/procedures/mint-realm-sessions.ts';
 import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
@@ -185,7 +187,8 @@ import {
   handleDeleteWebhookCommandRequest,
 } from './handlers/handle-webhook-commands.ts';
 import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts';
-import handleRunCommand from './handlers/handle-run-command.ts';
+import { runCommandCodec } from './handlers/handle-run-command.ts';
+import { runCommand } from './realm-procedures/procedures/run-command.ts';
 import { captureCodec } from './handlers/handle-capture.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
@@ -486,6 +489,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     matrixServerName: args.matrixClient.serverName,
     federatedRealms: federatedRealms(args),
     createPrerenderAuth,
+    createOAuthTabAuth,
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
@@ -527,9 +531,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     args.serveHostApp,
     args.serveFromRealm,
   );
+  // Signing in: the Matrix OpenID token in the body is what the procedure
+  // exchanges, so the route reads no credential and admits anyone.
   router.post(
     '/_server-session',
-    checksItself('Matrix OpenID challenge', handleCreateSessionRequest(args)),
+    identifiesAnyone(),
+    serve(createServerSession, server, serverSessionCodec),
   );
   router.post(
     '/_create-realm',
@@ -568,14 +575,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_run-command',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleRunCommand({
-      dbAdapter: args.dbAdapter,
-      matrixClient: args.matrixClient,
-      prerenderer: args.prerenderer,
-      createPrerenderAuth,
-      createOAuthTabAuth,
-      boxelApi,
-    }),
+    serve(runCommand, server, runCommandCodec),
   );
   router.post(
     '/_stripe-webhook',
@@ -1307,7 +1307,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_realm-auth',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleRealmAuth(args),
+    serve(mintRealmSessions, server, realmAuthCodec),
   );
   router.post(
     '/_realm-event-rooms',

@@ -21,6 +21,7 @@ scope:
   - packages/runtime-common/oauth-tab-token.ts
   - packages/realm-server/lib/oauth-tab-token.ts
   - packages/realm-server/handlers/handle-run-command.ts
+  - packages/realm-server/realm-procedures/procedures/run-command.ts
   - packages/realm-server/handlers/handle-capture.ts
   - packages/realm-server/realm-procedures/procedures/capture.ts
   - packages/realm-server/handlers/handle-search.ts

@@ -67,8 +67,6 @@ export type HandlerCheck =
   | 'Stripe signature'
   // OpenRouter's signature over a batch webhook delivery.
   | 'OpenRouter webhook signature'
-  // A Matrix OpenID challenge, answered through the session room.
-  | 'Matrix OpenID challenge'
   // A Matrix access token in the body.
   | 'Matrix access token'
   // An email and password in the body.
