@@ -178,7 +178,7 @@ function notReadBack(
 }
 
 // Replaces `span` of the source with `text`.
-interface Edit {
+export interface Edit {
   span: Span;
   text: string;
 }
@@ -321,7 +321,8 @@ function classNamesAround(
 // A comment that tells a type checker, linter or formatter how to treat the
 // code after it. It is about the JavaScript, and `@ts-expect-error` is an
 // error over code that has none.
-const TOOL_DIRECTIVE = /^[\s*]*(?:@(?:ts|glint)-|eslint-|prettier-ignore)/;
+export const TOOL_DIRECTIVE =
+  /^[\s*]*(?:@(?:ts|glint)-|eslint-|prettier-ignore)/;
 
 // Puts `call` in place of a body, after the comments the body holds: on the
 // same line when each is a block on one line, and otherwise on lines of their
@@ -487,7 +488,7 @@ function withoutSpecifiers(
 }
 
 // A statement's span, with its line break when nothing else is on its lines.
-function wholeLines(source: string, { start, end }: Span): Span {
+export function wholeLines(source: string, { start, end }: Span): Span {
   let startsLine = /(?:^|\n)[ \t]*$/.test(source.slice(0, start));
   let rest = /^[ \t]*(?:\r?\n|$)/.exec(source.slice(end));
   return { start, end: startsLine && rest ? end + rest[0].length : end };
@@ -561,7 +562,7 @@ function addImports(
 
 // No two edits overlap. An insertion goes before a removal that starts where
 // it does.
-function applyEdits(source: string, edits: Edit[]): string {
+export function applyEdits(source: string, edits: Edit[]): string {
   let output = '';
   let offset = 0;
   for (let { span, text } of edits.sort(

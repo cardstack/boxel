@@ -7,7 +7,8 @@ groups definitions by it, and the codemod writes it into the comment it leaves
 on a body it couldn't convert. A code is never renamed or reused. A new one is
 added to `reasons.ts`, given a fixture in
 `runtime-common/tests/computed-translator-test.ts` (a test fails when a code
-has none), and listed here.
+has none), given a message in `runtime-common/codemod/reason-messages.ts`, and
+listed here.
 
 ```ts
 import { translateComputeVia } from '@cardstack/runtime-common/translator/translate';
@@ -238,6 +239,15 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
   helper reached twice reports its reasons once.
 
 ## Reason codes
+
+What the codemod tells a card's author about each code is in
+`TRANSLATOR_MESSAGES` in `runtime-common/codemod/reason-messages.ts`: what the
+code does now and what to write instead. A new code needs a message there, and
+type checking and `realm-server/tests/comment-module-test.ts` fail without one.
+A message is for someone who doesn't know the translator, and has to stay true
+as the translator learns more forms, so it doesn't list the methods or globals
+that are missing. When a code's meaning widens or narrows, read its message
+again.
 
 | Code                           | The body…                                                                                                                                                                                                                                                                                             | Path to translating it                                                                                                           |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
