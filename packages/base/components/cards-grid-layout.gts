@@ -2,12 +2,12 @@ import Component from '@glimmer/component';
 
 import { modifier } from 'ember-modifier';
 
-import {
-  FilterList,
-  SortDropdown,
-  ViewSelector,
-} from '@cardstack/boxel-ui/components';
+import { FilterList, SortDropdown } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
+import {
+  SegmentedControl,
+  type SegmentOption,
+} from '@cardstack/pretui/components/segmented-control';
 import {
   Card as CardViewIcon,
   Grid3x3 as GridViewIcon,
@@ -30,6 +30,9 @@ import { htmlSafe } from '@ember/template';
 
 export interface ViewOption {
   id: string;
+  // Names the option: shown as its tooltip and read as its accessible name.
+  // Falls back to the id when omitted.
+  label?: string;
   icon: Icon;
 }
 
@@ -85,10 +88,10 @@ export const SORT_OPTIONS: SortOption[] = [
   },
 ];
 
-export const VIEW_OPTIONS = [
-  { id: 'card', icon: CardViewIcon },
-  { id: 'strip', icon: StripViewIcon },
-  { id: 'grid', icon: GridViewIcon },
+export const VIEW_OPTIONS: ViewOption[] = [
+  { id: 'card', label: 'Card', icon: CardViewIcon },
+  { id: 'strip', label: 'Strip', icon: StripViewIcon },
+  { id: 'grid', label: 'Grid', icon: GridViewIcon },
 ];
 
 interface Signature {
@@ -193,11 +196,16 @@ export default class CardsGridLayout extends Component<Signature> {
             inert={{if @isContentInert true false}}
           >
             {{#if this.displayActions}}
-              <ViewSelector
-                @items={{@viewOptions}}
-                @onChange={{@onChangeView}}
-                @selectedId={{@activeViewId}}
-              />
+              <div class='view-as'>
+                <span class='view-as-label' aria-hidden='true'>View as</span>
+                <SegmentedControl
+                  @options={{this.viewSegments}}
+                  @value={{@activeViewId}}
+                  @onValueChange={{@onChangeView}}
+                  @display='icon'
+                  @label='View as'
+                />
+              </div>
               <SortDropdown
                 @options={{@sortOptions}}
                 @onSelect={{@onChangeSort}}
@@ -387,6 +395,15 @@ export default class CardsGridLayout extends Component<Signature> {
       .content-header-actions {
         flex-wrap: wrap;
       }
+      .view-as {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        white-space: nowrap;
+      }
+      .view-as-label {
+        font-weight: 500;
+      }
       .title-group {
         display: flex;
         gap: var(--boxel-sp-xs);
@@ -455,6 +472,14 @@ export default class CardsGridLayout extends Component<Signature> {
       }
     </style>
   </template>
+
+  private get viewSegments(): SegmentOption[] {
+    return this.args.viewOptions.map(({ id, label, icon }) => ({
+      value: id,
+      label: label ?? id,
+      icon,
+    }));
+  }
 
   private get displayActions() {
     return this.args.activeFilter.displayName !== 'Highlights';

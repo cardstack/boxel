@@ -38,19 +38,31 @@ import {
   BoxelButton,
   FieldContainer,
   Pill,
-  ViewSelector,
 } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
 import { IconPlus } from '@cardstack/boxel-ui/icons';
+import {
+  SegmentedControl,
+  type SegmentOption,
+} from '@cardstack/pretui/components/segmented-control';
 
+import CardIcon from '@cardstack/boxel-icons/credit-card';
+import GridIcon from '@cardstack/boxel-icons/grid-3x3';
 import CategoriesIcon from '@cardstack/boxel-icons/hierarchy-3';
 import BlogPostIcon from '@cardstack/boxel-icons/newspaper';
 import BlogAppIcon from '@cardstack/boxel-icons/notebook';
+import StripIcon from '@cardstack/boxel-icons/rows-4';
 import AuthorIcon from '@cardstack/boxel-icons/square-user';
 
 import type { BlogPost } from './blog-post';
 
 type ViewOption = 'card' | 'strip' | 'grid';
+
+const VIEW_OPTIONS: SegmentOption[] = [
+  { value: 'card', label: 'Card', icon: CardIcon },
+  { value: 'strip', label: 'Strip', icon: StripIcon },
+  { value: 'grid', label: 'Grid', icon: GridIcon },
+];
 
 export const toISOString = (datetime: Date) => datetime.toISOString();
 
@@ -208,10 +220,16 @@ class BlogAppTemplate extends Component<typeof BlogApp> {
       </:sidebar>
       <:contentHeader>
         <h2 class='content-title'>{{this.activeFilter.displayName}}</h2>
-        <ViewSelector
-          @selectedId={{this.selectedView}}
-          @onChange={{this.onChangeView}}
-        />
+        <div class='view-as'>
+          <span class='view-as-label' aria-hidden='true'>View as</span>
+          <SegmentedControl
+            @options={{VIEW_OPTIONS}}
+            @value={{this.selectedView}}
+            @onValueChange={{this.onChangeView}}
+            @display='icon'
+            @label='View as'
+          />
+        </div>
         {{#if this.activeFilter.sortOptions.length}}
           {{#if this.selectedSort}}
             <SortMenu
@@ -277,6 +295,15 @@ class BlogAppTemplate extends Component<typeof BlogApp> {
         margin: 0;
         font: 600 var(--boxel-font-lg);
         letter-spacing: var(--boxel-lsp-xxs);
+      }
+      .view-as {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        white-space: nowrap;
+      }
+      .view-as-label {
+        font-weight: 500;
       }
       .blog-app-card-list {
         --embedded-card-max-width: 715px;

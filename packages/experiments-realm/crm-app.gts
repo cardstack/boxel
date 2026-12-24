@@ -8,6 +8,7 @@ import {
 } from './components/sort';
 import { SearchInput } from './components/search-input';
 import { action } from '@ember/object';
+import { guidFor } from '@ember/object/internals';
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
 import { tracked } from '@glimmer/tracking';
@@ -24,12 +25,13 @@ import {
   CardDef,
 } from '@cardstack/base/card-api';
 
-import { not, eq } from '@cardstack/boxel-ui/helpers';
+import { not, eq, cssVar, getContrastColor } from '@cardstack/boxel-ui/helpers';
+import { BoxelButton } from '@cardstack/boxel-ui/components';
 import {
-  BoxelButton,
-  TabbedHeader,
-  ViewSelector,
-} from '@cardstack/boxel-ui/components';
+  SegmentedControl,
+  type SegmentOption,
+} from '@cardstack/pretui/components/segmented-control';
+import { Tabs, tabIdFor } from '@cardstack/pretui/components/tabs';
 import { IconPlus } from '@cardstack/boxel-ui/icons';
 import {
   Query,
@@ -54,7 +56,6 @@ import type {
   Sort,
 } from '@cardstack/runtime-common';
 import type { TaskSortBy, TaskSortOrder } from './crm/task-planner';
-import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import {
   Card as CardIcon,
   Grid3x3 as GridIcon,
@@ -63,12 +64,11 @@ import {
 
 type ViewOption = 'card' | 'strip' | 'grid';
 
-interface ViewItem {
-  icon: TemplateOnlyComponent<{
-    Element: SVGElement;
-  }>;
-  id: ViewOption;
-}
+const VIEW_OPTIONS: SegmentOption[] = [
+  { value: 'card', label: 'Card', icon: CardIcon },
+  { value: 'strip', label: 'Strip', icon: StripIcon },
+  { value: 'grid', label: 'Grid', icon: GridIcon },
+];
 
 const sortByDueDate: (direction: TaskSortOrder) => Sort = (
   direction: TaskSortOrder,
@@ -191,22 +191,10 @@ const TASK_FILTERS: LayoutFilter[] = [
 ];
 
 const TABS = [
-  {
-    tabId: 'Account',
-    displayName: 'Accounts',
-  },
-  {
-    tabId: 'Contact',
-    displayName: 'Contacts',
-  },
-  {
-    tabId: 'Deal',
-    displayName: 'Deals',
-  },
-  {
-    tabId: 'Task',
-    displayName: 'Tasks',
-  },
+  { value: 'Account', label: 'Accounts' },
+  { value: 'Contact', label: 'Contacts' },
+  { value: 'Deal', label: 'Deals' },
+  { value: 'Task', label: 'Tasks' },
 ];
 
 // need to use as typeof AppCard rather than CrmApp otherwise tons of lint errors
@@ -247,28 +235,15 @@ class CrmAppTemplate extends Component<typeof CrmApp> {
     }
   }
   //tabs
-  @tracked activeTabId: string | undefined = TABS[0].tabId;
+  @tracked activeTabId: string | undefined = TABS[0].value;
   @tracked private selectedView: ViewOption = 'card';
 
-  // Only show strip and grid views for Deal tab for now
-  get dealView(): ViewItem[] {
-    return [
-      { id: 'card', icon: CardIcon },
-      { id: 'strip', icon: StripIcon },
-      { id: 'grid', icon: GridIcon },
-    ];
-  }
+  panelId = `${guidFor(this)}-panel`;
 
-  get commonViews(): ViewItem[] {
-    return [
-      { id: 'card', icon: CardIcon },
-      { id: 'strip', icon: StripIcon },
-      { id: 'grid', icon: GridIcon },
-    ];
-  }
-
-  get tabViews(): ViewItem[] {
-    return this.commonViews;
+  get activeTabElementId() {
+    return this.activeTabId
+      ? tabIdFor(this.panelId, this.activeTabId)
+      : undefined;
   }
 
   @tracked private searchKey = '';
@@ -295,7 +270,7 @@ class CrmAppTemplate extends Component<typeof CrmApp> {
     }[];
 
     for (let tab of TABS) {
-      let tabId = tab.tabId;
+      let tabId = tab.value;
       let filters = this.filterMap.get(tabId);
       if (filters) {
         for (let filter of filters) {
@@ -551,149 +526,211 @@ class CrmAppTemplate extends Component<typeof CrmApp> {
   }
 
   <template>
-    <TabbedHeader
-      class='crm-app-header'
-      @tabs={{TABS}}
-      @setActiveTab={{this.setActiveTab}}
-      @activeTabId={{this.activeTabId}}
-      @headerBackgroundColor={{this.headerColor}}
-    />
-
-    <Layout
-      class='crm-app {{this.activeTabId}}'
-      @filters={{this.filters}}
-      @activeFilter={{this.activeFilter}}
-      @onFilterChange={{this.onFilterChange}}
-    >
-      <:sidebar>
-        <TitleGroup
-          @title={{@model.cardTitle}}
-          @tagline={{@model.cardDescription}}
-          @thumbnailURL={{@model.cardThumbnailURL}}
-          @element='header'
-          aria-label='Sidebar Header'
+    <div class='crm-app-root'>
+      <header
+        class='crm-app-header'
+        style={{cssVar
+          crm-app-header-background=this.headerColor
+          crm-app-header-foreground=(getContrastColor this.headerColor)
+        }}
+      >
+        <Tabs
+          class='crm-app-tabs'
+          @options={{TABS}}
+          @value={{this.activeTabId}}
+          @onValueChange={{this.setActiveTab}}
+          @label={{@model.cardTitle}}
+          @panelId={{this.panelId}}
         />
-      </:sidebar>
-      <:contentHeader>
-        <h2 class='content-title content-header-row-1'>
-          <this.activeFilter.icon
-            class='content-title-icon'
-            width='35'
-            height='35'
+      </header>
+
+      <Layout
+        class='crm-app {{this.activeTabId}}'
+        role='tabpanel'
+        id={{this.panelId}}
+        aria-labelledby={{this.activeTabElementId}}
+        tabindex='0'
+        @filters={{this.filters}}
+        @activeFilter={{this.activeFilter}}
+        @onFilterChange={{this.onFilterChange}}
+      >
+        <:sidebar>
+          <TitleGroup
+            @title={{@model.cardTitle}}
+            @tagline={{@model.cardDescription}}
+            @thumbnailURL={{@model.cardThumbnailURL}}
+            @element='header'
+            aria-label='Sidebar Header'
           />
-          {{this.activeFilter.displayName}}
-        </h2>
-        {{#if @createCard}}
-          <BoxelButton
-            class='sidebar-create-button content-header-row-1'
-            @kind='primary'
-            @size='tall'
-            @disabled={{this.activeFilter.isCreateNewDisabled}}
-            @loading={{this.createCard.isRunning}}
-            {{on 'click' this.createNew}}
-          >
-            {{#unless this.createCard.isRunning}}
-              <IconPlus
-                class='sidebar-create-button-icon'
-                width='13'
-                height='13'
-              />
-            {{/unless}}
-            {{this.activeFilter.createNewButtonText}}
-          </BoxelButton>
-        {{/if}}
-        {{#if (eq this.activeTabId 'Deal')}}
-          {{#if this.query}}
-            <div class='content-header-deal-summary'>
-              <DealSummary
+        </:sidebar>
+        <:contentHeader>
+          <h2 class='content-title content-header-row-1'>
+            <this.activeFilter.icon
+              class='content-title-icon'
+              width='35'
+              height='35'
+            />
+            {{this.activeFilter.displayName}}
+          </h2>
+          {{#if @createCard}}
+            <BoxelButton
+              class='sidebar-create-button content-header-row-1'
+              @kind='primary'
+              @size='tall'
+              @disabled={{this.activeFilter.isCreateNewDisabled}}
+              @loading={{this.createCard.isRunning}}
+              {{on 'click' this.createNew}}
+            >
+              {{#unless this.createCard.isRunning}}
+                <IconPlus
+                  class='sidebar-create-button-icon'
+                  width='13'
+                  height='13'
+                />
+              {{/unless}}
+              {{this.activeFilter.createNewButtonText}}
+            </BoxelButton>
+          {{/if}}
+          {{#if (eq this.activeTabId 'Deal')}}
+            {{#if this.query}}
+              <div class='content-header-deal-summary'>
+                <DealSummary
+                  @context={{@context}}
+                  @query={{this.query}}
+                  @realmHrefs={{this.realmHrefs}}
+                />
+              </div>
+            {{/if}}
+          {{/if}}
+          <div class='search-bar content-header-row-2'>
+            <SearchInput
+              @placeholder={{this.searchPlaceholder}}
+              @value={{this.searchKey}}
+              @setSearchKey={{this.setSearchKey}}
+            />
+          </div>
+          <div class='list-controls'>
+            {{#if (not (eq this.activeTabId 'Task'))}}
+              <div class='view-as content-header-row-2'>
+                <span class='view-as-label' aria-hidden='true'>View as</span>
+                <SegmentedControl
+                  @options={{VIEW_OPTIONS}}
+                  @value={{this.selectedView}}
+                  @onValueChange={{this.onChangeView}}
+                  @display='icon'
+                  @label='View as'
+                />
+              </div>
+            {{/if}}
+            {{#if this.activeFilter.sortOptions.length}}
+              {{#if this.selectedSort}}
+                <SortMenu
+                  class='content-header-row-2'
+                  @options={{this.activeFilter.sortOptions}}
+                  @selected={{this.selectedSort}}
+                  @onSort={{this.onSort}}
+                />
+              {{/if}}
+            {{/if}}
+          </div>
+        </:contentHeader>
+        <:grid>
+          {{#if (eq this.activeTabId 'Task')}}
+            <CRMTaskPlanner
+              @model={{@model}}
+              @context={{@context}}
+              @realmURL={{this.currentRealm}}
+              @editCard={{this.editCard}}
+              @searchFilter={{this.searchFilter}}
+              @taskFilter={{this.taskFilter}}
+              @sort={{this.taskSort}}
+              @createCard={{@createCard}}
+              @saveCard={{@saveCard}}
+            />
+          {{else if this.query}}
+            {{#if (eq this.selectedView 'card')}}
+              <CardList
                 @context={{@context}}
                 @query={{this.query}}
-                @realmHrefs={{this.realmHrefs}}
+                @realms={{this.realmHrefs}}
+                class='crm-app-grid'
               />
-            </div>
-          {{/if}}
-        {{/if}}
-        <div class='search-bar content-header-row-2'>
-          <SearchInput
-            @placeholder={{this.searchPlaceholder}}
-            @value={{this.searchKey}}
-            @setSearchKey={{this.setSearchKey}}
-          />
-        </div>
-        <div class='list-controls'>
-          {{#if (not (eq this.activeTabId 'Task'))}}
-            <ViewSelector
-              class='view-menu content-header-row-2'
-              @selectedId={{this.selectedView}}
-              @onChange={{this.onChangeView}}
-              @items={{this.tabViews}}
-            />
-          {{/if}}
-          {{#if this.activeFilter.sortOptions.length}}
-            {{#if this.selectedSort}}
-              <SortMenu
-                class='content-header-row-2'
-                @options={{this.activeFilter.sortOptions}}
-                @selected={{this.selectedSort}}
-                @onSort={{this.onSort}}
+            {{else}}
+              <CardsGrid
+                @query={{this.query}}
+                @realms={{this.realmHrefs}}
+                @selectedView={{this.selectedView}}
+                @context={{@context}}
+                class='crm-app-grid'
               />
             {{/if}}
           {{/if}}
-        </div>
-      </:contentHeader>
-      <:grid>
-        {{#if (eq this.activeTabId 'Task')}}
-          <CRMTaskPlanner
-            @model={{@model}}
-            @context={{@context}}
-            @realmURL={{this.currentRealm}}
-            @editCard={{this.editCard}}
-            @searchFilter={{this.searchFilter}}
-            @taskFilter={{this.taskFilter}}
-            @sort={{this.taskSort}}
-            @createCard={{@createCard}}
-            @saveCard={{@saveCard}}
-          />
-        {{else if this.query}}
-          {{#if (eq this.selectedView 'card')}}
-            <CardList
-              @context={{@context}}
-              @query={{this.query}}
-              @realms={{this.realmHrefs}}
-              class='crm-app-grid'
-            />
-          {{else}}
-            <CardsGrid
-              @query={{this.query}}
-              @realms={{this.realmHrefs}}
-              @selectedView={{this.selectedView}}
-              @context={{@context}}
-              class='crm-app-grid'
-            />
-          {{/if}}
-        {{/if}}
-      </:grid>
-    </Layout>
+        </:grid>
+      </Layout>
+    </div>
     <style scoped>
+      .crm-app-root {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
       /* hide overlay button visibility during scroll */
       .crm-app-header {
+        --_header-foreground: var(
+          --crm-app-header-foreground,
+          var(--card-foreground)
+        );
         position: relative;
         z-index: 1;
+        padding-top: var(--boxel-sp-3xs);
+        padding-inline: var(--boxel-sp-lg);
+        background-color: var(--crm-app-header-background, var(--card));
+        color: var(--_header-foreground);
       }
-      .crm-app-header :deep(.app-title-group) {
-        display: none;
+      /* Tabs reads these theme tokens for its labels, underline, rail and focus
+         ring, so on the header's color they follow its contrast color */
+      .crm-app-tabs {
+        --foreground: var(--_header-foreground);
+        --muted-foreground: color-mix(
+          in oklab,
+          var(--_header-foreground) 80%,
+          transparent
+        );
+        --primary-ink: var(--_header-foreground);
+        --ring: var(--_header-foreground);
+        --border: color-mix(
+          in oklab,
+          var(--_header-foreground) 20%,
+          transparent
+        );
       }
       .crm-app {
         --create-button-width: 172px;
         --create-button-height: 40px;
         --search-bar-max-width: 395px;
+        position: relative;
+        flex: 1;
+        min-height: 0;
         display: flex;
         width: 100%;
         max-width: 100%;
-        height: 100%;
         max-height: 100vh;
         background-color: var(--boxel-light);
         overflow: hidden;
+      }
+      /* drawn over the panel, whose layout would cover its own outline; inset,
+         so the card's edge doesn't clip it */
+      .crm-app:focus-visible {
+        outline: none;
+      }
+      .crm-app:focus-visible::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        outline: 2px solid var(--ring);
+        outline-offset: -2px;
+        pointer-events: none;
       }
       .content-header-row-1 {
         margin-top: var(--boxel-sp-xs);
@@ -756,6 +793,15 @@ class CrmAppTemplate extends Component<typeof CrmApp> {
       .search-bar {
         flex-grow: 1;
         max-width: var(--search-bar-max-width);
+      }
+      .view-as {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        white-space: nowrap;
+      }
+      .view-as-label {
+        font-weight: 500;
       }
       .list-controls {
         display: inline-flex;

@@ -5,6 +5,7 @@ import {
   DATA_TEST_SELECTORS,
   NODE_GLOBALS,
   NO_COMPILATION_REQUIRED_TS_SELECTORS,
+  NO_DEPRECATED_BOXEL_UI_IMPORTS,
   NO_UNUSED_VARS,
   TYPE_IMPORT_RULES,
   boxel,
@@ -52,6 +53,10 @@ export default defineConfig([
   // erasable-syntax guards); only the card-code adjustments above are
   // layered on.
   ...rootConfig('school-example-realm'),
+  {
+    files: ['**/*.{ts,gts}'],
+    rules: NO_DEPRECATED_BOXEL_UI_IMPORTS,
+  },
   {
     files: ['**/*.ts'],
     rules: CARD_CODE_RULES,

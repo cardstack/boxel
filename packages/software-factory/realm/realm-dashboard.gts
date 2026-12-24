@@ -1,4 +1,5 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import { guidFor } from '@ember/object/internals';
 import { tracked } from '@glimmer/tracking';
 
 import {
@@ -15,8 +16,8 @@ import {
 import { CardsGrid } from '@cardstack/base/cards-grid';
 import setBackgroundImage from '@cardstack/base/helpers/set-background-image';
 
-import { TabbedHeader } from '@cardstack/boxel-ui/components';
-import { cn, eq, not } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/boxel-ui/helpers';
+import { Tabs, tabIdFor } from '@cardstack/pretui/components/tabs';
 
 import LayoutGridPlus from '@cardstack/boxel-icons/layout-grid-plus';
 import SquareKanban from '@cardstack/boxel-icons/square-kanban';
@@ -27,9 +28,9 @@ import { EmptyState } from './empty-state.gts';
 import { Issue, IssueTracker, Project } from './issue-tracker.gts';
 
 const TABS = [
-  { displayName: 'Overview', tabId: 'overview' },
-  { displayName: 'Board', tabId: 'board' },
-  { displayName: 'Artifacts', tabId: 'artifacts' },
+  { label: 'Overview', value: 'overview' },
+  { label: 'Board', value: 'board' },
+  { label: 'Artifacts', value: 'artifacts' },
 ];
 
 interface TabEmptyStateSignature {
@@ -82,32 +83,42 @@ const TabEmptyState: TemplateOnlyComponent<TabEmptyStateSignature> = <template>
 class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
   @tracked activeTabId = 'overview';
 
+  panelId = `${guidFor(this)}-panel`;
+
   setActiveTab = (tabId: string): void => {
     this.activeTabId = tabId;
   };
 
   <template>
     <div class='factory-index'>
-      <TabbedHeader
-        class={{cn
-          'factory-index-header'
-          factory-index-header--no-logo=(not @model.cardThumbnailURL)
-        }}
-        @headerTitle={{@model.cardInfo.name}}
-        @tabs={{TABS}}
-        @activeTabId={{this.activeTabId}}
-        @setActiveTab={{this.setActiveTab}}
+      <header class='factory-index-header'>
+        {{#if @model.cardInfo.name}}
+          <div class='factory-index-title-group'>
+            {{#if @model.cardThumbnailURL}}
+              <div
+                class='factory-index-header-logo'
+                style={{setBackgroundImage @model.cardThumbnailURL}}
+              />
+            {{/if}}
+            <h1 class='factory-index-title'>{{@model.cardInfo.name}}</h1>
+          </div>
+        {{/if}}
+        <Tabs
+          class='factory-index-tabs'
+          @options={{TABS}}
+          @value={{this.activeTabId}}
+          @onValueChange={{this.setActiveTab}}
+          @label='Realm dashboard'
+          @panelId={{this.panelId}}
+        />
+      </header>
+      <div
+        class='tab-panel'
+        role='tabpanel'
+        id={{this.panelId}}
+        aria-labelledby={{tabIdFor this.panelId this.activeTabId}}
+        tabindex='0'
       >
-        <:headerIcon>
-          {{#if @model.cardThumbnailURL}}
-            <div
-              class='factory-index-header-logo'
-              style={{setBackgroundImage @model.cardThumbnailURL}}
-            />
-          {{/if}}
-        </:headerIcon>
-      </TabbedHeader>
-      <div class='tab-panel'>
         {{#if (eq this.activeTabId 'overview')}}
           <Overview
             @model={{@model}}
@@ -148,8 +159,6 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
     </div>
     <style scoped>
       .factory-index {
-        --boxel-header-background: var(--muted, var(--boxel-100));
-        --boxel-header-foreground: var(--foreground, var(--boxel-dark));
         height: 100%;
         overflow-y: auto;
         display: flex;
@@ -157,8 +166,28 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
         background: var(--background, var(--boxel-light));
         color: var(--foreground, var(--boxel-dark));
       }
-      .factory-index-header--no-logo .factory-index-header-logo {
-        display: none;
+      .factory-index-header {
+        padding-top: var(--boxel-sp-3xs);
+        padding-inline: var(--boxel-sp-lg);
+        background-color: var(--muted);
+        color: var(--foreground);
+        border-bottom: 1px solid var(--border);
+      }
+      .factory-index-title-group {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        padding-block: var(--boxel-sp-xs);
+      }
+      .factory-index-title {
+        font-size: var(--boxel-font-size);
+        font-weight: 900;
+        letter-spacing: var(--boxel-lsp-xl);
+        text-transform: uppercase;
+      }
+      /* the header's own bottom border is the rail, full width */
+      .factory-index-tabs {
+        --border: transparent;
       }
       .factory-index-header-logo {
         background-position: center;
@@ -168,16 +197,25 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
         height: var(--boxel-icon-med);
         aspect-ratio: 1;
       }
-      .factory-index-header {
-        border-bottom: 1px solid var(--border, var(--boxel-200));
-      }
-      .factory-index-header :deep(.app-content) {
-        gap: 0;
-      }
       .tab-panel {
+        position: relative;
         flex: 1;
         min-height: 0;
         overflow: hidden;
+      }
+      /* drawn over the panel, whose layout would cover its own outline; inset,
+         so the card's edge doesn't clip it */
+      .tab-panel:focus-visible {
+        outline: none;
+      }
+      .tab-panel:focus-visible::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        outline: 2px solid var(--ring);
+        outline-offset: -2px;
+        pointer-events: none;
       }
       .content-panel {
         height: 100%;

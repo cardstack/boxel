@@ -30,7 +30,7 @@ const CARD_DATE = `${GRID_ITEM} [data-test-card-date]`;
 const PET_COUNT = 3;
 const NEWEST_PET = `${testRealmURL}Pet/4`;
 
-module('Acceptance | cards grid | dates', function (hooks) {
+module('Acceptance | cards grid | header controls', function (hooks) {
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
 
@@ -159,5 +159,29 @@ module('Acceptance | cards grid | dates', function (hooks) {
     assert
       .dom(`[data-test-stack-card="${NEWEST_PET}"]`)
       .exists('Enter on a focused card opens it');
+  });
+
+  test('picking a view in the header switches the list to it', async function (assert) {
+    const VIEW = '[data-test-cards-grid-header] [data-test-pretui-segmented]';
+    const LIST = '[data-test-cards-grid-cards] .boxel-card-list';
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
+    });
+    await click('[data-test-boxel-filter-list-button="Pet"]');
+    await waitUntil(() => findAll(GRID_ITEM).length === PET_COUNT);
+
+    assert
+      .dom(VIEW)
+      .hasAria('label', 'View as', 'the view picker is named for its job');
+    assert
+      .dom(`${VIEW} [data-test-pretui-segmented-option="grid"]`)
+      .isChecked('the grid view is picked by default');
+    assert.dom(LIST).hasClass('grid-view');
+
+    await click(`${VIEW} [data-test-pretui-segmented-option="strip"]`);
+    assert
+      .dom(`${VIEW} [data-test-pretui-segmented-option="strip"]`)
+      .isChecked('the strip view is picked');
+    assert.dom(LIST).hasClass('strip-view', 'the list shows the strip view');
   });
 });
