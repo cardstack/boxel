@@ -2449,6 +2449,33 @@ module(basename(import.meta.filename), function () {
             `Request body must contain 'atomic:operations' array`,
           );
         });
+        test('rejects an operation that is not an object', async function (assert) {
+          let response = await request
+            .post('/_atomic')
+            .set('Accept', SupportedMimeType.JSONAPI)
+            .send({
+              'atomic:operations': [
+                null,
+                'add',
+                [],
+                {
+                  op: 'add',
+                  href: 'fine.md',
+                  data: { type: 'source', attributes: { content: '# Fine' } },
+                },
+              ],
+            })
+            .expect(400);
+          assert.deepEqual(
+            response.body.errors,
+            [0, 1, 2].map(() => ({
+              title: 'Invalid atomic:operations format',
+              detail: 'Request operation must be an object',
+              status: 400,
+            })),
+            'one error for each entry that is no operation, and none for the one that is',
+          );
+        });
         test('rejects if href is not present', async function (assert) {
           let response = await request
             .post('/_atomic')

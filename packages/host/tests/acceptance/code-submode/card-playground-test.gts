@@ -868,17 +868,130 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.dom('[data-option-index="0"]').containsText('Jane Doe');
     });
 
-    test('header context menu omits "Open in Code Mode" (already in code submode)', async function (assert) {
+    test('can use the header context menu to open instance in code mode', async function (assert) {
       await openFileInPlayground('author.gts', testRealmURL, {
         declaration: 'Author',
       });
       await click('[data-test-more-options-button]');
       assert
         .dom('[data-test-boxel-dropdown-content] [data-test-boxel-menu-item]')
-        .exists({ count: 5 });
+        .exists({ count: 6 });
       assert
-        .dom('[data-test-boxel-menu-item-text="Open in Code Mode"]')
-        .doesNotExist();
+        .dom('[data-test-boxel-menu-item-text="Open Card Definition"]')
+        .doesNotExist('the definition is the one already open');
+
+      await click('[data-test-boxel-menu-item-text="Open Card Instance"]');
+      assert
+        .dom(
+          `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"]`,
+        )
+        .exists();
+      assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();
+    });
+
+    test('Open Card Instance opens the instance JSON when a module of the same name sits beside it', async function (assert) {
+      await realm.write(
+        'author.json',
+        JSON.stringify({
+          data: {
+            attributes: { firstName: 'Same', lastName: 'Name' },
+            meta: {
+              adoptsFrom: { module: `${testRealmURL}author`, name: 'Author' },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      setPlaygroundSelections({
+        [`${testRealmURL}author/Author`]: {
+          cardId: rri(`${testRealmURL}author`),
+          format: 'isolated',
+        },
+      });
+      await openFileInPlayground('author.gts', testRealmURL, {
+        declaration: 'Author',
+      });
+      await click('[data-test-more-options-button]');
+      await click('[data-test-boxel-menu-item-text="Open Card Instance"]');
+      assert
+        .dom(
+          `[data-test-code-mode-card-renderer-header="${testRealmURL}author"]`,
+        )
+        .exists();
+      assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();
+    });
+
+    test('a subclass instance also offers its own definition', async function (assert) {
+      await realm.write(
+        'special-author.gts',
+        `import { Author } from './author';
+         export class SpecialAuthor extends Author {
+           static displayName = 'Special Author';
+         }`,
+      );
+      await realm.write(
+        'SpecialAuthor/sam.json',
+        JSON.stringify({
+          data: {
+            attributes: { firstName: 'Sam', lastName: 'Special' },
+            meta: {
+              adoptsFrom: {
+                module: `${testRealmURL}special-author`,
+                name: 'SpecialAuthor',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      setPlaygroundSelections({
+        [`${testRealmURL}author/Author`]: {
+          cardId: rri(`${testRealmURL}SpecialAuthor/sam`),
+          format: 'isolated',
+        },
+      });
+      await openFileInPlayground('author.gts', testRealmURL, {
+        declaration: 'Author',
+      });
+      await click('[data-test-more-options-button]');
+      assert
+        .dom('[data-test-boxel-menu-item-text="Open Card Instance"]')
+        .exists('the instance JSON is still offered');
+      await click('[data-test-boxel-menu-item-text="Open Card Definition"]');
+      let { state } = getService('operator-mode-state-service');
+      await waitUntil(() => state.codePath?.endsWith('special-author.gts'));
+      assert.true(
+        state.codePath?.endsWith('/special-author.gts'),
+        'code mode shows the subclass module',
+      );
+      assert.strictEqual(state.codeSelection, 'SpecialAuthor');
+    });
+
+    test('Open Card Definition in an instance preview opens its definition module', async function (assert) {
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Author/jane-doe.json`,
+      });
+      await click(
+        `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"] [data-test-more-options-button]`,
+      );
+      await click('[data-test-boxel-menu-item-text="Open Card Definition"]');
+      await waitUntil(() =>
+        getService('operator-mode-state-service').state.codePath?.endsWith(
+          'author.gts',
+        ),
+      );
+      assert.ok(
+        getService('operator-mode-state-service').state.codePath?.endsWith(
+          'author.gts',
+        ),
+        'code mode shows the definition module',
+      );
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Author',
+        "the card's class is selected in the module",
+      );
     });
 
     test('can use the header context menu to open instance in interact mode', async function (assert) {

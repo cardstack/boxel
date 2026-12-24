@@ -28,6 +28,7 @@ import {
   type FetcherMiddlewareHandler,
   type PublishProgress,
   type RealmClient,
+  type RealmOperation,
   type RealmIdentifier,
   type RealmIndexCounts,
   type RealmInfo,
@@ -40,10 +41,25 @@ import {
   joinDMRoom,
   RealmAuthClient,
 } from '@cardstack/runtime-common/realm-auth-client';
+import {
+  checkHostURLHomePage as checkHostURLHomePageOperation,
+  listHostURLs as listHostURLsOperation,
+  mountHostURL as mountHostURLOperation,
+  RealmOperationError,
+  refusalReason,
+  setCanonicalHostURL as setCanonicalHostURLOperation,
+  unmountHostURL as unmountHostURLOperation,
+  visitorAccess as visitorAccessOperation,
+  type HostURL,
+  type HostURLHomePage,
+  type HostURLList,
+  type VisitorAccessReport,
+} from '@cardstack/runtime-common/realm-operations';
 
 import ENV from '@cardstack/host/config/environment';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
+import { expiredSessionEventMiddleware } from '@cardstack/host/utils/auth-error-guard';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
   areSharedSessionsHeld,
@@ -88,79 +104,6 @@ export interface ClaimedDomain {
   hostname: string;
   subdomain: string;
   sourceRealmURL: string;
-}
-
-// An address a realm is mounted at besides its own URL: a `host-url`
-// resource from `/_host-urls`.
-export type HostURLKind = 'boxel-space' | 'site-name' | 'custom-domain';
-
-export interface HostURL {
-  id: string;
-  url: string;
-  kind: HostURLKind;
-  isCanonical: boolean;
-}
-
-export interface HostURLList {
-  hostURLs: HostURL[];
-  // Missing when the realm has no owner, or the deployment has no Boxel Space.
-  boxelSpaceURL?: string;
-}
-
-// Whether a visitor who isn't signed in can view a realm's home page. A realm
-// can be mounted only when `anonymousCanView` is true.
-export interface HomePageCheck {
-  homeCardId?: string;
-  redirectTo?: string;
-  homeCardReadable: boolean;
-  homeCardStatus?: number;
-  unloadableModules: { url: string; status: number }[];
-  anonymousCanView: boolean;
-}
-
-// What the Host URLs dialog can open to visitors who aren't signed in, as
-// `/_host-urls/visitor-access` reports it. See `lib/visitor-access.ts` in the
-// realm server.
-export type VisitorAccessOption = 'linked';
-
-export interface VisitorAccessRule {
-  targetType: { module: string; name: string };
-  paths: string[];
-  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
-  // Marks the rule as one the Host URLs dialog wrote.
-  source: 'host-urls-dialog';
-}
-
-export interface VisitorAccessCard {
-  id: string;
-  title?: string;
-}
-
-export interface VisitorAccessPreview {
-  opened: VisitorAccessCard[];
-  openedCount: number;
-  private: VisitorAccessCard[];
-  privateCount: number;
-  refusedLinks: { from: string; to: string }[];
-  // The files, such as images, the rules open, by their path in the realm.
-  files: string[];
-  fileCount: number;
-  truncated: boolean;
-  unjudgedGrants: number;
-}
-
-export interface VisitorAccessReport {
-  homeCardId?: string;
-  redirectTo?: string;
-  everyoneCanRead: boolean;
-  policyCard?: string;
-  policyCardInRealm: boolean;
-  options: Partial<
-    Record<
-      VisitorAccessOption,
-      { rules: VisitorAccessRule[]; preview: VisitorAccessPreview }
-    >
-  >;
 }
 
 // A request to `/_host-urls` or `/_boxel-claimed-domains` that the server
@@ -263,7 +206,12 @@ export default class RealmServerService
   constructor(owner: Owner) {
     super(owner);
     this.session.register(this);
-    this.fetchCatalogRealms();
+    // Nothing else handles this promise's rejection, and an unhandled one
+    // fails whichever card a prerender tab is rendering. After a failure,
+    // `ready` stays pending until a later `fetchCatalogRealms` succeeds.
+    this.fetchCatalogRealms().catch((e) =>
+      console.error('Failed to load the catalog realm list', e),
+    );
     this.messageService.onFirstSubscription((realm) =>
       this.joinRealmEventRoom(realm),
     );
@@ -1640,10 +1588,19 @@ export default class RealmServerService
   // to fail fast; a federated search answers 401 for the whole request when any
   // one of its realms is unreadable, so routing that through the event would
   // abort a whole render over a single query field the card can render without.
+  // `expiredSessionEventMiddleware` reports the one case that is about the
+  // render rather than the realms: its session expired or was revoked, so the
+  // search is refused, or answered with only the rows open to a caller who
+  // isn't signed in, and the card would be stored with rows missing (ADR 051
+  // §1.1).
   private fetcherForRealms(realms: string[]): typeof globalThis.fetch {
     return fetcher(
       this.network.fetch,
       [
+        // Outermost, so it sees the answer left once reauthentication is done.
+        expiredSessionEventMiddleware(() =>
+          this.holdsOnlyExpiredSessions(realms),
+        ),
         realmServerAuthorizationMiddleware(this, realms),
         // Innermost, so it wraps each real network attempt: an auth-retry is
         // recorded as its own retried-flagged attempt rather than folded into
@@ -1692,6 +1649,21 @@ export default class RealmServerService
       return sessionToken;
     }
     return this.getRealmTokenForRealms(realms);
+  }
+
+  // Whether `tokenForRealms` sends nothing because every session it could have
+  // sent has expired, rather than because there is none.
+  private holdsOnlyExpiredSessions(realms: string[]): boolean {
+    if (this.tokenForRealms(realms)) {
+      return false;
+    }
+    let sessionTokens = this.readSessionTokens();
+    return (
+      Boolean(this.token) ||
+      realms.some(
+        (realm) => this.sessionTokensFor(sessionTokens, realm).length > 0,
+      )
+    );
   }
 
   // `RealmServerTokenSource`. A burst of searches failing against the same
@@ -1848,7 +1820,9 @@ export default class RealmServerService
       // server has answered, a later failure is that failure — reporting it as
       // a timeout would discard the status and body that did arrive.
       if (!responded && deadline?.signal.aborted) {
-        throw new Error(`Request forward timed out after ${timeoutMs}ms`);
+        throw new Error(`Request forward timed out after ${timeoutMs}ms`, {
+          cause: e,
+        });
       }
       throw e;
     } finally {
@@ -2055,87 +2029,47 @@ export default class RealmServerService
   // The realm's host URLs, and the Boxel Space URL it can be mounted at,
   // which is in the realm owner's Space, not the signed-in user's.
   async listHostURLs(realmURL: string): Promise<HostURLList> {
-    let url = new URL(`${this.url.href}_host-urls`);
-    url.searchParams.set('realm', realmURL);
-    let json = await this.hostURLRequest(url.href, { method: 'GET' });
-    let meta = json.meta as { boxelSpaceURL?: unknown } | undefined;
-    return {
-      hostURLs: (json.data as HostURLResource[]).map(hostURLFromResource),
-      boxelSpaceURL:
-        typeof meta?.boxelSpaceURL === 'string'
-          ? meta.boxelSpaceURL
-          : undefined,
-    };
+    return this.hostURLOperation(listHostURLsOperation, { realmURL });
   }
 
   async mountHostURL(realmURL: string, hostURL: string): Promise<HostURL> {
-    let json = await this.hostURLRequest(`${this.url.href}_host-urls`, {
-      method: 'POST',
-      body: JSON.stringify({
-        data: {
-          type: 'host-url',
-          attributes: { realmURL, url: hostURL },
-        },
-      }),
+    return this.hostURLOperation(mountHostURLOperation, {
+      realmURL,
+      url: hostURL,
     });
-    return hostURLFromResource(json.data as HostURLResource);
   }
 
-  async setCanonicalHostURL(id: string): Promise<void> {
-    await this.hostURLRequest(
-      `${this.url.href}_host-urls/${encodeURIComponent(id)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({
-          data: { type: 'host-url', id, attributes: { isCanonical: true } },
-        }),
-      },
-    );
+  async setCanonicalHostURL(id: string): Promise<HostURL> {
+    return this.hostURLOperation(setCanonicalHostURLOperation, { id });
   }
 
   async unmountHostURL(id: string): Promise<void> {
-    await this.hostURLRequest(
-      `${this.url.href}_host-urls/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    );
+    await this.hostURLOperation(unmountHostURLOperation, { id });
   }
 
-  async checkHomePage(realmURL: string): Promise<HomePageCheck> {
-    let url = new URL(`${this.url.href}_host-urls/home-page-check`);
-    url.searchParams.set('realm', realmURL);
-    let json = await this.hostURLRequest(url.href, { method: 'GET' });
-    return (json.data as { attributes: HomePageCheck }).attributes;
+  async checkHomePage(realmURL: string): Promise<HostURLHomePage> {
+    return this.hostURLOperation(checkHostURLHomePageOperation, { realmURL });
   }
 
   async visitorAccess(realmURL: string): Promise<VisitorAccessReport> {
-    let url = new URL(`${this.url.href}_host-urls/visitor-access`);
-    url.searchParams.set('realm', realmURL);
-    let json = await this.hostURLRequest(url.href, { method: 'GET' });
-    return (json.data as { attributes: VisitorAccessReport }).attributes;
+    return this.hostURLOperation(visitorAccessOperation, { realmURL });
   }
 
-  // Sends a request to `/_host-urls`. A refusal throws a
-  // `HostURLRequestError` with the server's reason.
-  private async hostURLRequest(
-    url: string,
-    init: RequestInit,
-  ): Promise<{ data?: unknown; meta?: unknown }> {
+  // Runs a shared host URL operation with the realm-server token. A refusal
+  // throws a `HostURLRequestError` with the server's reason.
+  private async hostURLOperation<In, Out>(
+    operation: RealmOperation<In, Out>,
+    input: In,
+  ): Promise<Out> {
     await this.login();
-    let response = await this.authedFetch(url, {
-      ...init,
-      headers: {
-        Accept: SupportedMimeType.JSONAPI,
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      },
-    });
-    if (response.status === 204) {
-      return {};
+    try {
+      return await operation(this.realmClient, input);
+    } catch (error) {
+      if (error instanceof RealmOperationError && error.status !== undefined) {
+        throw new HostURLRequestError(error.status, error.message);
+      }
+      throw error;
     }
-    let text = await response.text();
-    if (!response.ok) {
-      throw new HostURLRequestError(response.status, refusalReason(text));
-    }
-    return JSON.parse(text);
   }
 
   async fetchBoxelClaimedDomain(
@@ -2341,45 +2275,6 @@ export default class RealmServerService
 const sessionLocalStorageKey = RealmServerSessionLocalStorageKey;
 // How long signing the secure window out may take before it is abandoned.
 const secureWindowSignOutTimeoutMs = 10_000;
-
-interface HostURLResource {
-  id: string;
-  attributes: { url: string; kind: HostURLKind; isCanonical: boolean };
-}
-
-function hostURLFromResource({ id, attributes }: HostURLResource): HostURL {
-  return {
-    id,
-    url: attributes.url,
-    kind: attributes.kind,
-    isCanonical: attributes.isCanonical,
-  };
-}
-
-// The reason in a realm-server error body, or the body itself when it has
-// none. Each entry of `errors` is a string, or a JSON:API error object whose
-// `detail` or `title` says what went wrong.
-export function refusalReason(body: string): string {
-  try {
-    let errors: unknown = JSON.parse(body)?.errors;
-    if (Array.isArray(errors)) {
-      let reasons = errors
-        .map((error) =>
-          typeof error === 'string' ? error : (error?.detail ?? error?.title),
-        )
-        .filter(
-          (reason): reason is string =>
-            typeof reason === 'string' && reason.length > 0,
-        );
-      if (reasons.length > 0) {
-        return reasons.join(' ');
-      }
-    }
-  } catch {
-    // not JSON; the body is the reason
-  }
-  return body || 'The request failed';
-}
 
 function claimsFromRawToken(rawToken: string): RealmServerJWTPayload {
   let [_header, payload] = rawToken.split('.');

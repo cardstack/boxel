@@ -8,7 +8,9 @@ import type {
   RealmPermissions,
   DefinitionLookup,
   VirtualNetwork,
+  RealmFileRewrite,
 } from '../index.ts';
+import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
 import type { JobInfo, IndexingProgressEvent } from '../worker.ts';
 import type { MediaCacheAdapter } from '../media-cache.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
@@ -19,6 +21,7 @@ import type { AutomationAdmissionChecks } from '../automation-admission.ts';
 import type { OAuthProviderCleanup } from './oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from '../ai-batches.ts';
 import type { CreateIndexVisitProducer } from '../index-runner/index-visit-producer.ts';
+import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
 export type * from './lint.ts';
 export * from '#lint-task';
 export * from './full-reindex.ts';
@@ -63,6 +66,11 @@ export type CreatePrerenderAuth = (
   opts?: PrerenderAuthOptions,
 ) => string;
 
+export type RewriteRealmFiles = (
+  realmURL: string,
+  files: RealmFileRewrite[],
+) => Promise<RewriteRealmFilesAnswer>;
+
 export interface TaskArgs {
   dbAdapter: DBAdapter;
   queuePublisher: QueuePublisher;
@@ -72,6 +80,9 @@ export interface TaskArgs {
   // passes default to the browser visit; a test harness chooses another.
   createIndexVisitProducer?: CreateIndexVisitProducer;
   definitionLookup: DefinitionLookup;
+  // Builds the Node indexer's definition entries. Optional: without it a
+  // `shadow_index` job builds none.
+  nodeDefinitions?: NodeDefinitions;
   virtualNetwork: VirtualNetwork;
   log: LoggerInstance;
   matrixURL: string;
@@ -118,6 +129,11 @@ export interface TaskArgs {
   // exactly as a web-tier-originated event does. Transport-agnostic: the task
   // names its realm via the event's `realmURL` and does not know the wire path.
   reportRealmEvent?(event: RealmEventContent): void;
+  // Rewrites files of a realm on the platform's behalf, as one commit by
+  // `boxel-system`, and answers what became of each file (see
+  // `Realm.rewriteFiles`). Optional: a worker without it, such as a test
+  // harness's, rewrites nothing.
+  rewriteRealmFiles?: RewriteRealmFiles;
 }
 
 export type Task<T, K> = (

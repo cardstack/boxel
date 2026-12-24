@@ -136,7 +136,15 @@ export const CREDITS_PER_USD = 1000;
 // or the realm's config document. Past it the write is refused with a 503 and
 // `Retry-After` before anything is written (`staging-wait-timeout`). Bounds
 // `/_operations`, card `POST` and `PATCH`, and `/_atomic?waitForIndex=true`.
+// The realm server's `STAGING_WAIT_LIMIT_MS` environment variable, when set to
+// a positive number, takes its place.
 export const STAGING_WAIT_LIMIT_MS = 30_000;
+
+// The title of the 409 a realm answers a create of a path that already holds
+// a card or file with. A client tells it apart from a version conflict, the
+// other 409, by this title: the MCP connector tells a model whose retried
+// create was refused so that its first attempt landed (ADR 070 §1.7).
+export const RESOURCE_ALREADY_EXISTS_TITLE = 'Resource already exists';
 
 // Default max card payload size, in bytes.
 export const DEFAULT_CARD_SIZE_LIMIT_BYTES = 512 * 1024; //512 KB

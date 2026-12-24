@@ -54,6 +54,8 @@ function testPricing(margin = '2'): Pricing {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: margin,
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   });
@@ -174,7 +176,9 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(Object.keys(byUnit).sort(), [
       'database_storage_gb_months',
       'downloaded_gb',
+      'file_read_gb',
       'file_storage_gb_months',
+      'file_written_gb',
       'prerender_tab_seconds',
       'worker_process_seconds',
     ]);
@@ -206,6 +210,7 @@ module(basename(import.meta.filename), function (hooks) {
       file_storage_gb_months: 3,
       database_storage_gb_months: 1.5,
     };
+    let trafficUsage = { file_read_gb: 20, file_written_gb: 10 };
     for (let [charge, usage] of [
       [{ kind: 'run', realm: REALM, runId: RUN_A }, runUsage],
       [{ kind: 'run', realm: REALM, runId: RUN_B }, runUsage],
@@ -218,6 +223,15 @@ module(basename(import.meta.filename), function (hooks) {
           day: '2026-11-15',
         },
         storageUsage,
+      ],
+      [
+        {
+          kind: 'file_traffic',
+          realm: REALM,
+          automationId: AUTOMATION,
+          day: '2026-11-15',
+        },
+        trafficUsage,
       ],
     ] as const) {
       assert.strictEqual(
@@ -254,6 +268,7 @@ module(basename(import.meta.filename), function (hooks) {
       [
         ['ai', null],
         ['batched_ai', null],
+        ['file_traffic', pricing.version],
         ['run', pricing.version],
         ['run_indexing', pricing.version],
         ['storage', pricing.version],
@@ -331,6 +346,15 @@ module(basename(import.meta.filename), function (hooks) {
       'storage cost prices files and index rows',
     );
     assert.strictEqual(storage.credits, meteredCredits(storageUsage, pricing));
+
+    let traffic = lineFor(report, 'file_traffic', pricing.version);
+    closeTo(
+      assert,
+      traffic.costUsd,
+      20 * 0.03 + 10 * 0.06,
+      'file traffic cost prices data read and written',
+    );
+    assert.strictEqual(traffic.credits, meteredCredits(trafficUsage, pricing));
 
     let ai = lineFor(report, 'ai', null);
     assert.strictEqual(ai.credits, 12);

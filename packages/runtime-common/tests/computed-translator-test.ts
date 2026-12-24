@@ -7,7 +7,12 @@ import {
   TRANSLATOR_REASONS,
   type TranslatorReasonCode,
 } from '../translator/reasons.ts';
-import { translateComputeVia } from '../translator/translate.ts';
+import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
+import {
+  translateComputeVia,
+  type ComputeViaTranslation,
+} from '../translator/translate.ts';
+import { parseModuleIR } from '../module-ir/parse.ts';
 
 // The translator's contract is that a translated body gives the value the
 // JavaScript did. Each fixture below has the shape of one of the
@@ -451,6 +456,383 @@ const translates: Record<string, Translates> = {
     bxl: 'if js_lt(3; .level) then "Gold" else null end',
     inputs: [{ level: 4 }, { level: 2 }],
   },
+  'a template literal': {
+    source: `function(this: Visit) {
+      if (!this.kind || !this.place) {
+        return '';
+      }
+      return \`\${this.kind} at \${this.place} (\${this.count})\`;
+    }`,
+    bxl: 'if ((js_truthy(.kind) | not) or (js_truthy(.place) | not)) then "" else "\\(js_string(.kind)) at \\(js_string(.place)) (\\(js_string(.count)))" end',
+    inputs: [
+      { kind: 'Tour', place: 'Harbor', count: 3 },
+      { kind: 'Tour', place: 'Harbor', count: null },
+      { kind: 'Tour', place: ['a', null, 'b'], count: {} },
+      { kind: '', place: 'Harbor', count: 3 },
+    ],
+  },
+  'template literals over a switch': {
+    source: `function(this: ContactLink) {
+      switch (this.item?.type) {
+        case 'email':
+          return \`mailto:\${this.value}\`;
+        case 'tel':
+          return \`tel:\${this.value}\`;
+        default:
+          return this.value;
+      }
+    }`,
+    bxl: 'if .item.type == "email" then "mailto:\\(js_string(.value))" else if .item.type == "tel" then "tel:\\(js_string(.value))" else .value end end',
+    inputs: [
+      { item: { type: 'email' }, value: 'a@example.com' },
+      { item: { type: 'tel' }, value: 5550100 },
+      { item: null, value: 'x' },
+    ],
+  },
+  'a template literal nested in another, with + inside it': {
+    source: `function(this: Bill) {
+      return \`Bill \${this.number ?? ''}\${this.vendor ? ' · ' + this.vendor : ''}\${this.note ? \` (\${this.note})\` : ''}\`;
+    }`,
+    bxl: '"Bill \\(js_string(if .number == null then "" else .number end))\\(if js_truthy(.vendor) then js_add(" · "; .vendor) else "" end)\\(if js_truthy(.note) then " (\\(js_string(.note)))" else "" end)"',
+    inputs: [
+      { number: 7, vendor: 'V-1', note: 'late' },
+      { number: null, vendor: '', note: null },
+    ],
+  },
+  'text that jq or a tagged template would read as syntax': {
+    source: `function() {
+      return \`\\\\(\${this.name}) "\\\`$\\n\\\\\` + "\\\\(.name)";
+    }`,
+    bxl: 'js_add("\\\\(\\(js_string(.name))) \\"\\u0060\\u0024\\n\\\\"; "\\\\(.name)")',
+    inputs: [{ name: 'Sample' }, { name: '\\("x")' }],
+  },
+  'a list joined into a string': {
+    source: `function(this: Person) {
+      return [this.firstName, this.lastName].filter(Boolean).join(' ');
+    }`,
+    bxl: 'js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")',
+    inputs: [
+      { firstName: 'Ada', lastName: 'Sample' },
+      { firstName: '', lastName: 'Sample' },
+      { firstName: null, lastName: null },
+    ],
+  },
+  'join without a separator, and with undefined': {
+    source: `function(this: Post) {
+      const tags = this.tags || [];
+      return tags.join() + tags.join(undefined) + tags.join(this.separator ?? '-');
+    }`,
+    bxl: '(if js_truthy(.tags) then .tags else [] end) as $tags | js_add(js_add(js_join($tags; ","); js_join($tags; ",")); js_join($tags; if .separator == null then "-" else .separator end))',
+    inputs: [
+      { tags: ['a', null, 2, [3, 4]], separator: '' },
+      { tags: ['a', 'b'], separator: null },
+      { tags: null, separator: '-' },
+    ],
+  },
+  'a sum over a list': {
+    source: `function(this: Layout) {
+      return (this.tables ?? []).reduce((n, t) => n + (t?.seatCount ?? 0), 0);
+    }`,
+    bxl: 'reduce (if .tables == null then [] else .tables end)[] as $t (0; . as $n | js_add($n; if $t.seatCount == null then 0 else $t.seatCount end))',
+    inputs: [
+      {
+        tables: [{ seatCount: 4 }, { seatCount: null }, null, { seatCount: 2 }],
+      },
+      { tables: [] },
+      { tables: null },
+    ],
+  },
+  'a filter and a map': {
+    source: `function(this: Report) {
+      return (this.accounts ?? []).filter((a) => a?.type === 'bank').map((a) => a!.code ?? '');
+    }`,
+    bxl: '[[(if .accounts == null then [] else .accounts end)[] as $a | if ($a.type == "bank") then $a else empty end][] as $a_2 | if $a_2.code == null then "" else $a_2.code end]',
+    inputs: [
+      {
+        accounts: [
+          { type: 'bank', code: '1' },
+          { type: 'cash', code: '2' },
+          null,
+          { type: 'bank', code: null },
+        ],
+      },
+      { accounts: null },
+    ],
+  },
+  'an optional chain that skips every method after it': {
+    source: `function(this: Recipe) {
+      return this.steps?.filter((step) => step.active).map((step) => step.label).join(', ') ?? 'None';
+    }`,
+    bxl: '((if .steps == null then null else js_join([[.steps[] as $step | if js_truthy($step.active) then $step else empty end][] as $step_2 | $step_2.label]; ", ") end) as $value | if $value == null then "None" else $value end)',
+    inputs: [
+      {
+        steps: [
+          { active: true, label: 'Mix' },
+          { active: 0, label: 'Rest' },
+          { active: 'yes', label: 'Bake' },
+        ],
+      },
+      { steps: [] },
+      { steps: null },
+    ],
+  },
+  'an optional chain on a value that is not a path': {
+    source: `function(this: Recipe) {
+      return (this.steps ?? this.stages)?.map(String);
+    }`,
+    bxl: '((if .steps == null then .stages else .steps end) as $list | if $list == null then null else [$list[] as $item | js_string($item)] end)',
+    inputs: [
+      { steps: null, stages: [1, null] },
+      { steps: null, stages: null },
+      { steps: [true], stages: null },
+    ],
+  },
+  "a reduce that reads the card's fields": {
+    source: `function(this: Order) {
+      return this.lines.reduce((sum, line) => sum + line.quantity * this.rate, this.fee);
+    }`,
+    bxl: 'if .lines == null then null else (. as $card | reduce .lines[] as $line (.fee; . as $sum | js_add($sum; js_mul($line.quantity; $card.rate)))) end',
+    inputs: [
+      { lines: [{ quantity: 2 }, { quantity: 3 }], rate: 10, fee: 1 },
+      { lines: [], rate: 10, fee: 1 },
+    ],
+  },
+  "a list method inside another's callback": {
+    source: `function(this: Order) {
+      return this.groups.reduce((sum, group) => {
+        const lines = group.lines.map((line) => line.quantity * this.rate);
+        return sum + lines.reduce((inner, n) => inner + n + this.fee, 0);
+      }, 0);
+    }`,
+    bxl: 'if .groups == null then null else (. as $card | reduce .groups[] as $group (0; . as $sum | (if $group.lines == null then null else [$group.lines[] as $line | js_mul($line.quantity; $card.rate)] end) as $lines | js_add($sum; if $lines == null then null else reduce $lines[] as $n (0; . as $inner | js_add(js_add($inner; $n); $card.fee)) end))) end',
+    inputs: [
+      {
+        groups: [
+          { lines: [{ quantity: 1 }, { quantity: 2 }] },
+          { lines: [] },
+          { lines: [{ quantity: 5 }] },
+        ],
+        rate: 10,
+        fee: 0.5,
+      },
+    ],
+  },
+  "a callback's index and list parameters": {
+    source: `function(this: Playlist) {
+      const names = this.songs.map((song, i, all) => \`\${i + 1}. \${song} of \${all.join('/')}\`);
+      return names.filter((_, i) => i < 2).reduce((text, name, i) => text + i + name, '') + this.songs.reduce((text, song, i, all) => text + song + all.join(), '');
+    }`,
+    bxl: '(if .songs == null then null else [.songs as $list | ($list | to_entries[]) as {key: $i, value: $song} | "\\(js_string(js_add($i; 1))). \\(js_string($song)) of \\(js_join($list; "/"))"] end) as $names | js_add(if $names == null then null else reduce ([($names | to_entries[]) as {key: $i_2, value: $_} | if js_lt($i_2; 2) then $_ else empty end] | to_entries[]) as $entry (""; . as $text | $entry.key as $i_3 | $entry.value as $name | js_add(js_add($text; $i_3); $name)) end; if .songs == null then null else (.songs as $list_2 | reduce ($list_2 | to_entries[]) as $entry_2 (""; . as $text_2 | $entry_2.key as $i_4 | $entry_2.value as $song_2 | js_add(js_add($text_2; $song_2); js_join($list_2; ",")))) end)',
+    inputs: [{ songs: ['One', 'Two', 'Three'] }, { songs: [] }],
+  },
+  "a callback parameter's destructured properties": {
+    source: `function(this: Order) {
+      return this.lines.map(({ quantity, price: each }) => quantity * each).reduce((a, b) => a + b, 0);
+    }`,
+    bxl: 'if .lines == null then null else reduce [.lines[] as $item | $item.quantity as $quantity | $item.price as $each | js_mul($quantity; $each)][] as $b (0; . as $a | js_add($a; $b)) end',
+    inputs: [
+      {
+        lines: [
+          { quantity: 2, price: 3 },
+          { quantity: 1, price: '4' },
+        ],
+      },
+    ],
+  },
+  'a callback with a block body, one path of which returns nothing': {
+    source: `function(this: Order) {
+      return this.lines.map(function (line) {
+        const label = line.label || 'Item';
+        if (line.quantity > 1) {
+          return \`\${label} x\${line.quantity}\`;
+        }
+        if (line.quantity === 1) return label;
+      });
+    }`,
+    bxl: 'if .lines == null then null else [.lines[] as $line | (if js_truthy($line.label) then $line.label else "Item" end) as $v_label | if js_lt(1; $line.quantity) then "\\(js_string($v_label)) x\\(js_string($line.quantity))" else if ($line.quantity == 1) then $v_label else null end end] end',
+    inputs: [
+      {
+        lines: [
+          { label: 'Pen', quantity: 3 },
+          { label: '', quantity: 1 },
+          { label: 'Cap', quantity: 0 },
+        ],
+      },
+    ],
+  },
+  'a callback parameter that shadows a constant': {
+    source: `function(this: Order) {
+      const line = this.label;
+      const card = this.lines.map((line) => line.label);
+      return card.reduce((text, line) => text + line + this.label, line) + line;
+    }`,
+    bxl: '.label as $line | (if .lines == null then null else [.lines[] as $line_2 | $line_2.label] end) as $card | js_add(if $card == null then null else (. as $card_2 | reduce $card[] as $line_3 ($line; . as $text | js_add(js_add($text; $line_3); $card_2.label))) end; $line)',
+    inputs: [{ label: 'L', lines: [{ label: 'a' }, { label: 'b' }] }],
+  },
+  'Number and Boolean as callbacks': {
+    source: `function(this: Survey) {
+      return this.answers.filter(Boolean).map(Number);
+    }`,
+    bxl: 'if .answers == null then null else [[.answers[] as $item | if js_truthy($item) then $item else empty end][] as $item_2 | js_number($item_2)] end',
+    inputs: [{ answers: ['3', '', 0, null, true, '4.5'] }],
+  },
+  'a reduce that gives null, before an optional chain': {
+    source: `function(this: Playlist) {
+      return this.songs.reduce((first, song) => first ?? song.tags, null)?.map((tag) => tag).join(', ') ?? 'None';
+    }`,
+    bxl: '((((if .songs == null then null else reduce .songs[] as $song (null; . as $first | if $first == null then $song.tags else $first end) end) as $list | if $list == null then null else js_join([$list[] as $tag | $tag]; ", ") end)) as $value | if $value == null then "None" else $value end)',
+    inputs: [
+      { songs: [] },
+      { songs: [{ tags: null }] },
+      { songs: [{ tags: [] }] },
+      { songs: [{ tags: null }, { tags: ['a', 'b'] }] },
+    ],
+  },
+  'the length of a string, of a list and of an optional chain': {
+    source: `function() {
+      return [this.name.length, this.tags.length, this.owner?.name.length, this.tags.filter((t) => t.length > 1).length];
+    }`,
+    bxl: '[js_length(.name), js_length(.tags), js_length(.owner.name), js_length(if .tags == null then null else [.tags[] as $t | if js_lt(1; js_length($t)) then $t else empty end] end)]',
+    inputs: [
+      {
+        name: 'Zo\u00eb \u{1F600}',
+        tags: ['a', 'bc'],
+        owner: { name: 'Sample' },
+      },
+      { name: '', tags: [], owner: null },
+    ],
+  },
+  "a length that isn't a string's or a list's": {
+    source: `function() {
+      const { length: size } = this.box;
+      const { length } = this.tags;
+      return [size, length, this.box.length * 2, this.count.length ?? 'none', this.crate.length.unit];
+    }`,
+    bxl: '(js_length(.box)) as $size | (js_length(.tags)) as $length | [$size, $length, js_mul(js_length(.box); 2), ((js_length(.count)) as $value | if $value == null then "none" else $value end), (js_length(.crate)).unit]',
+    inputs: [
+      {
+        box: { length: 4 },
+        tags: ['a'],
+        count: 5,
+        crate: { length: { unit: 'cm' } },
+      },
+      { box: { length: null }, tags: [], count: true, crate: { length: {} } },
+    ],
+  },
+  'a guard on the length of a list': {
+    source: `function() {
+      if (!this.items?.length) return 'No items';
+      return this.items.length === 1 ? '1 item' : \`\${this.items.length} items\`;
+    }`,
+    bxl: 'if (js_truthy(js_length(.items)) | not) then "No items" else if (js_length(.items) == 1) then "1 item" else "\\(js_string(js_length(.items))) items" end end',
+    inputs: [{ items: [] }, { items: null }, { items: [1] }, { items: [1, 2] }],
+  },
+  'a trimmed title with a fallback': {
+    source: `function() {
+      return this.title?.trim() || 'Untitled';
+    }`,
+    bxl: '((js_trim(.title)) as $value | if js_truthy($value) then $value else "Untitled" end)',
+    inputs: [{ title: '  Sample\u00a0\n' }, { title: '   ' }, { title: null }],
+  },
+  'slice, on a string and on a list, from each end': {
+    source: `function() {
+      return [this.v.slice(), this.v.slice(1), this.v.slice(-2), this.v.slice(0, -1), this.v.slice(this.from, 2), this.v.slice(1, undefined), this.v.slice(1.9, 99)];
+    }`,
+    bxl: '[js_slice(.v; 0), js_slice(.v; 1), js_slice(.v; -2), js_slice(.v; 0; -1), js_slice(.v; .from; 2), js_slice(.v; 1), js_slice(.v; 1.9; 99)]',
+    inputs: [
+      { v: 'a\u{1F600}bc', from: null },
+      { v: ['a', 'b', 'c'], from: -2 },
+      { v: '', from: 1 },
+      { v: [], from: 0 },
+    ],
+  },
+  'a slice, then a list method, and one end from a length': {
+    source: `function() {
+      return this.tags?.slice(0, 2).map((t) => t.toUpperCase()).join(', ') ?? this.name.slice(0, this.name.length - 1);
+    }`,
+    bxl: '((((js_slice(.tags; 0; 2)) as $list | if $list == null then null else js_join([$list[] as $t | js_upper($t)]; ", ") end)) as $value | if $value == null then js_slice(.name; 0; js_sub(js_length(.name); 1)) else $value end)',
+    inputs: [
+      { tags: ['a', 'b', 'c'], name: 'Sample' },
+      { tags: null, name: 'Sample' },
+    ],
+  },
+  'substring, which swaps its ends and has no negative one': {
+    source: `function() {
+      return [this.v.substring(3), this.v.substring(3, 1), this.v.substring(-2, 2), this.v.substring(this.from, undefined)];
+    }`,
+    bxl: '[js_substring(.v; 3), js_substring(.v; 3; 1), js_substring(.v; -2; 2), js_substring(.v; .from)]',
+    inputs: [
+      { v: 'Sample', from: 2 },
+      { v: 'ab', from: null },
+    ],
+  },
+  'initials from split names, in upper and lower case': {
+    source: `function() {
+      const parts = (this.name ?? '').trim().split(' ');
+      return \`\${parts.map((p) => p[0]?.toUpperCase() ?? '').join('')} \${this.name?.toLowerCase() ?? ''}\`;
+    }`,
+    bxl: '(js_split(js_trim(if .name == null then "" else .name end); " ")) as $parts | "\\(js_join([$parts[] as $p | ((js_upper(js_index($p; 0))) as $value | if $value == null then "" else $value end)]; "")) \\(js_string(((js_lower(.name)) as $value_2 | if $value_2 == null then "" else $value_2 end)))"',
+    inputs: [{ name: ' Sample Stra\u00dfe ' }, { name: '' }, { name: null }],
+  },
+  'split with a limit, and into characters': {
+    source: `function() {
+      return [this.path.split('/', 2), this.path.split(''), this.path.split('/', undefined), this.path.split('/', -1)];
+    }`,
+    bxl: '[js_split(.path; "/"; 2), js_split(.path; ""), js_split(.path; "/"), js_split(.path; "/"; -1)]',
+    inputs: [{ path: 'a/b/c' }, { path: '' }, { path: '\u{1F600}' }],
+  },
+  'includes, on a string and on a list': {
+    source: `function() {
+      return [this.v.includes('b'), this.v.includes(this.search), this.v.includes('a', 1), !this.v.includes('z'), this.w?.includes('a') ? 'in' : 'out'];
+    }`,
+    bxl: '[js_includes(.v; "b"), js_includes(.v; .search), js_includes(.v; "a"; 1), (js_truthy(js_includes(.v; "z")) | not), if js_truthy(js_includes(.w; "a")) then "in" else "out" end]',
+    inputs: [
+      { v: 'abc', search: 5, w: 'cat' },
+      { v: 'a5', search: 5, w: ['cat'] },
+      { v: ['a', 'b', '5'], search: 5, w: ['a'] },
+      { v: ['ab', 5, NaN], search: NaN, w: null },
+      { v: [5], search: [5], w: [] },
+    ],
+  },
+  'startsWith and endsWith, with and without a position': {
+    source: `function() {
+      return [this.v.startsWith('ab'), this.v.startsWith('b', 1), this.v.endsWith('bc'), this.v.endsWith('ab', 2), this.v.endsWith('bc', undefined), \`\${String(this.v).startsWith('a')}\`];
+    }`,
+    bxl: '[js_starts_with(.v; "ab"), js_starts_with(.v; "b"; 1), js_ends_with(.v; "bc"), js_ends_with(.v; "ab"; 2), js_ends_with(.v; "bc"), "\\(js_string(js_starts_with(js_string(.v); "a")))"]',
+    inputs: [{ v: 'abc' }, { v: 'bc' }, { v: '' }],
+  },
+  'padStart, with and without a fill': {
+    source: `function() {
+      return [String(this.n).padStart(3, '0'), String(this.n).padStart(3), String(this.n).padStart(-1, 'x'), String(this.n).padStart(7, 'ab'), String(this.n).padStart(3, '')];
+    }`,
+    bxl: '[js_pad_start(js_string(.n); 3; "0"), js_pad_start(js_string(.n); 3), js_pad_start(js_string(.n); -1; "x"), js_pad_start(js_string(.n); 7; "ab"), js_pad_start(js_string(.n); 3; "")]',
+    inputs: [{ n: 7 }, { n: 1234 }, { n: null }],
+  },
+  'replace with a string, which replaces the first and reads $ patterns': {
+    source: `function() {
+      return [this.v.replace('-', ' '), this.v.replace('b', '[$&$$]'), this.v.replace('.', this.w), this.v.replace('', '>')];
+    }`,
+    bxl: '[js_replace(.v; "-"; " "), js_replace(.v; "b"; "[\\u0024&\\u0024\\u0024]"), js_replace(.v; "."; .w), js_replace(.v; ""; ">")]',
+    inputs: [
+      { v: 'a-b-c', w: 'x' },
+      { v: 'a.b.c', w: null },
+      { v: '', w: 1 },
+    ],
+  },
+  'an optional chain that skips every string method after it': {
+    source: `function() {
+      return this.owner?.email.trim().split('@')[0].slice(0, 3).padStart(5, '.') ?? 'none';
+    }`,
+    bxl: '((js_pad_start(js_slice(js_index(js_split(js_trim(.owner.email); "@"); 0); 0; 3); 5; ".")) as $value | if $value == null then "none" else $value end)',
+    inputs: [{ owner: { email: ' sample@example.com ' } }, { owner: null }],
+  },
+  'arguments past the last parameter': {
+    source: `function() {
+      return this.v.trim(1) + this.v.toUpperCase(this.w) + this.v.slice(0, 1, 2);
+    }`,
+    bxl: 'js_add(js_add(js_trim(.v); js_upper(.v)); js_slice(.v; 0; 1))',
+    inputs: [{ v: ' ab ', w: 'x' }],
+  },
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
@@ -468,7 +850,10 @@ const translates: Record<string, Translates> = {
 
 // Each code is listed with a body that gives exactly that code, and the text
 // each reason's span covers.
-const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
+const rejects: Record<
+  TranslatorReasonCode,
+  { source: string; at: string; modules?: Modules }
+> = {
   'parse-error': { source: 'function( {', at: 'function( {' },
   'not-a-function': { source: 'formatTitle', at: 'formatTitle' },
   'async-or-generator': {
@@ -488,8 +873,8 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     at: 'this.index',
   },
   'builtin-property': {
-    source: 'function() { return this.items?.length ?? 0; }',
-    at: 'length',
+    source: 'function() { return this.items?.constructor; }',
+    at: 'constructor',
   },
   'method-call': {
     source: 'function() { return this.price.toFixed(2); }',
@@ -515,13 +900,9 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     source: 'function() { return Math.floor(Math.random() * 6); }',
     at: 'Math.random()',
   },
-  'template-literal': {
-    source: 'function() { return `${this.first} ${this.last}`; }',
-    at: '`${this.first} ${this.last}`',
-  },
   'array-literal': {
-    source: 'function() { return [this.a, this.b]; }',
-    at: '[this.a, this.b]',
+    source: 'function() { return [...this.a, this.b]; }',
+    at: '[...this.a, this.b]',
   },
   'object-literal': {
     source: 'function() { return { label: this.name }; }',
@@ -559,6 +940,18 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
     source: 'function() { const twice = (n) => n * 2; return 1; }',
     at: '(n) => n * 2',
   },
+  'callback-reference': {
+    source: 'function() { return this.items.filter(isOpen); }',
+    at: 'isOpen',
+  },
+  'reduce-without-initial-value': {
+    source: 'function() { return this.items.reduce((a, b) => a + b); }',
+    at: '(a, b) => a + b',
+  },
+  'nullable-separator': {
+    source: 'function() { return this.tags.join(this.separator); }',
+    at: 'this.separator',
+  },
   mutation: {
     source: 'function() { let total = 0; total += this.a; return total; }',
     at: 'total += this.a',
@@ -589,6 +982,30 @@ const rejects: Record<TranslatorReasonCode, { source: string; at: string }> = {
   'unsupported-expression': {
     source: 'function() { return String.raw`x`; }',
     at: 'String.raw`x`',
+  },
+  'recursive-helper': {
+    modules: { card: 'const down = (n) => n > 0 ? down(n - 1) : n;' },
+    source: 'function() { return down(this.n); }',
+    at: 'down(n - 1)',
+  },
+  'helper-name-conflict': {
+    modules: {
+      card: "import { fmt } from './a'; import { fmt as other } from './b';",
+      a: 'export const fmt = (s) => s;',
+      b: 'export const fmt = (s) => s;',
+    },
+    source: 'function() { return fmt(this.a) + other(this.b); }',
+    at: 'other(this.b)',
+  },
+  'nullable-argument': {
+    modules: { card: "const show = (n, unit = 'km') => n + unit;" },
+    source: 'function() { return show(this.n, this.unit); }',
+    at: 'this.unit',
+  },
+  'parameter-default': {
+    modules: { card: 'const show = (n, m = n) => n + m;' },
+    source: 'function() { return show(this.n); }',
+    at: 'm = n',
   },
   'too-large': {
     // Each `if` falls through, so the statements after it appear in both
@@ -622,12 +1039,704 @@ function runTranslation(source: string, input: Record<string, unknown>) {
   return computeVia.call(structuredClone(input));
 }
 
-// BXL has no `undefined`: a body that returns nothing gives `null`.
-function normalize(value: unknown) {
-  return value === undefined ? null : value;
+// BXL has no `undefined`: a body or a callback that returns nothing gives
+// `null`.
+function normalize(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(normalize) : (value ?? null);
 }
 
+// Helper fixtures are written as modules by file name. `card` holds the
+// computeVia, whose text is passed apart from it.
+type Modules = Record<string, string>;
+
+const REALM = 'https://realm.example/';
+
+async function translateIn(
+  modules: Modules,
+  source: string,
+): Promise<ComputeViaTranslation> {
+  return await (
+    await helperTranslator(modules)
+  )(source);
+}
+
+async function helperTranslator(modules: Modules) {
+  let sources = new Map<string, ModuleSource>();
+  for (let [name, source] of Object.entries(modules)) {
+    let ir = await parseModuleIR(REALM + name, source);
+    sources.set(ir.moduleURL, { ir, source });
+  }
+  let translator = new HelperTranslator(async (specifier, from) =>
+    specifier.startsWith('.')
+      ? sources.get(new URL(specifier, from).href)
+      : undefined,
+  );
+  return (source: string, module = 'card') =>
+    translator.translateComputeVia(source, sources.get(REALM + module)!);
+}
+
+// The JavaScript's value, with each module loaded as one: an import becomes
+// the `data:` URL of the module it names.
+async function runInModule(
+  modules: Modules,
+  source: string,
+  input: Record<string, unknown>,
+) {
+  let urlOf = (name: string, extra = ''): string => {
+    let js = stripTypeScriptTypes(modules[name] + extra).replace(
+      /from '\.\/(\w+)'/g,
+      (_, imported) => `from "${urlOf(imported)}"`,
+    );
+    return `data:text/javascript,${encodeURIComponent(js)}`;
+  };
+  let loaded = await import(
+    urlOf('card', `\nexport const theComputeVia = ${source};`)
+  );
+  return loaded.theComputeVia.call(structuredClone(input));
+}
+
+// As a card would run it once the codemod commits it. `bxl.with` refuses a
+// key that isn't its helper's `def` name.
+function runWithHelpers(
+  { formula, helpers }: ComputeViaTranslation & { status: 'translated' },
+  input: Record<string, unknown>,
+) {
+  let literal = (source: string) =>
+    jq(Object.assign([source], { raw: [source] }));
+  let computeVia = bxl.with(
+    Object.fromEntries(
+      Object.values(helpers).map(({ defined, source }) => [
+        defined.name,
+        literal(source),
+      ]),
+    ),
+  )(literal(formula.source), { memoize: false });
+  return computeVia.call(structuredClone(input));
+}
+
+// Each reason as its code, the text it points at and, for one in a helper,
+// the module and function it sits in.
+function describeReasons(
+  result: ComputeViaTranslation,
+  source: string,
+  modules: Modules = {},
+) {
+  return result.status === 'rejected'
+    ? result.reasons.map(({ code, span, at }) => [
+        code,
+        (at ? modules[at.module.slice(REALM.length)] : source).slice(
+          span.start,
+          span.end,
+        ),
+        ...(at ? [`${at.module.slice(REALM.length)} ${at.name}`] : []),
+      ])
+    : result;
+}
+
+interface TranslatesHelpers {
+  modules: Modules;
+  source: string;
+  bxl: string;
+  // By `def` name: the module and function it comes from, and its literal.
+  helpers: Record<string, { from: string; bxl: string; calls?: string[] }>;
+  inputs: Record<string, unknown>[];
+}
+
+const translatesHelpers: Record<string, TranslatesHelpers> = {
+  'a helper in the same module': {
+    modules: {
+      card: `function netOf(amount: number, pct: number) {
+        return amount - (amount * pct) / 100;
+      }`,
+    },
+    source: `function (this: Invoice) {
+      return netOf(this.subtotal, this.discountPercent);
+    }`,
+    bxl: 'netOf(.subtotal; .discountPercent)',
+    helpers: {
+      netOf: {
+        from: 'card netOf',
+        bxl: 'def netOf($amount; $pct): js_sub($amount; js_div(js_mul($amount; $pct); 100));',
+      },
+    },
+    inputs: [
+      { subtotal: 200, discountPercent: 15 },
+      { subtotal: null, discountPercent: 15 },
+      { subtotal: '80', discountPercent: 25 },
+    ],
+  },
+  'a helper imported from another module under another name': {
+    modules: {
+      card: "import { netOf as net } from './money';",
+      money:
+        'export const netOf = (amount: number, pct: number) => amount - pct;',
+    },
+    source: 'function () { return net(this.a, 3); }',
+    bxl: 'netOf(.a; 3)',
+    helpers: {
+      netOf: {
+        from: 'money netOf',
+        bxl: 'def netOf($amount; $pct): js_sub($amount; $pct);',
+      },
+    },
+    inputs: [{ a: 10 }, { a: null }],
+  },
+  'a helper that calls helpers in its own module and a third one': {
+    modules: {
+      card: "import { tag } from './text';",
+      text: `import { isLarge } from './size';
+        const wrap = (s: string) => { return \`[\${s}]\`; };
+        export function tag(name: string, n: number) {
+          if (isLarge(n)) return wrap(name);
+          return name;
+        }`,
+      size: 'export function isLarge(n: number): boolean { return n > 9; }',
+    },
+    source: 'function () { return tag(this.name, this.n); }',
+    bxl: 'tag(.name; .n)',
+    helpers: {
+      tag: {
+        from: 'text tag',
+        bxl: 'def tag($name; $n): if js_truthy(isLarge($n)) then wrap($name) else $name end;',
+        calls: ['isLarge', 'wrap'],
+      },
+      isLarge: {
+        from: 'size isLarge',
+        bxl: 'def isLarge($n): js_lt(9; $n);',
+      },
+      wrap: {
+        from: 'text wrap',
+        bxl: 'def wrap($s): "[\\(js_string($s))]";',
+      },
+    },
+    inputs: [
+      { name: 'A', n: 10 },
+      { name: 'A', n: 9 },
+      { name: '', n: null },
+    ],
+  },
+  'a namespace import, a re-export and a default export': {
+    modules: {
+      card: "import * as math from './index'; import half from './half';",
+      index: "export * from './math'; export { third as part } from './math';",
+      math: 'export function twice(n) { return n * 2; } export function third(n) { return n / 3; }',
+      half: 'export default (n) => n / 2;',
+    },
+    source: 'function () { return math.twice(half(math.part(this.n))); }',
+    bxl: 'twice(helper_default(third(.n)))',
+    helpers: {
+      twice: { from: 'math twice', bxl: 'def twice($n): js_mul($n; 2);' },
+      helper_default: {
+        from: 'half default',
+        bxl: 'def helper_default($n): js_div($n; 2);',
+      },
+      third: { from: 'math third', bxl: 'def third($n): js_div($n; 3);' },
+    },
+    inputs: [{ n: 9 }],
+  },
+  'arguments left out, passed for a default and past the last parameter': {
+    modules: {
+      card: `const pad = (s, left = '<', right = '>') => left + s + right;
+        const pick = (a, b) => b ?? a;`,
+    },
+    source:
+      "function () { return pad(this.s) + pad(this.s, undefined, '!') + pad(this.s, this.l ?? '(') + pick('none') + pick(1, 2, 3); }",
+    bxl: 'js_add(js_add(js_add(js_add(pad(.s; "<"; ">"); pad(.s; "<"; "!")); pad(.s; if .l == null then "(" else .l end; ">")); pick("none"; null)); pick(1; 2))',
+    helpers: {
+      pad: {
+        from: 'card pad',
+        bxl: 'def pad($s; $left; $right): js_add(js_add($left; $s); $right);',
+      },
+      pick: {
+        from: 'card pick',
+        bxl: 'def pick($a; $b): if $b == null then $a else $b end;',
+      },
+    },
+    inputs: [
+      { s: 'x', l: '{' },
+      { s: 'x', l: null },
+    ],
+  },
+  'a helper that destructures a compound field and one with no parameters': {
+    modules: {
+      card: `function place({ city, country: c }: Address) { return city + ', ' + c; }
+        function unit() { return 'km'; }`,
+    },
+    source: 'function () { return place(this.address) + unit(); }',
+    bxl: 'js_add(place(.address); unit)',
+    helpers: {
+      place: {
+        from: 'card place',
+        bxl: `def place($value): $value.city as $city | $value.country as $c | js_add(js_add($city; ", "); $c);`,
+      },
+      unit: { from: 'card unit', bxl: 'def unit: "km";' },
+    },
+    inputs: [{ address: { city: 'Example City', country: 'EX' } }],
+  },
+  'helpers named for a builtin or a jq keyword, or with no jq name': {
+    modules: {
+      card: `const round = (n) => Math.round(n * 10) / 10;
+        const not = (v) => !v;
+        const empty = () => 'none';
+        const js_add = (a, b) => a - b;
+        const $up = (n) => n + 1;
+        const helper_round = 1;`,
+    },
+    source:
+      'function () { return [round(this.n), not(this.n), empty(), js_add(3, 1) + 1, $up(1)]; }',
+    bxl: '[helper_round_2(.n), helper_not(.n), helper_empty, js_add(helper_js_add(3; 1); 1), helper__up(1)]',
+    helpers: {
+      helper_round_2: {
+        from: 'card round',
+        bxl: 'def helper_round_2($n): js_div(js_round(js_mul($n; 10)); 10);',
+      },
+      helper_not: {
+        from: 'card not',
+        bxl: 'def helper_not($v): (js_truthy($v) | not);',
+      },
+      helper_empty: { from: 'card empty', bxl: 'def helper_empty: "none";' },
+      helper_js_add: {
+        from: 'card js_add',
+        bxl: 'def helper_js_add($a; $b): js_sub($a; $b);',
+      },
+      helper__up: {
+        from: 'card $up',
+        bxl: 'def helper__up($n): js_add($n; 1);',
+      },
+    },
+    inputs: [{ n: 1.26 }],
+  },
+  'a function whose name the module exports something else as': {
+    modules: {
+      card: "import { a, fmt } from './text';",
+      text: 'function fmt(s) { return s + 1; } const other = (s) => s + 2; export { fmt as a, other as fmt };',
+    },
+    source: 'function () { return a(this.s) + fmt(this.s); }',
+    bxl: 'js_add(helper_fmt(.s); other(.s))',
+    helpers: {
+      helper_fmt: {
+        from: 'text fmt',
+        bxl: 'def helper_fmt($s): js_add($s; 1);',
+      },
+      other: { from: 'text other', bxl: 'def other($s): js_add($s; 2);' },
+    },
+    inputs: [{ s: 'x' }],
+  },
+  'helpers as list callbacks, and a list callback in a helper': {
+    modules: {
+      card: `const isOpen = (t) => t.open;
+        const numbered = (t, i) => i + t.name;
+        const plus = (sum, t) => sum + t.n;
+        const total = (list, k) => list.reduce((sum, t) => sum + t.n * k, 0);`,
+    },
+    source:
+      "function () { return this.ts.filter(isOpen).map(numbered).join('|') + this.ts.reduce(plus, this.start) + this.ts.reduce((s, t) => s + total(this.ts, this.start), 0); }",
+    bxl: 'js_add(js_add(if .ts == null then null else js_join([([.ts[] as $t | if js_truthy(isOpen($t)) then $t else empty end] | to_entries[]) as {key: $i, value: $t_2} | numbered($t_2; $i)]; "|") end; if .ts == null then null else reduce .ts[] as $t_3 (.start; . as $sum | plus($sum; $t_3)) end); if .ts == null then null else (. as $card | reduce .ts[] as $t_4 (0; . as $s | js_add($s; total($card.ts; $card.start)))) end)',
+    helpers: {
+      isOpen: { from: 'card isOpen', bxl: 'def isOpen($t): $t.open;' },
+      numbered: {
+        from: 'card numbered',
+        bxl: 'def numbered($t; $i): js_add($i; $t.name);',
+      },
+      plus: {
+        from: 'card plus',
+        bxl: 'def plus($sum; $t): js_add($sum; $t.n);',
+      },
+      total: {
+        from: 'card total',
+        bxl: 'def total($list; $k): if $list == null then null else reduce $list[] as $t (0; . as $sum | js_add($sum; js_mul($t.n; $k))) end;',
+      },
+    },
+    inputs: [
+      {
+        start: 2,
+        ts: [
+          { open: false, name: 'a', n: 1 },
+          { open: true, name: 'b', n: 5 },
+          { open: true, name: 'c', n: 7 },
+        ],
+      },
+    ],
+  },
+  'functions whose own names BXL would share': {
+    modules: {
+      card: `const $a$ = (n) => n + 1;
+        const $a_ = (n) => n + 2;`,
+    },
+    source: 'function () { return $a$(this.n) * $a_(this.n); }',
+    bxl: 'js_mul(helper__a_(.n); helper__a__2(.n))',
+    helpers: {
+      helper__a_: {
+        from: 'card $a$',
+        bxl: 'def helper__a_($n): js_add($n; 1);',
+      },
+      helper__a__2: {
+        from: 'card $a_',
+        bxl: 'def helper__a__2($n): js_add($n; 2);',
+      },
+    },
+    inputs: [{ n: 3 }],
+  },
+  'a helper that a new export would let hide a re-exported one': {
+    modules: {
+      card: "import { twice } from './text'; import { fmt } from './text';",
+      text: "export * from './other'; const fmt = (s) => s + 1; export const twice = (s) => fmt(fmt(s));",
+      other: 'export const fmt = (s) => s + 2;',
+    },
+    source: 'function () { return twice(this.s) + fmt(this.s); }',
+    bxl: 'js_add(twice(.s); fmt(.s))',
+    helpers: {
+      twice: {
+        from: 'text twice',
+        bxl: 'def twice($s): helper_fmt(helper_fmt($s));',
+        calls: ['helper_fmt'],
+      },
+      helper_fmt: {
+        from: 'text fmt',
+        bxl: 'def helper_fmt($s): js_add($s; 1);',
+      },
+      fmt: { from: 'other fmt', bxl: 'def fmt($s): js_add($s; 2);' },
+    },
+    inputs: [{ s: 'x' }],
+  },
+  'values that are never null, given to a parameter with a default': {
+    modules: { card: 'const plus = (n, m = 1) => n + m;' },
+    source:
+      'function () { return [plus(1, Number(this.a)), plus(1, this.a * 2), this.xs.map((x, i) => plus(x, i))]; }',
+    bxl: '[plus(1; js_number(.a)), plus(1; js_mul(.a; 2)), if .xs == null then null else [(.xs | to_entries[]) as {key: $i, value: $x} | plus($x; $i)] end]',
+    helpers: {
+      plus: { from: 'card plus', bxl: 'def plus($n; $m): js_add($n; $m);' },
+    },
+    inputs: [
+      { a: '4', xs: [5, 6] },
+      { a: null, xs: [] },
+    ],
+  },
+  'numbers given to a parameter with a default': {
+    modules: { card: 'const plus = (n, m = 1) => n + m;' },
+    source:
+      'function () { const two = 2; return [plus(this.a, 2), plus(this.a, -2), plus(this.a, this.b ?? 2), plus(this.a, this.a > 2 ? 3 : 4), plus(this.a, two)]; }',
+    bxl: '2 as $two | [plus(.a; 2), plus(.a; -2), plus(.a; if .b == null then 2 else .b end), plus(.a; if js_lt(2; .a) then 3 else 4 end), plus(.a; $two)]',
+    helpers: {
+      plus: { from: 'card plus', bxl: 'def plus($n; $m): js_add($n; $m);' },
+    },
+    inputs: [
+      { a: 5, b: 0 },
+      { a: 1, b: null },
+    ],
+  },
+  'only the helpers whose results are used': {
+    modules: {
+      card: `const inner = (n) => n + 1;
+        const outer = (n) => inner(n) * 2;
+        const first = (n) => n;`,
+    },
+    source:
+      'function () { outer(1); console.log(outer(2)); return first(this.n, outer(3)); }',
+    bxl: 'first(.n)',
+    helpers: { first: { from: 'card first', bxl: 'def first($n): $n;' } },
+    inputs: [{ n: 4 }],
+  },
+  'a this annotation, which is not a parameter': {
+    modules: {
+      card: 'function minus(this: void, a: number, b = 2) { return a - b; }',
+    },
+    source: 'function () { return minus(this.n); }',
+    bxl: 'minus(.n; 2)',
+    helpers: {
+      minus: { from: 'card minus', bxl: 'def minus($a; $b): js_sub($a; $b);' },
+    },
+    inputs: [{ n: 9 }],
+  },
+};
+
+const rejectsHelpers: Record<
+  string,
+  { modules: Modules; source: string; reasons: string[][] }
+> = {
+  "a helper it can't express, with the helper's reasons once": {
+    modules: {
+      card: "import { slug } from './text'; const twice = (s) => slug(s) + slug(s);",
+      text: 'export function slug(s) { return s.normalize() + TAIL; } const TAIL = 1;',
+    },
+    source:
+      'function () { return this.a.constructor + twice(this.b) + slug(this.c) + Date.now(); }',
+    reasons: [
+      ['builtin-property', 'constructor'],
+      ['method-call', 's.normalize()', 'text slug'],
+      ['free-variable', 'TAIL', 'text slug'],
+      ['reads-clock', 'Date.now()'],
+    ],
+  },
+  'helpers that call each other': {
+    modules: {
+      card: 'const isEven = (n) => n ? isOdd(n - 1) : true; const isOdd = (n) => n ? isEven(n - 1) : false; const start = (n) => isEven(n);',
+    },
+    source: 'function () { return start(this.n); }',
+    reasons: [
+      ['recursive-helper', 'isOdd(n - 1)', 'card isEven'],
+      ['recursive-helper', 'isEven(n - 1)', 'card isOdd'],
+    ],
+  },
+  "functions that can't be read as helpers": {
+    modules: {
+      card: "import { format } from 'date-fns'; import { gone } from './text'; let swap = (n) => n; swap = (n) => n + 1; const made = memo((n) => n); const utils = { up: (n) => n };",
+      text: 'export const here = 1;',
+    },
+    source:
+      'function () { return [format(this.a), gone(this.a), swap(this.a), made(this.a), utils.up(this.a), this.up(this.a)]; }',
+    reasons: [
+      ['helper-call', 'format(this.a)'],
+      ['helper-call', 'gone(this.a)'],
+      ['helper-call', 'swap(this.a)'],
+      ['helper-call', 'made(this.a)'],
+      ['helper-call', 'utils.up(this.a)'],
+      ['helper-call', 'this.up(this.a)'],
+    ],
+  },
+  "a helper's own this, rest and list parameters": {
+    modules: {
+      card: 'function own() { return this.a; } const rest = (...xs) => xs; const first = ([x]) => x;',
+    },
+    source: 'function () { return [own(), rest(1), first(this.xs)]; }',
+    reasons: [
+      ['this-escape', 'this.a', 'card own'],
+      ['destructuring', '...xs', 'card rest'],
+      ['destructuring', '[x]', 'card first'],
+    ],
+  },
+  'a constant of the body that hides a helper': {
+    modules: { card: 'const pick = (n) => n;' },
+    source:
+      'function () { const pick = this.pick; return pick(this.a) + this.xs.map(pick); }',
+    reasons: [
+      ['method-call', 'pick(this.a)'],
+      ['callback-reference', 'pick'],
+    ],
+  },
+  'a list item passed to a default': {
+    modules: { card: "const show = (s = '-') => s;" },
+    source: 'function () { return this.xs.map(show); }',
+    reasons: [['nullable-argument', 'show']],
+  },
+  'arguments that may be null, or are rejected already, for a default': {
+    modules: { card: "const show = (s = '-') => s;" },
+    source:
+      'function () { return show(this.xs.map((x) => x)[0]) + show(this.a.length) + show(this.a.constructor); }',
+    reasons: [
+      ['nullable-argument', 'this.xs.map((x) => x)[0]'],
+      ['nullable-argument', 'this.a.length'],
+      ['builtin-property', 'constructor'],
+    ],
+  },
+  "names of JavaScript globals that are the module's own": {
+    modules: {
+      card: "import { Number } from 'numbers'; const Math = { round: (n) => 0 }; const NaN = 1; const show = (n) => Math.round(n);",
+    },
+    source:
+      'function () { return [Math.round(this.a), Number(this.a), this.xs.map(Number), NaN, show(this.a)]; }',
+    reasons: [
+      ['helper-call', 'Math.round(this.a)'],
+      ['helper-call', 'Number(this.a)'],
+      ['callback-reference', 'Number'],
+      ['free-variable', 'NaN'],
+      ['helper-call', 'Math.round(n)', 'card show'],
+    ],
+  },
+  "an export that can't be read, after a helper of its name": {
+    modules: {
+      card: "import { a } from './made'; import { b } from './packaged';",
+      made: "export * from './helpers'; export * from './factory';",
+      packaged: "export * from './helpers'; export * from 'package';",
+      helpers: 'export const a = (n) => n; export const b = (n) => n;',
+      factory: 'export const a = memo((n) => n + 1);',
+    },
+    source: 'function () { return a(this.n) + b(this.n); }',
+    reasons: [
+      ['helper-call', 'a(this.n)'],
+      ['helper-call', 'b(this.n)'],
+    ],
+  },
+  'a name neither of two modules that re-export each other holds': {
+    modules: {
+      card: "import { gone } from './a';",
+      a: "export * from './b';",
+      b: "export * from './a';",
+    },
+    source: 'function () { return gone(this.n); }',
+    reasons: [['helper-call', 'gone(this.n)']],
+  },
+  "a function's own name that hides a helper": {
+    modules: {
+      card: 'const pick = (n) => n; const outer = function pick(n) { return pick(n); };',
+    },
+    source: 'function pick() { return pick(this.n) + outer(this.n); }',
+    reasons: [
+      ['helper-call', 'pick(this.n)'],
+      ['helper-call', 'pick(n)', 'card outer'],
+    ],
+  },
+  'names that hide a namespace import': {
+    modules: {
+      card: "import * as text from './text'; const show = (text) => text.fmt(1);",
+      text: 'export const fmt = (n) => n;',
+    },
+    source:
+      'function () { const text = this.text; return text.fmt(this.n) + show(this.text); }',
+    reasons: [
+      ['method-call', 'text.fmt(this.n)'],
+      ['method-call', 'text.fmt(1)', 'card show'],
+    ],
+  },
+};
+
 const tests: SharedTests<{}> = {};
+
+for (let [name, fixture] of Object.entries(translatesHelpers)) {
+  tests[`translates ${name}`] = async (assert) => {
+    let { modules, source, helpers } = fixture;
+    let result = await translateIn(modules, source);
+    if (result.status !== 'translated') {
+      assert.deepEqual(
+        describeReasons(result, source, modules),
+        [],
+        'the body translates',
+      );
+      return;
+    }
+    assert.strictEqual(result.formula.source, fixture.bxl, 'the call site');
+    assert.deepEqual(
+      result.helpers,
+      Object.fromEntries(
+        Object.entries(helpers).map(([name, { from, bxl, calls = [] }]) => [
+          name,
+          {
+            defined: { module: REALM + from.split(' ')[0], name },
+            function: from.split(' ')[1],
+            mode: 'jq',
+            source: bxl,
+            calls,
+          },
+        ]),
+      ),
+      'the helpers',
+    );
+    for (let input of fixture.inputs) {
+      assert.deepEqual(
+        normalize(runWithHelpers(result, input)),
+        normalize(await runInModule(modules, source, input)),
+        `the JavaScript's value for ${JSON.stringify(input)}`,
+      );
+    }
+  };
+}
+
+for (let [name, { modules, source, reasons }] of Object.entries(
+  rejectsHelpers,
+)) {
+  tests[`rejects ${name}`] = async (assert) => {
+    assert.deepEqual(
+      describeReasons(await translateIn(modules, source), source, modules),
+      reasons,
+    );
+  };
+}
+
+tests[
+  'one translator gives each body of a realm the same answer in any order'
+] = async (assert) => {
+  let modules = {
+    card: "import { isEven } from './parity'; import { twice } from './math';",
+    other: "import { isOdd } from './parity'; import { twice } from './math';",
+    parity:
+      'export const isEven = (n) => n ? isOdd(n - 1) : true; export const isOdd = (n) => n ? isEven(n - 1) : false;',
+    math: 'export const twice = (n) => n * 2;',
+  };
+  let bodies: [string, string][] = [
+    ['function () { return isEven(this.n); }', 'card'],
+    ['function () { return isOdd(this.n); }', 'other'],
+    ['function () { return twice(this.n); }', 'card'],
+    ['function () { return twice(this.m); }', 'other'],
+  ];
+  let alone = await Promise.all(
+    bodies.map(async ([source, module]) =>
+      (await helperTranslator(modules))(source, module),
+    ),
+  );
+  let shared = await helperTranslator(modules);
+  let together = await Promise.all(
+    [...bodies].reverse().map(([source, module]) => shared(source, module)),
+  );
+  assert.deepEqual(together.reverse(), alone);
+  assert.deepEqual(
+    alone.map(({ status }) => status),
+    ['rejected', 'rejected', 'translated', 'translated'],
+  );
+};
+
+tests['names a helper so that a formula can call it'] = async (assert) => {
+  // `bxl.with` refuses these or a formula would run a builtin in their place,
+  // except `constructor`, which only a plain object holds already.
+  for (let [name, params] of [
+    ['startsWith', 'n'],
+    ['LET', 'n'],
+    ['params', 'n'],
+    ['now', 'n'],
+    ['module', 'n'],
+    ['__proto__', 'n'],
+    ['nan', ''],
+    ['infinite', ''],
+    ['to_entries', ''],
+    ['constructor', 'n'],
+  ]) {
+    let modules = { card: `const ${name} = (${params}) => 'own';` };
+    let source = `function () { return ${name}(${params && '1'}); }`;
+    let result = await translateIn(modules, source);
+    if (result.status !== 'translated') {
+      assert.ok(false, `${name} was rejected`);
+      continue;
+    }
+    assert.deepEqual(
+      Object.values(result.helpers).map(({ defined }) => defined.name),
+      [name === 'constructor' ? name : `helper_${name}`],
+      name,
+    );
+    assert.strictEqual(runWithHelpers(result, {}), 'own', name);
+  }
+};
+
+// The realm's loader installs the last one's, where a JavaScript module
+// refuses to link, so `runInModule` can't give the expected value.
+tests['two export * of one name give the last'] = async (assert) => {
+  let modules = {
+    card: "import { fmt } from './index';",
+    index: "export * from './a'; export * from './b';",
+    a: 'export const fmt = (s) => s + 1;',
+    b: 'export const fmt = (s) => s + 2;',
+  };
+  let result = await translateIn(
+    modules,
+    'function () { return fmt(this.s); }',
+  );
+  assert.deepEqual(
+    result.status === 'translated' &&
+      Object.values(result.helpers).map(({ defined }) => defined),
+    [{ module: `${REALM}b`, name: 'fmt' }],
+  );
+};
+
+tests['reads a helper below a template at its place in the authored source'] =
+  async (assert) => {
+    let modules = {
+      card: `const Icon = <template><svg>{{@é}}</svg></template>;
+        const tidy = (s) => s.normalize();`,
+    };
+    let source = 'function () { return tidy(this.a); }';
+    assert.deepEqual(
+      describeReasons(await translateIn(modules, source), source, modules),
+      [['method-call', 's.normalize()', 'card tidy']],
+    );
+  };
 
 for (let [name, fixture] of Object.entries(translates)) {
   tests[`translates ${name}`] = async (assert) => {
@@ -664,8 +1773,10 @@ tests['every reason code has a fixture that gives exactly that code'] = async (
     Object.keys(TRANSLATOR_REASONS).sort(),
     'a fixture for each code',
   );
-  for (let [code, { source, at }] of Object.entries(rejects)) {
-    let result = translateComputeVia(source);
+  for (let [code, { source, at, modules }] of Object.entries(rejects)) {
+    let result = modules
+      ? await translateIn(modules, source)
+      : translateComputeVia(source);
     if (result.status !== 'rejected') {
       assert.ok(
         false,
@@ -679,8 +1790,8 @@ tests['every reason code has a fixture that gives exactly that code'] = async (
       `${code}: the reasons`,
     );
     if (code !== 'too-large') {
-      let { start, end } = result.reasons[0].span;
-      assert.strictEqual(source.slice(start, end), at, `${code}: the span`);
+      let [[, text]] = describeReasons(result, source, modules) as string[][];
+      assert.strictEqual(text, at, `${code}: the span`);
     }
   }
 };
@@ -720,6 +1831,142 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source: 'get computeVia() { return this.a; }',
     reasons: [['not-a-function', 'get computeVia() { return this.a; }']],
   },
+  "a callback's constant of the body, a method and a call's result": {
+    source:
+      'function() { const byKind = this.k; return this.a.map(byKind).filter(this.isOpen).map(pick("x")).map(toString); }',
+    reasons: [
+      ['callback-reference', 'byKind'],
+      ['callback-reference', 'this.isOpen'],
+      ['helper-call', 'pick("x")'],
+      ['callback-reference', 'pick("x")'],
+      ['callback-reference', 'toString'],
+    ],
+  },
+  'a JavaScript global as a callback': {
+    source: 'function() { return this.a.map(parseFloat).map(Math.round); }',
+    reasons: [
+      ['unsupported-builtin', 'parseFloat'],
+      ['unsupported-builtin', 'Math.round'],
+    ],
+  },
+  "a function callback's this, which is not the card": {
+    source:
+      'function() { return this.a.map(function (x) { return x * this.rate; }); }',
+    reasons: [['this-escape', 'this.rate']],
+  },
+  "a callback's var read before it is assigned, which hides the outer one": {
+    source:
+      'function() { const n = 1; return this.a.map((x) => { const y = n; var n = x; return y; }); }',
+    reasons: [['free-variable', 'n']],
+  },
+  'a function or a nested var a callback declares after its return, which hides the outer constant':
+    {
+      source:
+        'function() { const n = 1; const m = 2; return this.a.map((x) => { return n; function n() {} }).map((x) => { return m; if (x) { var m = 3; } }); }',
+      reasons: [
+        ['free-variable', 'n'],
+        ['free-variable', 'm'],
+      ],
+    },
+  'an optional call, which asks whether the value has the method': {
+    source:
+      "function() { return this.tags?.join?.(', ') ?? this.o.map?.((x) => x); }",
+    reasons: [
+      ['method-call', "this.tags?.join?.(', ')"],
+      ['method-call', 'this.o.map?.((x) => x)'],
+      ['callback', '(x) => x'],
+    ],
+  },
+  "a member of a call's result as a callback": {
+    source: 'function() { return this.a.filter(getHelpers(this.k).is.open); }',
+    reasons: [
+      ['callback-reference', 'getHelpers(this.k).is.open'],
+      ['helper-call', 'getHelpers(this.k)'],
+    ],
+  },
+  'a join separator that is undefined on one path or through a constant': {
+    source:
+      "function() { const none = undefined; return this.a.join(this.wide ? ' | ' : undefined) + this.a.join(none); }",
+    reasons: [
+      ['nullable-separator', "this.wide ? ' | ' : undefined"],
+      ['nullable-separator', 'none'],
+    ],
+  },
+  'an argument that may be undefined, where a method has a default': {
+    source:
+      "function() { return this.a.slice(0, this.n) + this.a.substring(1, this.n) + this.a.split(this.s) + this.a.split(',', this.n) + this.a.endsWith('x', this.n) + this.a.padStart(3, this.s) + this.a.slice(0, null); }",
+    reasons: [
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.s'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.s'],
+      ['nullable-argument', 'null'],
+    ],
+  },
+  'split on undefined, which gives the whole string': {
+    source:
+      'function() { return [this.a.split(undefined), this.a.split(undefined, undefined)]; }',
+    reasons: [
+      ['nullable-argument', 'undefined'],
+      ['nullable-argument', 'undefined'],
+    ],
+  },
+  'includes looking for null or undefined, which a list tells apart': {
+    source:
+      'function() { return this.a.includes(null) || this.a.includes(undefined); }',
+    reasons: [
+      ['strict-nullish-equality', 'this.a.includes(null)'],
+      ['strict-nullish-equality', 'this.a.includes(undefined)'],
+    ],
+  },
+  'a method without an argument it needs': {
+    source:
+      "function() { return [this.a.includes(), this.a.split(), this.a.replace('x')]; }",
+    reasons: [
+      ['method-call', 'this.a.includes()'],
+      ['method-call', 'this.a.split()'],
+      ['method-call', "this.a.replace('x')"],
+    ],
+  },
+  'a regular expression or a function given to a string method': {
+    source:
+      "function() { return this.a.replace(/x/g, '') + this.a.split(/,/) + this.a.replace('x', (m) => m); }",
+    reasons: [
+      ['regex-literal', '/x/g'],
+      ['regex-literal', '/,/'],
+      ['callback', '(m) => m'],
+    ],
+  },
+  'an optional call of a string method, and the length of the card': {
+    source: 'function() { return this.a.trim?.() + this.length; }',
+    reasons: [
+      ['method-call', 'this.a.trim?.()'],
+      ['this-escape', 'this.length'],
+    ],
+  },
+  'a function the body declares': {
+    source: 'function() { return twice(this.a); function twice(n) {} }',
+    reasons: [['helper-call', 'twice(this.a)']],
+  },
+  'an accumulator that is changed in place': {
+    source:
+      'function() { return this.a.reduce((seen, x) => { seen.push(x); seen[0] = x; return seen; }, []); }',
+    reasons: [
+      ['method-call', 'seen.push(x)'],
+      ['mutation', 'seen[0] = x'],
+    ],
+  },
+  'an async callback, a default and a list pattern': {
+    source:
+      'function() { return this.a.map(async (x) => x).map((x = 1) => x).map(([x]) => x); }',
+    reasons: [
+      ['async-or-generator', 'async (x) => x'],
+      ['destructuring', 'x = 1'],
+      ['destructuring', '[x]'],
+    ],
+  },
   'unary plus, which refuses a bigint where Number() converts one': {
     source: 'function() { return +this.a; }',
     reasons: [['unsupported-operator', '+this.a']],
@@ -740,17 +1987,31 @@ const reportsEveryReason: Record<
     source:
       'function() { return `${formatDate(this.d)} ${this.price.toFixed(2)}`; }',
     reasons: [
-      ['template-literal', '`${formatDate(this.d)} ${this.price.toFixed(2)}`'],
       ['helper-call', 'formatDate(this.d)'],
       ['method-call', 'this.price.toFixed(2)'],
     ],
   },
   'inside a builtin property read': {
-    source: 'function() { return this.items.filter((i) => i.ok).length; }',
+    source: 'function() { return find(this.items).constructor; }',
     reasons: [
-      ['method-call', 'this.items.filter((i) => i.ok)'],
+      ['helper-call', 'find(this.items)'],
+      ['builtin-property', 'constructor'],
+    ],
+  },
+  'inside a list method and its callback': {
+    source:
+      'function() { return lookup(this.a).map((x) => format(x.name)).join(SEPARATOR); }',
+    reasons: [
+      ['helper-call', 'lookup(this.a)'],
+      ['helper-call', 'format(x.name)'],
+      ['free-variable', 'SEPARATOR'],
+    ],
+  },
+  "in a method the translator doesn't map, and its callback": {
+    source: 'function() { return this.items.find((i) => i.ok); }',
+    reasons: [
+      ['method-call', 'this.items.find((i) => i.ok)'],
       ['callback', '(i) => i.ok'],
-      ['builtin-property', 'length'],
     ],
   },
   "in a helper's arguments": {
@@ -762,11 +2023,10 @@ const reportsEveryReason: Record<
     ],
   },
   'inside an array literal': {
-    source: 'function() { return [helper(this.a), this.b.trim()]; }',
+    source: 'function() { return [helper(this.a), this.b.normalize()]; }',
     reasons: [
-      ['array-literal', '[helper(this.a), this.b.trim()]'],
       ['helper-call', 'helper(this.a)'],
-      ['method-call', 'this.b.trim()'],
+      ['method-call', 'this.b.normalize()'],
     ],
   },
   "inside a loop, whose own variable and break aren't reasons": {
@@ -832,7 +2092,7 @@ for (let [name, { source, reasons }] of Object.entries(mustReject)) {
 tests['a rejected body reports every reason it holds'] = async (assert) => {
   let source = `computeVia (this: Invoice) {
     const rate = TAX_RATE;
-    return roundCurrency(this.subtotal * rate) + this.items.length;
+    return roundCurrency(this.subtotal * rate) + this.items.at(0);
   }`;
   let result = translateComputeVia(source);
   assert.strictEqual(result.status, 'rejected');
@@ -845,7 +2105,7 @@ tests['a rejected body reports every reason it holds'] = async (assert) => {
       [
         ['free-variable', 'TAX_RATE'],
         ['helper-call', 'roundCurrency(this.subtotal * rate)'],
-        ['builtin-property', 'length'],
+        ['method-call', 'this.items.at(0)'],
       ],
       'each reason, with a span into the source as given, a method included',
     );

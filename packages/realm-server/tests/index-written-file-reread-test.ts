@@ -126,7 +126,7 @@ module(basename(import.meta.filename), function () {
         definitionLookup: {} as DefinitionLookup,
         virtualNetwork,
         prerenderer,
-        auth: 'auth',
+        auth: () => 'auth',
         fetch: (async () => {
           throw new Error('this pass fetches nothing');
         }) as unknown as typeof globalThis.fetch,
@@ -184,8 +184,11 @@ module(basename(import.meta.filename), function () {
       );
       let read = row?.diagnostics?.indexVisitClientMs?.read;
       let readSteps = row?.diagnostics?.indexVisitReadMs ?? {};
+      // The delay runs on the monotonic clock and the span is read off the
+      // wall clock in whole milliseconds. Their milliseconds don't start
+      // together, so a full 5 ms wait can measure as 4.
       assert.ok(
-        readSteps.reread >= 5,
+        readSteps.reread >= 4,
         `the re-read span covers the re-read and its delay, got ${JSON.stringify(readSteps)}`,
       );
       let serialReadSpans =

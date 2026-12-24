@@ -5,6 +5,7 @@ import { basename } from 'path';
 import type { Realm } from '@cardstack/runtime-common';
 import {
   encodeLintFilename,
+  LINT_FAILED_RULE_ID,
   LINT_FILENAME_HEADER,
   LINT_NOT_RUN_RULE_IDS,
   MAX_LINT_SOURCE_BYTES,
@@ -858,6 +859,95 @@ export class MyCard extends CardDef {
       );
     });
 
+    module('a card definition outside the supported syntax', function (hooks) {
+      const SOURCE = `import {
+  CardDef,
+  contains,
+  field,
+} from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+
+export class Person extends CardDef {
+  static displayName = 'Person';
+  @field name = contains(StringField);
+  @field greeting = contains(StringField, {
+    computeVia: function (this: Person) {
+      return \`Hello \${this.name}\`;
+    },
+  });
+  static embedded = <template><@fields.greeting /></template>;
+}
+`;
+      let stage: string | undefined;
+      hooks.beforeEach(function () {
+        stage = process.env.INDEXING_STAGE;
+      });
+      hooks.afterEach(function () {
+        if (stage === undefined) {
+          delete process.env.INDEXING_STAGE;
+        } else {
+          process.env.INDEXING_STAGE = stage;
+        }
+      });
+
+      test('_lint reports nothing in the shadow stage, the default', async function (assert) {
+        let response = await request
+          .post('/_lint')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+          )
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', 'application/json')
+          .set('X-Filename', 'person.gts')
+          .send(SOURCE);
+        assert.strictEqual(response.status, 200);
+        assert.deepEqual(JSON.parse(response.text).messages, []);
+      });
+
+      for (let [value, severity] of [
+        ['browser-fallback', 1],
+        ['node-only', 2],
+      ] as const) {
+        test(`lint reports it with severity ${severity} in the ${value} stage`, async function (assert) {
+          // The thread takes its environment when it starts.
+          process.env.INDEXING_STAGE = value;
+          let thread = new LintThread();
+          try {
+            let result = await lintArgs(
+              { source: SOURCE, filename: 'person.gts' },
+              thread,
+            );
+            assert.deepEqual(
+              result.messages.map(({ ruleId, severity, line }) => ({
+                ruleId,
+                severity,
+                line,
+              })),
+              [
+                {
+                  ruleId: '@cardstack/boxel/definition-syntax',
+                  severity,
+                  line: result.output
+                    .slice(0, result.output.indexOf('function (this: Person)'))
+                    .split('\n').length,
+                },
+              ],
+            );
+            assert.true(
+              result.messages[0].message.includes(
+                'card-definition-syntax.md#js-compute',
+              ),
+              result.messages[0].message,
+            );
+            assert.strictEqual(result.passed, severity === 1);
+          } finally {
+            await thread.terminate();
+          }
+        });
+      }
+    });
+
     test('no-whitespace-for-layout is not reported for realm content', async function (assert) {
       // The rule trims each line of a text node before matching, so what it
       // flags is adjacent "space or &nbsp;" pairs in the authored text —
@@ -931,6 +1021,57 @@ export class MyCard extends CardDef {
       assert.notOk(
         shortWhitespaceMessage,
         'no-whitespace-for-layout is not reported for a short, unwrapped &nbsp; run',
+      );
+    });
+
+    test('of the ESLint 10 recommended rules, only no-unassigned-vars is reported for realm content', async function (assert) {
+      // Host's own source is held to all three. Realm content gets only
+      // no-unassigned-vars: the other two mark no defect in a working card,
+      // and an error fails its submission.
+      let response = await request
+        .post('/_lint')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+        )
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .send(`import { CardDef } from '@cardstack/base/card-api';
+export class MyCard extends CardDef {
+  static overwritten() {
+    let value = 1;
+    value = 2;
+    return value;
+  }
+  static rethrow(source: string) {
+    try {
+      return JSON.parse(source);
+    } catch (e) {
+      throw new Error('could not parse');
+    }
+  }
+  static unassigned() {
+    let neverSet: string | undefined;
+    return neverSet;
+  }
+}
+`);
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      let ruleIds = JSON.parse(response.text).messages.map(
+        (m: any) => m.ruleId,
+      );
+      assert.ok(
+        ruleIds.includes('no-unassigned-vars'),
+        'no-unassigned-vars is reported',
+      );
+      assert.notOk(
+        ruleIds.includes('no-useless-assignment'),
+        'no-useless-assignment is not reported',
+      );
+      assert.notOk(
+        ruleIds.includes('preserve-caught-error'),
+        'preserve-caught-error is not reported',
       );
     });
 
@@ -1897,6 +2038,27 @@ export class MyCard${i} extends CardDef {
       } finally {
         await thread.terminate();
       }
+    });
+
+    test('a lint whose thread failed is an error tagged as the lint failing, not the source', async function (assert) {
+      let source = `export const a = 1;\n`;
+      let failing = {
+        async lint() {
+          throw new Error('the lint thread exited with code 1');
+        },
+      } as unknown as LintThread;
+      let result = await lintArgs({ source, filename: 'a.gts' }, failing);
+      assert.false(result.passed, 'a lint that failed does not pass');
+      assert.strictEqual(
+        result.output,
+        source,
+        'the source comes back as it was',
+      );
+      assert.deepEqual(
+        result.messages.map(({ severity, ruleId }) => ({ severity, ruleId })),
+        [{ severity: 2, ruleId: LINT_FAILED_RULE_ID }],
+        'one error, tagged so a caller can tell it from one in the source',
+      );
     });
 
     test('a lint that runs out of the thread heap limit fails only itself, with a warning', async function (assert) {

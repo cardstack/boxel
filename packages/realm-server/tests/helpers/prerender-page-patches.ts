@@ -1,5 +1,6 @@
 import { Realm as RuntimeRealm } from '@cardstack/runtime-common';
 import type { RequestListener } from 'http';
+import type { HTTPRequest } from 'puppeteer';
 import { PagePool } from '../../prerender/page-pool.ts';
 import type { RealmHttpServer } from '../../server.ts';
 
@@ -315,6 +316,106 @@ export function installFlakyRealmFetchPatch(
       for (let original of originalListeners) {
         server.on('request', original);
       }
+    },
+  };
+}
+
+/**
+ * Send the realm server's response bodies for the matched URLs no sooner than a
+ * point in time. The server handles each request as it arrives, so a session
+ * that expires during the hold has already been accepted for it.
+ */
+export function installHeldRealmResponsePatch(
+  server: RealmHttpServer,
+  opts: { matcher: (url: string) => boolean; until: number },
+): { restore: () => void } {
+  let originalListeners = server.listeners('request') as RequestListener[];
+  let listener: RequestListener = (req, res) => {
+    if (req.method !== 'OPTIONS' && opts.matcher(req.url ?? '')) {
+      let released = new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.max(0, opts.until - Date.now())),
+      );
+      let write = res.write.bind(res) as (...args: unknown[]) => boolean;
+      let end = res.end.bind(res) as (...args: unknown[]) => typeof res;
+      res.write = ((...args: unknown[]) => {
+        void released.then(() => write(...args));
+        return true;
+      }) as typeof res.write;
+      res.end = ((...args: unknown[]) => {
+        void released.then(() => end(...args));
+        return res;
+      }) as typeof res.end;
+    }
+    for (let original of originalListeners) {
+      original.call(server, req, res);
+    }
+  };
+  server.removeAllListeners('request');
+  server.on('request', listener);
+  return {
+    restore: () => {
+      server.removeListener('request', listener);
+      for (let original of originalListeners) {
+        server.on('request', original);
+      }
+    },
+  };
+}
+
+/**
+ * Fail every request a render's tab makes to URLs ending in `pathSuffix` at
+ * the network layer, which the page sees as `TypeError: Failed to fetch`. For
+ * a request that goes to a server the test doesn't run, such as the stack's
+ * realm server; `installFlakyRealmFetchPatch` covers the test's own realm.
+ * It uses Chrome's URL blocking, not request interception, which can abort
+ * unrelated requests.
+ */
+export function installBlockedRequestPatch(pathSuffix: string): {
+  failedRequests: () => string[];
+  restore: () => Promise<void>;
+} {
+  let originalGetPage = PagePool.prototype.getPage;
+  let failed: string[] = [];
+  let unblocks = new Map<object, () => Promise<void>>();
+
+  PagePool.prototype.getPage = async function (
+    this: PagePool,
+    ...args: Parameters<PagePool['getPage']>
+  ) {
+    let pageInfo = await originalGetPage.apply(this, args);
+    let { page } = pageInfo;
+    if (!unblocks.has(page)) {
+      let onRequestFailed = (request: HTTPRequest) => {
+        if (request.url().endsWith(pathSuffix)) {
+          failed.push(request.url());
+        }
+      };
+      let client = await page.createCDPSession();
+      await client.send('Network.enable');
+      await client.send('Network.setBlockedURLs', {
+        urls: [`*${pathSuffix}`],
+      });
+      page.on('requestfailed', onRequestFailed);
+      unblocks.set(page, async () => {
+        page.off('requestfailed', onRequestFailed);
+        await client.detach();
+      });
+    }
+    return pageInfo;
+  };
+
+  return {
+    failedRequests: () => [...failed],
+    restore: async () => {
+      PagePool.prototype.getPage = originalGetPage;
+      for (let unblock of unblocks.values()) {
+        try {
+          await unblock();
+        } catch {
+          // best effort cleanup: the page may already be gone
+        }
+      }
+      unblocks.clear();
     },
   };
 }

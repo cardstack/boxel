@@ -29,6 +29,7 @@ rules, so a failing case name points straight at the one that broke.
 | `card-source-mutation.ts`   | The card-source mutation adapter: schema derivation, computed-field skips, relationship serialization, stale-plan safety |
 | `update-via-bxl.ts`         | The `updateViaBxl` adapter                                                                                               |
 | `linked-cards.ts`           | `createLinkedEvaluationPass` with an in-memory reader: link reads, null rules, the shared memo, computed cycles          |
+| `formula-analysis.ts`       | `analyzeBxlFormula`: reads, helper calls and violation codes in tag, `fx` and `jq` modes                                 |
 | `authoring-skill-claims.ts` | Drift guard for the `bxl-authoring` agent skill: every behavior it teaches, plus the repo paths it cites                 |
 
 ## Running

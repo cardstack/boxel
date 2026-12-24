@@ -64,11 +64,11 @@ import {
   parseRoutePathPattern,
   RealmPaths,
   redirectTargetHasParam,
-  REDIRECT_STATUS_CODES,
-  DEFAULT_REDIRECT_STATUS,
+  parseRedirectStatusCode,
   resolveRRIReference,
   rri,
   SupportedMimeType,
+  waitForPromise,
   typeLookupKey,
   validateHostRoutes,
   validateRedirectTarget,
@@ -1096,10 +1096,10 @@ class HostRoutesEditorState {
       for (let route of routes) {
         if (route.kind === 'card-id' || route.kind === 'field-match') {
           let key = positionKey(route.position);
-          if (route.statusCode === 301) {
+          if (route.statusCode !== undefined) {
             add(
               key,
-              "Alias: it answers 301 with the card's address, and serves the card only when the card has no other address.",
+              "Old address: it redirects to the card's address, and serves the card only when the card has no other address.",
             );
           } else {
             let rivals = earlier.filter((other) => sameFamily(other, route));
@@ -1529,23 +1529,48 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
     return names.length > 0 ? names.join(', ') : undefined;
   }
 
-  // Whether a visitor who is not signed in can read the chosen card. The
-  // server shows a status page's card only to a visitor who may read it. In
-  // a realm with public read, that is every card. In any other realm it is
-  // only a card the realm's policy opens to such a visitor, which the editor
-  // cannot tell: with a policy the answer is `unknown`, with none it is `no`.
-  // The realm's info on the loaded card says whether the realm has public
-  // read. The card gets that info when it loads, so the answer stays as it
-  // is until the card loads again, also after the realm gets public read.
-  private get visitorRead(): 'yes' | 'no' | 'unknown' | undefined {
+  // Whether visitors who aren't signed in can't read the chosen card, which
+  // the server shows only to a visitor who may read it. In a realm with
+  // public read they can, and in one with neither public read nor a policy
+  // they can't. A policy may open the card to them, so there the editor asks
+  // the realm for the card with no session, as the server does: the
+  // network's own fetch sends none, where the loader's would send the
+  // editor's. The realm's info on the loaded card says whether the realm has
+  // public read, as of when the card loaded.
+  private get visitorCannotRead(): boolean {
     let visibility = this.card?.[realmInfo]?.visibility;
-    if (!visibility) {
-      return undefined;
+    let { cardURL } = this;
+    if (!visibility || visibility === 'public' || !cardURL) {
+      return false;
     }
-    if (visibility === 'public') {
-      return 'yes';
+    if (!this.args.hasPolicy) {
+      return true;
     }
-    return this.args.hasPolicy ? 'unknown' : 'no';
+    if (!this.visitorRefused.has(cardURL)) {
+      // After the render, which must not write what it reads.
+      void waitForPromise(Promise.resolve().then(() => this.askRealm(cardURL)));
+    }
+    return this.visitorRefused.get(cardURL) === true;
+  }
+
+  private visitorRefused = new TrackedMap<string, boolean>();
+
+  private async askRealm(cardURL: string) {
+    if (this.visitorRefused.has(cardURL)) {
+      return;
+    }
+    this.visitorRefused.set(cardURL, false);
+    try {
+      let network: VirtualNetwork | undefined =
+        // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+        import.meta.loader.getVirtualNetwork();
+      let response = await network!.fetch(cardURL, {
+        headers: { Accept: SupportedMimeType.CardJson },
+      });
+      this.visitorRefused.set(cardURL, !response.ok);
+    } catch (e) {
+      // The realm couldn't be asked, so there is nothing to warn about.
+    }
   }
 
   @action private choose() {
@@ -1664,26 +1689,15 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 This page has no card, so visitors see the standard page. Choose
                 a card.
               </Alert>
-            {{else if (eq this.visitorRead 'no')}}
+            {{else if this.visitorCannotRead}}
               <Alert
                 @tone='warning'
                 role='status'
-                data-test-status-page-not-public='no'
+                data-test-status-page-not-public
               >
-                Visitors who aren’t signed in can’t see this card, because this
-                workspace isn’t public. They see the standard page. To show this
-                card, make the workspace public, or add a policy that lets them
-                read it.
-              </Alert>
-            {{else if (eq this.visitorRead 'unknown')}}
-              <Alert
-                @tone='warning'
-                role='status'
-                data-test-status-page-not-public='unknown'
-              >
-                This workspace isn’t public. Visitors who aren’t signed in see
-                this card only if the workspace’s policy lets them read it;
-                otherwise they see the standard page.
+                Visitors who aren’t signed in can’t see this card, so they see
+                the standard page. To show it, make the workspace public, or let
+                them read it in the workspace’s policy.
               </Alert>
             {{/if}}
           {{/each}}
@@ -2419,8 +2433,8 @@ class RouteDrafts {
   // saved card by field value route, while the address or the filter uses
   // a field that the picked type does not have.
   @tracked pendingType: ResolvedCodeRef | undefined;
-  // The redirect type or the old-address choice made while the route type
-  // is not saved yet. Saved with the type.
+  // The old-address choice made while the route type is not saved yet.
+  // Saved with the type.
   @tracked statusCode: number | undefined;
   // Whether the author opened the route's form.
   @tracked open: boolean | undefined;
@@ -2473,13 +2487,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     { value: 'card-id', label: KIND_LABELS['card-id'] },
     { value: 'field-match', label: KIND_LABELS['field-match'] },
   ];
-
-  private statusCodeOptions: SelectOption[] = REDIRECT_STATUS_CODES.map(
-    (code) => ({
-      value: String(code),
-      label: code === 301 ? 'Permanent (301)' : 'Temporary (302)',
-    }),
-  );
 
   private negateOptions: SelectOption[] = [
     { value: 'false', label: 'is' },
@@ -2771,7 +2778,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       case 'redirect':
         return this.rule.redirectTo
-          ? `To ${this.rule.redirectTo}${this.isAlias ? ' (permanent)' : ''}`
+          ? `To ${this.rule.redirectTo}`
           : 'No target';
       case 'card-id': {
         let parts = this.cardPathParts;
@@ -3323,8 +3330,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : undefined;
   }
 
-  // While the route type is not saved yet, the redirect type and the
-  // old-address choice are kept with the picked type.
+  // While the route type is not saved yet, the old-address choice is kept
+  // with the picked type.
   private get statusCodeValue(): number | undefined {
     return this.isKindPending
       ? draftsFor(this.rule).statusCode
@@ -3336,18 +3343,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       draftsFor(this.rule).statusCode = code;
     } else {
       this.args.model.statusCode = code;
-    }
-  }
-
-  get statusCodeText(): string {
-    return String(this.statusCodeValue ?? DEFAULT_REDIRECT_STATUS);
-  }
-
-  @action
-  setStatusCode(value: string) {
-    let code = Number(value);
-    if (Number.isFinite(code)) {
-      this.writeStatusCode(code);
     }
   }
 
@@ -3773,12 +3768,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   get isAlias(): boolean {
-    return this.statusCodeValue === 301;
+    return parseRedirectStatusCode(this.statusCodeValue) !== undefined;
   }
 
   @action
   toggleAlias(checked: boolean) {
-    this.writeStatusCode(checked ? 301 : undefined);
+    this.writeStatusCode(checked ? 302 : undefined);
   }
 
   // Keeps the picked card type in the form until the route can be saved
@@ -4840,25 +4835,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 </span>
               </div>
             </div>
-            <div class='field-row'>
-              <span class='form-label' id='{{this.guid}}-status-label'>Redirect
-                type</span>
-              <div class='form-value'>
-                <div class='status-code-cell'>
-                  <Select
-                    @options={{this.statusCodeOptions}}
-                    @value={{this.statusCodeText}}
-                    @onValueChange={{this.setStatusCode}}
-                    @disabled={{this.readOnly}}
-                    @labelledBy='{{this.guid}}-status-label'
-                    class='status-code-select'
-                    data-test-status-code-select
-                  />
-                </div>
-                <span class='hint'>Permanent tells browsers and search engines
-                  that the page moved for good. Temporary keeps the old address.</span>
-              </div>
-            </div>
           {{else if (eq this.kind 'field-match')}}
             <div class='field-row'>
               <span class='form-label' id='{{this.guid}}-filter-label'>Filter
@@ -5083,7 +5059,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   @checked={{this.isAlias}}
                   @disabled={{this.readOnly}}
                   @onCheckedChange={{this.toggleAlias}}
-                  @label="Redirect to the card's main address (301)"
+                  @label="Redirect to the card's main address"
                   class='checkbox-row'
                   data-test-route-alias
                 />
@@ -5331,11 +5307,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .path-cell {
         max-width: var(--_route-input-width);
-      }
-      .status-code-cell {
-        justify-self: start;
-        min-width: 11rem;
-        max-width: 100%;
       }
       .card-picker {
         display: flex;

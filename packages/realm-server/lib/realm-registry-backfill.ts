@@ -1,5 +1,4 @@
 import { existsSync, readdirSync } from 'fs';
-import { access } from 'fs/promises';
 import { join, resolve } from 'path';
 import {
   PUBLISHED_DIRECTORY_NAME,
@@ -12,6 +11,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { isEnvironmentMode } from './dev-service-registry.ts';
+import { stat } from './limited-fs.ts';
 
 const log = logger('realm-server:registry-backfill');
 
@@ -368,7 +368,7 @@ async function upsertSourceRealms(opts: RegistryBackfillOpts): Promise<number> {
   return count;
 }
 
-// One fs.access call per row, run in parallel (bounded concurrency); avoids
+// One stat per row, run in parallel (bounded concurrency); avoids
 // blocking the event loop for the duration of a blocking existsSync sweep.
 // Each call is latency-bound on EFS, so parallelism materially reduces wall
 // time. Gated by REALM_REGISTRY_SKIP_ORPHAN_CHECK so an operator running at
@@ -399,7 +399,7 @@ async function warnOnOrphans(opts: RegistryBackfillOpts): Promise<void> {
       return;
     }
     try {
-      await access(realmJson);
+      await stat(realmJson);
     } catch {
       log.warn(
         `registry row ${row.url} (kind=${row.kind}) is missing its disk path at ${realmJson}`,

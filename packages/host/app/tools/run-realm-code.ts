@@ -195,6 +195,10 @@ import {
   type ViewOptions,
 } from '../lib/visual-capture';
 import { createWorkspace, deleteWorkspace } from '../lib/workspaces';
+import {
+  groupLintIssues,
+  isDefinitionSyntaxIssue,
+} from '../utils/lint-formatting';
 import { pruneEmptyQueryParts } from '../utils/search/prune-empty-query';
 
 import LintAndFixTool from './lint-and-fix';
@@ -477,6 +481,22 @@ type WriteFile = (
   expected: string | undefined,
   options?: { lint?: boolean },
 ) => Promise<string | undefined>;
+
+// The most distinct definition syntax messages named for one saved file. The
+// rest are counted.
+const MAX_SYNTAX_MESSAGES = 10;
+
+// What a run's result, or its failure report, adds about a saved file when lint
+// found card definitions in it that are outside the supported syntax.
+function syntaxIssuesNote(url: string, issues: string[] | undefined): string {
+  if (!issues?.length) {
+    return '';
+  }
+  let messages = groupLintIssues(issues);
+  let named = messages.slice(0, MAX_SYNTAX_MESSAGES).join('; ');
+  let rest = messages.length - MAX_SYNTAX_MESSAGES;
+  return ` Lint reported on the card definition syntax of ${url}, which didn't stop the save: ${named}${rest > 0 ? `; and ${rest} more ${rest === 1 ? 'message' : 'messages'}` : ''}`;
+}
 
 // Saves the card instances realm.cards.update changed, all or none, in one
 // request. `expected` is each file's content when the run first read it; the
@@ -2092,6 +2112,7 @@ class RealmFsSession {
               maxBytes < MAX_DOWNLOAD_FILE_SIZE
                 ? `realm.fs.download accepts at most ${MAX_DOWNLOAD_BYTES_PER_RUN} bytes per run: ${sourceUrl} is larger than the ${left} bytes left`
                 : `realm.fs.download accepts at most ${MAX_DOWNLOAD_FILE_SIZE} bytes per file: ${sourceUrl} is larger`,
+              { cause: error },
             );
           }
           throw error;
@@ -2529,6 +2550,7 @@ class RealmFsSession {
     } catch (error) {
       throw new Error(
         `Card is too large after this update: ${url}. ${coerceErrorMessage(error, '')}`.trim(),
+        { cause: error },
       );
     }
     this.hold(serialized.length - pending.chars, `updating ${url}`);
@@ -3181,11 +3203,14 @@ class RealmFsSession {
       });
     } catch (error) {
       if (this.inFlight.signal.aborted) {
-        throw new Error('The run has ended; the image request was stopped');
+        throw new Error('The run has ended; the image request was stopped', {
+          cause: error,
+        });
       }
       if (timeout.aborted) {
         throw new Error(
           `realm.images.generate did not finish within ${Math.round(limit / 1000)} s`,
+          { cause: error },
         );
       }
       throw error;
@@ -4484,7 +4509,11 @@ function fileDiff(session: RealmFsSession, url: string): string | undefined {
 
 // What a failed run reports: the error, and everything the run already did,
 // so the model knows what state it left and a retry does not repeat it.
-function failureReport(session: RealmFsSession, error: unknown): string {
+function failureReport(
+  session: RealmFsSession,
+  error: unknown,
+  syntaxIssues: Map<string, string[]>,
+): string {
   // Writes are saved as they happen, so a failed run can have saved some
   // files already. Name them, so the model knows what state it left.
   let message = describeError(error);
@@ -4550,6 +4579,11 @@ function failureReport(session: RealmFsSession, error: unknown): string {
   // a failed run saved none of them.
   if (session.pendingCardUpdates > 0) {
     report += ' The card updates it asked for were not saved.';
+  }
+  // The chat shows the user the report only up to here
+  // (`shownFailureMessage`): what follows is for the model.
+  for (let url of saved) {
+    report += syntaxIssuesNote(url, syntaxIssues.get(url));
   }
   // Research calls change nothing, but each one is a paid request, so a
   // retry should know which it already made.
@@ -5183,6 +5217,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let gateOfRun: ((realm: string) => boolean) | undefined;
     let isGated = (realm: string) =>
       (gateOfRun ??= this.featureGate(roomId))(realm);
+    // What lint says about the definition syntax of each module the run
+    // saved, by file URL, as of the module's last save.
+    let syntaxIssues = new Map<string, string[]>();
     // A script fixed after a failure runs again in a fresh session: it made
     // no realm call the first time, so there is nothing to carry over.
     let newSession = () =>
@@ -5190,7 +5227,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
         rootURL,
         (url) => this.readSource(url),
         (url, content, expected, options) =>
-          this.writeFile(roomId, url, content, expected, options),
+          this.writeFile(roomId, url, content, expected, options, syntaxIssues),
         (updates) => this.saveCards(roomId, rootURL, updates),
         (url, bytes) => this.writeBinaryFile(roomId, url, bytes),
         (url, expected) => this.deleteFile(url, expected),
@@ -5363,7 +5400,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
               : []),
             ...(fixed ? [fixed.rejected] : []),
           ];
-          throw new Error([failureReport(session, error), ...notes].join(' '));
+          throw new Error(
+            [failureReport(session, error, syntaxIssues), ...notes].join(' '),
+            {
+              cause: error,
+            },
+          );
         }
         code = fixed.code;
         fixActivity.push(fixed.activity);
@@ -5379,7 +5421,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
       await session.saveCardUpdates();
     } catch (error) {
       this.publishEdits(session);
-      throw new Error(failureReport(session, error));
+      throw new Error(failureReport(session, error, syntaxIssues), {
+        cause: error,
+      });
     }
     this.publishEdits(session);
     // what the run read and copied, said once, after its own steps
@@ -5416,7 +5460,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
               detail: withCardChanges(
                 session.binary.has(fileUrl)
                   ? 'Binary file saved.'
-                  : 'Source saved; correctness validation will run after this tool result.',
+                  : `Source saved; correctness validation will run after this tool result.${syntaxIssuesNote(fileUrl, syntaxIssues.get(fileUrl))}`,
                 fileCardChanges(session, fileUrl),
               ),
               diff: fileDiff(session, fileUrl),
@@ -5553,6 +5597,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     } catch (error) {
       throw new Error(
         `Unable to load skill ${id}: ${coerceErrorMessage(error, 'unknown error')}`,
+        { cause: error },
       );
     }
     if (!source) {
@@ -5728,7 +5773,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
 
   // Lints a .gts/.ts file (unless `lint` is false), checks the realm still
   // holds what the script last saw, and saves it. Returns the content that
-  // was saved.
+  // was saved. A definition outside the supported syntax doesn't stop the
+  // save; `syntaxIssues` takes what lint says about it, for the result.
   private async writeFile(
     // undefined for an automation run, which has no room
     roomId: string | undefined,
@@ -5736,16 +5782,22 @@ export default class RunRealmCodeTool extends HostBaseTool<
     content: string,
     expected: string | undefined,
     options?: { lint?: boolean },
+    syntaxIssues?: Map<string, string[]>,
   ): Promise<string | undefined> {
+    let issues: string[] = [];
     if (options?.lint !== false && /\.(gts|ts)$/.test(url)) {
       let lint = await new LintAndFixTool(this.toolContext).execute({
         realm: this.realm.realmOf(rri(url))!,
         fileContent: content,
         filename: new URL(url).pathname.split('/').pop() || 'input.gts',
       });
-      if (lint.lintErrors?.length) {
-        throw new Error(`Lint errors in ${url}: ${lint.lintErrors.join('; ')}`);
+      let errors = (lint.lintErrors ?? []).filter(
+        (issue) => !isDefinitionSyntaxIssue(issue),
+      );
+      if (errors.length) {
+        throw new Error(`Lint errors in ${url}: ${errors.join('; ')}`);
       }
+      issues = (lint.lintIssues ?? []).filter(isDefinitionSyntaxIssue);
       content = lint.output;
     }
     // what is left to write is what the file holds: nothing to save
@@ -5776,6 +5828,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       resetLoader: /\.(gts|ts)$/.test(url),
       clientRequestId,
     });
+    syntaxIssues?.set(url, issues);
     return content;
   }
 

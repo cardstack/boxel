@@ -4,12 +4,12 @@ import Service, { service } from '@ember/service';
 import { TrackedMap } from 'tracked-built-ins';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
-
-import type RealmServerService from '@cardstack/host/services/realm-server';
 import type {
   HostURL,
   HostURLList,
-} from '@cardstack/host/services/realm-server';
+} from '@cardstack/runtime-common/realm-operations';
+
+import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
 
 // What the app knows about a realm's host URLs (ADR 033). `loadError` is set
@@ -77,6 +77,15 @@ export default class HostURLService extends Service {
     this.refresh(realmURL).catch(() => {
       // `refresh` keeps the failure in the state.
     });
+  }
+
+  // Reads the realm's host URLs again when `load` has read them, as after the
+  // realm's `host_urls` event says they changed. Does nothing for a realm
+  // nothing has shown the host URLs of.
+  async refreshIfLoaded(realmURL: string): Promise<void> {
+    if (this.loaded.has(ensureTrailingSlash(realmURL))) {
+      await this.refresh(realmURL);
+    }
   }
 
   // Reads the realm's host URLs again. Throws when the read fails.

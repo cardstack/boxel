@@ -1266,6 +1266,7 @@ export class RenderRunner {
           expectedNonce: nonce,
           simulateTimeoutMs: renderOpts?.simulateTimeoutMs,
           timeoutMs: renderOpts?.timeoutMs,
+          renderStartedAt: renderStart,
           ...(captureSpec ? { captureSpec } : {}),
         };
         capture = await withTimeout(
@@ -2184,6 +2185,7 @@ export class RenderRunner {
           expectedNonce: nonce,
           simulateTimeoutMs: opts?.simulateTimeoutMs,
           timeoutMs: opts?.timeoutMs,
+          renderStartedAt: renderStart,
         };
         if (runHtmlSteps) {
           reproduceLog.debug(
@@ -2715,9 +2717,15 @@ export class RenderRunner {
             : undefined);
         let effectiveTypes = types ?? response.fileExtract?.types ?? undefined;
         if (!effectiveFileData) {
-          // Without fileData we can't populate the host route's model. This is
-          // a caller error — mark the sub-response accordingly rather than
-          // throwing so the other passes' results remain usable.
+          // Without fileData we can't populate the host route's model. Mark the
+          // sub-response accordingly rather than throwing so the other passes'
+          // results remain usable. When the extract failed, its error is why
+          // there is none, and says whether the failure is transient; otherwise
+          // this is a caller error.
+          let extractError =
+            response.fileExtract?.status === 'error'
+              ? response.fileExtract.error
+              : undefined;
           response.fileRender = {
             isolatedHTML: null,
             headHTML: null,
@@ -2728,7 +2736,7 @@ export class RenderRunner {
             markdown: null,
             error: {
               type: 'file-error',
-              error: {
+              error: extractError?.error ?? {
                 message:
                   'prerenderVisit requested fileRender pass without fileData (and fileExtract did not supply a resource)',
                 status: 500,
@@ -2748,6 +2756,7 @@ export class RenderRunner {
             expectedNonce: nonce,
             simulateTimeoutMs: opts?.simulateTimeoutMs,
             timeoutMs: opts?.timeoutMs,
+            renderStartedAt: renderStart,
           };
 
           // The index visit's only page work for a file is its icon, which

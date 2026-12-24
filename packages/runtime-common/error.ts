@@ -85,6 +85,12 @@ export interface SerializedError {
   // failure carries this instead of latching the transient failure as the
   // card's verdict.
   gatewayFailure?: true;
+  // Set when a request was refused because the session it carried had expired
+  // or been revoked (a 401 that says so): in both cases the session is over, and
+  // a new one is accepted. It describes the session, not the resource. Stamped
+  // only where the response is read (`CardError.fromFetchResponse`), never
+  // inferred from a 401, which a realm also answers a reader it refuses.
+  sessionExpired?: true;
 }
 
 // What a card's data read reports about its failed render: the error's
@@ -144,11 +150,12 @@ export function isGatewayFailureStatus(status: unknown): boolean {
 // request aborted, met a 5xx from the prerender path or lost its connection
 // before any response existed (`visitRequestFailure`, which the visit loops
 // stamp on a rejection the prerender client marked with
-// `markVisitRequestFailure`), or a fetch that met a gateway or network failure
-// (`gatewayFailure`). The render twin of `isTransientModuleError`
-// (definition-lookup.ts). Never keyed on a bare status, which a card render
-// can produce for its own reasons. A genuine render error (a template that
-// throws, a 500 from the card) is not transient.
+// `markVisitRequestFailure`), a fetch that met a gateway or network failure
+// (`gatewayFailure`), or one refused because the render's own session had
+// expired or been revoked (`sessionExpired`). The render twin of
+// `isTransientModuleError` (definition-lookup.ts). Never keyed on a bare
+// status, which a card render can produce for its own reasons. A genuine
+// render error (a template that throws, a 500 from the card) is not transient.
 //
 // The writers keep a row's last good content over such a failure, record it
 // in diagnostics, and let the reconcile sweep retry it with backoff up to
@@ -166,7 +173,9 @@ export function isTransientRenderError(
     error.rendererCrashed === true ||
     error.visitRequestFailure === true ||
     error.gatewayFailure === true ||
-    isLegacyRenderTimeout(error)
+    error.sessionExpired === true ||
+    isLegacyRenderTimeout(error) ||
+    isLegacySessionExpiry(error)
   );
 }
 
@@ -180,6 +189,27 @@ function isLegacyRenderTimeout(error: SerializedError): boolean {
       error.message.startsWith(RENDER_TIMEOUT_MESSAGE_PREFIX))
   );
 }
+
+// LEGACY READER, delete once no stored row holds such a refusal without the
+// `sessionExpired` marker (a revocation's row can be newer than the marker): a
+// refusal of the render's expired or revoked session recorded without
+// `CardError.fromFetchResponse` stamping it, recognized by its status and the
+// realm's wording at the end of its message. Only a render's own session can
+// be refused in these words, so it is never the card's error. Mirrored in
+// `transientRenderErrorSQL`.
+function isLegacySessionExpiry(error: SerializedError): boolean {
+  let { status, message } = error;
+  return (
+    status === 401 &&
+    typeof message === 'string' &&
+    SESSION_OVER_REFUSALS.some((refusal) => message.endsWith(`: ${refusal}`))
+  );
+}
+
+// The refusals that say a session is over: `TokenExpired` and `SessionRevoked`
+// of `AuthenticationErrorMessages`, repeated because router.ts imports this
+// module.
+const SESSION_OVER_REFUSALS = ['Token expired', 'Session revoked'];
 
 export const RENDER_TIMEOUT_TITLE = 'Render timeout';
 // The prerender server's message for a render timeout:
@@ -284,9 +314,14 @@ export function transientRenderErrorSQL(alias: string): string {
   let doc = `${alias}.error_doc`;
   let flag = (key: string) =>
     `CAST(${doc} ->> '${key}' AS TEXT) IN ('true', '1')`;
-  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${
+  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${flag('sessionExpired')} OR ${
     // LEGACY READER (see `isLegacyRenderTimeout`): delete with it.
     `${doc} ->> 'title' = '${RENDER_TIMEOUT_TITLE}' OR ${doc} ->> 'message' LIKE '${RENDER_TIMEOUT_MESSAGE_PREFIX}%'`
+  } OR ${
+    // LEGACY READER (see `isLegacySessionExpiry`): delete with it.
+    `(CAST(${doc} ->> 'status' AS TEXT) = '401' AND (${SESSION_OVER_REFUSALS.map(
+      (refusal) => `${doc} ->> 'message' LIKE '%: ${refusal}'`,
+    ).join(' OR ')}))`
   }), FALSE)`;
 }
 
@@ -729,6 +764,17 @@ export function formattedError(
   };
 }
 
+// The refusal of a session that expired or was revoked, when a response says
+// that: as a realm words it (plain text) or as the realm server does
+// (`{"errors":["Token expired"]}`).
+function sessionOverRefusal(text: string, json: any): string | undefined {
+  return SESSION_OVER_REFUSALS.find(
+    (refusal) =>
+      text === refusal ||
+      (Array.isArray(json?.errors) && json.errors[0] === refusal),
+  );
+}
+
 export class CardError extends Error implements SerializedError {
   message: string;
   status: number;
@@ -743,6 +789,7 @@ export class CardError extends Error implements SerializedError {
   deps?: string[];
   awaitingIndex?: true;
   gatewayFailure?: true;
+  sessionExpired?: true;
   // Structured detail about what the error concerns, for a caller that acts on
   // it rather than reading the message.
   meta?: Record<string, unknown>;
@@ -788,6 +835,9 @@ export class CardError extends Error implements SerializedError {
     if (err.gatewayFailure) {
       result.gatewayFailure = true;
     }
+    if (err.sessionExpired) {
+      result.sessionExpired = true;
+    }
     if (err.additionalErrors) {
       result.additionalErrors = err.additionalErrors.map((inner) =>
         CardError.fromSerializableError(inner),
@@ -829,6 +879,20 @@ export class CardError extends Error implements SerializedError {
       // downstream classifier keys on the marker and never re-infers intent
       // from a number a card render can also produce.
       let gatewayFailure = isGatewayFailureStatus(response.status);
+      let sessionOver =
+        response.status === 401
+          ? sessionOverRefusal(text, maybeErrorJSON)
+          : undefined;
+      if (sessionOver) {
+        let error = new CardError(`unable to fetch ${url}: ${sessionOver}`, {
+          id: url,
+          title: response.statusText,
+          status: response.status,
+          responseText: text,
+        });
+        error.sessionExpired = true;
+        return error;
+      }
       // TODO probably we should refactor this--i don't think our errors follow
       // this shape anymore
       if (
@@ -1044,7 +1108,7 @@ export function stringifyErrorForLog(err: unknown): string {
 // I/O callback ran the microtasks directly. They say nothing about which code
 // path raised the error, but they do differ between two paths that awaited
 // different kinds of I/O. A response that must be identical for a card that
-// exists and one that does not (see `Realm#cardWriteRefusal`) would otherwise
+// exists and one that does not (see `Realm#cardWriteRefusalValue`) would otherwise
 // differ by one of these frames, so they are left out of every error body.
 const SCHEDULING_FRAME =
   /^\s*at .*\(node:internal\/(process\/task_queues|timers):\d+:\d+\)$/;
@@ -1121,18 +1185,6 @@ export function responseWithError(
     },
     requestContext,
   });
-}
-
-export function methodNotAllowed(
-  request: Request,
-  requestContext: RequestContext,
-): Response {
-  return responseWithError(
-    new CardError(`${request.method} not allowed for ${request.url}`, {
-      status: 405,
-    }),
-    requestContext,
-  );
 }
 
 export function unsupportedMediaType(

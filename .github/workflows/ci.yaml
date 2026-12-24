@@ -41,6 +41,7 @@ jobs:
       boxel: ${{ steps.filter.outputs.boxel }}
       claude-hooks: ${{ steps.filter.outputs.claude-hooks }}
       measure-boxel-ui-usage: ${{ steps.filter.outputs.measure-boxel-ui-usage }}
+      count-js-definitions: ${{ steps.filter.outputs.count-js-definitions }}
       ai-bot: ${{ steps.filter.outputs.ai-bot }}
       bot-runner: ${{ steps.filter.outputs.bot-runner }}
       realm-historian: ${{ steps.filter.outputs.realm-historian }}
@@ -100,6 +101,13 @@ jobs:
               # through runtime-common, and the mise task is under mise-tasks/,
               # all in *shared.
               - 'packages/boxel-ui/src/**'
+              - *shared
+            count-js-definitions:
+              - 'scripts/count-js-definitions/**'
+              # its psql reader
+              - 'scripts/measure-boxel-ui-usage/psql.mts'
+              # The serializer registry is read from runtime-common, and
+              # content-tag resolves through it; both are in *shared.
               - *shared
             boxel:
               - *shared
@@ -245,6 +253,8 @@ jobs:
               - 'packages/bxl/**'
               - 'packages/host/**'
               - 'packages/eslint-plugin-boxel/**'
+              # One test runs every example in this doc through the parser.
+              - 'docs/card-definition-syntax.md'
               # The suite's Synapse starts from a template here.
               - 'packages/matrix/support/synapse/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
@@ -530,6 +540,21 @@ jobs:
       - uses: ./.github/actions/init
       - name: Measure boxel-ui usage suite
         run: node --test scripts/measure-boxel-ui-usage/analyze.test.mts scripts/measure-boxel-ui-usage/psql.test.mts scripts/measure-boxel-ui-usage/measure.test.mts
+
+  count-js-definitions-test:
+    name: Count JS Definitions Tests
+    needs: change-check
+    if: needs.change-check.outputs.count-js-definitions == 'true' || github.ref == 'refs/heads/main' || needs.change-check.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: count-js-definitions-test-${{ github.head_ref || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/init
+      - name: Count JS definitions suite
+        run: node --test scripts/count-js-definitions/survey.test.mts
 
   eslint-plugin-boxel-test:
     name: ESLint Plugin Boxel Tests
@@ -1363,8 +1388,8 @@ jobs:
       # realm-server-shard-timings-update, which decides whether a rebalance
       # is worth committing by predicting the slowest shard.
       matrix:
-        shardIndex: [1, 2, 3, 4, 5, 6]
-        shardTotal: [6]
+        shardIndex: [1, 2, 3, 4, 5, 6, 7, 8]
+        shardTotal: [8]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
@@ -1655,7 +1680,7 @@ jobs:
             # A nonzero exit — the attribution floor, an unreadable report —
             # fails the job rather than committing degraded weights.
             node packages/realm-server/scripts/generate-test-module-timings.mjs "$REPORT" \
-              --min-drift-seconds 60 --shard-count 6
+              --min-drift-seconds 60 --shard-count 8
 
             if git diff --quiet packages/realm-server/tests/test-module-timings.json; then
               echo "Shard timings unchanged — nothing to commit."

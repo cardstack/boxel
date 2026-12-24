@@ -1,4 +1,5 @@
 import { isStagedFile } from '../staged-file.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import {
   computeContentHash,
   computeContentHashFromRanges,
@@ -339,6 +340,21 @@ export interface CommitBatchOptions {
   // isn't signed in is counted against their address's budget: only a batch
   // that would otherwise commit costs them anything.
   beforeCommit?: () => Promise<void>;
+  // Whether an entry's `baseVersion` must still hold for the batch to commit.
+  // Set, a batch with any entry whose base version differs from the version
+  // its card held when the batch started is refused whole with 412
+  // `version-conflict`, naming every such entry and that version, and nothing
+  // is written. Absent, a moved base is applied and answers
+  // `baseMatched: false`, which leaves what it means to the caller.
+  //
+  // Set, the version at the start of the batch is also what `baseMatched`
+  // reports against, rather than the version the entry staged over. The two
+  // differ only for an entry composed over an earlier entry's change to the
+  // same card, whose staged-over version no file ever held and so no caller
+  // could have read. Every entry that names a base version is checked,
+  // including one whose result reports no `baseMatched` because a later entry
+  // removed its card; an entry that names none is not checked.
+  enforceBaseVersions?: boolean;
   // Whether to return only once the batch's index job has landed. Waiting is
   // the default: a caller that reports a version and a generation per entry
   // needs the generation, and a caller reading the cards back needs the rows.
@@ -638,17 +654,23 @@ export async function commitBatch(
       await opts.precondition?.();
       let staged: StagedChange[];
       let baseHashes: (string | undefined)[];
+      // What each entry's `baseVersion` is compared against: the version it
+      // staged over, or, for a batch that enforces base versions, the version
+      // its card held when the batch started (see `stageBatch`).
+      let matchedAgainst: (string | undefined)[];
       // Stamped from a `finally`: an entry that cannot be carried out throws
       // from the staging work, and a write that failed is exactly the one whose
       // time someone is trying to account for.
       let stageStart = Date.now();
       try {
-        ({ staged, baseHashes } = await stageBatch(
+        let startHashes: (string | undefined)[] | undefined;
+        ({ staged, baseHashes, startHashes } = await stageBatch(
           core,
           planned,
           opts,
           realmConfig,
         ));
+        matchedAgainst = startHashes ?? baseHashes;
         // First, because linking a side-load to the card already stored
         // takes its write out of the batch, and the checks after it have to
         // see the batch that will commit.
@@ -657,6 +679,11 @@ export async function commitBatch(
         assertLinkedCardsSurvive(staged, paths, positions);
         assertWritesFit(core, staged, positions);
         await assertRemovalsAllowed(core, paths, staged, positions);
+        // Last, so a stale base is the only thing wrong with a batch it
+        // refuses: a caller that re-reads and resends has nothing else to fix.
+        if (opts.enforceBaseVersions) {
+          assertBaseVersionsHold(entries, staged, matchedAgainst, positions);
+        }
       } finally {
         timings?.add('stage', Date.now() - stageStart);
       }
@@ -676,6 +703,7 @@ export async function commitBatch(
           entries,
           staged,
           baseHashes,
+          matchedAgainst,
           positions,
           opts,
           cursor,
@@ -803,9 +831,16 @@ function planBatch(
 async function stageBatch(
   core: BatchCore,
   { paths, tree, entries, positions, lids, foreignLids }: PlannedBatch,
-  opts: Pick<CommitBatchOptions, 'actor' | 'foreignSideLoadLink'>,
+  opts: Pick<
+    CommitBatchOptions,
+    'actor' | 'foreignSideLoadLink' | 'enforceBaseVersions'
+  >,
   realmConfig: () => Promise<Record<string, JsonValue>>,
-): Promise<{ staged: StagedChange[]; baseHashes: (string | undefined)[] }> {
+): Promise<{
+  staged: StagedChange[];
+  baseHashes: (string | undefined)[];
+  startHashes?: (string | undefined)[];
+}> {
   // Filled by position rather than appended to: a parallel group's members
   // finish in whatever order their work takes, and everything downstream
   // reads these in the order the caller sent them.
@@ -816,6 +851,15 @@ async function stageBatch(
   // entry to touch a file merged over.
   let baseHashes: (string | undefined)[] = new Array(entries.length);
   let { stored, storedMeta } = await readPreState(core, entries, paths);
+  // The realm as the batch found it, kept for a batch that enforces base
+  // versions: such a batch compares each entry against the version its card
+  // held here, which is the version a caller can have read. `stored` moves as
+  // entries compose, and an entry composed over an earlier one's staged bytes
+  // merged over a version no file ever held. Copied rather than shared because
+  // `compose` replaces these maps' values as the batch stages.
+  let atStart = opts.enforceBaseVersions
+    ? { stored: new Map(stored), storedMeta: new Map(storedMeta) }
+    : undefined;
   // The cards the batch read before any entry staged, which is how an
   // entry admitted under the lock tells a card an earlier entry removed
   // from one the batch never read.
@@ -868,7 +912,16 @@ async function stageBatch(
         : stage();
     },
   });
-  return { staged, baseHashes };
+  if (!atStart) {
+    return { staged, baseHashes };
+  }
+  let startHashes = staged.map((change) =>
+    change.primaryPath
+      ? (atStart.stored.get(change.primaryPath)?.contentHash ??
+        atStart.storedMeta.get(change.primaryPath)?.contentHash)
+      : undefined,
+  );
+  return { staged, baseHashes, startHashes };
 }
 
 // The position each entry is reported under, in batch order.
@@ -1504,6 +1557,49 @@ function assertVersionable(entry: BatchEntry, position: EntryPosition): void {
     code: 'invalid-params',
     title: 'Invalid base version',
     detail: `entry ${position} is a ${entry.op}, which has no base version`,
+  });
+}
+
+// Refuse the batch when any entry's `baseVersion` differs from the version its
+// card held when the batch started (see
+// `CommitBatchOptions.enforceBaseVersions`). One refusal names every stale
+// entry, with the version it sent and the version its target holds, so a
+// caller re-reads all of them at once instead of discovering them one resend
+// at a time.
+function assertBaseVersionsHold(
+  entries: readonly BatchEntry[],
+  staged: readonly StagedChange[],
+  matchedAgainst: readonly (string | undefined)[],
+  positions: readonly EntryPosition[],
+): void {
+  let stale = entries.flatMap((entry, index) => {
+    let { baseVersion } = entry;
+    if (baseVersion === undefined || matchedAgainst[index] === baseVersion) {
+      return [];
+    }
+    let version = matchedAgainst[index];
+    return [
+      {
+        entry: positions[index],
+        id: staged[index].id,
+        baseVersion,
+        ...(version === undefined ? {} : { version }),
+      },
+    ];
+  });
+  if (stale.length === 0) {
+    return;
+  }
+  let named = stale.map((each) => each.entry).join(', ');
+  throw new OperationFailure({
+    status: 412,
+    code: 'version-conflict',
+    title: 'Base version moved',
+    detail:
+      `${stale.length === 1 ? 'entry' : 'entries'} ${named} ` +
+      `${stale.length === 1 ? 'names a base version its target has' : 'name base versions their targets have'} ` +
+      `moved from; nothing was written`,
+    meta: { entry: stale[0].entry, stale },
   });
 }
 
@@ -2187,7 +2283,7 @@ async function settleDestinations(
         throw new OperationFailure({
           status: 409,
           code: 'invalid-params',
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           detail:
             `a card is already stored at ${path}; a create mints a card ` +
             `rather than replacing one`,
@@ -2198,7 +2294,7 @@ async function settleDestinations(
       throw new OperationFailure({
         status: 409,
         code: 'invalid-params',
-        title: 'Resource already exists',
+        title: RESOURCE_ALREADY_EXISTS_TITLE,
         detail:
           `the linked card included in this save as "${lid}" would be ` +
           `stored at ${path}, where a card of another type is already ` +
@@ -2489,6 +2585,7 @@ async function commitStaged(
   entries: BatchEntry[],
   staged: StagedChange[],
   baseHashes: (string | undefined)[],
+  matchedAgainst: readonly (string | undefined)[],
   positions: readonly EntryPosition[],
   opts: CommitBatchOptions,
   stageCursor: StageCursor | undefined,
@@ -2568,7 +2665,7 @@ async function commitStaged(
         throw new OperationFailure({
           status: 409,
           code: 'invalid-params',
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           detail:
             `entry ${positions[index]} creates ${write.path}, which entry ` +
             `${positions[owner]} also writes; a create mints a card rather ` +
@@ -2778,11 +2875,15 @@ async function commitStaged(
           : {}),
         ...(change.diagnostics ? { diagnostics: change.diagnostics } : {}),
         // Compared against the fingerprint the file carried before the commit,
-        // read inside this same lock. A mismatch is not an error — the write
-        // happened, and what a moved base means is the caller's to decide.
+        // read inside this same lock: the version the entry staged over, or,
+        // for a batch that enforces base versions, the version the card held
+        // when the batch started. Such a batch was refused before the commit
+        // on any mismatch, so it only ever reports `true` here. Otherwise a
+        // mismatch is not an error — the write happened, and what a moved
+        // base means is the caller's to decide.
         ...(baseVersion === undefined
           ? {}
-          : { baseMatched: baseHashes[index] === baseVersion }),
+          : { baseMatched: matchedAgainst[index] === baseVersion }),
       },
     };
   });

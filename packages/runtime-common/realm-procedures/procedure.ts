@@ -9,7 +9,10 @@ import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
 import type { ResolvedCodeRef } from '../code-ref.ts';
-import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
+import type {
+  CachedDefinitionEntryResult,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -26,9 +29,10 @@ import type { RunOverlayEntry } from '../run-overlay.ts';
 import type {
   LooseSingleCardDocument,
   ModuleDefinitionResult,
+  RealmPermissions,
 } from '../index.ts';
 import type { Clearance } from './clearance.ts';
-import type { Procedure, ProcedureCall } from './contract.ts';
+import type { Procedure, ProcedureCall, ProcedureFailure } from './contract.ts';
 import type {
   CardHeadersRead,
   CardJsonAssembly,
@@ -62,6 +66,12 @@ import type {
   WriteCall,
 } from './procedures/card-write.ts';
 import type { FileWriteInput, FileWritten } from './procedures/source-write.ts';
+import type { DeleteInput, Deleted, FileDeleted } from './procedures/delete.ts';
+import type {
+  BatchResults,
+  RunOperationsInput,
+} from './procedures/run-operations.ts';
+import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -180,6 +190,12 @@ export interface RealmProcedureHost {
   // `CrossRealmReader`): undefined for the realm's own read, which reads as
   // its owner.
   crossRealmReader(clearance: Clearance): Promise<CrossRealmReader | undefined>;
+  // How a query field of a card this realm serves to a call it cleared runs
+  // here for that caller (see `CardReader.scopeQueryField`): undefined where
+  // it runs as declared, as the realm's owner.
+  queryFieldScope(
+    clearance: Clearance,
+  ): CardReader['scopeQueryField'] | undefined;
   // Whether the run has staged a file or a removal in any realm it writes.
   runHasStagedAnywhere(run: AutomationRunCall): Promise<boolean>;
   // A card document's body as a run reads it (ADR 027 §1.3): each linked card
@@ -253,6 +269,17 @@ export interface RealmProcedureHost {
   // isn't built in time or the lookup failed transiently, and
   // `FilterRefersToNonexistentTypeError` where there is no such type.
   definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
+  // A module's whole entry in the realm's definition cache, every export it
+  // defines, read without rendering anything. Undefined when the cache
+  // doesn't hold the module yet.
+  cachedModuleDefinitions(
+    module: string,
+  ): Promise<DefinitionCacheEntry | undefined>;
+  // A module's whole entry, read through the cache as a request reads it: a
+  // miss renders the module, bounded by the request deadline, and throws
+  // `definition-not-ready` as `definitionEntry` does. Undefined where no such
+  // module exists.
+  moduleDefinitions(module: string): Promise<DefinitionCacheEntry | undefined>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
@@ -288,6 +315,20 @@ export interface RealmProcedureHost {
   // Lints and autofixes a module's source under its file name, as the
   // realm's lint job does, or as the adapter's `lintStub` does in a test.
   lint(args: Required<LintArgs>): Promise<LintResult>;
+  // The realm's permission rows, as the database holds them.
+  realmPermissions(): Promise<RealmPermissions>;
+  // Whether any user the permissions name administers the realm (see
+  // `isRealmAdministrator`).
+  hasAdministrator(permissions: RealmPermissions): boolean;
+  // Writes a change to the realm's permission rows, `current` being the rows
+  // it was judged against, and tells whom it concerns: the realm's peers drop
+  // what they derived from the rows, the realm's event room loses a user whose
+  // grant was revoked or invites one newly named, and every affected user
+  // hears their set of realms changed.
+  writePermissions(
+    patch: RealmPermissions,
+    current: RealmPermissions,
+  ): Promise<void>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;
@@ -306,8 +347,16 @@ export interface RealmProcedureHost {
       duringPrerender: boolean;
       resolveLinksOnly: boolean;
       unshareableFormats: PrerenderedHtmlFormat[];
+      // Serve the markup rendered as a visitor who isn't signed in under this
+      // publicly readable prerender epoch, and no markup where the card has
+      // no such copy (see `publicly-readable-prerender.ts`).
+      publiclyReadablePrerenderEpoch?: number;
     },
   ): Promise<EntrySingleDocument | undefined>;
+  // The realm's publicly readable prerender epoch where it has a host URL,
+  // or undefined where it has none and so holds no markup rendered as a
+  // visitor who isn't signed in.
+  publiclyReadablePrerenderEpoch(): Promise<number | undefined>;
   // The hash of the realm info the realm last read, which a validator over
   // documents carrying it folds in.
   realmInfoHash(): string | undefined;
@@ -379,6 +428,50 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     write: FileWriteInput,
   ): Promise<FileWritten | Refusal>;
+  // The card+json removal of the card `removal.url` names, as the call the
+  // clearance was granted to: judged by the policy gate where the caller
+  // needs it, sealed where the realm is archived, held to `If-Match`,
+  // carried out as the `delete` the card's type declares where it declares
+  // one, and committed, waiting for its index pass only within the realm's
+  // bound, or staged in its overlay for a run. A refusal is returned; a
+  // failure (a 5xx) is thrown as a `ProcedureFailure`.
+  deleteCard(
+    clearance: Clearance,
+    removal: DeleteInput,
+  ): Promise<Deleted | Refusal>;
+  // The card+source removal of the file `removal.url` names, resolved with
+  // the realm's fallbacks, as `deleteCard` otherwise, without waiting for
+  // its index pass. It answers the URL of the file it removed. A refusal is
+  // returned; a failure (a 5xx) is thrown.
+  deleteFile(
+    clearance: Clearance,
+    removal: DeleteInput,
+  ): Promise<FileDeleted | Refusal>;
+  // The operations envelope `batch.body` holds, as the call the clearance
+  // was granted to: every entry resolved, judged by the policy gate where
+  // the caller needs it, the reads run, the writes committed (staged in its
+  // overlay for a run), sealed where the realm is archived. A batch cleared
+  // at read refuses an entry that writes. A batch's own refusal is returned
+  // as `operations-refused`; one the server or an upstream failed (a 5xx) is
+  // thrown as an `OperationsFailure`. A sealed realm
+  // returns `archived`, a `callApi` through `/mcp` `forbidden`, and a commit
+  // `/mcp` refused `card-write-refused`. Anything else that fails is
+  // thrown.
+  runOperations(
+    clearance: Clearance,
+    batch: RunOperationsInput,
+  ): Promise<BatchResults | Refusal>;
+  // An atomic batch (`POST /_atomic`), its shape already checked, as the call
+  // the clearance was granted to, with what the batch reads of that call
+  // (`write.call`): judged by the policy gate where the caller needs it,
+  // sealed where the realm is archived, each card's declared `create` or
+  // `update` carried out, checked and written under the locks on every path
+  // it names, all or nothing (staged in its overlay for a run). A refusal is
+  // returned; a failure (a 5xx) is thrown as a `ProcedureFailure`.
+  atomicWrite(
+    clearance: Clearance,
+    write: AtomicWrite,
+  ): Promise<AtomicWritten | Refusal>;
 }
 
 // An index row as a dependency report reads it.
@@ -436,6 +529,15 @@ export interface RealmCodec<I, O> {
       clearance: Clearance;
     },
   ): Response | Promise<Response>;
+  // The response for a failure the work worded (`ProcedureFailure`), for a
+  // route that answers its failures in an error document of its own;
+  // undefined leaves it to the realm's. The status stays the work's (ADR 055
+  // §1.3). Every other transport answers the failure in its own message, so
+  // what the server said reaches only this route's document.
+  failed?(
+    failure: ProcedureFailure,
+    answering: { request: Request; requestContext: RequestContext },
+  ): Response | undefined;
   // Called once for every request the route is handed, however it ends: a
   // result encoded, a refusal, or a throw. It runs before the answer is
   // charged or a throw is answered, for what the route does at the end of each
