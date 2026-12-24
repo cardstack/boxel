@@ -467,16 +467,20 @@ export function refreshOAuthTokens(
 }
 
 // A request to the revocation endpoint (RFC 7009), as an app sends one when
-// it gives up a token. Each param left undefined is left out.
+// it gives up a token. Each param left undefined is left out. It is sent to
+// `host`, the issuer's, which is the default test server's unless a test
+// starts its server elsewhere.
 export function revokeOAuthToken(
   server: Server,
   params: { client_id?: string; token?: string; token_type_hint?: string },
   {
     origin,
     path = '/_oauth-provider/token/revocation',
+    host = OAUTH_TEST_SERVER_URL.host,
   }: {
     origin?: string;
     path?: string;
+    host?: string;
   } = {},
 ): supertest.Test {
   let body = new URLSearchParams();
@@ -487,7 +491,7 @@ export function revokeOAuthToken(
   }
   let request = supertest(server)
     .post(path)
-    .set('Host', OAUTH_TEST_SERVER_URL.host)
+    .set('Host', host)
     .set('Content-Type', 'application/x-www-form-urlencoded');
   if (origin) {
     request = request.set('Origin', origin);
