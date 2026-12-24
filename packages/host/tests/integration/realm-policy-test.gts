@@ -611,7 +611,8 @@ module('Integration | realm policy', function (hooks) {
       .exists({ count: 1 }, 'only the rule the tool wrote has a note');
     assert
       .dom('[data-test-policy-rule-source-note]')
-      .hasText(note, 'the editor says which tool wrote the rule');
+      // The alert also reads its tone word to a screen reader first.
+      .containsText(note, 'the editor says which tool wrote the rule');
   });
 
   test('editing a policy shows each grant as its view does, and adds, changes and removes grants', async function (assert) {
