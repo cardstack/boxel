@@ -4,7 +4,7 @@ Runs in any review of a UI change: a card or field template, a component defined
 
 Host app chrome (`packages/host/app/components/**`) isn't user-themed: no card or user theme reaches it, so the `font:` shorthand and raw palette shades (`--boxel-800`, `--boxel-light`) are its house style and aren't findings. A host component that uses contract tokens under `data-theme='light'` or `'dark'` (the dashboard, the sign-in screens) follows the token rules for those tokens.
 
-Pret UI (`packages/pretui/**`), the boxel-ui components (`packages/boxel-ui/src/components/**`) and boxel-ui's global styles (`packages/boxel-ui/src/styles/*.css`) are where the controls and tokens the guidelines point to are built, so the guidelines procedure doesn't apply to them: a raw `<button>` inside `Button`, or a season token inside Pret UI, is correct there. better-interface still runs on them.
+boxel-ui's global styles (`packages/boxel-ui/src/styles/*.css`) define the tokens, so the guidelines procedure doesn't apply to them; better-interface still does.
 
 A PR in `cardstack/boxel-catalog` or `cardstack/boxel-home` is realm code, and is reviewed from the boxel monorepo: check out its head in a worktree of the matching nested checkout (`packages/catalog/contents` or `packages/boxel-homepage-realm/contents`), and read `theme.css`, `variables.css` and the `fetch:skills` cache from the monorepo. Pass `--repo cardstack/boxel-catalog` or `--repo cardstack/boxel-home` to every `gh` call, and run `scripts/adr-for.mts` from the monorepo with each changed path prefixed by the nested checkout's path.
 
