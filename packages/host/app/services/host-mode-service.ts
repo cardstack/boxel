@@ -317,6 +317,17 @@ export default class HostModeService extends Service {
     }
     let site = new URL(siteURL);
     let base = new URL(`${origin}/`);
+    // A page that simulates host mode is served on the app's origin, at the
+    // path the app gives a site's path (`/<path>`), so a link it resolves
+    // against itself, such as a relative one, lands there. It names that
+    // path of the site.
+    if (
+      this.simulatingHostMode &&
+      url.origin === window.location.origin &&
+      url.origin !== base.origin
+    ) {
+      url = new URL(`${url.pathname.slice(1)}${url.search}${url.hash}`, base);
+    }
     if (
       url.origin !== site.origin ||
       site.origin !== base.origin ||

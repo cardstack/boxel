@@ -283,7 +283,7 @@ export default class HostLinkNavigationService extends Service {
       return;
     }
     if (destination.kind === 'leave') {
-      window.location.assign(link.href);
+      window.location.assign(this.pageLoadURL(link.href));
       return;
     }
     let navigationEnded = destination.cardHref
@@ -300,6 +300,26 @@ export default class HostLinkNavigationService extends Service {
       navigationEnded?.();
     }
     this.landOnPage();
+  }
+
+  // The address a page load of a link loads. A page that simulates host mode
+  // keeps simulating it on the next page of its own origin: without
+  // `?hostModeOrigin=` the app there is operator mode.
+  private pageLoadURL(href: string): string {
+    let { hostModeService } = this;
+    let url = new URL(href);
+    if (
+      !hostModeService.simulatingHostMode ||
+      url.origin !== window.location.origin ||
+      url.searchParams.has('hostModeOrigin')
+    ) {
+      return href;
+    }
+    url.searchParams.set(
+      'hostModeOrigin',
+      hostModeService.hostModeOrigin ?? '',
+    );
+    return url.href;
   }
 
   // The URL the router takes for a path of the site. Going by URL gives the

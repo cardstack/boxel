@@ -206,7 +206,8 @@ export default class DevicePreview extends Component<Signature> {
       let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       let room = 2 * STAGE_PADDING_REM * rem;
       let caption =
-        stage.querySelector<HTMLElement>('.caption')?.offsetHeight ?? 0;
+        stage.querySelector<HTMLElement>('[data-device-preview-caption]')
+          ?.offsetHeight ?? 0;
       let scale = Math.min(
         1,
         (stage.clientWidth - room) / width,
@@ -324,6 +325,7 @@ export default class DevicePreview extends Component<Signature> {
         {{#if this.caption}}
           <p
             class='caption'
+            data-device-preview-caption
             data-test-device-preview-caption
           >{{this.caption}}</p>
         {{/if}}
