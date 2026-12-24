@@ -9,9 +9,10 @@
 // `fetch`'s `metadata.etag`), which source `DELETE` checks. Both routes
 // remove a card the same way, the `delete` its type declares included. So
 // the tool reads the card at the path once: the card's own `etag` is removed
-// with `deleteCard`, and every other version with `deleteFile`. The read only
-// picks the route; the realm checks the version under the removal's write
-// lock and refuses it `version-conflict` when it has moved, so a version that
+// with `deleteCard`, its content hash with `deleteFile` on the card's
+// `.json`, and every other version with `deleteFile` on the path. The read
+// only picks the route; the realm checks the version under the removal's
+// write lock and refuses it `version-conflict` when it has moved, so a version that
 // went stale since the read is refused either way.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -21,7 +22,11 @@ import type {
   McpTool,
   ToolContext,
 } from '../types.ts';
-import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
+import {
+  isRealmRefusal,
+  type CardDocument,
+  type RealmRefusal,
+} from '../realm-access.ts';
 import { refusedResult } from '../tool-results.ts';
 import { decodedSegments } from '../paths.ts';
 import {
@@ -59,8 +64,9 @@ export const deleteTool: McpTool = {
       'Removes one card or file from a workspace, such as a card (`Pet/rex`), a card definition (.gts) or an image.',
       'Rules:',
       '- One path per call. The removal is final: there is no undo, so delete only what the user asked to remove.',
-      "- `etag` is the version you read: `boxel_read_card`'s `etag` or `contentVersion` for a card, or `fetch`'s `metadata.etag` for any file. What changed since is refused `version-conflict`, and nothing is removed: read it again.",
+      "- `etag` is the version you read: `boxel_read_card`'s `etag` or `contentVersion` for a card, or `fetch`'s `metadata.etag` for any file. What changed since is refused `version-conflict`, and nothing is removed: read it again. A text file `fetch` cut (`metadata.truncated`) comes with no etag, so it can't be removed here: tell the user to remove it in Boxel.",
       '- The answer says what was removed (`saved[].path`) apart from `checks`: how indexing went, including cards that used a definition you removed. Follow `next`; fix `errors` at most three rounds, then show the user.',
+      '- A card type may define its own delete, such as marking the card withdrawn, which keeps the card: read the card again to see.',
       '- Safe to retry: a retry after the removal landed is refused `version-conflict` or `not-found`, and removes nothing more.',
       'Folders and whole workspaces are not removed here. Read `boxel_docs` topic `boxel-mcp` before the first write.',
     ].join('\n'),
@@ -126,49 +132,62 @@ async function deleteOne<C extends McpCaller>(
     url?.startsWith(root)
       ? decodedSegments(url.slice(root.length)).join('/')
       : undefined;
-  // Whether the model holds the card's own version. A read that is refused
-  // (a caller who may write but not read, say), that answers a file or a card
-  // that failed to index, or that carries another version, leaves the
-  // removal to `deleteFile`, which the realm decides.
+  // Which version of the card at the path the model holds. A read refused
+  // `unavailable` is answered as it is, since the removal would be refused
+  // `version-conflict` for a version it never checked. Any other refusal (a
+  // caller who may write but not read, say), a file, a card that failed to
+  // index, or another version leaves the removal to `deleteFile`, which the
+  // realm decides.
   let read = await realmAccess.readCard({ url: targets.urls[0] }, caller);
-  let card =
-    !isRealmRefusal(read) &&
-    'document' in read &&
-    !read.file &&
-    read.etag !== undefined &&
-    sameValidator(read.etag, etag)
+  if (isRealmRefusal(read) && read.refused === 'unavailable') {
+    return refusedResult(read, report);
+  }
+  let cardRead =
+    !isRealmRefusal(read) && 'document' in read && !read.file
       ? read
       : undefined;
+  // The card's own validator is sent as the realm gave it, quotes included,
+  // since card `DELETE` compares quotes.
+  let cardEtag =
+    cardRead?.etag !== undefined && sameValidator(cardRead.etag, etag)
+      ? cardRead.etag
+      : undefined;
+  // The card's content hash names its `.json`, which `deleteFile` is sent by
+  // name: the bare path resolves to a module of the same name first.
+  let cardFile: string | undefined;
+  if (
+    cardEtag === undefined &&
+    cardRead &&
+    contentVersionOf(cardRead) === etag
+  ) {
+    let cardPath = relative(cardRead.url);
+    let file =
+      cardPath === undefined
+        ? undefined
+        : writeTargets(root, [{ path: `${cardPath}.json` }]);
+    if (file && !isRealmRefusal(file)) {
+      cardFile = file.urls[0];
+    }
+  }
   return await saveThenCheck(context, caller, report, {
     workspace: root,
-    kind: card ? 'card' : 'source',
+    kind: cardEtag !== undefined ? 'card' : 'source',
     files: [{ path, bytes: 0 }],
     async save(writeId, [target]) {
-      if (Date.now() >= context.deadline) {
-        // The call has been answered as having written nothing, so it
-        // removes nothing.
-        return {
-          nothingWritten: {
-            refused: 'unavailable',
-            message: 'The call ran out of time before anything was written.',
-            next: 'Nothing was written; call the tool again.',
-          },
-        };
-      }
       let removed: string | undefined;
-      if (card) {
+      if (cardEtag !== undefined) {
         let done = await realmAccess.deleteCard(
-          { url: target, ifMatch: etag, writeId },
+          { url: target, ifMatch: cardEtag, writeId },
           caller,
         );
         if (isRealmRefusal(done)) {
           return withRetryNext(done);
         }
-        let cardPath = relative(card.url);
+        let cardPath = relative(cardRead?.url);
         removed = cardPath === undefined ? undefined : `${cardPath}.json`;
       } else {
         let done = await realmAccess.deleteFile(
-          { url: target, ifMatch: etag, writeId },
+          { url: cardFile ?? target, ifMatch: etag, writeId },
           caller,
         );
         if (isRealmRefusal(done)) {
@@ -192,6 +211,14 @@ async function deleteOne<C extends McpCaller>(
 function withRetryNext(refusal: RealmRefusal): RealmRefusal {
   let next = refusal.next ?? DELETE_RETRY_NEXT[refusal.refused];
   return next ? { ...refusal, next } : refusal;
+}
+
+// The content hash of the card's stored file, as `boxel_read_card` gives it
+// (`contentVersion`).
+function contentVersionOf(read: CardDocument): string | undefined {
+  let data = read.document.data;
+  let version = data && !Array.isArray(data) ? data.meta?.version : undefined;
+  return typeof version === 'string' ? version : undefined;
 }
 
 // Whether two validators name the same version, as the realm compares them:

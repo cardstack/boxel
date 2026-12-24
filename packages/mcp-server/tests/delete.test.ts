@@ -16,6 +16,7 @@ import {
   type Done,
   type JsonApiResource,
   type RealmAccess,
+  type RealmRefusal,
 } from '../src/realm-access.ts';
 import {
   DELETE_RETRY_NEXT,
@@ -53,7 +54,7 @@ function workspace(
     beforeDelete = () => {},
     findings = [],
   }: {
-    readRefused?: boolean;
+    readRefused?: RealmRefusal['refused'];
     beforeDelete?: (files: Record<string, string>) => void;
     findings?: JsonApiResource[];
   } = {},
@@ -72,7 +73,7 @@ function workspace(
   let realmAccess: RealmAccess = realmAccessWith({
     async readCard({ url }) {
       if (readRefused) {
-        return { refused: 'forbidden', message: 'may not read' };
+        return { refused: readRefused, message: 'may not read' };
       }
       let path = resolve(url.replace(/\.json$/, ''), ['.json']);
       if (path === undefined) {
@@ -87,7 +88,13 @@ function workspace(
       return {
         url: `${PETS}${path.replace(/\.json$/, '')}`,
         realm: PETS,
-        document: { data: { type: 'card', id: `${PETS}${path}` } },
+        document: {
+          data: {
+            type: 'card',
+            id: `${PETS}${path}`,
+            meta: { version: versionOf(files[path]) },
+          },
+        },
         etag: cardEtagOf(files[path]),
       };
     },
@@ -97,11 +104,8 @@ function workspace(
       if (path === undefined || !path.endsWith('.json')) {
         return { refused: 'not-found', message: `no card at ${input.url}` };
       }
-      // Quotes aside, as the realm compares.
-      if (
-        input.ifMatch?.replace(/"/g, '') !==
-        cardEtagOf(files[path]).replace(/"/g, '')
-      ) {
+      // `W/` aside, but not quotes, as the realm compares.
+      if (input.ifMatch?.replace(/^W\//, '') !== cardEtagOf(files[path])) {
         return { refused: 'version-conflict', message: 'stale If-Match' };
       }
       calls.push({ route: 'card', input });
@@ -285,7 +289,7 @@ test('a retry of a landed removal is refused, telling the model its earlier atte
 });
 
 test('a caller who may not read the card is left to the realm, which removes it by its file version', async () => {
-  let pets = workspace({ 'Pet/rex.json': REX }, { readRefused: true });
+  let pets = workspace({ 'Pet/rex.json': REX }, { readRefused: 'forbidden' });
   let { result } = await remove(
     { path: 'Pet/rex.json', etag: versionOf(REX) },
     pets.realmAccess,
@@ -340,7 +344,7 @@ test('an argument it does not take is refused', async () => {
   assert.match(answer.message, /paths/);
 });
 
-test("a card's etag sent without its quotes still removes the card through deleteCard", async () => {
+test("a card's etag sent without its quotes still removes the card, sending the realm's own validator", async () => {
   let pets = workspace({ 'Pet/rex.json': REX });
   let { result } = await remove(
     { path: 'Pet/rex', etag: cardEtagOf(REX).replace(/"/g, '') },
@@ -348,9 +352,33 @@ test("a card's etag sent without its quotes still removes the card through delet
   );
   assert.equal(result.isError, undefined);
   assert.deepEqual(
-    pets.calls.map(({ route }) => route),
-    ['card'],
+    pets.calls.map(({ route, input }) => [route, input.ifMatch]),
+    [['card', cardEtagOf(REX)]],
   );
+});
+
+test("a card's contentVersion removes the card's .json, not a module of the same name", async () => {
+  let pets = workspace({ 'both.json': REX, 'both.gts': PET_GTS });
+  let { answer, result } = await remove(
+    { path: 'both', etag: versionOf(REX) },
+    pets.realmAccess,
+  );
+  assert.equal(result.isError, undefined);
+  assert.equal(pets.files['both.json'], undefined);
+  assert.equal(pets.files['both.gts'], PET_GTS);
+  assert.deepEqual(answer.saved, [{ path: 'both.json', requested: 'both' }]);
+});
+
+test('a read refused unavailable is answered as it is, and nothing is removed', async () => {
+  let pets = workspace({ 'Pet/rex.json': REX }, { readRefused: 'unavailable' });
+  let { answer, report } = await remove(
+    { path: 'Pet/rex', etag: cardEtagOf(REX) },
+    pets.realmAccess,
+  );
+  assert.equal(answer.refused, 'unavailable');
+  assert.equal(pets.calls.length, 0);
+  assert.equal(report.writeId, undefined);
+  assert.equal(pets.files['Pet/rex.json'], REX);
 });
 
 test('an etag of * is refused before anything is sent, since the realm would check nothing', async () => {
