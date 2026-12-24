@@ -114,6 +114,36 @@ export async function hasTooManyAutomationFiles(
   return Number(row!.total) > total || Number(row!.folder) > folder;
 }
 
+// A folder holding files an automation's runs created, and how many of those
+// files still exist. `path` is the folder's path in the realm, ending in `/`,
+// or empty for the realm's top folder.
+export interface AutomationFolder {
+  realmURL: string;
+  path: string;
+  files: number;
+}
+
+// The folder holding the most files the automation's runs created, or
+// undefined when none of those files exist.
+export async function fullestAutomationFolder(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+): Promise<AutomationFolder | undefined> {
+  let [row] = await querier([
+    `SELECT realm_url, regexp_replace(file_path, '[^/]*$', '') AS path, COUNT(*) AS files
+     FROM automation_files WHERE automation_id =`,
+    param(automationId),
+    'GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT 1',
+  ]);
+  return row
+    ? {
+        realmURL: String(row.realm_url),
+        path: String(row.path),
+        files: Number(row.files),
+      }
+    : undefined;
+}
+
 // One file an automation's runs created, and the bytes it takes:
 //
 // - `fileBytes`: its size on disk, as its write recorded it.

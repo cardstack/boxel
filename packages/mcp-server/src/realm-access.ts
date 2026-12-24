@@ -59,6 +59,20 @@ export interface RealmRefusal {
   next?: string;
   // For `rate-limited`: the seconds until a call may be made again.
   retryAfterSeconds?: number;
+  // For a batch of card operations the realm refused: the realm's own code
+  // for the refusal, which says more than `refused` does: a batch naming an
+  // operation its target doesn't have is `not-found` with the reason
+  // `unknown-operation`, where one whose target isn't there is `not-found`
+  // with `target-not-found`.
+  reason?: string;
+  // For a batch refused with the reason `unknown-operation`: the operations
+  // the caller may run on that target, as the realm's capability check
+  // allows them. Absent where the realm listed none.
+  available?: string[];
+  // For a batch the realm refused after it had committed: the write landed,
+  // and what was refused is the answer an operation's `output` projects
+  // from it.
+  landed?: true;
   // For `version-conflict` from a batch that enforces its base versions
   // (`boxel:enforceBaseVersions`): every card whose entry named a version the
   // card has moved from. The batch wrote nothing.
@@ -256,8 +270,10 @@ export interface ReadDefinitionInput {
 // `indexingErrors` takes it as `touchedBy` to report on what the write's
 // indexing found.
 
-// `POST`/`QUERY /_operations`: one batch of card operations in the realm at
-// `realm`, as the route's body carries them (`boxel:operations`). `mode` is
+// `POST`/`QUERY /_operations`: one batch of card operations in the realm that
+// holds `realm`, as the route's body carries them (`boxel:operations`).
+// `realm` may be the workspace's URL or any URL in it, such as a card's, for a
+// caller who can't read the card to learn its workspace. `mode` is
 // the route's entry mode: `read` is its `QUERY`, which refuses an entry that
 // writes as `invalid-input`, and `write` its `POST`, which a connection
 // without `boxel:write` is refused (`ceiling-exceeded`). A batch is all or
@@ -280,10 +296,12 @@ export interface RunOperationsInput {
 // in (`atomic:results`), and the batch's id, the one `indexingErrors` takes
 // as `touchedBy` to report on what its writes' indexing found. A read
 // batch has an id too, which touched nothing. A write entry's `data.id` is a
-// URL, even from a realm that names its cards in prefix form.
+// URL, even from a realm that names its cards in prefix form. `realm` is the
+// URL of the workspace that ran it.
 export interface OperationsResults {
   'atomic:results': unknown[];
   writeId: string;
+  realm: string;
 }
 
 // `POST /_atomic`: one batch of files, each added (`add`, refused

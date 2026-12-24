@@ -104,6 +104,8 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
+  // What the Node definition builder stores for a module.
+  'packages/runtime-common/node-definitions/build-entry.ts',
   // The Node indexer's row computation, the serializers it runs, and what they
   // import beyond the above.
   'packages/runtime-common/node-indexer',

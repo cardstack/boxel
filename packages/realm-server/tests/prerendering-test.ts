@@ -3239,8 +3239,8 @@ module(basename(import.meta.filename), function () {
           'message includes enough information for AI to fix the problem',
         );
         assert.ok(
-          result.response.error?.error.stack?.includes('at transpileJS'),
-          `stack should include "at transpileJS" but was ${result.response.error?.error.stack}`,
+          result.response.error?.error.stack?.includes('at transpileModule'),
+          `stack should include "at transpileModule" but was ${result.response.error?.error.stack}`,
         );
         let additionalErrors = result.response.error?.error.additionalErrors;
         if (additionalErrors !== null) {

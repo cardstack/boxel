@@ -1916,6 +1916,20 @@ module(basename(import.meta.filename), function (hooks) {
       ),
       `the refused entry and its card are named: ${limited.message}`,
     );
+    // An unknown name's refusal carries the names the realm listed.
+    let unknown = connectorRefusal(
+      refusalWith({
+        code: 'operations-refused',
+        error: {
+          ...operationError(404, 'unknown-operation'),
+          meta: { entry: 0, available: ['rename', 'read'] },
+        },
+      }),
+    );
+    assert.deepEqual(
+      [unknown.reason, unknown.available],
+      ['unknown-operation', ['rename', 'read']],
+    );
     // A create through `/_operations`, or a card or file write, at a path
     // that holds a file is `already-exists`, as a retry whose first attempt
     // landed is refused; any other 409 stays a version conflict.
