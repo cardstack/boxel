@@ -33,7 +33,7 @@ Where it is thinner: no persistence, no per-component theme override, and no way
 
 ## Accessibility
 
-- **The mode switch is Pret UI's Switch, a `<button role='switch'>`**, named "Dark mode", so it is reachable, announced with its on/off state, and toggled with Space or Enter.
+- **The mode switch is Pret UI's Switch, a `<button role='switch'>`**, named "Dark mode", so it is reachable, announced with its on/off state, and toggled with Space or Enter. A click on the sun or the moon toggles it too.
 - **The theme select is named "Theme".**
 - **Changing theme changes contrast across the whole subtree.** That is the component's purpose, and it means a catalog can be put into a theme whose tokens fail contrast — the frame applies what it is given and does not check it.
 

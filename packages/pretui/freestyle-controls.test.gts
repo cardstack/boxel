@@ -22,13 +22,18 @@ class Sink {
   takeArray = (value: string[]) => (this.arrayValue = value);
 }
 
-// the control a property row's visible label points at, so the test also
-// proves the rail names its control
-function controlLabelled(name: string): HTMLElement {
+function labelFor(name: string): HTMLElement {
   let label = Array.from(
     document.querySelectorAll<HTMLElement>('[data-test-pretui-prop-row-label]'),
   ).find((element) => element.textContent?.trim() === name);
-  let target = label?.getAttribute('for');
+  if (!label) throw new Error(`no ${name} row`);
+  return label;
+}
+
+// the control a property row's visible label points at, so the test also
+// proves the rail names its control
+function controlLabelled(name: string): HTMLElement {
+  let target = labelFor(name).getAttribute('for');
   if (!target) throw new Error(`no <label for> names the ${name} control`);
   return document.getElementById(target) as HTMLElement;
 }
@@ -113,7 +118,8 @@ module('Pretui | freestyle property controls', function (hooks) {
       </template>);
 
       await fillIn(controlLabelled('label'), 'New lot');
-      await click('[aria-label="enabled"]');
+      // the visible name itself, which must toggle the switch it labels
+      await click(labelFor('enabled'));
       await fillIn(controlLabelled('count'), '8');
       await fillIn(controlLabelled('tags'), 'green, spring');
 

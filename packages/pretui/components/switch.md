@@ -31,7 +31,7 @@ Where it is behind:
 - **No arrow-key toggling.** Web Awesome adds Left/Right, which is a small, real usability gain on a settings page.
 - **No form participation.** Radix and Web Awesome both submit a value; Pretui submits nothing. `name`/`value` cannot be threaded because there is no input.
 - **No hint slot or visible label**, and no invalid state. A visible label belongs to Field or the caller.
-- **No glyphs in the thumb.** boxel-ui's Switch drew `@checkedIcon` / `@uncheckedIcon` in the thumb. A caller that labels the two states with icons puts them beside the switch, as ThemeFrame does with its sun and moon.
+- **No glyphs in the thumb.** boxel-ui's Switch drew `@checkedIcon` / `@uncheckedIcon` in the thumb. A caller that labels the two states with icons puts them beside the switch inside a `<label>`, as ThemeFrame does with its sun and moon, so a click on an icon toggles it. Name that switch with `aria-label`: a wrapping label with no text overrides `@label`.
 
 ## Accessibility
 
@@ -58,7 +58,7 @@ Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) w
 
 A theme that sets `--primary` close in luminance to `--input` makes on and off indistinguishable for anyone not perceiving hue; the thumb position is the only other cue.
 
-Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge and no drop shadow, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, the pressed shadow is the theme's `--shadow-inset`, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
+Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

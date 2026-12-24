@@ -1095,28 +1095,32 @@ export class NavBar extends GlimmerComponent<{
 
 // The switch sits between a sun and a moon, as in Pret UI's ThemeFrame: the
 // glyph for the scheme in force reads in the foreground color and the other
-// recedes. They're decorative, since the switch's state says which is on.
+// recedes. They're decorative, since the switch's state says which is on, but
+// the wrapper is a label, so a click on either one toggles the switch. The
+// name is an aria-label because the wrapping label, which has no text, would
+// override @label.
 export class ModeToggle extends GlimmerComponent<{
   Args: {
     toggleDarkMode: () => void;
     isDarkMode: boolean;
   };
-  Element: HTMLSpanElement;
+  Element: HTMLLabelElement;
 }> {
   <template>
-    <span class='mode-toggle' ...attributes>
+    <label class='mode-toggle' ...attributes>
       <Sun
         class='mode-icon'
         data-active={{unless @isDarkMode 'true'}}
         width='16'
         height='16'
         aria-hidden='true'
+        data-test-mode-sun
       />
       <Switch
         @checked={{@isDarkMode}}
         @onCheckedChange={{@toggleDarkMode}}
         @size='l'
-        @label='Dark mode'
+        aria-label='Dark mode'
         data-test-mode={{if @isDarkMode 'toggle-light' 'toggle-dark'}}
       />
       <Moon
@@ -1125,8 +1129,9 @@ export class ModeToggle extends GlimmerComponent<{
         width='16'
         height='16'
         aria-hidden='true'
+        data-test-mode-moon
       />
-    </span>
+    </label>
     <style scoped>
       @layer baseComponent {
         .mode-toggle {
@@ -1134,6 +1139,7 @@ export class ModeToggle extends GlimmerComponent<{
           align-items: center;
           gap: var(--boxel-sp-2xs);
           color: var(--muted-foreground);
+          cursor: pointer;
         }
         .mode-icon {
           flex: none;

@@ -33,7 +33,7 @@ No pattern of its own; it renders a **Switch** plus a table row, and inherits Sw
 
 Gaps:
 
-- **The property rail must name each Switch.** Switch takes `@label`, `aria-label`, or `@controlId` for a wrapper's `<label for>`; the rail passes `aria-label` with the argument's name.
+- **The property rail must name each Switch.** Switch takes `@label`, `aria-label`, or `@controlId` for a wrapper's `<label for>`; the rail's label points at the switch through `@controlId`, so a click on the argument's name toggles it.
 - **Toggling re-renders the example silently** — no live region, no confirmation.
 - **`@required` must reach the accessible name** in the docs lens, not only render an asterisk.
 - **The label must not change with state** (an APG Switch requirement): the rail should read `@disabled`, not "Disabled: on".

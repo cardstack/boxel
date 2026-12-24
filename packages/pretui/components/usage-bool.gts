@@ -1,5 +1,6 @@
 // Pretui — UsageBool: a boolean argument with its knob.
 import Component from '@glimmer/component';
+import { guidFor } from '@ember/object/internals';
 import { Switch } from './switch';
 import { UsageArgument } from './usage-argument';
 import { PropReadOnly, PropRow, readOnlyText } from '../internal/freestyle';
@@ -31,18 +32,27 @@ export class UsageBool extends Component<UsageBoolSignature> {
   get readOnlyValue() {
     return readOnlyText(this.args.value ?? this.args.defaultValue);
   }
+  controlId = `${guidFor(this)}-control`;
+  // the rail labels the control when there is one
+  get labelFor() {
+    return this.hasControl ? this.controlId : undefined;
+  }
   callOnInput = (v: boolean) => {
     this.args.onInput?.(v);
   };
   <template>
     {{#if this.isProp}}
       {{#unless @hideControls}}
-        <PropRow @label={{@name}} @required={{@required}}>
+        <PropRow
+          @label={{@name}}
+          @required={{@required}}
+          @controlId={{this.labelFor}}
+        >
           {{#if this.hasControl}}
             <Switch
               @checked={{@value}}
               @onCheckedChange={{this.callOnInput}}
-              aria-label={{@name}}
+              @controlId={{this.controlId}}
             />
           {{else}}
             <PropReadOnly @value={{this.readOnlyValue}} />

@@ -651,6 +651,20 @@ module('Acceptance | theme-card-test', function (hooks) {
         ROOT_CSS_VARS.background,
         'dashboard shows root variables again after toggling light',
       );
+
+      await click('[data-test-mode-moon]');
+      assert.strictEqual(
+        computedProperty(dashboardSelector, '--background'),
+        DARK_MODE_VARS.background,
+        'a click on the moon toggles the switch',
+      );
+
+      await click('[data-test-mode-sun]');
+      assert.strictEqual(
+        computedProperty(dashboardSelector, '--background'),
+        ROOT_CSS_VARS.background,
+        'a click on the sun toggles the switch',
+      );
     });
 
     test('dark mode preview keeps dark defaults for tokens the theme omits', async function (assert) {
