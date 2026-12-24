@@ -9,7 +9,7 @@ import {
   type ChangeEvent,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
-import { Historian } from '../src/historian.ts';
+import { Historian, type HistorianOptions } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import { LeaseLostError, LeaseManager, shardOf } from '../src/lease.ts';
 import type { BackgroundKind } from '../src/background.ts';
@@ -42,8 +42,12 @@ module('historian', (hooks) => {
     root = await mkdtemp(join(tmpdir(), 'realm-historian-'));
     recorded = [];
     polled = new Set();
-    // A task takes its first sample right after its first poll.
+    // A task takes its first sample right after its first poll. The sink
+    // replaces the log, so it prints the records too. A sample's horizon age
+    // shows whether a transaction left open, in any database on the server,
+    // was hiding events when the test began to insert them.
     setRealmHistorySink((record) => {
+      console.log(JSON.stringify(record));
       if (record.kind === 'sample') {
         polled.add(record.holder);
       }
@@ -70,6 +74,10 @@ module('historian', (hooks) => {
       heartbeat = new Heartbeat(),
       record = async (event: ChangeEvent) => void recorded.push(event),
       background,
+      // A first poll starts a retention run and doesn't wait for it. Its open
+      // transaction would hide an event inserted meanwhile from the poll that
+      // the event's wakeup brings.
+      retention = false,
     }: {
       shardCount?: number;
       taskCount?: number;
@@ -77,6 +85,7 @@ module('historian', (hooks) => {
       heartbeat?: Heartbeat;
       record?: (event: ChangeEvent, beat: () => void) => Promise<void>;
       background?: BackgroundKind[];
+      retention?: HistorianOptions['retention'];
     } = {},
   ): Historian {
     let created = new Historian({
@@ -106,6 +115,7 @@ module('historian', (hooks) => {
         },
       }),
       ...(background ? { background: { kinds: background } } : {}),
+      retention,
     });
     historians.push(created);
     created.run().catch(() => {});
@@ -226,14 +236,22 @@ module('historian', (hooks) => {
 
     let other = await otherHolder(2);
     assert.deepEqual(other.held, [0], 'the other task holds shard 0');
-    let task = historian('task', { shardCount: 2, taskCount: 2 });
-    await waitUntil(() => task.held.length > 0, { what: 'the lease' });
+    let task = historian('task', {
+      shardCount: 2,
+      taskCount: 2,
+      retention: {},
+    });
+    await firstPoll('task');
     await sleep(300);
     assert.strictEqual(await events(), 1, 'a task without shard 0 keeps it');
 
     await task.stop();
     await other.abandon();
-    let holder = historian('holder', { shardCount: 2, taskCount: 1 });
+    let holder = historian('holder', {
+      shardCount: 2,
+      taskCount: 1,
+      retention: {},
+    });
     await waitUntil(() => holder.held.includes(0), {
       what: 'shard 0',
       timeoutMs: 5000,
