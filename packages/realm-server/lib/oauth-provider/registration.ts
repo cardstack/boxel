@@ -134,8 +134,9 @@ export function checkRegistration(
   // Only Boxel's own apps may use device sign-in (ADR 021 §1.4), and no
   // other grant is served, so a registration gets only these. Others are
   // dropped rather than refused, as unoffered scopes are: claude.ai's
-  // document lists `jwt-bearer` beside the two. A list with neither asks for
-  // something Boxel doesn't serve at all.
+  // document lists `jwt-bearer` beside the two. A list that names grant
+  // types but neither of these is refused: it asks only for what Boxel
+  // doesn't serve. An empty list gets the library's default.
   let grantTypes = body.grant_types;
   if (grantTypes !== undefined && !Array.isArray(grantTypes)) {
     return refuse('invalid_client_metadata', 'grant_types must be an array');

@@ -165,7 +165,8 @@ and polls the token endpoint. The user opens the page on any device, signs in
 there, types the code, and sees the same consent as `authorize`; Allow
 creates the grant and writes it into the device code, which the next poll
 exchanges. Any other client is refused (`unauthorized_client`), and
-registration refuses the grant type.
+registration drops the grant type, refusing a client that lists no grant type
+Boxel serves it.
 
 Someone can start a sign-in and send its code to a victim, who would sign the
 sender's CLI in as themselves. So a code lasts 10 minutes, entering codes is
