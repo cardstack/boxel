@@ -244,7 +244,7 @@ const MAX_POST_LOGIN_TRANSITIONS = 12;
 
 // Thrown by switchAccount so the caller can tell a non-destructive redemption
 // failure (the outgoing account is untouched) from a boot failure that happens
-// after the outgoing account has already been torn down and revoked.
+// after this browser has dropped the outgoing account's session.
 export class AccountSwitchError extends Error {
   constructor(
     readonly phase: 'redeem' | 'boot',
