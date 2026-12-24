@@ -84,6 +84,7 @@ import {
 import { STOPPED_BY_USER } from '@cardstack/host/lib/realm-runner/types';
 
 import { runDeliveryId } from '@cardstack/host/lib/run-delivery';
+import { skillNameFromId } from '@cardstack/host/lib/skill-tools';
 import { isAutoExecutableTool } from '@cardstack/host/lib/tool-auto-execute';
 import { plainTitle, settledTitle } from '@cardstack/host/lib/tool-title';
 import type { ChangedFile } from '@cardstack/host/lib/turn-summary';
@@ -352,7 +353,7 @@ function roomChangeLine(line: string): string {
   }
   let names = match[2]!
     .split(/,\s*(?=https?:)/)
-    .map((url) => skillName(url.trim()));
+    .map((url) => skillNameFromId(url.trim()));
   let verb = match[1] === 'Enabled' ? 'Turned on' : 'Turned off';
   let list =
     names.length > 1
@@ -361,17 +362,6 @@ function roomChangeLine(line: string): string {
   return `${verb} the ${list} ${names.length > 1 ? 'skills' : 'skill'}`;
 }
 const ROOM_SKILLS_LINE = new RegExp('^(Enabled|Disabled) skills: (.+)$');
-
-// a skill's URL as its name: …/skills/boxel-showcase-director/SKILL.md →
-// "showcase director"
-function skillName(url: string): string {
-  let parts = url.replace(/\/(SKILL\.md|index)?$/i, '').split('/');
-  let last = parts.pop() || parts.pop() || url;
-  return decodeURIComponent(last)
-    .replace(/\.(md|json)$/i, '')
-    .replace(/^boxel-/, '')
-    .replace(/[-_]+/g, ' ');
-}
 
 // a markdown table's row, and its header rule (|---|:--:|)
 const TABLE_ROW = new RegExp('^\\s*\\|');
