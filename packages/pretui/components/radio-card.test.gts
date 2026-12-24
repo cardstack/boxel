@@ -6,7 +6,7 @@
 //
 // Run with `boxel test`; deployment leaves `*.test.gts` off the realm.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { RadioCard } from './radio-card';
@@ -283,5 +283,33 @@ module('Pretui | components/radio-card', function (hooks) {
     assert.strictEqual(q('.pretui-optioncard-meta').textContent?.trim(), '$0', 'meta is the trailing figure');
     await click(cards()[0]!);
     assert.true(radios()[0]!.checked, 'a click on a row checks its radio');
+  });
+
+  test('RadioCard: focus stays on its option when @options is replaced', async function (assert) {
+    class State {
+      @tracked options = PLANS;
+    }
+    let state = new State();
+    await render(<template><RadioCard @options={{state.options}} @value='team' /></template>);
+    let focused = radios()[1]!;
+    focused.focus();
+
+    state.options = state.options.map((option) => ({ ...option }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'equal options in new objects');
+
+    state.options = [{ ...state.options[2]! }, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the options around it reordered and removed');
+    assert.deepEqual(radios().map((input) => [input.value, input.checked]), [[state.options[0]!.value, false], [state.options[1]!.value, true]]);
+
+    state.options = [...state.options, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'a second option with the same value');
+    assert.strictEqual(radios().length, 3, 'which still draws its own row');
+
+    state.options = state.options.slice(0, 2).map((option) => ({ ...option, disabled: true }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the selection becoming disabled');
   });
 });

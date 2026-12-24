@@ -4,7 +4,7 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, restoreRadios } from '../pretui-primitives';
 
 export interface RadioOption {
   value: string;
@@ -56,9 +56,9 @@ export class RadioGroup extends Component<RadioGroupSignature> {
   get value() {
     return this.args.value ?? this.internal;
   }
-  pick = (option: RadioOption) => {
-    // a controlled group whose owner kept @value can leave the DOM showing
-    // another radio, so the aria-disabled one can fire `change` again
+  pick = (option: RadioOption, event: Event) => {
+    // a form reset can uncheck the aria-disabled selection, so clicking it
+    // fires `change` again
     if (option.disabled) {
       return;
     }
@@ -66,6 +66,10 @@ export class RadioGroup extends Component<RadioGroupSignature> {
       this.internal = option.value;
     }
     emit([this.args.onValueChange, this.args.onChange], option.value);
+    // controlled: move the radio back unless the owner took the new value
+    if (this.args.value !== undefined && this.args.value !== option.value) {
+      restoreRadios(event, this.value);
+    }
   };
   isOn = (option: RadioOption) => this.value === option.value;
   isDisabled = (option: RadioOption) =>
@@ -81,7 +85,7 @@ export class RadioGroup extends Component<RadioGroupSignature> {
       data-test-pretui-radio-group
       ...attributes
     >
-      {{#each this.options as |option|}}
+      {{#each this.options key='value' as |option|}}
         <label
           class='pretui-choice'
           data-has-description={{if option.description 'true'}}

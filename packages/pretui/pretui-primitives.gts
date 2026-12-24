@@ -61,6 +61,22 @@ export function emit<A extends unknown[]>(
   }
 }
 
+/**
+ * Check the radio holding `value` again. The browser checks a radio before
+ * `change` arrives, so a controlled group undoes a pick its owner declined.
+ * The radios are found inside the group, so this holds in a shadow root too.
+ */
+export function restoreRadios(event: Event, value: string | undefined): void {
+  // forEach, not for…of: a consumer whose TypeScript lib lacks dom.iterable
+  // type-checks this file too, and can't iterate a NodeList.
+  (event.target as HTMLElement)
+    .closest('[role="radiogroup"]')
+    ?.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+    .forEach((radio) => {
+      radio.checked = radio.value === value;
+    });
+}
+
 // Alias spellings for the middle steps of the house scale xs|s|m|l|xl.
 // Null-prototype so a typed 'constructor' misses the table instead of hitting Object.prototype.
 const SIZE_ALIASES: Record<string, PretuiSize> = Object.assign(

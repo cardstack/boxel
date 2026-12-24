@@ -3,7 +3,8 @@
 // No assertion touches a computed style: the component's own `<style scoped>`
 // is inert in this harness.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { RadioGroup } from './radio-group';
 import type { RadioOption } from './radio-group';
@@ -61,7 +62,7 @@ module('Pretui | components/radio-group', function (hooks) {
     assert.deepEqual(seen, ['puer']);
   });
 
-  test('a controlled group reports the request (the DOM drift is pinned below)', async function (assert) {
+  test('a controlled group reports the request and keeps showing @value', async function (assert) {
     let seen: string[] = [];
     const record = (v: string) => seen.push(v);
     await render(
@@ -69,22 +70,7 @@ module('Pretui | components/radio-group', function (hooks) {
     );
     await click(radios()[1] as HTMLElement);
     assert.deepEqual(seen, ['oolong'], 'the owner is told what was asked for');
-  });
-
-  test('KNOWN GAP: a controlled group that is not moved by its owner shows the wrong radio', async function (assert) {
-    // `checked={{this.isOn option}}` is a property binding, and in controlled
-    // mode `this.value` does not change on a click — so nothing re-renders and
-    // the browser keeps the selection the user just made, which is no longer
-    // the value the owner holds. A controlled RadioGroup whose owner declines
-    // the change ends up visibly disagreeing with it. Pinned so the day this
-    // is fixed the expectation fails and gets flipped, rather than the
-    // behaviour changing unnoticed.
-    const ignore = () => {};
-    await render(
-      <template><RadioGroup @options={{OPTIONS}} @value='green' @onValueChange={{ignore}} /></template>,
-    );
-    await click(radios()[1] as HTMLElement);
-    assert.strictEqual(checkedValue(), 'oolong', 'the DOM drifted away from @value');
+    assert.strictEqual(checkedValue(), 'green', 'and the radio goes back until the owner moves @value');
   });
 
   test('notifies through the @onChange alias as well', async function (assert) {
@@ -216,5 +202,45 @@ module('Pretui | components/radio-group', function (hooks) {
     await render(<template><RadioGroup @options={{OPTIONS}} @name='tea' @label='Tea' /></template>);
     assert.deepEqual([...new Set(radios().map((r) => r.name))], ['tea']);
     assert.dom('[data-test-pretui-radio-group]').hasAttribute('aria-label', 'Tea');
+  });
+
+  test('focus stays on its option when @options is replaced', async function (assert) {
+    class State {
+      @tracked options = OPTIONS;
+    }
+    let state = new State();
+    await render(<template><RadioGroup @options={{state.options}} @value='oolong' /></template>);
+    let focused = radios()[1]!;
+    focused.focus();
+
+    state.options = state.options.map((option) => ({ ...option }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'equal options in new objects');
+
+    state.options = [{ ...state.options[2]! }, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the options around it reordered and removed');
+    assert.deepEqual(radios().map((input) => [input.value, input.checked]), [[state.options[0]!.value, false], [state.options[1]!.value, true]]);
+
+    state.options = [...state.options, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'a second option with the same value');
+    assert.strictEqual(radios().length, 3, 'which still draws its own row');
+
+    state.options = state.options.slice(0, 2).map((option) => ({ ...option, disabled: true }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the selection becoming disabled');
+  });
+
+  test('a declined pick stays undone when @options is replaced', async function (assert) {
+    class State {
+      @tracked options = OPTIONS;
+    }
+    let state = new State();
+    await render(<template><RadioGroup @options={{state.options}} @value='green' /></template>);
+    await click(radios()[1]!);
+    state.options = OPTIONS.map((option) => ({ ...option }));
+    await settled();
+    assert.strictEqual(checkedValue(), 'green');
   });
 });
