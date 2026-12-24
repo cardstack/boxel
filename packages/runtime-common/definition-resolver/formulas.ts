@@ -172,6 +172,21 @@ export class FormulaResolver {
     };
   }
 
+  // The index in the lineage of the base realm class whose JavaScript computes
+  // the field, or undefined when that isn't how the field is computed.
+  async platformOwner(
+    lineage: Lineage,
+    name: string,
+  ): Promise<number | undefined> {
+    let { field, owner } = (await this.#graph.fields(lineage)).get(name)!;
+    let { computeVia } = field.options;
+    return isUnread(computeVia) &&
+      computeVia.reason === 'js-compute' &&
+      inBaseRealm(lineage.classes[owner].ir)
+      ? owner
+      : undefined;
+  }
+
   async #read(formula: FormulaIR | Unread, ir: ModuleIR): Promise<ReadFormula> {
     let read = this.#formulas.get(formula);
     if (!read) {

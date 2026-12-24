@@ -1276,6 +1276,67 @@ export class Order extends CardDef {
       );
     });
 
+    test('names a type as its instances do, a field type and an inherited name included', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+export class Address extends FieldDef { static displayName = 'Address'; }
+export class Home extends Address {}
+export class Blank extends FieldDef {}
+export class Plain extends CardDef {}
+export class Bare extends BaseDef {}
+`,
+      };
+      let names: Record<string, unknown> = {};
+      for (let name of ['Address', 'Home', 'Blank', 'Plain', 'Bare']) {
+        names[name] = (await resolveOne(files, 'a.gts', name)).typeName;
+      }
+      assert.deepEqual(names, {
+        Address: 'Address',
+        Home: 'Address',
+        Blank: 'Field',
+        Plain: 'Card',
+        Bare: 'Base',
+      });
+    });
+
+    test('names the base realm class whose JavaScript computes a field', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+export class Plain extends CardDef {}
+export class Named extends Plain {
+  @field name = contains(StringField);
+  @field cardTitle = contains(StringField, {
+    computeVia: function (this: Named) { return this.name; },
+  });
+}
+`,
+      };
+      let computedBy = async (
+        type: string,
+        name: string,
+      ): Promise<object | undefined> => {
+        let { fields, fieldDefs } = await resolveOne(files, 'a.gts', type);
+        return fieldDefs[fields[name]].computedBy;
+      };
+      assert.deepEqual(await computedBy('Plain', 'cardTitle'), cardDefRef);
+      assert.deepEqual(
+        await computedBy('Named', 'cardDescription'),
+        cardDefRef,
+      );
+      assert.strictEqual(
+        await computedBy('Named', 'cardTitle'),
+        undefined,
+        'a realm class computes this one',
+      );
+      assert.strictEqual(
+        await computedBy('Plain', 'cardInfo'),
+        undefined,
+        'a stored field',
+      );
+    });
+
     test('rejects for a marker over a display name and an icon whatever is declared again', async function (assert) {
       let files = {
         'a.gts': `
@@ -1871,6 +1932,7 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
             let {
               extends: _extends,
               displayNames: _displayNames,
+              typeName: _typeName,
               serializerName: _serializerName,
               icon: _icon,
               route: _route,
@@ -1882,8 +1944,11 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
             // entry.
             let fields = Object.entries(definition.fields).map(
               ([field, id]): [string, FieldDefinition] => {
-                let { computed: _computed, ...fieldDefinition } =
-                  definition.fieldDefs[id];
+                let {
+                  computed: _computed,
+                  computedBy: _computedBy,
+                  ...fieldDefinition
+                } = definition.fieldDefs[id];
                 return [field, fieldDefinition];
               },
             );

@@ -29,6 +29,12 @@ export interface ResolvedDefinition extends Definition {
   // `BaseDef`, as the index's `display_names` holds them. A class left with
   // the name it inherits from its family's base class goes by its class name.
   displayNames: string[];
+  // What `this.constructor.displayName` is for an instance: the name the
+  // nearest class in the lineage declares, whatever class that is. Unlike
+  // `displayName`, a field type has one, and unlike the first of
+  // `displayNames`, a class that inherits a base class's name goes by it.
+  // `null` when no class that could be read declares one.
+  typeName: string | null;
   // The serializer of a field type's values, declared or inherited.
   serializerName?: SerializerName;
   fieldDefs: { [defId: string]: ResolvedFieldDefinition };
@@ -51,6 +57,10 @@ export interface ResolvedFieldDefinition extends FieldDefinition {
   // its definition: one the base realm writes in JavaScript, or whose formula
   // or body is among the reasons the definition is rejected.
   computed?: ComputedField;
+  // The base realm class whose JavaScript computes the field, when that is
+  // how it is computed. The platform has its own implementation of each,
+  // which the class and the field's name identify.
+  computedBy?: CodeRef;
 }
 
 export interface ComputedField {
