@@ -1,7 +1,8 @@
-import { visit, waitFor, waitUntil } from '@ember/test-helpers';
+import { settled, visit, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import window from 'ember-window-mock';
+import { MatrixError } from 'matrix-js-sdk';
 import { module, test } from 'qunit';
 
 import { Deferred } from '@cardstack/runtime-common';
@@ -33,8 +34,8 @@ module('Acceptance | sign in as', function (hooks) {
   // Each sign-out the Matrix server was asked for: the session it ends, and
   // whether an account was up in the app when it was sent.
   let signOuts: { accessToken?: string; whileSignedIn: boolean }[];
-  // While set, the Matrix server answers no sign-out until it settles.
-  let signOutAnswer: Deferred<{}> | undefined;
+  // How the Matrix server answers a sign-out.
+  let answerSignOut: () => Promise<{}>;
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
@@ -54,13 +55,13 @@ module('Acceptance | sign in as', function (hooks) {
         accessToken,
         whileSignedIn: getService('matrix-service').isLoggedIn,
       });
-      return (await signOutAnswer?.promise) ?? {};
+      return answerSignOut();
     },
   });
 
   hooks.beforeEach(async function () {
     signOuts = [];
-    signOutAnswer = undefined;
+    answerSignOut = async () => ({});
     window.sessionStorage.clear();
     setupUserSubscription();
     setupAuthEndpoints();
@@ -173,42 +174,102 @@ module('Acceptance | sign in as', function (hooks) {
     assert.true(droppedSignInAs(), 'the account is taken out of the address');
   });
 
-  test('a switch opens the new account before the old session’s sign-out is answered, and reports a sign-out that fails', async function (assert) {
-    signOutAnswer = new Deferred<{}>();
-    let reported: unknown[] = [];
-    let originalReportError = globalThis.reportError;
-    globalThis.reportError = (e: unknown) => reported.push(e);
+  module('switching accounts', function (hooks) {
+    // What the app reported as an error, and whether an account was up then.
+    let reported: { message: string; whileSignedIn: boolean }[];
+    let originalReportError: typeof globalThis.reportError;
+
+    hooks.beforeEach(function () {
+      reported = [];
+      originalReportError = globalThis.reportError;
+      globalThis.reportError = (e: unknown) =>
+        reported.push({
+          message: String(e),
+          whileSignedIn: getService('matrix-service').isLoggedIn,
+        });
+    });
+
+    hooks.afterEach(function () {
+      globalThis.reportError = originalReportError;
+    });
+
     // Back from a sign-in this tab started on the secure origin. The switch
-    // ends by refreshing the route, which aborts this visit's own transition.
-    window.location.href = `${withLoginNonce(new URL('/', window.location.origin).href)}#loginToken=handed-over`;
-    let opened = visit('/').catch((e) => {
-      if (e.message !== 'TransitionAborted') {
-        throw e;
+    // ends by refreshing the route, which aborts the visit's own transition.
+    async function comeBackWithToken() {
+      window.location.href = `${withLoginNonce(new URL('/', window.location.origin).href)}#loginToken=handed-over`;
+      try {
+        await visit('/');
+      } catch (e: any) {
+        if (e.message !== 'TransitionAborted') {
+          throw e;
+        }
+      }
+    }
+
+    test('the new account opens before the old session’s sign-out is answered, and a sign-out that then fails is reported', async function (assert) {
+      let answer = new Deferred<{}>();
+      answerSignOut = () => answer.promise;
+      let opened = comeBackWithToken();
+      try {
+        await waitFor('[data-test-dashboard]', { timeout: 20_000 });
+
+        let matrixService = getService('matrix-service');
+        assert.true(matrixService.isLoggedIn);
+        assert.strictEqual(matrixService.userId, '@example-other:localhost');
+        assert.deepEqual(
+          signOuts,
+          [{ accessToken: 'mock-access-token', whileSignedIn: false }],
+          'the old session’s sign-out was sent before the new account was up',
+        );
+        assert.deepEqual(reported, [], 'nothing has failed yet');
+
+        answer.reject(new Error('the Matrix server is down'));
+        await waitUntil(() => reported.length > 0, { timeout: 20_000 });
+
+        assert.strictEqual(reported.length, 1);
+        assert.true(reported[0].message.includes('the Matrix server is down'));
+        assert.true(
+          matrixService.isLoggedIn,
+          'the new account stays signed in',
+        );
+      } finally {
+        answer.fulfill({});
+        await opened;
       }
     });
-    try {
-      await waitFor('[data-test-dashboard]', { timeout: 20_000 });
 
-      let matrixService = getService('matrix-service');
-      assert.true(matrixService.isLoggedIn);
-      assert.strictEqual(matrixService.userId, '@example-other:localhost');
-      assert.deepEqual(
-        signOuts,
-        [{ accessToken: 'mock-access-token', whileSignedIn: false }],
-        'the old session’s sign-out was sent before the new account was up',
-      );
-      assert.deepEqual(reported, [], 'nothing has failed yet');
-
-      signOutAnswer.reject(new Error('the Matrix server is down'));
-      await waitUntil(() => reported.length > 0);
+    test('a sign-out that fails while the new account boots is reported once that account is up', async function (assert) {
+      answerSignOut = async () => {
+        throw new Error('the Matrix server is down');
+      };
+      await comeBackWithToken();
+      await waitUntil(() => reported.length > 0, { timeout: 20_000 });
 
       assert.strictEqual(reported.length, 1);
-      assert.true(String(reported[0]).includes('the Matrix server is down'));
-      assert.true(matrixService.isLoggedIn, 'the new account stays signed in');
-    } finally {
-      signOutAnswer.fulfill({});
-      await opened;
-      globalThis.reportError = originalReportError;
-    }
+      assert.true(reported[0].message.includes('the Matrix server is down'));
+      assert.true(
+        reported[0].whileSignedIn,
+        'client telemetry, which is off between sessions, can record it',
+      );
+    });
+
+    test('a switch away from a session that had already ended reports nothing', async function (assert) {
+      answerSignOut = async () => {
+        throw new MatrixError(
+          { errcode: 'M_UNKNOWN_TOKEN', error: 'Invalid access token passed.' },
+          401,
+        );
+      };
+      await comeBackWithToken();
+      await waitFor('[data-test-dashboard]', { timeout: 20_000 });
+      await settled();
+
+      assert.strictEqual(signOuts.length, 1);
+      assert.strictEqual(
+        getService('matrix-service').userId,
+        '@example-other:localhost',
+      );
+      assert.deepEqual(reported, []);
+    });
   });
 });
