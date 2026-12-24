@@ -446,6 +446,11 @@ export default class DevicePreview extends Component<Signature> {
         flex-direction: column;
         align-items: center;
         gap: var(--boxel-sp-sm);
+        /* The pane is dark, whatever theme the app has. */
+        --background: var(--boxel-dark);
+        --foreground: var(--boxel-light);
+        --muted-foreground: var(--boxel-300);
+        --border: var(--boxel-500);
       }
       .empty p {
         margin: 0;
