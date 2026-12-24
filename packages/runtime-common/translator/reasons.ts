@@ -12,53 +12,65 @@ export const TRANSLATOR_REASONS = {
   'has-parameters':
     'The function declares parameters; a computeVia receives none.',
   'this-escape':
-    'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
+    'The body uses `this` other than to read a field or, directly, `this.constructor.displayName`: alone, passed along, through any other use of `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
-    'A property is read with a computed key other than a string or a non-negative integer literal.',
+    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
-    'A JavaScript builtin property such as `length` is read from a value.',
+    'A JavaScript builtin property such as `constructor` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
-    'A method is called on a value, such as `toFixed`, `trim` or `find`.',
+    'A method the translator does not map is called on a value, such as `toPrecision` or `findIndex`.',
   'helper-call':
     'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
   'recursive-helper': 'A helper calls itself, directly or through others.',
   'helper-name-conflict':
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
-    'A helper parameter with a default is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
-  'parameter-default': 'The default of a helper parameter is not a literal.',
+    'A parameter with a default, of a helper or of a method such as `slice`, or the parameter of `isNaN` or `Number.isNaN`, is given a value that may be `null` or `undefined`, or for the last two is converted from one, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+  'missing-argument':
+    'A helper is called with a parameter left `undefined`, and does more with it than `??`, `||`, a condition or a comparison with a literal, where JavaScript tells `undefined` from `null` and BXL does not.',
+  'missing-return':
+    'The result of a helper that returns nothing, or `undefined`, on some path is used where JavaScript tells `undefined` from `null` and BXL does not; `?? fallback` translates.',
+  'parameter-default':
+    'The default of a helper parameter is neither a literal nor a constant that holds one.',
   'unsupported-builtin':
-    'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
+    'A JavaScript global the translator does not map is used, such as `Math.hypot`, `parseInt` or `JSON`.',
   'free-variable':
-    'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
+    'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
+  'reads-zone-or-locale':
+    'The body reads a date in the time zone of the browser or process it runs in, or formats a value for its locale, such as `getFullYear`, `toLocaleDateString` or `new Date(year, month, day)`; the `getUTC…` methods and `toISOString` translate, and so does `toLocaleString("en-US")` on a number.',
   'reads-random': 'The body reads a random value (`Math.random()`).',
-  'array-literal': 'An array literal has a spread or a hole.',
-  'object-literal': 'The body builds an object.',
+  'array-literal': 'An array literal has a hole.',
+  'object-literal':
+    'The body builds an object other than the value of its field, or one that a formula cannot build, such as one with a spread or a computed key.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
   'loose-equality':
     '`==` or `!=` compares with something other than `null` or `undefined`.',
   'equality-without-literal':
-    '`===`, `!==` or a `switch` case compares two values neither of which is a literal.',
+    '`===`, `!==` or a `switch` case compares two non-literals, either of which may be an object, which JavaScript compares by identity.',
   'strict-nullish-equality':
-    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
+    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` or `indexOf` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
-  'new-expression': 'The body constructs an object with `new`.',
+  'new-expression':
+    'The body constructs an object with `new` other than the value of its field, or of a class other than the type its field declares.',
   callback:
-    'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
+    'The body defines a function other than an inline callback of a list method the translator maps, such as a nested helper.',
   'callback-reference':
-    '`map`, `filter` or `reduce` is passed a function that is neither written inline nor a helper the translator can read.',
+    'A list method such as `map` or `find` is passed a function that is neither written inline nor a helper the translator can read.',
+  comparator:
+    '`sort` is given a comparator other than a plain comparison of the same thing from each element: `a.n - b.n`, `a.name.localeCompare(b.name)`, or `<` and `>` giving a negative number, a positive one and `0`, joined with `||`.',
   'reduce-without-initial-value':
     '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
   'nullable-separator':
     "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
-    "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
+    "The body assigns to a variable or property, increments or decrements, deletes, declares a `var` inside a block, which assigns to the function's `var` of that name, or sorts in place a list it didn't just build; `[...list].sort()` translates.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
-  'try-catch': 'The body uses `try`.',
+  'try-catch':
+    'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',
   throw: 'The body throws.',
   destructuring:
     'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a list pattern or rest, or a callback parameter has a default.',

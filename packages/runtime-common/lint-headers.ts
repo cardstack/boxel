@@ -1,6 +1,7 @@
-// The file name a `_lint` caller is linting on behalf of. The realm reads it to
-// pick a parser (`extname`) and to reject a name that escapes the lint anchor,
-// so the value is advisory — but it still has to survive the wire, and a header
+// The file a `_lint` caller is linting on behalf of, as its path in the realm.
+// The realm reads it to pick a parser (`extname`), to resolve the relative
+// imports of BXL helpers, and to reject a name that escapes the lint anchor, so
+// the value is advisory — but it still has to survive the wire, and a header
 // value is a ByteString. A name carrying anything outside Latin-1 — an emoji, a
 // CJK character — cannot be written into one at all: `new Headers` rejects it
 // with `Cannot convert argument to a ByteString`, so a file named

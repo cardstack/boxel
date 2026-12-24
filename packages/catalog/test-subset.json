@@ -64,6 +64,7 @@
       "mcp-create-cards-test",
       "mcp-files-and-schema-test",
       "mcp-invoke-operation-test",
+      "mcp-read-refusals-test",
       "mcp-update-cards-test",
       "oauth-connections-test",
       "policy-share-audit-test",

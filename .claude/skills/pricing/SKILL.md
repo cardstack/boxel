@@ -1062,9 +1062,11 @@ automation's. Deleting a realm deletes its rows.
 **How big.** `getAutomationStorage` (`packages/runtime-common/automation-files.ts`)
 measures an automation's files that still exist. A file's bytes are
 `realm_file_meta.content_size`, the size its write recorded. Its index bytes
-are every `boxel_index` and `prerendered_html` row for it, as Postgres stores
-them (`pg_column_size`): a card's `instance` rows and every file's `file`
-rows. The console's storage view reads the same function.
+are the values in every `boxel_index` and `prerendered_html` row for it, as
+Postgres stores them: a card's `instance` rows and every file's `file` rows.
+It sums `pg_column_size` over the columns, because `pg_column_size(row.*)`
+fetches every large value to measure the row. The console's storage view reads
+the same function.
 
 **When.** A cron on every worker manager enqueues an
 `automation-storage-charge` job at 00:15 UTC. `AUTOMATION_STORAGE_CHARGE_CRON_SCHEDULE`
@@ -1072,7 +1074,10 @@ and `AUTOMATION_STORAGE_CHARGE_CRON_TZ` override the schedule. The job names
 the UTC day that just ended and runs at the system tier. A backlog only
 delays it, since the day is in its arguments. Its task
 (`packages/runtime-common/automation-storage-charge.ts`) handles every
-automation switched on before that day ended.
+automation switched on before that day ended. It measures an automation's files
+1,000 at a time and reports progress after each page, so the job's 30-minute
+timeout bounds one page, not the whole measurement. The same job charges file
+traffic first (below), and measures storage even when that fails.
 
 **When the charge stops.** Only removing the automation, or deleting the
 files, stops the charge. A paused automation (for any pause reason), one

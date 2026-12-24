@@ -99,7 +99,8 @@
     "anonymous": {
       "operations": ["read", "query"],
       "counted": "never"
-    }
+    },
+    "vouchesSession": true
   },
   {
     "method": "GET",
@@ -115,7 +116,8 @@
     "anonymous": {
       "operations": ["read", "query"],
       "counted": "never"
-    }
+    },
+    "vouchesSession": true
   },
   {
     "method": "GET",
@@ -131,7 +133,8 @@
     "anonymous": {
       "operations": ["read", "query"],
       "counted": "never"
-    }
+    },
+    "vouchesSession": true
   },
   {
     "method": "GET",
@@ -147,7 +150,8 @@
     "anonymous": {
       "operations": ["read", "query"],
       "counted": "never"
-    }
+    },
+    "vouchesSession": true
   },
   {
     "method": "GET",
@@ -163,7 +167,8 @@
     "anonymous": {
       "operations": ["read", "query"],
       "counted": "never"
-    }
+    },
+    "vouchesSession": true
   },
   {
     "method": "GET",
@@ -245,13 +250,14 @@
     "method": "GET",
     "mimeType": "application/vnd.api+json",
     "path": "/_indexing-errors",
-    "consumesCoarseOutcome": false,
+    "consumesCoarseOutcome": true,
     "coarseReadOnly": false,
-    "appliesArchivedSeal": false,
+    "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
-    "aclOnly": true,
-    "takesRunWrites": false
+    "aclOnly": false,
+    "takesRunWrites": false,
+    "admitsOnlyOwnWriteReports": true
   },
   {
     "method": "GET",
@@ -268,6 +274,18 @@
       "operations": ["read", "query"],
       "counted": "never"
     }
+  },
+  {
+    "method": "GET",
+    "mimeType": "application/vnd.api+json",
+    "path": "/_module-definitions",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "operationalEndpoint": false,
+    "aclOnly": true,
+    "takesRunWrites": false
   },
   {
     "method": "GET",
@@ -327,7 +345,14 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": true,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "admitsOnlyRuns": {
+      "from": "own-realm",
+      "refusal": {
+        "title": "Forbidden",
+        "detail": "Only an automation run is admitted, in the run's own realm"
+      }
+    }
   },
   {
     "method": "GET",
@@ -339,7 +364,13 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": true,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "admitsOnlyRuns": {
+      "from": "own-realm",
+      "refusal": {
+        "detail": "Only an automation run asks whether it is running, in the run's own realm"
+      }
+    }
   },
   {
     "method": "GET",
@@ -391,7 +422,8 @@
     "anonymous": {
       "operations": ["read", "query"],
       "counted": "never"
-    }
+    },
+    "vouchesSession": true
   },
   {
     "method": "GET",
@@ -1011,7 +1043,14 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": true,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "admitsOnlyRuns": {
+      "from": "written-realm",
+      "refusal": {
+        "title": "Forbidden",
+        "detail": "Only an automation run commits its overlay, in the run's own realm or in another realm the run writes"
+      }
+    }
   },
   {
     "method": "POST",
@@ -1023,7 +1062,14 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": true,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "admitsOnlyRuns": {
+      "from": "written-realm",
+      "refusal": {
+        "title": "Forbidden",
+        "detail": "Only an automation run checks its commit, in the run's own realm or in another realm the run writes"
+      }
+    }
   },
   {
     "method": "POST",
@@ -1035,7 +1081,13 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": true,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "admitsOnlyRuns": {
+      "from": "own-realm",
+      "refusal": {
+        "detail": "Only an automation run writes its log, in the run's own realm"
+      }
+    }
   },
   {
     "method": "POST",

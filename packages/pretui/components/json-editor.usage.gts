@@ -21,13 +21,22 @@ class JsonEditorUsage extends Component {
 
   json = SAMPLE;
 
+  /** True from an `@onIssue` call to the end of its task, so a warning that
+   * arrives with an edit, such as a duplicate property name, survives that
+   * edit's `@onChange`. */
+  private issueWithEdit = false;
+
   onChange = (json: string) => {
     this.emitted = json;
-    this.issue = '';
+    if (!this.issueWithEdit) {
+      this.issue = '';
+    }
     this.edits = this.edits + 1;
   };
   onIssue = (diagnostics: ReadonlyArray<{ message: string }>) => {
     this.issue = diagnostics[0]?.message ?? '';
+    this.issueWithEdit = true;
+    queueMicrotask(() => (this.issueWithEdit = false));
   };
 
   get emittedPreview(): string {
@@ -76,8 +85,9 @@ class JsonEditorUsage extends Component {
       undo stack. @onChange therefore ALWAYS carries a valid document, so a
       caller can persist it unconditionally, and everything else arrives on
       @onIssue for the caller to render. Honest limits: reordering is buttons
-      and keys, not drag-and-drop; there is no raw-text editing pane, so a
-      document is edited structurally rather than typed; and the editor takes
+      and keys, not drag-and-drop; text is typed or pasted only into a blank
+      document, which shows a paste box that parses into the tree, and is
+      otherwise edited structurally; and the editor takes
       ownership of the document after the first edit — later changes to @json
       do not reset it.'
       @source={{this.usage}}
@@ -104,14 +114,19 @@ class JsonEditorUsage extends Component {
             {{/if}}
             <pre class='jd-emitted'>{{this.emittedPreview}}</pre>
           </div>
+          <JsonEditor
+            @label='Blank document'
+            @onChange={{this.onChange}}
+            @onIssue={{this.onIssue}}
+          />
         </div>
       </:example>
       <:api as |Args|>
         <Args.Object
           @name='json'
           @value={{this.json}}
-          @description='Starting document as text. Parsed once; the editor owns
-          it from the first edit onward.'
+          @description='Starting document as text. Followed until the first
+          edit; the editor owns it from then on.'
           @hideControls={{true}}
         />
         <Args.Object
@@ -172,7 +187,8 @@ class JsonEditorUsage extends Component {
         <Args.Action
           @name='onIssue'
           @description='Fires when an edit is rejected or degraded — an
-          unreadable number, a duplicate property name, a lossy type change.'
+          unreadable number, a duplicate property name, a lossy type change,
+          text in the paste box that does not parse when it loses focus.'
           @hideControls={{true}}
         />
       </:api>

@@ -6,8 +6,12 @@ scope:
   - packages/realm-server/lib/realm-host-urls*.ts
   - packages/realm-server/handlers/handle-*host-url*.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-*boxel*domain*.ts
+  - packages/realm-server/realm-procedures/procedures/host-urls.ts
+  - packages/realm-server/realm-procedures/procedures/boxel-domains.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/handlers/serve-index.ts
   - packages/realm-server/middleware/*.ts
   - packages/realm-server/server.ts

@@ -9,6 +9,7 @@ const parser = require('ember-eslint-parser');
 const {
   unreadReasons,
 } = require('../../../../runtime-common/module-ir/types.ts');
+const bxlExports = require('../../../../bxl/src/index.ts');
 
 const languageOptions = { parser, ecmaVersion: 2022, sourceType: 'module' };
 
@@ -22,6 +23,13 @@ import StringField from '@cardstack/base/string';
 import { fieldSerializer } from '@cardstack/runtime-common';
 import { bxl, fx, jq } from '@cardstack/bxl';
 `;
+
+// The codes the rule reports that are the resolver's, not the parser's.
+const NAME_CODES = [
+  'helper-name-mismatch',
+  'unknown-serializer',
+  'with-key-mismatch',
+];
 
 // One module for each reason code, with « » around what the rule reports.
 const REJECTED = {
@@ -102,7 +110,281 @@ const REJECTED = {
         computeVia: bxl(jq\`.scores | max\`, «{ memoize: false }»),
       });
     }`,
+  'helper-name-mismatch': `
+    export const discount = «fx\`def netOf(amount): amount * 0.9;\`»;`,
+  'unknown-serializer': `
+    export class WeightField extends FieldDef {
+      «static [fieldSerializer] = 'kilograms';»
+    }`,
+  'with-key-mismatch': `
+    export const netOf = fx\`def netOf(amount): amount * 0.9;\`;
+    export class Order extends CardDef {
+      @field net = contains(NumberField, {
+        computeVia: bxl.with({ «net: netOf» })\`net(Price)\`,
+      });
+    }`,
 };
+
+// For each code about what a formula says, a rejected formula with « » around
+// what the rule reports and an allowed one, in each form. `helpers` are the
+// literals the formula passes to `bxl.with`, each exported by its key.
+const FORMULAS = {
+  'bxl-syntax': {
+    fx: [{ formula: 'Price * «(»Quantity' }, { formula: 'Price * (Quantity)' }],
+    jq: [{ formula: '.price «)» * 2' }, { formula: '(.price) * 2' }],
+  },
+  'helper-not-one-def': {
+    fx: [
+      {
+        formula: 'net(Price)',
+        helpers: { net: '«fx`def net(n): n; def tax(n): n;`»' },
+      },
+      { formula: 'net(Price)', helpers: { net: 'fx`def net(n): n;`' } },
+    ],
+    jq: [
+      {
+        formula: 'net(.price)',
+        helpers: { net: '«jq`def net(n): n; net(1)`»' },
+      },
+      {
+        formula: 'net(.price)',
+        helpers: { net: 'jq`def net(n): def tax: 2; n * tax;`' },
+      },
+    ],
+  },
+  'helper-shadows-builtin': {
+    fx: [
+      {
+        formula: 'sum(Out; Back)',
+        helpers: { sum: '«fx`def sum(a; b): a + b;`»' },
+      },
+      {
+        formula: 'addUp(Out; Back)',
+        helpers: { addUp: 'fx`def addUp(a; b): a + b;`' },
+      },
+    ],
+    jq: [
+      {
+        formula: 'round(.price; 2)',
+        helpers: { round: '«jq`def round(n; d): n;`»' },
+      },
+      {
+        formula: 'rounded(.price)',
+        helpers: { rounded: 'jq`def rounded(n): n | round;`' },
+      },
+    ],
+  },
+  'recursive-helper': {
+    fx: [
+      {
+        formula: 'half(Price)',
+        helpers: {
+          half: 'fx`def half(n): twice(n) / 4;`',
+          twice: '«fx`def twice(n): half(n) * 4;`»',
+        },
+      },
+      {
+        formula: 'half(Price)',
+        helpers: {
+          half: 'fx`def half(n): twice(n) / 4;`',
+          twice: 'fx`def twice(n): n * 2;`',
+        },
+      },
+    ],
+    jq: [
+      {
+        formula: 'down(.price)',
+        helpers: { down: '«jq`def down(n): down(n - 1);`»' },
+      },
+      {
+        formula: 'down(.price)',
+        helpers: { down: 'jq`def down(n): [range(n)] | reverse;`' },
+      },
+    ],
+  },
+  'unknown-helper': {
+    fx: [
+      { formula: 'Price + «netOf»(Price; 10)' },
+      {
+        formula: 'Price + netOf(Price; 10)',
+        helpers: { netOf: 'fx`def netOf(n; pct): n * pct;`' },
+      },
+    ],
+    jq: [{ formula: '«price» * 2' }, { formula: '.price * 2' }],
+  },
+  'derive-call-banned': {
+    fx: [
+      { formula: 'YEAR(«TODAY»()) - BirthYear' },
+      { formula: 'BirthYear + 18' },
+    ],
+    jq: [
+      {
+        formula: 'age(.born)',
+        helpers: { age: 'jq`def age(d): «now» - d;`' },
+      },
+      { formula: '.now - .born' },
+    ],
+  },
+  'derive-context-banned': {
+    fx: [
+      { formula: '"For " & «@User».name' },
+      { formula: '"For @User " & Owner' },
+    ],
+    jq: [{ formula: '«$new».price' }, { formula: '.price as $n | $n' }],
+  },
+  'derive-try-banned': {
+    fx: [
+      { formula: '«try» (.raw | tonumber) catch 0' },
+      { formula: '(.raw | tonumber?) // 0' },
+    ],
+    jq: [{ formula: '«try» .raw' }, { formula: '.try?' }],
+  },
+  'derive-assignment-banned': {
+    fx: [{ formula: 'Price «+=» 2' }, { formula: 'Price = 2' }],
+    jq: [{ formula: '(.tags «|=» sort) | .tags' }, { formula: '.price == 2' }],
+  },
+  'derive-recursive-descent-banned': {
+    fx: [{ formula: '[«..» | numbers] | add' }, { formula: 'SUM(Amounts)' }],
+    jq: [{ formula: '[«..» | numbers] | add' }, { formula: '.amounts | add' }],
+  },
+  'derive-control-flow-banned': {
+    fx: [
+      { formula: '«label» $found | .scores[]' },
+      { formula: '[.scores[] | select(. >= 60)][0]' },
+    ],
+    jq: [
+      { formula: '«label» $found | .scores[]' },
+      { formula: 'first(.scores[])' },
+    ],
+  },
+  'derive-format-banned': {
+    fx: [{ formula: '.rows | «@csv»' }, { formula: '.rows | join(",")' }],
+    jq: [{ formula: '.rows | «@json»' }, { formula: '.rows | tojson' }],
+  },
+  // The message is about the `def`, which the formula's text doesn't place.
+  'derive-def-recursive': {
+    fx: [
+      { formula: 'def down(n): down(n + 1); down(Start)', whole: true },
+      { formula: 'def down(n): n + 1; down(Start)' },
+    ],
+    jq: [
+      { formula: 'def down: down; down', whole: true },
+      { formula: 'def down: .start; down' },
+    ],
+  },
+};
+
+function formulaModule(form, { formula, helpers = {}, whole }) {
+  let literal = `${form}\`${formula}\``;
+  let keys = Object.keys(helpers).join(', ');
+  let call = `${keys ? `bxl.with({ ${keys} })` : 'bxl'}(${literal})`;
+  return computed(whole ? `«${call}»` : call, {
+    before: Object.entries(helpers)
+      .map(([key, helper]) => `export const ${key} = ${helper};`)
+      .join('\n'),
+  });
+}
+
+// A card whose one computed field is `formula`.
+function computed(
+  formula,
+  { bxlImport = '{ bxl, fx, jq }', before = '' } = {},
+) {
+  return `
+import { CardDef, contains, field } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import ${bxlImport} from '@cardstack/bxl';
+${before}
+export class Line extends CardDef {
+  @field total = contains(NumberField, { computeVia: ${formula} });
+}`;
+}
+
+const HELPER = 'export const netOf = fx`def netOf(amount): amount * 0.9;`;';
+
+// Each string form with what the autofix makes of it, and the import of
+// `@cardstack/bxl` before and after.
+const FIXED = [
+  { from: `bxl('Price * 2')`, to: 'bxl`Price * 2`' },
+  { from: 'bxl(`Price * 2`)', to: 'bxl`Price * 2`' },
+  // The text is what the string's escapes stand for.
+  {
+    from: String.raw`bxl('"Costs \\(.price)"')`,
+    to: 'bxl`"Costs \\(.price)"`',
+  },
+  { from: String.raw`bxl('Price *\n  2')`, to: 'bxl`Price *\n  2`' },
+  { from: String.raw`bxl('"\uD83D\uDE00\t"')`, to: 'bxl`"\u{1F600}\t"`' },
+  { from: String.raw`bxl('"it\'s"')`, to: 'bxl`"it\'s"`' },
+  {
+    from: `bxl('Price * 2', { as: undefined })`,
+    to: 'bxl(fx`Price * 2`, { as: undefined })',
+  },
+  {
+    from: `bxl.with({ netOf })('netOf(Price)')`,
+    to: 'bxl.with({ netOf })`netOf(Price)`',
+    // The browser refuses a string here, so the module didn't load.
+    throws: 'not a plain string',
+  },
+  {
+    from: 'expression(jq`.price * 3`)',
+    to: 'bxl(jq`.price * 3`)',
+    imports: ['{ expression, jq }', '{ expression, jq, bxl }'],
+  },
+  {
+    from: 'expression`Price * 3`',
+    to: 'bxl`Price * 3`',
+    imports: ['{ expression }', '{ expression, bxl }'],
+  },
+  {
+    from: `e('Price * 3')`,
+    to: 'b`Price * 3`',
+    imports: ['{ expr as e, bxl as b }', '{ expr as e, bxl as b }'],
+  },
+  {
+    from: `expr('Price * 3', { memoize: false })`,
+    to: 'bxl(fx`Price * 3`, { memoize: false })',
+    imports: ['{ expr }', '{ expr, bxl, fx }'],
+  },
+  // An import with no names is replaced to add some.
+  {
+    from: `expr('Price * 3', { memoize: false })`,
+    to: 'bxl(fx`Price * 3`, { memoize: false })',
+    imports: [
+      `{} from '@cardstack/bxl';\nimport { expr }`,
+      `{ bxl, fx } from '@cardstack/bxl';\nimport { expr }`,
+    ],
+  },
+  {
+    from: `ns.expr('Price * 3', { as: undefined })`,
+    to: 'ns.bxl(ns.fx`Price * 3`, { as: undefined })',
+    imports: ['* as ns', '* as ns'],
+  },
+];
+
+// String forms the autofix leaves for the author.
+const NOT_FIXED = [
+  // A template literal can't hold these as written.
+  { from: `bxl('"\`"')` },
+  { from: `bxl('"\${Price}"')` },
+  { from: String.raw`bxl('Price \\')` },
+  { from: String.raw`bxl('Price\r\n* 2')` },
+  { from: String.raw`bxl('"\0"')` },
+  { from: String.raw`bxl('"\uD83D"')` },
+  // The fix would drop the comment.
+  { from: `bxl(/* doubled */ 'Price * 2')` },
+  {
+    from: `ns /* doubled */ .expr('Price * 2', { memoize: false })`,
+    bxlImport: '* as ns',
+  },
+  { from: `bxl(formula)`, before: `const formula = 'Price * 2';` },
+  { from: `bxl()` },
+  // The name `bxl` is taken.
+  {
+    from: `expression('Price * 2')`,
+    bxlImport: '{ expression }',
+    before: 'const bxl = 1;',
+  },
+];
 
 function positionAt(text, index) {
   let lines = text.slice(0, index).split('\n');
@@ -110,7 +392,10 @@ function positionAt(text, index) {
 }
 
 function rejected(code) {
-  let marked = IMPORTS + REJECTED[code];
+  return unmark(IMPORTS + REJECTED[code]);
+}
+
+function unmark(marked) {
   let start = marked.indexOf('«');
   let end = marked.indexOf('»') - 1;
   let source = marked.replace(/[«»]/g, '');
@@ -192,6 +477,69 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         };
       `,
     },
+    // Names that match, whichever way the helper is exported or imported.
+    {
+      filename: 'helpers.gts',
+      code: `${IMPORTS}
+        import { netOf as imported } from './money';
+        export const netOf = fx\`def netOf(amount): amount * 0.9;\`;
+        const local = jq\`def atLeast(n): [., n] | max;\`;
+        export { local as atLeast };
+        const unused = fx\`def other(amount): amount;\`;
+        // A formula with a def of its own isn't a helper.
+        export const doubled = fx\`def twice(n): n * 2; twice(Price)\`;
+        export class Order extends CardDef {
+          @field net = contains(NumberField, {
+            computeVia: bxl.with({ netOf, atLeast: local })\`netOf(Price)\`,
+          });
+          // Nothing looked up what the module it comes from declares.
+          @field other = contains(NumberField, {
+            computeVia: bxl.with({ discounted: imported })\`discounted(Price)\`,
+          });
+        }
+        export class WeightField extends FieldDef {
+          static [fieldSerializer] = 'number';
+        }
+      `,
+    },
+    ...Object.entries(FORMULAS).flatMap(([code, forms]) =>
+      Object.entries(forms).map(([form, [, allowed]]) => ({
+        name: `${code} in ${form}, allowed`,
+        filename: 'card.gts',
+        code: formulaModule(form, allowed),
+      })),
+    ),
+    // Nothing here says what an imported helper is, so nothing it could explain
+    // is reported.
+    {
+      name: 'formulas that depend on an imported helper',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        import { netOf, rate } from './money';
+        import * as money from './money';
+        export const total = fx\`def total(n): netOf(n) + rate;\`;
+        export class Order extends CardDef {
+          @field a = contains(NumberField, {
+            computeVia: bxl.with({ netOf, rate })\`netOf(Price; 10) * rate\`,
+          });
+          @field b = contains(NumberField, {
+            computeVia: bxl.with({ total, netOf, rate })\`total(Price)\`,
+          });
+          @field c = contains(NumberField, {
+            computeVia: bxl.with({ now: money.now })(jq\`now\`),
+          });
+        }
+      `,
+    },
+    // No formula passes the helper, and the other formulas aren't a field's.
+    {
+      name: 'a helper and a formula no field uses',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        export const since = jq\`def since(d): now - d;\`;
+        export const text = bxl\`NOW()\`;
+      `,
+    },
     // ESLint's parser accepts this module and this rule's doesn't.
     { filename: 'twice.ts', code: `const a = 1; const a = field;` },
   ],
@@ -224,17 +572,231 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         name: code,
         filename: 'card.gts',
         code: source,
+        output:
+          code === 'bxl-string-form'
+            ? source.replace("bxl('Price * 2')", 'bxl`Price * 2`')
+            : null,
         errors: [{ messageId: code, ...span }],
       };
     }),
+    ...Object.entries(FORMULAS).flatMap(([code, forms]) =>
+      Object.entries(forms).map(([form, [bad]]) => {
+        let { source, span } = unmark(formulaModule(form, bad));
+        return {
+          name: `${code} in ${form}`,
+          filename: 'card.gts',
+          code: source,
+          output: null,
+          errors: [{ messageId: code, ...span }],
+        };
+      }),
+    ),
+    {
+      name: 'what is wrong beside an imported helper',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        import { netOf } from './money';
+        export class Order extends CardDef {
+          @field net = contains(NumberField, {
+            computeVia: bxl.with({ netOf })\`netOf(NOW()) + fee(Price)\`,
+          });
+        }
+      `,
+      errors: [
+        { messageId: 'derive-call-banned' },
+        { messageId: 'unknown-helper' },
+      ],
+    },
+    {
+      name: 'a fault in a helper once, however many formulas pass it',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        export const age = jq\`def age(d): now - d;\`;
+        export class Person extends CardDef {
+          @field a = contains(NumberField, { computeVia: bxl.with({ age })\`age(Born)\` });
+          @field b = contains(NumberField, { computeVia: bxl.with({ age })\`age(Died)\` });
+        }
+      `,
+      errors: [{ messageId: 'derive-call-banned' }],
+    },
+    {
+      name: 'every unknown name a helper calls',
+      filename: 'card.gts',
+      code: computed('bxl.with({ total })`total(Price)`', {
+        before: 'export const total = fx`def total(n): fee(n) + tax(n);`;',
+      }),
+      errors: [
+        { messageId: 'unknown-helper' },
+        { messageId: 'unknown-helper' },
+      ],
+    },
+    // A helper's own text doesn't say what the formula passed with it.
+    {
+      name: 'a helper another helper needs, at the formula',
+      filename: 'card.gts',
+      ...(({ source, span }) => ({
+        code: source,
+        errors: [{ messageId: 'unknown-helper', ...span }],
+      }))(
+        unmark(
+          computed('«bxl.with({ total })`total(Price)`»', {
+            before: 'export const total = fx`def total(n): n + fee(n);`;',
+          }),
+        ),
+      ),
+    },
+    // The text of a template literal has one character for each line break here,
+    // so an offset into it isn't one into the module.
+    {
+      name: 'the whole form when its lines end in CRLF',
+      filename: 'card.gts',
+      ...(({ source, span }) => ({
+        code: source,
+        errors: [{ messageId: 'derive-call-banned', ...span }],
+      }))(unmark(computed('«bxl`Price\r\n + NOW()`»'))),
+    },
+    {
+      name: 'a mismatched key when the helper has the wrong name too is one form',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        export const discount = fx\`def netOf(amount): amount * 0.9;\`;
+        export class Order extends CardDef {
+          @field net = contains(NumberField, {
+            computeVia: bxl.with({ discount })\`discount(Price)\`,
+          });
+        }
+      `,
+      errors: [{ messageId: 'helper-name-mismatch' }],
+    },
+    {
+      name: 'the key of a call after bxl.with',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        export const netOf = jq\`def netOf(f): f * 0.9;\`;
+        export class Order extends CardDef {
+          @field net = contains(NumberField, {
+            computeVia: bxl.with({ 'net': netOf })(jq\`net(.price)\`),
+          });
+        }
+      `,
+      errors: [{ messageId: 'with-key-mismatch' }],
+    },
+    ...FIXED.map(({ from, to, imports = [] }) => ({
+      name: `fixes ${from}${imports[0] ? ` with import ${imports[0]}` : ''}`,
+      filename: 'card.gts',
+      code: computed(from, { bxlImport: imports[0], before: HELPER }),
+      output: computed(to, { bxlImport: imports[1], before: HELPER }),
+      errors: [{ messageId: 'bxl-string-form' }],
+    })),
+    ...NOT_FIXED.map(({ from, ...module }) => ({
+      name: `leaves ${from}`,
+      filename: 'card.gts',
+      code: computed(from, module),
+      output: null,
+      errors: [{ messageId: 'bxl-string-form' }],
+    })),
   ],
 });
 
-test('every reason code the parser gives has a message and a case here', () => {
-  expect(Object.keys(rule.meta.messages).sort()).toEqual(
-    [...unreadReasons].sort(),
+test('every reason code has a message and a case here', () => {
+  let codes = [
+    ...new Set([
+      ...unreadReasons,
+      ...NAME_CODES,
+      ...bxlExports.BXL_FORMULA_VIOLATION_CODES,
+    ]),
+  ].sort();
+  expect(Object.keys(rule.meta.messages).sort()).toEqual(codes);
+  expect([...Object.keys(REJECTED), ...Object.keys(FORMULAS)].sort()).toEqual(
+    codes,
   );
-  expect(Object.keys(REJECTED).sort()).toEqual([...unreadReasons].sort());
+});
+
+test('a message about a formula says what is wrong in it', () => {
+  let message = (code, form) =>
+    lintAt(
+      'browser-fallback',
+      unmark(formulaModule(form, FORMULAS[code][form][0])).source,
+    )[0].message;
+  expect(message('bxl-syntax', 'fx')).toMatch(
+    /^This isn't valid BXL: Unclosed '\('\. \(bxl-syntax: /,
+  );
+  expect(message('recursive-helper', 'fx')).toContain('twice → half → twice');
+  expect(message('unknown-helper', 'fx')).toContain('`netOf` isn');
+  expect(message('derive-call-banned', 'fx')).toContain("can't call `TODAY`");
+  for (let [code, forms] of Object.entries(FORMULAS)) {
+    for (let form of Object.keys(forms)) {
+      // ESLint leaves a placeholder it has no value for as it is.
+      expect(message(code, form)).not.toMatch(/\{\{|undefined/);
+    }
+  }
+});
+
+test('a message about a name says which names differ', () => {
+  let messages = NAME_CODES.map(
+    (code) => lintAt('browser-fallback', rejected(code).source)[0].message,
+  );
+  expect(messages[0]).toContain('exported as `discount`');
+  expect(messages[0]).toContain('its `def` is named `netOf`');
+  expect(messages[1]).toContain("no serializer named 'kilograms'");
+  expect(messages[2]).toContain('The key `net` differs');
+  expect(messages[2]).toContain('Pass the helper as `netOf`');
+});
+
+test('a key is checked against an imported helper when its name was looked up', () => {
+  let source = `${IMPORTS}
+    import { netOf as net } from './money';
+    import * as money from './money';
+    export class Order extends CardDef {
+      @field a = contains(NumberField, { computeVia: bxl.with({ net })\`net(Price)\` });
+      @field b = contains(NumberField, { computeVia: bxl.with({ net: money.netOf })\`net(Price)\` });
+      @field c = contains(NumberField, { computeVia: bxl.with({ netOf: net })\`netOf(Price)\` });
+      @field d = contains(NumberField, { computeVia: bxl.with({ x: money.unknown })\`x(Price)\` });
+    }`;
+  let lint = () => lintAt('browser-fallback', source);
+  expect(lint()).toEqual([]);
+  let messages = plugin.utils.withHelperNames(
+    { './money netOf': 'netOf' },
+    lint,
+  );
+  expect(messages.map(({ messageId, line }) => [messageId, line])).toEqual([
+    ['with-key-mismatch', positionAt(source, source.indexOf('@field a')).line],
+    ['with-key-mismatch', positionAt(source, source.indexOf('@field b')).line],
+  ]);
+  expect(lint()).toEqual([]);
+});
+
+// What a formula computes for a card, run as the browser runs it: as JavaScript
+// that calls `@cardstack/bxl`.
+function evaluate(formula) {
+  let scope = {
+    ...bxlExports,
+    ns: bxlExports,
+    e: bxlExports.expr,
+    b: bxlExports.bxl,
+    netOf: bxlExports.fx`def netOf(amount): amount * 0.9;`,
+  };
+  let computeVia = new Function(...Object.keys(scope), `return ${formula}`)(
+    ...Object.values(scope),
+  );
+  return computeVia.call({ price: 7 });
+}
+
+test('a fixed formula computes what it did before', () => {
+  for (let { from, to, throws } of FIXED) {
+    if (throws) {
+      expect(() => evaluate(from), from).toThrow(throws);
+      continue;
+    }
+    let value = evaluate(from);
+    expect(value, from).not.toBe(null);
+    expect(evaluate(to), to).toEqual(value);
+  }
+  // Values worked out by hand, so that both can't be wrong together.
+  expect(evaluate(FIXED[0].to)).toBe(14);
+  expect(evaluate(FIXED[2].to)).toBe('Costs 7');
+  expect(evaluate('bxl.with({ netOf })`netOf(Price)`')).toBeCloseTo(6.3);
+  expect(evaluate('bxl(jq`.price * 3`)')).toBe(21);
 });
 
 test('its severity follows the indexing stage', () => {

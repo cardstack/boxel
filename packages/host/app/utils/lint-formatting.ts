@@ -1,4 +1,19 @@
-import type { LintResult } from '@cardstack/runtime-common';
+import {
+  RealmPaths,
+  ri,
+  rri,
+  type LintResult,
+} from '@cardstack/runtime-common';
+
+// The name to lint a realm's file under: its path in the realm, which is what
+// lint resolves the file's relative imports against.
+export function lintFilenameOf(url: string, realm: string): string {
+  let paths = new RealmPaths(ri(realm));
+  let id = rri(url);
+  return paths.inRealm(id)
+    ? paths.local(id)
+    : new URL(url).pathname.split('/').pop() || 'input.gts';
+}
 
 export function formatLintIssue(
   message: LintResult['messages'][number],

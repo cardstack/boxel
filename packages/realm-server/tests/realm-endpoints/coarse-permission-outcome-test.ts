@@ -18,6 +18,12 @@ import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/proc
 import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import { ATOMIC_WRITE } from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
 import { LINT } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
+import { SESSION_CREATE } from '@cardstack/runtime-common/realm-procedures/procedures/create-session';
+import { SIGN_CAPTURE_URLS } from '@cardstack/runtime-common/realm-procedures/procedures/sign-capture-urls';
+import {
+  READ_PERMISSIONS,
+  UPDATE_PERMISSIONS,
+} from '@cardstack/runtime-common/realm-procedures/procedures/realm-permissions';
 import {
   WRITE_BINARY,
   WRITE_SOURCE,
@@ -584,6 +590,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             headAsksRead,
             settlesWriteLane,
             admitsOnlyModuleWriters,
+            admitsOnlyOwnWriteReports,
+            vouchesSession,
+            admitsOnlyRuns,
           }) => ({
             method,
             mimeType,
@@ -600,6 +609,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             ...(headAsksRead ? { headAsksRead } : {}),
             ...(settlesWriteLane ? { settlesWriteLane } : {}),
             ...(admitsOnlyModuleWriters ? { admitsOnlyModuleWriters } : {}),
+            ...(admitsOnlyOwnWriteReports ? { admitsOnlyOwnWriteReports } : {}),
+            ...(vouchesSession ? { vouchesSession } : {}),
+            ...(admitsOnlyRuns ? { admitsOnlyRuns } : {}),
           }),
         )
         .sort((a, b) =>
@@ -883,6 +895,43 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    test("the permissions routes take their options and level from the procedures' descriptors", async function (assert) {
+      for (let [method, descriptor] of [
+        ['GET', READ_PERMISSIONS],
+        ['PATCH', UPDATE_PERMISSIONS],
+      ] as const) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter(
+            (route) =>
+              route.method === method && route.path === '/_permissions',
+          );
+        assert.strictEqual(others.length, 0, `one ${method} route`);
+        let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+        assert.strictEqual(mimeType, SupportedMimeType.Permissions);
+        assert.deepEqual(
+          { name, level, options },
+          {
+            name: descriptor.name,
+            level: descriptor.level,
+            options: routeFlagsOf(descriptor.posture),
+          },
+          `${method}: the options are the procedure's posture`,
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}_permissions`, {
+            method,
+            headers: { Accept: SupportedMimeType.Permissions },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          `${method}: the pipeline asks for the procedure's level`,
+        );
+      }
+    });
+
     test("the lint route takes its options and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
@@ -921,6 +970,57 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         'a route that leaves the outcome to the ACL refuses to register as admitting only module writers',
       );
     });
+
+    for (let [label, method, path, mimeType, descriptor] of [
+      [
+        'session',
+        'POST',
+        '/_session',
+        SupportedMimeType.Session,
+        SESSION_CREATE,
+      ],
+      [
+        'capture URL signing',
+        'QUERY',
+        '/_sign-capture-urls',
+        SupportedMimeType.JSON,
+        SIGN_CAPTURE_URLS,
+      ],
+    ] as const) {
+      test(`the ${label} route takes its options and level from the procedure's descriptor`, async function (assert) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter((route) => route.method === method && route.path === path);
+        assert.strictEqual(others.length, 0, 'one route');
+        let {
+          method: _m,
+          mimeType: routeMimeType,
+          path: _p,
+          name,
+          level,
+          ...options
+        } = route;
+        assert.strictEqual(routeMimeType, mimeType);
+        assert.strictEqual(name, descriptor.name, 'name');
+        assert.strictEqual(level, descriptor.level, 'level');
+        assert.deepEqual(
+          options,
+          routeFlagsOf(descriptor.posture),
+          "the options are the procedure's posture",
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}${path.slice(1)}`, {
+            method,
+            headers: { Accept: mimeType },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          "the pipeline asks for the procedure's level",
+        );
+      });
+    }
 
     // The dispatches made on a request's path alone declare descriptors of
     // their own, one per entry mode for the catch-alls, which no router
@@ -1160,6 +1260,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
+          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
@@ -1172,7 +1273,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes, the lint, the automation routes and the hashed stylesheet serve",
+        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes, the lint, the indexing errors report, the automation routes and the hashed stylesheet serve",
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -1213,8 +1314,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSONAPI} /_dependencies`,
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
-          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSONAPI} /_definition`,
+          `GET ${SupportedMimeType.JSONAPI} /_module-definitions`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit-check`,
@@ -1284,6 +1385,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
@@ -1297,7 +1399,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
+        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the report on one write, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
       );
       assert.deepEqual(
         testRealm
@@ -1866,6 +1968,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_info' &&
             route.path !== '/_host-routes' &&
             route.path !== '/_lint' &&
+            route.path !== '/_indexing-errors' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
             route.path !== AUTOMATION_RUN_CARD_ROUTE &&
             route.path !== '/_scoped-css/*',

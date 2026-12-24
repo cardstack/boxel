@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModules`), with what it edits in a module, how it names and places the BXL helpers it exports for shared JavaScript functions, what it never touches, and its read-back check, and the `@boxel-codemod` comments it leaves on what it can't convert (`commentModule`).
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -111,12 +111,16 @@ their defaults:
 
 - **Charge before allocating.** A builtin whose output can dwarf its inputs
   (`*` on strings, `split`, `explode`, `REPT`, `ROMAN`, the padded radix
-  conversions, writes past an array's end, `js_join`) calls
+  conversions, writes past an array's end, `js_join`, `js_split`,
+  `js_spread`, `js_flat`, `js_pad_start`, `js_replace`) calls
   `chargeAllocation` with the output's size before it builds it. Charging
   after would let one call allocate gigabytes and crash the process before
   the check runs. `chargeCreated` checks values the evaluator produced, by
   `sizeOfValue`, which counts a part shared twice as two parts, so a value
   built by doubling a reference is charged at the size `tojson` would see.
+- **Charge case mapping.** A builtin that calls `toUpperCase` or
+  `toLowerCase` on an argument calls `chargeCaseMapping` first: on text that
+  isn't ASCII either one is slow and can make the text longer.
 - **Charge loops inside one builtin.** A builtin that loops over its input,
   or over a count its arguments give, calls `chargeWork` so it spends the
   step budget in proportion: deep comparison, `indices`, the Excel
@@ -527,9 +531,11 @@ the formula as written and `.bxl.helpers` holds each helper's source by key.
 
 ## Static analysis: what a formula reads
 
-`analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
-answers, without running anything, what the definition resolver needs of a
-formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
+`analyzeBxlFormula({ mode, source, with, unreadHelpers, schema })`
+(`src/bxl/analysis/`) answers, without running anything, what the definition
+resolver and lint need of a formula. Both reach it through
+`packages/runtime-common/definition-resolver/formula-reasons.ts`, so they
+reject a formula for the same reasons. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
 `{ mode, source }` by key. `schema` holds the field labels the formula is
 compiled with, so pass it only where `bxl()` gets it as an option. A
 `` bxl`…` `` tag compiles without one: given labels, the analysis would resolve
@@ -543,7 +549,7 @@ a name to a field the running formula doesn't read, and miss the one it does.
 | `returnedReads` | Paths whose value the formula may return, itself or inside what it builds.                                                 |
 | `calls`         | The keys of the helpers the formula reaches, directly or through others.                                                   |
 | `helperCalls`   | For each helper in `with`, the helpers it calls itself.                                                                    |
-| `violations`    | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+| `violations`    | `{ code, message, helper?, name?, span? }` for each reason the formula can't be a computed field.                          |
 
 It follows no path into another definition: `customer.name` is a path, and
 whether `customer` is a link, a list or a query field is for the caller, which
@@ -551,7 +557,8 @@ has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula tests or counts
 is only in `reads`, where `''` is the card itself. One it returns is in
 `returnedReads` too, because whatever takes the result can read everything
-inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+inside it: with `{ as }`, `materializeShape` copies its fields one by one,
+unless it is already an instance of that class.
 
 A computed key that could be a list (`.items[.others]`) reads the value it
 indexes whole, because `access` then searches for the list by comparing
@@ -564,6 +571,22 @@ the code for a `def` that recurses inside one formula or helper. A formula or
 helper that doesn't parse, or a helper that can't join the program, is the only
 violation reported and leaves everything else empty. Recursion leaves the reads
 empty. Beside any other violation the results are filled in.
+
+The ESLint rule `definition-syntax` turns each violation into a message at its
+`span`, offsets into the formula's source, or the helper's when `helper` is
+set. The compiled program has no source positions, so a violation is found by
+matching its `name` against the source's tokens, and gets a span only when
+there are as many matches as violations, and no string with a `\(…)` holds the name. A syntax error's span comes from the
+`position` on `ReadableSyntaxError` or `JqParseError`, which is dropped when the
+source was rewritten before it was read. A wrong place is worse than none, so
+keep both checks when changing either. A new check in the `derive` profile
+needs a `name` on its issue, or its violations are reported at the whole
+formula, and a new code needs a message in the rule and an entry in
+`docs/card-definition-syntax.md`.
+
+Lint has only one module, so it names the helpers imported from others in
+`unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
+here, so a new violation has to hold for every helper the unread one could be.
 
 Past its limits on steps, nesting and paths, the analysis stops and reports the
 whole card as read (`wholeReads: ['']`) beside what it found. A path over 32
@@ -637,6 +660,13 @@ Two rules at that boundary:
   cross-realm symbol, with `globalThis.__cardstackGetFields` as the ambient
   fallback. Keep both bridges working — the symbol is what stays correct when
   several loader universes are alive at once.
+
+`{ as: Money }` copies each object a program outputs into a new `Money`,
+field by field. A value the program read from the card rather than built comes
+back as it is when it is already an instance of the class, so a subclass keeps
+its own fields, or when its field is primitive, such as a `Date`. A primitive
+class is known by `Symbol.for('cardstack-primitive')`, the key card-api marks
+it with.
 
 Excel error sentinels thrown out of a program (`#N/A`, `#DIV/0!`, …) are caught
 at this boundary and surfaced as `null`, so a bad formula leaves a blank field
@@ -742,138 +772,6 @@ stringifying through the getters would read every card the result can
 reach. Browser evaluation through `bxl()` does not use this
 path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
 
-## The evaluation budget the indexer enforces
-
-The pool is the worker's evaluator for the Node indexer.
-
-The Node indexer evaluates a card's computed fields through the
-`BxlEvaluator` interface (`packages/runtime-common/bxl-evaluator.ts`), one
-card per `evaluateCard` and one memo per `beginPass`, and never knows where
-the evaluation runs. The worker supplies `BxlEvaluationPool`
-(`packages/realm-server/lib/bxl-evaluation-pool.ts`), which runs each card on
-one of a pool of worker threads (`bxl-evaluation-thread.ts`) with a per-card
-budget; the host can supply `createInlineBxlEvaluator`, or later a web-worker
-version.
-
-**The pool is a second layer over the runtime limits.** The runtime limits
-above stop a runaway formula on its own thread; the pool also bounds a card's
-total time across its fields, and a heap that the memos of a long pass fill
-rather than one formula. Its tests reach its own budgets by passing
-`runtimeLimits` that switch BXL's off (`UNMETERED` in
-`bxl-evaluation-pool-test.ts`), with formulas such as:
-
-```
-any(range(1e18); . < 0)                       runs for longer than any test, in about 20 MB
-reduce range(0; 40) as $i ([0]; . + .)        40 steps, terabytes of array
-```
-
-So the pool enforces its own budget, by terminating the thread:
-
-| Budget                                | Default  | Over it                                                                             |
-| ------------------------------------- | -------- | ----------------------------------------------------------------------------------- |
-| Compute time per card, `timeBudgetMs` | 1,000 ms | `bxl-time-budget`; the thread is terminated and replaced                            |
-| Heap per thread, `heapLimitMb`        | 128 MB   | One retry on a fresh thread, then `bxl-memory-budget`; each dead thread is replaced |
-
-- **The clock is the thread's own compute.** A card's time is its thread's
-  event-loop active time since the card started
-  (`worker.performance.eventLoopUtilization()`), not wall time. The
-  `LinkedCardReader` runs on the worker's own thread, because it reads the
-  database, and the evaluating thread waits idle for each read, so a slow
-  database never fails a card. A stall on the worker's own thread doesn't
-  either: the budget timer can fire late, but it only checks the thread's
-  active time and waits again for what's left. A wall-clock timer would fail
-  a card that finished in a millisecond whenever the worker stalled past the
-  budget before reading its result. The flip side: a read that never settles
-  holds its card and thread, so the reader bounds its own waits.
-- **Every read is answered, even after its card ended.** The thread's pass
-  keeps a slot for each read it started, and a later card reading the same
-  card awaits that slot. When one read rejects and fails its card while
-  another is in flight, the pool still forwards the second answer; dropping
-  it would leave the next card awaiting it until its budget ran out.
-- **A formula run that outlasts BXL's own `maxMillis`** (250 ms per run by
-  default) also answers `bxl-time-budget`, without costing the thread. The
-  pass rejects for it rather than keeping a `null`, as above, and
-  `isBxlClockLimit` finds it down the `cause` chain by name, since the error
-  class isn't exported.
-- **One card per thread at a time,** so terminating a thread fails only the
-  card that ran out of budget. A thread that dies for any other reason
-  rejects its card, which is a host failure, not a verdict on the card.
-- **The pool samples the heap; V8's limit is only a backstop.** While a thread
-  works, and once after, the pool reads its heap every 5 ms
-  (`worker.getHeapStatistics()`) and terminates it over `heapLimitMb`. Don't
-  go back to `resourceLimits` as the budget. When one allocation overshoots
-  that limit by more than the 16 MB Node adds, V8 aborts the whole process, and
-  whether a formula does so changes back and forth as the limit rises, so a
-  test that passes at one limit says nothing about another. A process started
-  with `--max-old-space-size`, as the deployed workers are, also gives that
-  limit to its threads in place of `resourceLimits`.
-- **A sample counts garbage not yet collected,** so the pool caps the young
-  generation (`maxYoungGenerationSizeMb`), which V8 honours beside
-  `--max-old-space-size`. Without the cap, a formula that appends to a list
-  6,000 times goes over budget holding tens of KB. One that churns through
-  arrays of tens of megabytes still can.
-- **A sample wakes the thread,** which counts against its card's time budget,
-  so a thread that hasn't computed since its last sample isn't sampled.
-- **Some formulas can still abort the process:** a native call that allocates
-  hundreds of megabytes at once, or a runaway during a stall on the worker's
-  own thread. `docs/adr/remediation/064.md` lists the cases.
-- **The memory budget is the thread's heap, not the card's.** V8 can't meter
-  one evaluation's allocation, and the memos of the passes a thread holds
-  live in the same heap and grow with every card a pass reads, so a large
-  pass fills the heap under an ordinary card every few thousand cards. That
-  is why a card that runs a thread out of memory gets one more try on a
-  fresh thread, whose memos are empty, before it answers `bxl-memory-budget`:
-  the runaway runs out alone, and any other card evaluates. The retry waits
-  for a thread that has run no card yet, even when an older thread is idle:
-  that thread's memos may be what filled the heap. Removing the retry, or
-  letting it run on any idle thread, would fail ordinary cards in big passes
-  on the memo's account.
-- **A result is bounded in depth before it leaves the thread.** Cloning a
-  value back to the worker's thread, and serializing it there, recurse on the
-  stack, so a value nested deeper than `MAX_RESULT_DEPTH` (256) becomes an
-  `evaluation-error` for its field. Without the bound, a result too deep to
-  clone arrives as a `messageerror` (the pool's backstop stops the thread and
-  rejects the card), and one just shallower arrives whole and overflows
-  `JSON.stringify` on the worker's thread.
-- **The worker's pool passes no `runtimeLimits`.** Explicit limits force
-  every formula onto the streaming route (see above), which would slow every
-  card. The option exists for the pool's tests.
-- **The codes are stable.** `bxl-time-budget` and `bxl-memory-budget` are
-  what the card's evaluation fails with, and what telemetry and the card's
-  error row carry. Rename one only with every reader of it.
-- **Close a pass in a `finally`.** Its memos live in every thread it touched
-  until it closes, and an unclosed pass's memos eventually fail some innocent
-  card with `bxl-memory-budget`.
-
-**Telemetry** goes to the `boxel:node-index` log channel as JSON lines. A card
-stopped over budget logs one `bxl-over-budget` line with its `definition`,
-`card` URL, `reason`, both budgets, `computedMs`, `queueWaitMs` and
-`evaluationMs`. Every `reportIntervalMs` (60 s) in which anything ran, the pool
-logs a `bxl-pool` summary: `size`, `threads`, `busyThreadsMean` (busy threads
-averaged over the window) and `busyThreadsMax`, `queuedMax`, `queueWaitMs`
-(`p50`, `p95`, `max`), `evaluations`, `restarts`, and `overBudget` as
-`{ definition, reason, count }`. Each card's own `queueWaitMs` and
-`evaluationMs` also come back in its result, for the row's diagnostics. The
-lines carry URLs, definitions, codes, counts and timings, never field values.
-
-Reading them on staging or production layers on `aws-access` and `tail-logs`:
-
-```sh
-# Which cards went over budget in the last day, and why
-packages/observability/scripts/tail-logs.sh --env production --confirm \
-  --service worker --filter '"event":"bxl-over-budget"' --since 1d --no-follow
-
-# Is the pool saturated? A busyThreadsMean near size, or a queueWaitMs p95
-# that grows window over window, means cards wait for a thread
-packages/observability/scripts/tail-logs.sh --env production --confirm \
-  --service worker --filter '"event":"bxl-pool"' --since 1h --no-follow
-```
-
-Group the over-budget lines by `definition` and `reason` to find the formula
-to fix: a definition that keeps going over budget has a formula that won't
-finish on some of its cards, and every such card stays out of the shadow's
-parity until it does.
-
 ## Package conventions
 
 - **Strict layering**: `jqtools/` and `formulajs/` import neither each other nor
@@ -965,12 +863,24 @@ computed field resolves them. Seven rules hold them together:
 The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
-`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
-`js_min/2`, `js_index/2` and `js_join/2`. They reproduce JavaScript's
+`js_le/2`, `js_eq/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
+`js_min/2`, `js_index/2`, `js_join/2`, `js_length/1`, `js_spread/1`,
+`js_flat/2`, `js_sort/1,3`, and the methods in its
+`METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
+`js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_index_of/2,3`,
+`js_starts_with/2,3`, `js_ends_with/2,3`, `js_pad_start/2,3`, `js_replace/3`,
+`js_to_fixed/2`, `js_get_time/1`, `js_to_iso_string/1` and `js_get_utc_…/1` for
+each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
+`js_parse_float/1`, `js_is_nan/1`, `js_is_finite/1`, `js_number_is_nan/1`,
+`js_number_is_finite/1`, `js_to_locale_string/1`, `js_date/1` and
+`js_date_utc/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
-arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, and an array's
-`join(separator)`, coercions included, for the translator that turns
+arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
+and `min`, `v[key]` on a string, array or object, an array's
+`join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
+the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
+and the methods they are named for,
+coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
 prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
@@ -984,6 +894,11 @@ to call them.
   ToPrimitive (`jsPrimitive`) and then apply JavaScript's own operator, so
   ToNumeric, the bigint rules and string comparison by UTF-16 code unit hold
   by construction rather than by reimplementation. Keep new ones that way.
+- `js_eq` is `===`, which converts nothing, so it is the exception to the rule
+  above. jq's `==` agrees with it except on bigints, no two of which `==` finds
+  equal, and on two objects, which JavaScript compares by identity and `js_eq`
+  refuses. The translator uses it only where neither side can be an object,
+  and `==` where one side is a literal.
 - `js_number` is `Number()`, which converts a bigint, while the `Math`
   builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
   does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
@@ -996,6 +911,43 @@ to call them.
   `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body of nothing but
   paths and calls to them stays on the compiled scalar path. An `if`, a
   template literal or a list method sends the body to the streaming evaluator.
+- **A method converts its arguments and calls JavaScript's own.** Add one as a
+  row in `METHODS`, which makes a builtin for each number of arguments it
+  takes. `null` gives `null`, as optional chaining does, and any other value
+  without the method throws. An argument left out is a lower arity, never a
+  `null`: `js_slice(v; 0; null)` is empty, as `v.slice(0, null)` is. So the
+  translator rejects an argument that may be `null` where JavaScript has a
+  default for `undefined`.
+  A row is for a method on a string unless its `on` says a number or a date.
+- **No builtin reads the host's time zone or locale,** because the indexer, the
+  realm server and a viewer's browser don't share one. `js_date` takes a
+  number, a `Date`, or text whose instant the text itself fixes: a date alone,
+  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
+  throws on any other text JavaScript finds a date in, and on a day or second
+  that doesn't exist, such as `2026-02-30`, which engines read differently. It
+  gives an invalid date, as JavaScript does, when the text holds none. The
+  local getters and `toLocaleDateString` have no builtin, and
+  `js_to_locale_string` formats for `en-US` alone.
+- **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
+  and `js_number_is_finite` don't,** as the global functions and `Number`'s
+  differ.
+- **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
+  because the translator doesn't know a value's type. `js_includes` and
+  `js_index_of` refuse to look for an object in an array that holds one, which
+  JavaScript does by identity.
+  `js_length` of an object is its own `length` field.
+- **`js_sort(list; keys; order)` takes a comparator apart.** `keys` holds a
+  list of keys for each element, and `order` says how each key compares,
+  written as the comparator would be over `a` and `b`, such as
+  `"b - a || a.localeCompare(b)"`. Only the orders in `KEY_ORDERS` exist; the
+  string is a name, never evaluated. `localeCompare` uses a pinned `en-US` collator, so a
+  sort gives the same order in the indexer and every browser, and it charges
+  work for each comparison, since collation is far slower than `<`.
+- **A builtin that reads less than all of an argument has a case in
+  `analysis/reads.ts`.** Any other is taken to read its arguments whole, and a
+  list of cards read whole taints the field when their type has a query field.
+  `js_length`, `js_slice`, `js_includes`, `js_index_of`, `js_spread`,
+  `js_flat` and `js_sort` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
   `String()` or `join` on them, so the Date refusal reaches a Date nested in
   an array. `String([date])` would quietly give the host-zone string, and a coverage
@@ -1025,9 +977,10 @@ to call them.
   whose value such a read reached (`undefinedReads`), and row parity
   (`compareIndexResults` in `runtime-common/index-runner/`) codes a
   difference there `undefined-read` when it has the shape this divergence
-  gives: `null` where BXL has a number, `"undefined"` where BXL printed
-  `"null"`, `false` where BXL's comparison was true, or absent where BXL
-  returned `null`. Any other difference at that field is still a mismatch.
+  gives: `null` where BXL has a number, text that prints `"undefined"` for
+  BXL's `"null"` or `"NaN"` for its number, `false` where BXL's comparison was
+  true, or absent where BXL returned `null`. Any other difference at that
+  field is still a mismatch.
   That includes a comparison feeding a condition: with `stock` omitted,
   `stock <= 0 ? "Out" : "In"` is `"In"` in JavaScript and `"Out"` in BXL. So
   a shadow mismatch on a field that read an omitted field or an empty link
@@ -1047,6 +1000,9 @@ with stable reason codes. The shadow and the codemod share it, and the
 codemod's comments and the shadow's backlog are made of its codes.
 A shared JavaScript helper a body calls becomes a BXL `def` passed with
 `bxl.with` (`translator/helpers.ts`).
+The definition resolver (`definition-resolver/formulas.ts`) runs the translator
+on each JavaScript body outside the base realm, and analyzes and stores the
+result as it does an authored formula.
 [`references/translator-reasons.md`](references/translator-reasons.md) lists
 every code, what it means and the path to translating it, and the places a
 translation can still differ from the JavaScript. Its tests
@@ -1058,8 +1014,133 @@ Every translated read of a card field is a path from `.`, so `.` has to stay
 the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
-reads through `$card`, bound before the `reduce`. A new form that changes `.`
-needs the same treatment, or its card reads silently read something else.
+reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
+translation of `this.constructor.displayName`, reads the card from `.` too, so
+there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
+same treatment, or its card reads silently read something else.
+
+## The codemod core
+
+`convertModules` in `packages/runtime-common/codemod/convert-module.ts` takes
+the IR and authored source of some modules and gives back each one's source
+with every JavaScript `computeVia` the translator can express written as
+``bxl(jq`…`)``, or ``bxl.with({ … })(jq`…`)`` when it calls shared helpers. It
+calls the same `HelperTranslator` as everything else that translates, so what
+it writes is what the shadow measured. It reads and writes no files.
+
+- **It finds bodies from the module IR.** Each field whose `computeVia` is a
+  `js-compute` marker is one, and the marker's span is the text it replaces.
+  A method's span includes its key, so `computeVia() { … }` becomes
+  ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
+  formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
+  which is about the JavaScript.
+- **It writes a compound value's class as the module does.** A formula with an
+  `as` becomes ``bxl(jq`…`, { as: Money })``, by the class's local or
+  imported name, and that import stays.
+- **It exports a BXL helper for each JavaScript helper a formula needs,** as
+  `helper_<name>` in the module that declares the function (naming is the
+  translator's, see [Shared
+  helpers](references/translator-reasons.md#shared-helpers)). The helper goes
+  right after the function, or above the first card in the module that uses it
+  when the function is below that card. `bxl.with` reads a helper while the
+  class is being defined, so a helper below the card would fail to load.
+- **The JavaScript function stays** unless the module doesn't export it and
+  nothing but converted code uses it; then the helper takes its place, comments
+  included, except a directive to a tool. One whose helper the module has
+  already goes too, unless it has comments, which would be lost. An exported
+  function always stays, because no module can tell which realms import it.
+- **A `sort` comparator gets no helper,** because the formula holds the keys it
+  compares. Helpers that a key calls are exported as any other is, and the
+  comparator itself goes or stays by the rule above.
+- **A function that stays and its helper are two copies.** A comment above the
+  helper names the function and says to change both together. Fields already
+  converted don't follow a later edit to the function alone, and the next run
+  leaves the old helper as it is and adds `helper_<name>_2` for the fields it
+  converts then.
+- **A formula or helper holds its own copy of each constant it reads.** The
+  codemod removes the import of a constant that nothing else in the module
+  uses, and never a constant the module declares. Fields already converted
+  don't follow a later edit to the constant.
+- **Two modules can export the same helper name,** when each has a function of
+  that name. The codemod imports a helper from the module that declares it, so
+  nothing it writes breaks. A barrel that has `export *` from both does get a
+  type error, TS2308, though it still loads. Rename one of the functions before
+  converting, or name the barrel's exports.
+- **A helper's module can be another module, or in another realm.** The result
+  has a conversion for every module passed in and for every other module that
+  needs a helper added. `realm` is what the caller's `realmOf` gave, and
+  `needs` lists the modules to write before this one. A realm that the caller's
+  `canWrite` is false for gets no helpers, though those it has already are used.
+  The translator's lookup still has to give that realm's modules, as it does
+  every module it can read: an import cycle through a module it can't give goes
+  unseen, and the converted card may then fail to load.
+- **It imports a helper from the module that declares it,** never through a
+  re-export, since `export { fmt } from './text'` doesn't pass `helper_fmt` on.
+  The specifier joins the ones the author wrote along the way.
+- **It edits imports.** It reuses the module's bindings of what the formulas
+  use, aliased or through a namespace, and otherwise adds them to the module's
+  import from the same place or writes a new one, as `bxl2` or `jq2` when the
+  name is taken, or when a class expression that holds a converted field has it
+  as its own name. It removes an imported name, types included, when only what
+  it replaced used it. A name that appears anywhere in a template counts as
+  used, and one with a comment beside it in the import list stays, as does a
+  whole import with a comment in it or after it on its line.
+- **It never touches anything else:** other comments, formatting, templates,
+  methods, functions that code it leaves still uses, or a `computeVia` it can't
+  convert. It doesn't run a formatter.
+- **It converts field by field.** `left` lists each field that is still
+  JavaScript, and `why`: `rejected`, with the translator's reasons;
+  `realm-not-writable`, for a field that needs a helper added to a realm
+  `canWrite` is false for; `import-cycle`; `class-name-hidden`, for a
+  compound value whose class has the name of a class expression around the
+  field, so the formula can't name it; `read-back-failed`;
+  `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
+  failed its read-back.
+- **`import-cycle` is a field whose helper's module imports the card's module
+  back,** directly or through others. A JavaScript helper is only called later,
+  so the cycle did no harm, but when the helper's module loads first the card's
+  class runs before the BXL helper exists and the module throws. Move the
+  function to a module that doesn't import the card, and it converts.
+- **It reads its output back.** The result is parsed again, and each converted
+  field, with its `{ as }` class, and each added helper must be exactly what
+  the translator gave. If one
+  isn't, it returns the authored source: that field is `read-back-failed` and
+  the others it would have converted are `module-unchanged`. A
+  `read-back-failed` is a bug in the codemod or the parser, never in the card.
+- **A second run converts nothing more,** since a converted field is no longer
+  a `js-compute` marker. The exception is an `import-cycle` field: a conversion
+  can remove the import that made the cycle, and the next run then converts it.
+  A `HelperTranslator` keeps the modules it reads, so use a new one after
+  writing a module.
+
+Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
+them compiles and loads a module before and after conversion, as the browser
+does, and compares what its fields compute.
+
+### The comments it leaves
+
+`commentModule` in `codemod/comment-module.ts` takes a module and the reasons
+that are in its own source, and writes a comment above the class member, class,
+helper or other top-level statement that holds each one.
+
+- **The caller gathers the reasons,** from the resolver, the parser's markers
+  and `convertModules`' `left`, after converting. Their spans are offsets into
+  the source it passes. A reason in another module goes to that module's call,
+  so a card rejected only for a helper elsewhere gets no comment. A field left
+  with `import-cycle` gives a reason of that name at its own span, because only
+  the card's author can move the function.
+- **`reason-messages.ts` holds one message for each code** the parser, the
+  resolver and the translator give, and for `import-cycle`, with the link to its
+  entry in `docs/card-definition-syntax.md`. `import-cycle` and a code only the
+  translator gives link to `js-compute`.
+- **A comment is a block that starts with `@boxel-codemod`.** Each run removes
+  every one and writes those its reasons call for, so none is stale or
+  repeated, and a run with no reasons leaves none. The author's comments are
+  never touched. One comment covers all the reasons of its member.
+- **It goes above directives** such as `// eslint-disable-next-line`, which
+  apply to the line after them.
+
+Its tests are in `realm-server/tests/comment-module-test.ts`, and need no stack.
 
 ## Key files
 
@@ -1077,9 +1158,6 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
 - `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
 - `src/bxl/bridge/card-input-native.ts` — the card-input builtins
-- From the repo root, `packages/runtime-common/bxl-evaluator.ts` and
-  `packages/realm-server/lib/bxl-evaluation-pool.ts` — the indexer's
-  evaluator interface and the worker's budgeted thread pool
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),

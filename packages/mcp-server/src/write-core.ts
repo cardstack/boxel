@@ -71,6 +71,42 @@ export interface SavedFile {
   contentVersion?: string;
   // The path the call asked for, where the realm chose the path itself.
   requested?: string;
+  // The fields sent for this card that its type doesn't declare, which the
+  // realm left out of what it saved: attributes by path (`address.stret`),
+  // relationships by field. At most 100 of each; `droppedFieldsTruncated` is
+  // set when more were left out than they name.
+  droppedAttributes?: string[];
+  droppedRelationships?: string[];
+  droppedFieldsTruncated?: true;
+}
+
+// The dropped fields an `/_operations` write result reports in its `meta`, as
+// a saved card carries them.
+export function droppedFieldsOf(
+  meta: unknown,
+): Pick<
+  SavedFile,
+  'droppedAttributes' | 'droppedRelationships' | 'droppedFieldsTruncated'
+> {
+  let names = (value: unknown) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((name) => typeof name === 'string')
+      ? (value as string[])
+      : undefined;
+  let record =
+    typeof meta === 'object' && meta !== null
+      ? (meta as Record<string, unknown>)
+      : {};
+  let droppedAttributes = names(record.droppedAttributes);
+  let droppedRelationships = names(record.droppedRelationships);
+  return {
+    ...(droppedAttributes ? { droppedAttributes } : {}),
+    ...(droppedRelationships ? { droppedRelationships } : {}),
+    ...(record.droppedFieldsTruncated === true
+      ? { droppedFieldsTruncated: true as const }
+      : {}),
+  };
 }
 
 export interface WriteRequest {
@@ -88,8 +124,10 @@ export interface WriteRequest {
   ): Promise<
     Outcome<SavedFile[] | SaveAnswer> | { nothingWritten: RealmRefusal }
   >;
-  // What the tool adds to a saved write's answer, if anything.
-  extra?: AnswerExtra;
+  // What the tool adds to a saved write's answer, if anything, read once the
+  // write's check has ended, so a tool can learn it from the realm while the
+  // check runs. It never throws.
+  extra?(): Promise<AnswerExtra | undefined>;
   // What the model is told when the save's outcome isn't known, in place of
   // `UNKNOWN_NEXT`, read once the save has ended, for a tool whose save may
   // land somewhere reading the target won't find.
@@ -110,11 +148,13 @@ export interface SaveAnswer {
 
 // Fields a tool adds to a saved write's answer, placed before the check's
 // findings: `fields`, or, where they and every finding don't fit the size
-// limit together, the list `ifTooLarge.list` of `ifTooLarge.items`, with
-// `ifTooLarge.next` added to what the model is told. That list keeps as many
-// of its first items as fit beside every finding, and says how many it has
-// in all, as `<list>Count`, when it is cut, so the saved write always
-// answers. The findings come first, since the model can read the rest back.
+// limit together, the list `ifTooLarge.list` with `ifTooLarge.next` added to
+// what the model is told. That list keeps as many of its first items in full
+// (as `fields` holds them) as fit, and the rest in their short form
+// (`ifTooLarge.items`, one for each); where even the short forms don't all
+// fit, it keeps as many of its first short forms as fit, and says how many
+// it has in all, as `<list>Count`, so the saved write always answers. The
+// findings come first, since the model can read the rest back.
 export interface AnswerExtra {
   fields: Record<string, unknown>;
   ifTooLarge: { list: string; items: readonly unknown[]; next: string };
@@ -129,13 +169,24 @@ export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
     'Re-read; if you were retrying, your earlier attempt may have landed.',
 };
 
+// What the model is told, after how the check went, when the realm left out
+// fields a saved card's type doesn't declare. After it, because the check's
+// own `next` may say not to write yet.
+export const DROPPED_NEXT =
+  "Some fields weren't saved because the card's type doesn't declare them " +
+  '(`droppedAttributes` and `droppedRelationships` on each card; ' +
+  '`droppedFieldsTruncated` means more were left out than are named). ' +
+  'Once the ' +
+  'check is done, read `boxel_card_schema` for the type and set the right ' +
+  'fields with `boxel_update_cards`.';
+
 // What the model is told when the write may or may not have been saved (ADR
 // 070 §1.5).
 export const UNKNOWN_NEXT =
   'Read the target before retrying; the write may have landed.';
 
 // What the model is told when the caller may write the workspace but not
-// read its indexing errors, as a caller a realm policy admits may not.
+// read its indexing errors, as a token whose scopes stop short of it may not.
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
 
@@ -278,6 +329,11 @@ export async function saveThenCheck<C extends McpCaller>(
       ...checkReport(checked, budgetMs, indexWaitMs),
     };
   }
+  if (
+    saved.some((file) => file.droppedAttributes || file.droppedRelationships)
+  ) {
+    check.next = `${check.next} ${DROPPED_NEXT}`;
+  }
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
@@ -310,16 +366,27 @@ export async function saveThenCheck<C extends McpCaller>(
     report.truncated = true;
   }
   let bounded = boundedSaved(saved, base, limits.resultBytes, report);
+  let extra = await request.extra?.();
   let answer: Record<string, unknown> = {
     ...bounded,
     ...base,
-    ...request.extra?.fields,
+    ...extra?.fields,
   };
   if (
-    request.extra &&
+    extra &&
     jsonBytes({ ...answer, ...(errors ? { errors } : {}) }) > limits.resultBytes
   ) {
-    let { list, items, next } = request.extra.ifTooLarge;
+    let { list, items, next } = extra.ifTooLarge;
+    let full = extra.fields[list] as readonly unknown[];
+    let fits = (candidate: Record<string, unknown>) =>
+      jsonBytes({ ...candidate, ...(errors ? { errors } : {}) }) <=
+      limits.resultBytes;
+    let withFull = (count: number) => ({
+      ...bounded,
+      ...base,
+      next: base.next + next,
+      [list]: [...full.slice(0, count), ...items.slice(count)],
+    });
     let withItems = (count: number) => ({
       ...bounded,
       ...base,
@@ -327,16 +394,17 @@ export async function saveThenCheck<C extends McpCaller>(
       [list]: items.slice(0, count),
       ...(count < items.length ? { [`${list}Count`]: items.length } : {}),
     });
-    let count = longestFitting(
-      items.length,
-      (count) =>
-        jsonBytes({ ...withItems(count), ...(errors ? { errors } : {}) }) <=
-        limits.resultBytes,
-    );
-    if (count < items.length) {
+    if (fits(withFull(0))) {
+      answer = withFull(
+        longestFitting(items.length, (count) => fits(withFull(count))),
+      );
+    } else {
+      let count = longestFitting(items.length, (count) =>
+        fits(withItems(count)),
+      );
       report.truncated = true;
+      answer = withItems(count);
     }
-    answer = withItems(count);
   }
   return errors
     ? boundedResult({ ...answer, errors }, 'errors', report, limits)
@@ -502,11 +570,9 @@ export function writeURLRefusal(
     );
     return (
       (root !== undefined && (segments[0] ?? '').startsWith('_')) ||
-      segments.some(
-        (segment) =>
-          segment === '.' ||
-          segment === '..' ||
-          REFUSED_FOLDERS.includes(segment),
+      segments.some((segment) => segment === '.' || segment === '..') ||
+      decodedSegments(reading.pathname).some((segment) =>
+        REFUSED_FOLDERS.includes(segment),
       )
     );
   });
@@ -539,22 +605,23 @@ function pathProblem(path: string): string | undefined {
 }
 
 // Whether a reading of a file's URL leaves the workspace, or names a path in
-// it that no write names (a dot segment an escape left behind included).
+// it that no write names: a folder, or a dot segment an escape left behind.
+// `.history/` and `.git/` are refused anywhere in the URL, the workspace's
+// own URL included.
 function outsideOrRefused(reading: URL, root: URL): boolean {
   if (
     reading.origin !== root.origin ||
-    !reading.pathname.startsWith(root.pathname)
+    !reading.pathname.startsWith(root.pathname) ||
+    reading.pathname.endsWith('/')
   ) {
     return true;
   }
   let segments = decodedSegments(reading.pathname.slice(root.pathname.length));
   return (
     segments[0].startsWith('_') ||
-    segments.some(
-      (segment) =>
-        segment === '.' ||
-        segment === '..' ||
-        REFUSED_FOLDERS.includes(segment),
+    segments.some((segment) => segment === '.' || segment === '..') ||
+    decodedSegments(reading.pathname).some((segment) =>
+      REFUSED_FOLDERS.includes(segment),
     )
   );
 }
