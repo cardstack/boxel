@@ -1,13 +1,13 @@
 // Whether writes to one workspace indexed cleanly, and what the model does
 // next.
 //
-// Each write is asked about on its own, through `RealmAccess.indexingErrors`
-// with the write's id as `touchedBy`: the realm finds the write's index jobs,
-// waits on them for at most `waitMs` whichever replica took the write, and
-// answers how they went, with the findings on every row they rewrote, the
-// write's dependents included (`meta.write`). A write whose indexing takes more
+// The writes are asked about together, in one `RealmAccess.indexingErrors`
+// call with their ids as `touchedBy`: the realm finds each write's index jobs,
+// waits on them for at most `waitMs` whichever replica took the writes, and
+// answers how each went (`meta.writes`), with the findings on every row they
+// rewrote, the writes' dependents included. A write whose indexing takes more
 // index jobs than one report follows is answered for the part it followed
-// (`complete: false`). The writes are asked about at once, within one budget.
+// (`complete: false`).
 
 import {
   isRealmRefusal,
@@ -87,10 +87,6 @@ export interface WriteCheck {
   deep?: DeepCheck;
 }
 
-// The rows a write's indexing rewrote (`indexedURLs`), kept apart from the
-// answer, so a deep check knows which modules to load.
-type CheckedWithRows = WriteCheck & { rows?: string[] };
-
 type NextKey = CheckResult | CheckCause;
 
 // What the model is told to do next, for one write, by check or cause.
@@ -144,7 +140,7 @@ export const CHECK_NEXT_MANY: Record<NextKey, string> = {
     'to confirm.',
 };
 
-// The longest wait the realm takes for one write (its `waitMs` cap), and the
+// The longest wait the realm takes for the writes (its `waitMs` cap), and the
 // time kept back from the budget for the realm's own queries and the answer.
 export const MAX_WRITE_WAIT_MS = 50_000;
 export const WAIT_MARGIN_MS = 1_000;
@@ -166,6 +162,9 @@ export const MAX_DEEP_MODULES = 5;
 // The files a deep check loads: the realm's modules, by extension.
 const MODULE_EXTENSION = /\.(gts|gjs|ts|js)$/;
 
+// The outcomes of a write whose indexing rewrote rows a deep check loads.
+const INDEXED_OUTCOMES: unknown[] = ['clean', 'errors', 'incomplete'];
+
 // The writes `writeIds` made to `workspace`, checked within `budgetMs`: a
 // write not indexed by then is `pending`. With `deep`, each module among the
 // rows the writes' indexing rewrote is then loaded within what is left of the
@@ -178,22 +177,48 @@ export async function checkWrites<C extends McpCaller>(
   { budgetMs, deep = false }: { budgetMs: number; deep?: boolean },
 ): Promise<WriteCheck | RealmRefusal> {
   let deadline = Date.now() + budgetMs;
+  let waitMs = Math.max(
+    0,
+    Math.min(MAX_WRITE_WAIT_MS, Math.floor(budgetMs - WAIT_MARGIN_MS)),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = new Promise<typeof STOPPED>((resolve) => {
     timer = setTimeout(() => resolve(STOPPED), Math.max(0, budgetMs));
   });
   try {
-    let checked = await Promise.all(
-      writeIds.map((writeId) =>
-        checkOne(access, caller, workspace, writeId, deadline, stopped),
+    // The in-process call can't be stopped, so the check stops waiting for it.
+    let answer = await Promise.race([
+      access.indexingErrors(
+        { realm: workspace, touchedBy: [...writeIds], waitMs },
+        caller,
       ),
-    );
-    let refusal = checked.find(isRealmRefusal);
-    if (refusal) {
-      return refusal;
+      stopped,
+    ]);
+    // A realm that answers past the budget answers for every write at once,
+    // so every write reads `pending`, those it had settled included. The
+    // realm's wait ends `WAIT_MARGIN_MS` before the budget does.
+    if (answer === STOPPED) {
+      return combinedChecks(
+        writeIds.map((writeId) => ({ writeId, checks: 'pending' })),
+      );
     }
-    let checks = checked as CheckedWithRows[];
-    let combined = combinedChecks(checks);
+    if (isRealmRefusal(answer)) {
+      return answer;
+    }
+    // Without reports on the writes, `data` is not known to be theirs.
+    if (!Array.isArray(answer.meta?.writes)) {
+      return combinedChecks(
+        writeIds.map((writeId) => ({ writeId, checks: 'unavailable' })),
+      );
+    }
+    let written = answer.meta.writes as WriteReport[];
+    let reports = writeIds.map((writeId) =>
+      written.find((report) => report?.touchedBy === writeId),
+    );
+    let combined = combinedChecks(
+      writeIds.map((writeId, i) => checkOne(writeId, reports[i])),
+      Array.isArray(answer.data) ? answer.data : [],
+    );
     // A write still indexing is checked again, deep included, so nothing is
     // loaded until every write has finished. A write whose indexing never
     // started has no modules to load and holds up no other write's.
@@ -210,10 +235,15 @@ export async function checkWrites<C extends McpCaller>(
       caller,
       [
         ...new Set(
-          checks.flatMap((check) =>
-            (check.rows ?? []).filter((url) =>
-              MODULE_EXTENSION.test(new URL(url).pathname),
-            ),
+          reports.flatMap((report) =>
+            INDEXED_OUTCOMES.includes(report?.outcome) &&
+            Array.isArray(report?.indexedURLs)
+              ? report.indexedURLs.filter(
+                  (url): url is string =>
+                    typeof url === 'string' &&
+                    MODULE_EXTENSION.test(new URL(url).pathname),
+                )
+              : [],
           ),
         ),
       ],
@@ -346,10 +376,13 @@ export function checkReport(
   };
 }
 
-// Several checks as one: every write, the worst check with its `next`, and
-// each finding once (a dependent two writes both broke is one finding).
-function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
-  let writes = checks.flatMap((check) => check.writes);
+// The writes' checks as one: every write, the worst check with its `next`,
+// and the findings on what the writes rewrote, which the realm lists once
+// each (a dependent two writes both broke is one finding).
+function combinedChecks(
+  writes: CheckedWrite[],
+  findings: JsonApiResource[] = [],
+): WriteCheck {
   let worst =
     CHECK_RESULTS.find((result) =>
       writes.some((write) => write.checks === result),
@@ -360,12 +393,6 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
     cause && worstWrites.every((write) => write.cause === cause)
       ? cause
       : worst;
-  let errors = new Map<string, JsonApiResource>();
-  for (let check of checks) {
-    for (let finding of check.errors ?? []) {
-      errors.set(JSON.stringify([finding.type, finding.id]), finding);
-    }
-  }
   let partial =
     worst === 'errors' && worstWrites.some((write) => write.complete === false);
   return {
@@ -375,7 +402,7 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
         write.complete !== false,
     ),
     checks: worst,
-    ...(errors.size > 0 ? { errors: [...errors.values()] } : {}),
+    ...(findings.length > 0 ? { errors: findings } : {}),
     next:
       (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key] +
       (partial ? CHECK_NEXT_PARTIAL : ''),
@@ -417,89 +444,46 @@ function rendererFailed(error: ModuleError | undefined): boolean {
   );
 }
 
-// The realm's report on one write (`meta.write`). The connector can't import
-// the realm's types (ADR 057 §1.1), so it reads the report as data.
+// The realm's report on one write (an entry of `meta.writes`). The connector
+// can't import the realm's types (ADR 057 §1.1), so it reads the report as
+// data.
 interface WriteReport {
+  touchedBy?: unknown;
   outcome?: unknown;
   failure?: unknown;
   complete?: unknown;
   indexedURLs?: unknown;
 }
 
-async function checkOne<C extends McpCaller>(
-  access: RealmAccess<C>,
-  caller: C,
-  workspace: string,
+// The check of the write `writeId`, from the realm's report on it.
+function checkOne(
   writeId: string,
-  deadline: number,
-  stopped: Promise<typeof STOPPED>,
-): Promise<CheckedWithRows | RealmRefusal> {
-  let waitMs = Math.max(
-    0,
-    Math.min(
-      MAX_WRITE_WAIT_MS,
-      Math.floor(deadline - Date.now() - WAIT_MARGIN_MS),
-    ),
-  );
-  let one = (
-    write: Omit<CheckedWrite, 'writeId'>,
-    findings: JsonApiResource[] = [],
-  ) =>
-    combinedChecks([
-      {
-        indexed: false,
-        checks: write.checks,
-        ...(findings.length > 0 ? { errors: findings } : {}),
-        next: '',
-        writes: [{ writeId, ...write }],
-      },
-    ]);
-  // The in-process call can't be stopped, so the check stops waiting for it.
-  let answer = await Promise.race([
-    access.indexingErrors(
-      { realm: workspace, touchedBy: writeId, waitMs },
-      caller,
-    ),
-    stopped,
-  ]);
-  if (answer === STOPPED) {
-    return one({ checks: 'pending' });
-  }
-  if (isRealmRefusal(answer)) {
-    return answer;
-  }
-  let report = answer.meta?.write as WriteReport | undefined;
-  let rows = Array.isArray(report?.indexedURLs)
-    ? report.indexedURLs.filter((url): url is string => typeof url === 'string')
-    : [];
+  report: WriteReport | undefined,
+): CheckedWrite {
   switch (report?.outcome) {
     case 'clean':
-      return { ...one({ checks: 'ok' }), rows };
+      return { writeId, checks: 'ok' };
     case 'errors':
       return {
-        ...one(
-          {
-            checks: 'errors',
-            ...(report.complete === false ? { complete: false as const } : {}),
-          },
-          Array.isArray(answer.data) ? answer.data : [],
-        ),
-        rows,
+        writeId,
+        checks: 'errors',
+        ...(report.complete === false ? { complete: false as const } : {}),
       };
     case 'incomplete':
-      return { ...one({ checks: 'incomplete' }), rows };
+      return { writeId, checks: 'incomplete' };
     case 'pending':
-      return one({ checks: 'pending' });
+      return { writeId, checks: 'pending' };
     case 'no-index-pass':
-      return one({ checks: 'pending', cause: 'not-started' });
+      return { writeId, checks: 'pending', cause: 'not-started' };
     case 'index-failed':
-      return one({
+      return {
+        writeId,
         checks: 'index-failed',
         ...(typeof report.failure === 'string'
           ? { failure: report.failure }
           : {}),
-      });
+      };
     default:
-      return one({ checks: 'unavailable' });
+      return { writeId, checks: 'unavailable' };
   }
 }

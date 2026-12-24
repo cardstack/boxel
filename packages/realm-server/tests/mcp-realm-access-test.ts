@@ -1836,6 +1836,9 @@ module(basename(import.meta.filename), function (hooks) {
       'empty-lint-source': 'invalid-input',
       'connect-session-dead': 'authentication-required',
       'render-credential-unavailable': 'render-credential-unavailable',
+      'not-a-run': 'forbidden',
+      'invalid-automation-query': 'invalid-input',
+      'run-refused': 'not-found',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (
@@ -1845,7 +1848,8 @@ module(basename(import.meta.filename), function (hooks) {
             ? { code, retryAfterSeconds: 5 }
             : code === 'operation-refused' ||
                 code === 'operations-refused' ||
-                code === 'invalid-capability-check'
+                code === 'invalid-capability-check' ||
+                code === 'run-refused'
               ? { code, error: operationError(404, 'unknown-operation') }
               : code === 'card-write-refused'
                 ? {

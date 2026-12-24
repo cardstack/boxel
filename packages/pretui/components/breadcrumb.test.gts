@@ -5,7 +5,8 @@
 // not applied).
 import { module, test } from 'qunit';
 import { on } from '@ember/modifier';
-import { click, render } from '@ember/test-helpers';
+import { click, render, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Breadcrumb } from './breadcrumb';
 import type { CrumbSpec } from './breadcrumb';
@@ -125,5 +126,30 @@ module('Pretui | components/breadcrumb', function (hooks) {
     assert.strictEqual(selected, 0, 'no modified click reaches @onSelect');
     await click(link);
     assert.strictEqual(selected, 1, 'a plain click does');
+  });
+
+  test('focus stays on its crumb when @items is replaced', async function (assert) {
+    const ITEMS: CrumbSpec[] = [
+      { label: 'Realm', href: '#realm' },
+      { label: 'Suppliers', href: '#suppliers' },
+      { label: 'Wuyi Origins' },
+    ];
+    class State {
+      @tracked items = ITEMS;
+    }
+    let state = new State();
+    await render(<template><Breadcrumb @items={{state.items}} /></template>);
+    let focused = q('[data-test-pretui-breadcrumb-item="1"] a');
+    focused.focus();
+
+    state.items = ITEMS.map((item) => ({ ...item, label: `${item.label}!` }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the same places in new objects');
+    assert.dom(focused).hasText('Suppliers!', 'which shows its new label');
+
+    state.items = [{ label: 'Home', href: '#home' }, { label: 'Folder' }, ...ITEMS.slice(1), { label: 'Folder' }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the trail changed around it');
+    assert.deepEqual(texts('[data-test-pretui-breadcrumb-label]'), ['Home', 'Folder', 'Suppliers', 'Wuyi Origins', 'Folder']);
   });
 });

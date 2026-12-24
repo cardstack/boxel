@@ -1,11 +1,11 @@
 // `boxel_check`: whether writes to one workspace indexed cleanly. A thin
 // wrapper over `RealmAccess.indexingErrors` (ADR 057 §1.1), through
-// `checkWrites`: the realm finds each write's indexing by its writeId and
-// reports how it went, the write's dependents included, and the tool passes
-// that on, or the realm's refusal (ADR 057 §1.2). With `deep`, it also loads
-// each module the writes' indexing rewrote through `RealmAccess.prerenderModule`.
-// The call names the workspace with the writeIds, so the connector keeps
-// nothing between calls (ADR 057 §1.8).
+// `checkWrites`: in one call, the realm finds each write's indexing by its
+// writeId and reports how it went, the write's dependents included, and the
+// tool passes that on, or the realm's refusal (ADR 057 §1.2). With `deep`, it
+// also loads each module the writes' indexing rewrote through
+// `RealmAccess.prerenderModule`. The call names the workspace with the
+// writeIds, so the connector keeps nothing between calls (ADR 057 §1.8).
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpTool } from '../types.ts';
@@ -20,8 +20,8 @@ export const CHECK_TOOL_NAME = 'boxel_check';
 // The time a call checks within, for all its writes together.
 export const CHECK_BUDGET_MS = 30_000;
 
-// The most writes one call checks, each asked about at once under the call's
-// one token (ADR 057 §1.8).
+// The most writes one call checks: the most one report of the realm is on
+// (ADR 057 §1.8).
 export const MAX_CHECKED_WRITES = 20;
 
 const BUDGET_SECONDS = CHECK_BUDGET_MS / 1000;
