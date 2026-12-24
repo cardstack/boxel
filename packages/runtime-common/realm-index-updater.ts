@@ -157,8 +157,8 @@ type IncrementalPass = PendingPass & {
   // The changed modules' URLs without their extensions, the way a card's
   // index row names the modules it was built from.
   changedModuleHrefs?: string[];
-  // Whether the pass is queued below the user-initiated tier, where it can
-  // wait behind a backlog for hours, so no write waits for it to settle.
+  // Whether the pass is queued at the system tier, where it can wait behind a
+  // backlog for hours, so no write waits for it to settle.
   background?: boolean;
   // This process's count of incremental passes when the pass registered, so
   // a gate can tell the passes registered after some read from the ones it
@@ -831,7 +831,7 @@ export class RealmIndexUpdater {
     let priority = opts?.priority ?? userInitiatedPriority;
     let pendingPass: IncrementalPass = {
       jobType: 'incremental-index',
-      ...(priority < userInitiatedPriority ? { background: true } : {}),
+      ...(priority <= systemInitiatedPriority ? { background: true } : {}),
       registeredAt: Date.now(),
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
