@@ -9,8 +9,8 @@ const { currentHelperNames } = require('../utils/helper-names');
 // What to say about each reason code this rule reports: those the module IR
 // parser gives (`unreadReasons` in
 // `packages/runtime-common/module-ir/types.ts`), then those
-// `definitionProblems` finds, which are the resolver's. The tests fail when a
-// code is missing here or has no entry in the reference.
+// `definitionProblems` finds in names, which are the resolver's. The tests fail
+// when a code is missing here or has no entry in the reference.
 const REASONS = {
   'non-literal-extends':
     '`extends` must name a class: one you import, one in this module, or a member of a namespace import.',
@@ -53,6 +53,35 @@ const REASONS = {
     "The platform has no serializer named '{{name}}'. Use one from the reference's list, or remove the line to store the value as it is.",
   'with-key-mismatch':
     "The key `{{key}}` differs from its helper's `def` name. Pass the helper as `{{defName}}`, and call it by that name in the formula.",
+};
+
+// The same for the codes `definitionProblems` gives for what a formula says.
+const FORMULA_REASONS = {
+  'bxl-syntax': "This isn't valid BXL: {{detail}}.",
+  'helper-not-one-def':
+    'A helper passed to `bxl.with` must be an `fx` or `jq` literal that holds one `def` and nothing after it.',
+  'helper-shadows-builtin':
+    'This helper has the name of a BXL function. Use that function, or rename the helper.',
+  'recursive-helper':
+    "A helper can't call itself, directly or through others: {{detail}}.",
+  'unknown-helper':
+    "{{call}} isn't a BXL function or a helper passed to `bxl.with`, or gets the wrong number of arguments. A field is written `Price` or `.price`.",
+  'derive-call-banned':
+    "A computed field can't call `{{name}}`. Its value may depend only on the card and the cards it links to.",
+  'derive-context-banned':
+    "A computed field can't read `{{name}}`. Its value may depend only on the card and the cards it links to.",
+  'derive-try-banned':
+    "A computed field can't use `try`. Use `?` instead, as in `(.raw | tonumber?) // 0`.",
+  'derive-assignment-banned':
+    "A computed field can't assign with `{{name}}`. Return the new value instead.",
+  'derive-recursive-descent-banned':
+    "A computed field can't use `..`. Name the fields it reads.",
+  'derive-control-flow-banned':
+    "A computed field can't use `label` or `break`. Collect the matches in a list and take the first.",
+  'derive-format-banned':
+    "A computed field can't use the format `{{name}}`. Use a function instead, such as `join` or `tojson`.",
+  'derive-def-recursive':
+    "A `def` inside a formula or a helper can't call itself. Use `range`, `reduce` or `map`.",
 };
 
 // The parser is TypeScript, so it is loaded when the rule first runs rather
@@ -141,6 +170,38 @@ function culprit(node, { code, name, key }) {
   return undefined;
 }
 
+// What a message about a formula says beyond its code.
+function formulaData({ code, message, name, helper }) {
+  return {
+    name,
+    // Only the first line of a syntax error is about the formula's own text.
+    // The rest, and the position, are of the program compiled from it.
+    detail: message
+      ?.split('\n')[0]
+      .replace(/^bxl\.with: helper \w+ doesn't parse: /, '')
+      .replace(/^helpers can't call back into themselves: /, '')
+      .replace(/ \(\d+:\d+\)$/, ''),
+    call:
+      code === 'unknown-helper' && helper !== undefined
+        ? `\`${name}\`, which the helper \`${helper}\` calls,`
+        : `\`${name}\``,
+  };
+}
+
+// Where a part of a formula's or helper's BXL text is in the module.
+function spanInside(sourceCode, node, { start, end }) {
+  const literal = unwrapTypes(
+    node?.type === 'CallExpression' ? node.arguments[0] : node,
+  );
+  const text = literal?.quasi?.quasis[0];
+  // A template literal's text has one character for each `\r\n`.
+  if (!text || sourceCode.getText(literal.quasi).includes('\r')) {
+    return undefined;
+  }
+  const offset = literal.quasi.range[0] + 1;
+  return { start: offset + start, end: offset + end };
+}
+
 function unwrapTypes(node) {
   while (/^TS(As|Satisfies|NonNull)Expression$/.test(node?.type)) {
     node = node.expression;
@@ -166,7 +227,7 @@ module.exports = {
     // Keyed by reason code. The text carries the code and the link too,
     // because a lint that fixes passes on only a message's text.
     messages: Object.fromEntries(
-      Object.entries(REASONS).map(([code, text]) => [
+      Object.entries({ ...REASONS, ...FORMULA_REASONS }).map(([code, text]) => [
         code,
         `${text} (${code}: ${definitionReferenceURL(code)})`,
       ]),
@@ -212,12 +273,15 @@ module.exports = {
                 : null,
           });
         }
-        for (let { code, span, ...data } of problems) {
-          let node = culprit(nodeAt(sourceCode, span), { code, ...data });
+        for (let { code, span, inside, ...data } of problems) {
+          let form = nodeAt(sourceCode, span);
+          let node = culprit(form, { code, ...data });
+          let part = inside && spanInside(sourceCode, form, inside);
           context.report({
-            loc: node?.loc ?? locOf(span),
+            loc: node?.loc ?? locOf(part ?? span),
             messageId: code,
-            data,
+            data:
+              code in FORMULA_REASONS ? formulaData({ code, ...data }) : data,
           });
         }
       },

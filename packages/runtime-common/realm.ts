@@ -1056,6 +1056,7 @@ import {
 import serialize, {
   resolvedRelationshipLink,
   storedRelationshipLink,
+  type DroppedField,
 } from './file-serializer.ts';
 import {
   fileSizeLimitFor,
@@ -12766,8 +12767,8 @@ export class Realm {
         },
         commitUnlocked: (batch, options) =>
           this._commitBatchUnlocked(batch, options),
-        serializeCard: (doc, relativeTo) =>
-          this.fileSerialization(doc, relativeTo),
+        serializeCard: (doc, relativeTo, onDropped) =>
+          this.fileSerialization(doc, relativeTo, onDropped),
         codeRefKey: (codeRef, relativeTo) =>
           internalKeyFor(codeRef, relativeTo, this.#virtualNetwork),
         resolveModuleId: (moduleId, relativeTo) =>
@@ -29445,6 +29446,7 @@ export class Realm {
   private async fileSerialization(
     doc: LooseSingleCardDocument,
     relativeTo: URL,
+    onDropped?: (dropped: DroppedField) => void,
   ): Promise<LooseSingleCardDocument> {
     let absoluteCodeRef = codeRefWithAbsoluteIdentifier(
       doc.data.meta.adoptsFrom,
@@ -29466,6 +29468,7 @@ export class Realm {
       relativeTo,
       definitionLookup: this.#definitionLookup,
       virtualNetwork: this.#virtualNetwork,
+      onDropped,
     });
   }
 

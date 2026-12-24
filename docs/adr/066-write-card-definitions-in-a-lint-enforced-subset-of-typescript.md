@@ -248,7 +248,10 @@ for it. The codes have these owners:
   `helper-name-mismatch`, `helper-not-one-def`, `helper-shadows-builtin`,
   `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
   the `derive` profile's codes, and `bxl-options` for an `as` that names no
-  definition it can refer to. Lint MAY report them too.
+  definition it can refer to. Lint SHOULD report them too, as far as the
+  module it reads shows them. It MUST decide what is wrong in a formula with
+  the resolver's own code, and MUST NOT report one that a helper it can't
+  read could make valid.
 - **Translator:** why a JavaScript `computeVia`, or a function it calls,
   doesn't translate (§1.7). These codes explain a `js-compute` form rather
   than name another one, so they are listed in

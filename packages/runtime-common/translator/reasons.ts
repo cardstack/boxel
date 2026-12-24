@@ -12,28 +12,34 @@ export const TRANSLATOR_REASONS = {
   'has-parameters':
     'The function declares parameters; a computeVia receives none.',
   'this-escape':
-    'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
+    'The body uses `this` other than to read a field or, directly, `this.constructor.displayName`: alone, passed along, through any other use of `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
     "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
     'A JavaScript builtin property such as `constructor` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
-    'A method the translator does not map is called on a value, such as `toFixed` or `findIndex`.',
+    'A method the translator does not map is called on a value, such as `toPrecision` or `findIndex`.',
   'helper-call':
     'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
   'recursive-helper': 'A helper calls itself, directly or through others.',
   'helper-name-conflict':
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
-    'A parameter with a default, of a helper or of a method such as `slice`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+    'A parameter with a default, of a helper or of a method such as `slice`, or the parameter of `isNaN` or `Number.isNaN`, is given a value that may be `null` or `undefined`, or for the last two is converted from one, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+  'missing-argument':
+    'A helper is called with a parameter left `undefined`, and does more with it than `??`, `||`, a condition or a comparison with a literal, where JavaScript tells `undefined` from `null` and BXL does not.',
+  'missing-return':
+    'The result of a helper that returns nothing, or `undefined`, on some path is used where JavaScript tells `undefined` from `null` and BXL does not; `?? fallback` translates.',
   'parameter-default':
     'The default of a helper parameter is neither a literal nor a constant that holds one.',
   'unsupported-builtin':
-    'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
+    'A JavaScript global the translator does not map is used, such as `Math.hypot`, `parseInt` or `JSON`.',
   'free-variable':
     'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
+  'reads-zone-or-locale':
+    'The body reads a date in the time zone of the browser or process it runs in, or formats a value for its locale, such as `getFullYear`, `toLocaleDateString` or `new Date(year, month, day)`; the `getUTC…` methods and `toISOString` translate, and so does `toLocaleString("en-US")` on a number.',
   'reads-random': 'The body reads a random value (`Math.random()`).',
   'array-literal': 'An array literal has a hole.',
   'object-literal': 'The body builds an object.',

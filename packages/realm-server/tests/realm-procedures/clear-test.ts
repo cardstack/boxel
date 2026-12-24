@@ -535,6 +535,73 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(stranger.reason, { code: 'forbidden' });
     });
 
+    // A route that renders an OAuth caller under tab tokens minted from its
+    // grant admits that caller, held to its ceiling like any other, and still
+    // refuses every other credential with a ceiling.
+    test('a route that mints tab tokens admits an OAuth access token with its grant, and refuses the rest', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read', 'write'] });
+      let d = descriptor('read', 'realm', {
+        rendersCallersCode: 'under-tab-tokens',
+      });
+      let withGrant = (requester: Requester) =>
+        ({
+          ...(requester as UserRequester),
+          oauth: {
+            ...(requester as UserRequester).oauth!,
+            grant: { id: 'grant-1', userId: user },
+          },
+        }) as Requester;
+      let clearance = await cleared_(
+        withGrant(oauth(user, ['boxel:read'], 'read')),
+        d,
+        target,
+      );
+      assert.deepEqual(realmSubject(clearance).actions, ['read', 'write']);
+      let atCeiling = await refused(
+        withGrant(oauth(user, ['boxel:spend-credit'])),
+        d,
+        target,
+      );
+      assert.deepEqual(
+        atCeiling.reason.code,
+        'ceiling-exceeded',
+        'a token with no realm scope meets the ceiling',
+      );
+      for (let [label, requester] of [
+        ['a token without its grant', oauth(user, ['boxel:read'], 'read')],
+        [
+          'a tab token',
+          {
+            ...(withGrant(
+              oauth(user, ['boxel:read'], 'read'),
+            ) as UserRequester),
+            via: 'tab',
+          } as Requester,
+        ],
+        [
+          'a connect session',
+          session(user, {
+            via: 'connect',
+            limits: { ceiling: 'write', boundRealm: target.realm },
+          }),
+        ],
+      ] as const) {
+        let refusal = await refused(requester, d, target);
+        assert.deepEqual(
+          refusal.reason,
+          { code: 'render-credential-unavailable' },
+          `${label}: refused for the render`,
+        );
+      }
+      let own = await cleared_(session(user), d, target);
+      assert.deepEqual(
+        realmSubject(own).actions,
+        ['read', 'write'],
+        'the user’s own session is admitted as before',
+      );
+    });
+
     test('a route that renders no caller’s code admits a token its ceiling reaches', async function (assert) {
       let user = person('a');
       let target = await realm({ [user]: ['read'] });

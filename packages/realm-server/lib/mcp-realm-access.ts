@@ -305,10 +305,9 @@ export function inProcessRealmAccess(
       });
     },
     // Through the realm server's `execute`, as `/_prerender-module` is
-    // served, for the realm that holds the module: its Clear refuses every
-    // OAuth caller (`rendersCallersCode`), so a connector's module check is
-    // refused `render-credential-unavailable` until the route has a tab-token
-    // path (ADR 021 §1.5).
+    // served, for the realm that holds the module. The render holds
+    // read-only tab tokens the caller's grant bounds, naming `/mcp` as their
+    // resource (ADR 021 §1.5).
     prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
     // Through the realm server's `execute`, as `/_create-realm` is served.
     // The input mirrors the route's attributes, and is checked as the route
@@ -1172,8 +1171,7 @@ async function runOnServer<
 
 // A module check for the connector: the realm that holds `named` is its
 // target, and the check runs through `runOnServer`. The answer is the route's
-// document. Clear refuses every OAuth caller here, so its refusal is worded
-// for the model: what the check would need, not the route's words.
+// document.
 async function runModuleCheck(
   host: InProcessRealmAccessHost,
   named: string,
@@ -1203,16 +1201,10 @@ async function runModuleCheck(
     { notFound: notHeldHere(named), failure: PRERENDER_MODULE_FAILURE },
   );
   if (isRealmRefusal(checked)) {
-    return checked.refused === 'render-credential-unavailable'
-      ? { refused: checked.refused, message: MODULE_CHECK_UNAVAILABLE }
-      : checked;
+    return checked;
   }
   return prerenderModuleDocument(url, checked);
 }
-
-// What the model is told of a module check the connector can't make.
-const MODULE_CHECK_UNAVAILABLE =
-  'A module check runs the module in a render with all of your Boxel permissions in its workspace, which no credential this connection holds can limit, so the connector does not offer it yet.';
 
 // A card read's answer as the connector's: the card's document with the
 // validator the route sends as its `ETag`, the error a card's own index row

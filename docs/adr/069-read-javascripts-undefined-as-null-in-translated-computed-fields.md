@@ -16,11 +16,11 @@ A computed field translated from a JavaScript `computeVia` reads every value
 the JavaScript saw as `undefined` as `null`, because BXL has no `undefined`.
 The translation then gives a different value wherever the body coerced such a
 read: `price + tax` with `tax` omitted is `NaN` in JavaScript and `price` in
-BXL, and a template literal prints "undefined" where BXL prints "null". This
-difference is accepted, not reproduced. Row parity codes it as an allowed
-difference only where the Node indexer reports such a read and only in the
-shapes the divergence produces, so a wrong translation still counts as a
-mismatch.
+BXL, and a template literal prints "undefined" where BXL prints "null", or
+"NaN" where BXL prints a number. This difference is accepted, not reproduced.
+Row parity codes it as an allowed difference only where the Node indexer
+reports such a read and only in the shapes the divergence produces, so a wrong
+translation still counts as a mismatch.
 
 ## 1. Decision
 
@@ -36,6 +36,11 @@ an empty compound field or an index past the end of a list MUST give `null`.
 The translator MUST reject a comparison whose answer depends on telling
 `undefined` from `null`, such as `=== null`, `!== undefined` and `typeof`. It
 SHOULD translate `== null` and `!= null`, which treat the two alike.
+
+It MUST also reject a call to a shared function that leaves a parameter
+`undefined`, and one whose function returns nothing on some path, unless the
+code that takes the `undefined` treats it and `null` alike, or it becomes the
+field's own value.
 
 It MUST also reject a conversion of a value read from a module constant
 when the constant may not hold it, such as `RATES[this.kind] * 3`.
@@ -58,8 +63,9 @@ reported field or inside its value, and only when the browser and Node values
 differ in one of these ways:
 
 - the browser holds `null` or `NaN`, and Node a number;
-- both hold text that is equal once each "undefined" in the browser's text
-  may read "null";
+- both hold text that is equal once, in the browser's text, each "undefined"
+  may read "null" and each "NaN" may read a number, as `String`, `toFixed` or
+  `toLocaleString('en-US')` prints one;
 - the browser holds `false`, and Node `true`;
 - the browser leaves the key out, and Node holds `null`.
 
@@ -94,6 +100,12 @@ what BXL gives. The other two reads, through an empty link or past the end of
 a list, stay `undefined` after a save. They are accepted for the sentinel's
 cost alone.
 
+An argument a call leaves out, and the result of a function that returns
+nothing, are different: they are `undefined` for every card and on every save,
+whatever its data. Accepting them would change what a field shows everywhere,
+and §1.3 wouldn't report it, since no read of the card made the value. The
+call is in the code, so the translator can see it and reject it.
+
 A lookup table is different. The translator holds the whole table, so it can
 tell where a key may be missing, and a key the table doesn't list is an
 ordinary input rather than an unset field. Saving the card doesn't settle it
@@ -108,6 +120,11 @@ the divergence can produce. Without a report, one of those shapes is as
 consistent with a wrong translation as with an `undefined` read, so it can't
 count as a match on its own.
 
+A "NaN" in text faces a number for the reason a bare `NaN` does:
+`Number(this.price).toFixed(2)` with `price` omitted is "NaN" in JavaScript and
+"0.00" in BXL. Like the bare shape, it can't show that the number is the right
+one, only that the text around it is.
+
 ## 3. Considered options
 
 - **Accept the difference and code its shapes (chosen).** It changes no
@@ -118,6 +135,10 @@ count as a match on its own.
 - **Reject every body that coerces a field without a nullish guard.** It
   would block string building, one of the most common body shapes in the
   computed-fields survey.
+- **Reject number formatting of a value that may have been `undefined`.** It
+  would keep "NaN" out of text, but it rejects bodies that already return early
+  for an empty field, and a template literal prints "NaN" without any
+  formatting call.
 - **Code every difference at a reported field, whatever its values.** It would
   let a translation that returns the wrong value pass as a match whenever the
   body also read an omitted field.
@@ -128,9 +149,9 @@ count as a match on its own.
 ## 4. Consequences
 
 Once the codemod commits a translation, the card shows BXL's value: "null"
-where it printed "undefined", a number where it computed `NaN`, and, for a
-comparison feeding a condition, the other branch. A shadow mismatch on a
-field that read an omitted field or an empty link can be this divergence
+where it printed "undefined", a number where it computed or printed `NaN`,
+and, for a comparison feeding a condition, the other branch. A shadow mismatch
+on a field that read an omitted field or an empty link can be this divergence
 rather than a translator bug.
 
 ## 5. Sources

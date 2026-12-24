@@ -39,6 +39,7 @@ import { isHttpURL } from '../paths.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
 import { boundedResult, longestFitting } from '../limits.ts';
 import {
+  droppedFieldsOf,
   saveThenCheck,
   writeTimedOut,
   type SaveAnswer,
@@ -616,6 +617,7 @@ function writeAnswerOf(
     saved.push({
       path: fileOf(data.id),
       ...(typeof version === 'string' ? { contentVersion: version } : {}),
+      ...droppedFieldsOf(data.meta),
     });
     // A plain write answers the resource it saved with its id, type and
     // version alone. Anything more is an answer an `output` projected, which

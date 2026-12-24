@@ -161,13 +161,14 @@ const HOST_CHUNK_IMPORT_FAILURE_RE =
   /Failed to fetch dynamically imported module:?\s*(\S*)/;
 
 // Chrome's message for a fetch that failed at the network layer, in the forms
-// it reaches a capture's error: bare (`Failed to fetch`, a `fetch()` that
-// rejected with `TypeError: Failed to fetch`), after the `: ` or inside the
-// parentheses a wrapping message puts it in, or as a native `import()` whose
-// fetch failed (HOST_CHUNK_IMPORT_FAILURE_RE). It is anchored because the
-// host also writes "Failed to fetch <what> for <url>: <status>" for a request
-// the server answered — a 403 or 404 that fails the same way every time.
-const CAPTURE_FETCH_FAILURE_RE =
+// it reaches a capture's or a module render's error: bare (`Failed to fetch`,
+// a `fetch()` that rejected with `TypeError: Failed to fetch`), after the `: `
+// or inside the parentheses a wrapping message puts it in, or as a native
+// `import()` whose fetch failed (HOST_CHUNK_IMPORT_FAILURE_RE). It is anchored
+// because the host also writes "Failed to fetch <what> for <url>: <status>"
+// for a request the server answered — a 403 or 404 that fails the same way
+// every time.
+const FETCH_FAILURE_RE =
   /(?:^|: |\()(?:TypeError: )?Failed to fetch(?:$|\)| dynamically imported module)/;
 
 // Who a render runs as, read from the auth this server hands its tab: the
@@ -188,11 +189,11 @@ export function renderActorFor(auth: string): string | null {
     : null;
 }
 
-// Whether a capture's tab is handed its sessions in the page's memory rather
-// than in localStorage: an automation run's token (ADR 026 §1.2), and an
-// OAuth app's tab tokens, which reach code the app chose. Anything a tab
-// keeps in storage its BrowserContext's other tabs can read. A command's tab
-// always takes its sessions in memory (`runCommandAttempt`).
+// Whether a capture's or module check's tab is handed its sessions in the
+// page's memory rather than in localStorage: an automation run's token (ADR
+// 026 §1.2), and an OAuth app's tab tokens, which reach code the app chose.
+// Anything a tab keeps in storage its BrowserContext's other tabs can read. A
+// command's tab always takes its sessions in memory (`runCommandAttempt`).
 export function sessionsGoInMemory(auth: string): boolean {
   let kind = renderSessionOf(auth).kind;
   return kind === 'run' || kind === 'oauth-tab';
@@ -1302,7 +1303,7 @@ export class RenderRunner {
         let isUnusable = poolInfo.evicted || renderError.evict === true;
         if (
           isUnusable ||
-          CAPTURE_FETCH_FAILURE_RE.test(renderError.error?.message ?? '')
+          FETCH_FAILURE_RE.test(renderError.error?.message ?? '')
         ) {
           this.#logFailedCapture({
             isUnusable,
@@ -1519,14 +1520,23 @@ export class RenderRunner {
       // inside the try so `finally { release() }` frees the tab slot
       // if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      // An OAuth app's module check holds tab tokens, which go to the tab in
+      // memory only, as a capture's do.
+      let sessionsInMemory = sessionsGoInMemory(auth);
       await abortable(signal, () =>
         page.evaluate(
-          (sessionAuth, actor, sessionsGlobal) => {
-            localStorage.setItem('boxel-session', sessionAuth);
-            delete (globalThis as any)[sessionsGlobal];
+          (sessionAuth, inMemory, actor, sessionsGlobal) => {
+            if (inMemory) {
+              localStorage.removeItem('boxel-session');
+              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
+            } else {
+              localStorage.setItem('boxel-session', sessionAuth);
+              delete (globalThis as any)[sessionsGlobal];
+            }
             (globalThis as any).__boxelRenderActor = actor;
           },
           auth,
+          sessionsInMemory,
           renderActorFor(auth),
           inMemorySessionsGlobal,
         ),
@@ -1651,6 +1661,19 @@ export class RenderRunner {
       }
 
       response.error = this.#mergeConsoleErrors(pageId, response.error);
+      let fetchFailure = this.moduleFetchFailure({ response, pool: poolInfo });
+      if (fetchFailure) {
+        // The error carries only Chrome's `Failed to fetch`. The tab's failed
+        // requests name the URL and the `net::ERR_*` reason, which a retry
+        // that succeeds would otherwise lose.
+        log.error(
+          `module render of ${url} failed a fetch after ${
+            Date.now() - renderStart
+          }ms: ${fetchFailure}; failedRequests=${JSON.stringify(
+            getFailedNetworkRequests(page, renderStart),
+          )}`,
+        );
+      }
       return {
         response,
         timings: { launchMs, renderMs: Date.now() - renderStart, waits },
@@ -3259,8 +3282,8 @@ export class RenderRunner {
   // attempt. It comes back `unusable` when it evicted the tab and `error`
   // when the render caught it. The capture's own failures — a target that
   // matches nothing, a page cap — and a request the server answered with an
-  // error status never name one (see CAPTURE_FETCH_FAILURE_RE). A capture
-  // that ran out of time is not retried either: its time is spent.
+  // error status never name one (see FETCH_FAILURE_RE). A capture that ran out
+  // of time is not retried either: its time is spent.
   captureFetchFailure(result: {
     response: CapturePrerenderResponse;
     pool: PoolInfo;
@@ -3270,7 +3293,37 @@ export class RenderRunner {
       return undefined;
     }
     let message = response.error ?? '';
-    return CAPTURE_FETCH_FAILURE_RE.test(message) ? message : undefined;
+    return FETCH_FAILURE_RE.test(message) ? message : undefined;
+  }
+
+  // The failed fetch a module render's error reports, if that is why it
+  // failed: Chrome's network-layer failure for the module's source, for a
+  // module it imports, or for the HEAD request that reads the module's
+  // timestamps, or a host chunk whose failed import evicted the tab. A chunk
+  // named only by the tab's console errors is not why the render failed, and
+  // didn't evict the tab.
+  //
+  // Such a failure usually says the connection dropped, but Chrome words a
+  // CORS refusal, a hostname that doesn't resolve and an unsupported URL
+  // scheme the same way, so a module that imports from such a URL matches on
+  // every render. `TRANSIENT_MODULE_FAILURE_LIMIT` bounds how long a
+  // definition lookup reads that as transient.
+  moduleFetchFailure(result: {
+    response: ModuleRenderResponse;
+    pool: PoolInfo;
+  }): string | undefined {
+    let { response, pool } = result;
+    if (response.status === 'ready') {
+      return undefined;
+    }
+    let message = response.error?.error.message ?? '';
+    if (FETCH_FAILURE_RE.test(message)) {
+      return message;
+    }
+    let failedChunk = pool.evicted
+      ? this.failedHostChunkImport(response.error)
+      : undefined;
+    return failedChunk && `host chunk ${failedChunk}`;
   }
 
   #isAuthError(err?: RenderError): boolean {

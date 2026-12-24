@@ -8,7 +8,7 @@ import { param, query, rri, type Realm } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import { createCardsTool } from '@cardstack/mcp-server/src/tools/create-cards';
-import { RETRY_NEXT } from '@cardstack/mcp-server/src/write-core';
+import { DROPPED_NEXT, RETRY_NEXT } from '@cardstack/mcp-server/src/write-core';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
@@ -45,10 +45,20 @@ const MCP = buildRegistry(SERVER).find(
 ) as OAuthResource;
 
 const PERSON_MODULE = `
-  import { contains, field, linksTo, linksToMany, CardDef } from "@cardstack/base/card-api";
+  import { contains, containsMany, field, linksTo, linksToMany, CardDef, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  export class Address extends FieldDef {
+    @field street = contains(StringField);
+  }
   export class Person extends CardDef {
     @field firstName = contains(StringField);
+    @field address = contains(Address);
+    @field addresses = containsMany(Address);
+    @field shout = contains(StringField, {
+      computeVia: function (this: Person) {
+        return this.firstName?.toUpperCase();
+      },
+    });
     @field friend = linksTo(() => Person);
     @field friends = linksToMany(() => Person);
   }
@@ -227,6 +237,62 @@ module(basename(import.meta.filename), function (hooks) {
       [`${REALM}crowd/bob`, `${REALM}crowd/ada`],
       "Cy's friends are the cards created beside him, in the order sent",
     );
+  });
+
+  test('names on each card the attributes and relationships its type doesn’t declare, which are not saved', async function (assert) {
+    let { isError, answer } = await create(WRITER, {
+      workspace: REALM,
+      cards: [
+        {
+          path: 'typos/bob.json',
+          type: PERSON,
+          attributes: { firstName: 'Bob' },
+        },
+        {
+          path: 'typos/ada.json',
+          type: PERSON,
+          attributes: {
+            firstNam: 'Ada',
+            address: { street: '1 Main St', stret: '1 Main St' },
+            addresses: [
+              { street: '2 Side St', stret: '2 Side St' },
+              { street: '3 Side St', stret: '3 Side St' },
+            ],
+            shout: 'ADA',
+            friend: `${REALM}typos/bob`,
+          },
+          relationships: {
+            frends: { data: [{ lid: 'typos/bob.json' }, { lid: 'typos/bob' }] },
+          },
+        },
+      ],
+    });
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    let [bob, ada] = answer.saved;
+    assert.deepEqual(
+      Object.keys(bob).sort(),
+      ['contentVersion', 'path'],
+      'a card with only declared fields names none',
+    );
+    assert.deepEqual(
+      ada.droppedAttributes,
+      ['firstNam', 'address.stret', 'addresses.stret', 'friend'],
+      'a nested field is named by its path, a list item’s once for the list, a link sent as text once, and a computed field is not named',
+    );
+    assert.deepEqual(
+      ada.droppedRelationships,
+      ['frends'],
+      'a field of many links is named once',
+    );
+    assert.ok(answer.next.endsWith(` ${DROPPED_NEXT}`), answer.next);
+    let saved = stored('typos/ada.json')?.data;
+    assert.strictEqual(saved.attributes.firstNam, undefined);
+    assert.deepEqual(saved.attributes.address, { street: '1 Main St' });
+    assert.deepEqual(saved.attributes.addresses, [
+      { street: '2 Side St' },
+      { street: '3 Side St' },
+    ]);
+    assert.strictEqual(saved.relationships, undefined);
   });
 
   test('a batch with one invalid card writes nothing', async function (assert) {
