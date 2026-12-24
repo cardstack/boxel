@@ -803,6 +803,7 @@ const REALM_NAME = 'Unnamed Workspace';
 // Where JavaScript's `undefined` gives another value than BXL's `null`.
 const UNDEFINED_READS: Record<string, string[]> = {
   'computeds/undefined.json': ['cardTitle', 'first.total', 'items[0].total'],
+  'computeds/loops.json': ['sum'],
   'computeds/named-readers.json': ['next', 'styleName', 'total'],
   'computeds/readers.json': [
     'cardTitle',
