@@ -1082,7 +1082,8 @@ writes no files.
   when the name is taken, or when a class expression that holds a converted
   field has it as its own name. It removes an imported name, types included, when
   only converted bodies used it. A name that appears anywhere in a template
-  counts as used, and one with a comment beside it in the import list stays.
+  counts as used, and one with a comment beside it in the import list stays, as
+  does a whole import with a comment in it or after it on its line.
 - **It never touches anything else:** other comments, formatting, templates,
   methods, JavaScript helpers, or a `computeVia` it can't convert. It doesn't
   run a formatter.

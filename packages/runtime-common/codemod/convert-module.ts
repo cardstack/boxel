@@ -366,7 +366,10 @@ function removable(
   let hasComment = (start: number, end: number) =>
     source.slice(start, end) !== code.slice(start, end);
   if (specifiers.every(isUnused)) {
-    return hasComment(start!, end!) ? [] : specifiers;
+    // A comment after the import on its line is about the import too.
+    let newline = source.indexOf('\n', end!);
+    let lineEnd = newline === -1 ? source.length : newline;
+    return hasComment(start!, lineEnd) ? [] : specifiers;
   }
   return specifiers.filter(
     (specifier, i) =>

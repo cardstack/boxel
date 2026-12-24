@@ -161,7 +161,7 @@ import {
   field,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
- // the lines
+import type { Line } from './line'; // the lines
 import { tones } from './tone';
 import { bxl, jq } from '@cardstack/bxl';
 
@@ -406,11 +406,12 @@ export const slug = (s) => s.trim();`;
       to: "import { b, /* about C */ C } from './x';\nimport { bxl, jq } from '@cardstack/bxl';",
       body: 'computeVia() { return this.n as C; }',
     },
-    'keeps an import with a comment in it, and a comment beside one': {
-      from: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\n// about d\nimport { D } from './d'; // d",
-      to: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\nimport { bxl, jq } from '@cardstack/bxl';\n// about d\n // d",
-      body: 'computeVia() { return this.n as A | C | D; }',
-    },
+    'keeps an import with a comment in it or after it, and a comment above one':
+      {
+        from: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\nimport { D } from './d'; // d\n// about E\nimport { E } from './e';",
+        to: "import { /* about A */ A } from './a';\nimport { B /* b */ as C } from './b';\nimport { D } from './d'; // d\nimport { bxl, jq } from '@cardstack/bxl';\n// about E",
+        body: 'computeVia() { return this.n as A | C | D | E; }',
+      },
     'keeps an import that a type or a template still uses, or nothing did': {
       from: "import { A } from './a';\nimport { B } from './b';\nimport { C } from './c';",
       to: "import { A } from './a';\nimport { B } from './b';\nimport { C } from './c';\nimport { bxl, jq } from '@cardstack/bxl';",
