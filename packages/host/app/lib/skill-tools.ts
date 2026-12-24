@@ -1,4 +1,11 @@
-import { isCardInstance, isMarkdownFile } from '@cardstack/runtime-common';
+import {
+  decodedLastSegmentOfIdentifier,
+  isCardInstance,
+  isFileDefInstance,
+  isMarkdownFile,
+  nameWithoutExtension,
+  type StoreReadType,
+} from '@cardstack/runtime-common';
 import {
   isToolResultEventType,
   isToolResultWithOutputContent,
@@ -74,6 +81,57 @@ export function getSkillSourceTools(
 // cards. Skill-flavored spelling of the shared markdown-file predicate.
 export function isMarkdownSkillId(id: string): boolean {
   return isMarkdownFile(id);
+}
+
+// A skill markdown file is a `MarkdownDef` file-meta resource, not a card.
+export function skillReadType(id: string): StoreReadType {
+  return isMarkdownSkillId(id) ? 'file-meta' : 'card';
+}
+
+// A skill's id without its origin and file name:
+// https://host/user/skills/trip-planner/SKILL.md → "user/skills/trip-planner"
+export function skillPath(id: string): string {
+  return id
+    .replace(/\/(SKILL\.(md|markdown)|index)?$/i, '')
+    .replace(/^https?:\/\/[^/]+\//i, '');
+}
+
+// A skill's id as its name, for when its title isn't loaded:
+// …/skills/boxel-showcase-director/SKILL.md → "showcase director"
+export function skillNameFromId(id: string): string {
+  // `skillPath` keeps a prefix, so a skill at a realm's root is named by the
+  // realm: @cardstack/skills/SKILL.md → "skills"
+  let segment = skillPath(id).split('/').pop();
+  return decodedLastSegmentOfIdentifier(`/${segment}`)
+    .replace(/\.(md|markdown|json)$/i, '')
+    .replace(/^boxel-/, '')
+    .replace(/[-_]+/g, ' ');
+}
+
+// The name to show for a skill: its title, then its frontmatter name, then its
+// id. A title that says nothing about the skill is skipped: a blank one,
+// `SkillPlus`'s placeholder, or the file name a markdown file with no heading
+// is titled with.
+export function skillName(store: StoreService, id: string): string {
+  let loaded: unknown = store.peek(id, { type: skillReadType(id) });
+  let skill =
+    isCardInstance(loaded) || isFileDefInstance(loaded)
+      ? (loaded as {
+          cardTitle?: string;
+          title?: string;
+          frontmatter?: { name?: string };
+        })
+      : undefined;
+  let fileName = decodedLastSegmentOfIdentifier(id);
+  let placeholders = ['Untitled Skill'];
+  if (isMarkdownSkillId(id)) {
+    placeholders.push(fileName, nameWithoutExtension(fileName));
+  }
+  return (
+    [skill?.cardTitle, skill?.title, skill?.frontmatter?.name].find(
+      (name) => name?.trim() && !placeholders.includes(name.trim()),
+    ) ?? skillNameFromId(id)
+  );
 }
 
 // Loads a skill by id, dispatching markdown files to the `file-meta` read type

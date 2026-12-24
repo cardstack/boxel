@@ -776,6 +776,128 @@ module('Integration | Component | RoomMessage', function (hooks) {
       .hasText(shown);
   });
 
+  test('a script that mounts or unmounts a host URL offers no answer that covers the rest of the session', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Changing host URLs.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'act';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    scenario.message.agentId = getService('matrix-service').agentId;
+    let runCall = (id: string, code: string) =>
+      new MessageTool(
+        scenario.message,
+        {
+          id,
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'ready',
+        undefined,
+        this.owner,
+        undefined,
+        {
+          neverAutoExecutesFor:
+            RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+          clickReasonsFor: RunRealmCodeTool.clickReasonsFor,
+        },
+      );
+    scenario.message.tools = [
+      runCall(
+        'mount',
+        `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+      ),
+      runCall('unmount', `await realm.hostURLs.unmount('my-site.example');`),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    for (let id of ['mount', 'unmount']) {
+      let gate = `[data-test-tool-call-id="${id}"] [data-test-tool-call-approval]`;
+      assert
+        .dom(`${gate} [data-test-pretui-tool-gate-action="apply"]`)
+        .exists(`the ${id} can be allowed once`);
+      assert
+        .dom(`${gate} [data-test-pretui-tool-gate-action="always"]`)
+        .doesNotExist(`a standing yes never covers the ${id}`);
+    }
+    assert
+      .dom(
+        `[data-test-tool-call-id="unmount"] [data-test-tool-call-click-reason="realm.hostURLs.unmount"]`,
+      )
+      .containsText('the name is freed, and anyone can claim it');
+
+    let toolService = getService('tool-service');
+    toolService.allowAlways(scenario.message.roomId, [
+      'realm.hostURLs.mount',
+      'realm.hostURLs.unmount',
+    ]);
+    assert.false(
+      toolService.isAlwaysAllowed(
+        scenario.message.roomId,
+        'realm.hostURLs.mount',
+      ),
+      'the session allows no mount without a click',
+    );
+    assert.false(
+      toolService.isAlwaysAllowed(
+        scenario.message.roomId,
+        'realm.hostURLs.unmount',
+      ),
+      'nor an unmount',
+    );
+  });
+
+  test('a stopped run-realm-code call says what the run changed before the stop', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Running a script.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'ask';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    scenario.message.tools = [
+      new MessageTool(
+        scenario.message,
+        {
+          id: 'stopped-call',
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code: `await realm.fs.readText('a');` } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'invalid',
+        undefined,
+        this.owner,
+        'Stopped by you. Files already saved by this run: http://test-realm/test/a.json, http://test-realm/test/b.json Host URL changes this run already made: Mounted https://my-site.boxel.site/ The UI actions it asked for were not done. Research calls this run made: Exa searched for cats',
+      ),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    assert
+      .dom('[data-test-tool-call-id="stopped-call"] [data-test-alert-message]')
+      .hasText(
+        'Stopped by you · Files already saved by this run: http://test-realm/test/a.json, http://test-realm/test/b.json · Host URL changes this run already made: Mounted https://my-site.boxel.site/',
+      );
+    assert
+      .dom(
+        '[data-test-tool-call-id="stopped-call"] [data-test-tool-failure-details]',
+      )
+      .exists('Details opens a line the clamp cuts off');
+  });
+
   // A run-realm-code call that switches the automation at
   // automations/sale-end on, with the card in a workspace the reader writes.
   // The realm server answers the estimate once `estimate` settles, saying
