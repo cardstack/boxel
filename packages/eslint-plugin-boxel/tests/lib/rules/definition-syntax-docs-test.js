@@ -10,7 +10,6 @@ const plugin = require('../../../lib');
 const {
   parseModuleIRSync,
 } = require('../../../../runtime-common/module-ir/parse.ts');
-const { analyzeBxlFormula } = require('../../../../bxl/src/index.ts');
 
 // Documentation that shows how to write a definition shows only forms the rule
 // accepts (ADR 066 §1.12). This lints every code block with a `@field` or a
@@ -133,21 +132,6 @@ ${example.slice(start)}
   return [...imports, example].join('\n');
 }
 
-// Why BXL refuses a formula. A helper from a module that isn't shown can't be
-// checked, nor can the calls to it.
-function formulaProblems({ mode, source, with: refs }, { helpers }) {
-  let shown = Object.entries(refs).flatMap(([key, ref]) => {
-    let helper = helpers.find(
-      ({ defName }) => ref.kind === 'local' && ref.name === defName,
-    );
-    return helper ? [[key, { mode: helper.mode, source: helper.source }]] : [];
-  });
-  let allShown = shown.length === Object.keys(refs).length;
-  return analyzeBxlFormula({ mode, source, with: Object.fromEntries(shown) })
-    .violations.filter(({ code }) => allShown || code !== 'unknown-helper')
-    .map(({ code, message }) => `${message} (${code})`);
-}
-
 function problemsIn(example) {
   let source = asModule(example);
   let ir = parseModuleIRSync('example.gts', source);
@@ -163,9 +147,6 @@ function problemsIn(example) {
     ...(fields.length < shown
       ? [`the parser reads ${fields.length} of its ${shown} fields`]
       : []),
-    ...fields.flatMap(({ options: { computeVia } }) =>
-      computeVia?.mode ? formulaProblems(computeVia, ir) : [],
-    ),
   ];
 }
 

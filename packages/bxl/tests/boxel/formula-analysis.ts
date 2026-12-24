@@ -546,6 +546,154 @@ check('a formula that recurses is refused without being followed', () => {
   deepStrictEqual(calls, ['double', 'halve']);
 });
 
+// The text each violation is about, as `code: text`, or the code alone for one
+// with no place.
+function places(formula: BxlFormulaSource) {
+  return analyzeBxlFormula(formula).violations.map(({ code, helper, span }) => {
+    const { source } = helper ? formula.with![helper] : formula;
+    return span ? `${code}: ${source.slice(span.start, span.end)}` : code;
+  });
+}
+
+const PLACED: [string, BxlFormulaSource, string[]][] = [
+  [
+    'each of several banned calls, however they are written',
+    { mode: 'tag', source: 'YEAR(today()) - Year + YEAR(TODAY())' },
+    ['derive-call-banned: today', 'derive-call-banned: TODAY'],
+  ],
+  [
+    'an unknown name and not a field path that ends in it',
+    { mode: 'tag', source: 'Order.fee + fee(Price)' },
+    ['unknown-helper: fee'],
+  ],
+  [
+    'a call inside a helper',
+    {
+      mode: 'tag',
+      source: 'age(Born)',
+      with: { age: { mode: 'jq', source: 'def age(d): now - d;' } },
+    },
+    ['derive-call-banned: now'],
+  ],
+  [
+    'a banned form',
+    { mode: 'jq', source: 'try (.raw | tonumber) catch 0' },
+    ['derive-try-banned: try'],
+  ],
+  [
+    'the token a jq formula stops parsing at',
+    { mode: 'jq', source: '.a\n| .b ) 1' },
+    ['bxl-syntax: )'],
+  ],
+  [
+    'the bracket a readable formula leaves open',
+    { mode: 'tag', source: 'Price * (Quantity' },
+    ['bxl-syntax: ('],
+  ],
+  // The places below can't be told, and a wrong one is worse than none.
+  [
+    'a name that is also a key',
+    { mode: 'jq', source: '{now: now}' },
+    ['derive-call-banned'],
+  ],
+  [
+    'a name inside a string',
+    { mode: 'jq', source: '"\\(now)"' },
+    ['derive-call-banned'],
+  ],
+  [
+    'a name inside a string, beside a field with that name',
+    { mode: 'tag', source: 'Today & " as of \\(TODAY())"' },
+    ['derive-call-banned'],
+  ],
+  [
+    'a formula that ends too soon',
+    { mode: 'jq', source: '.x |' },
+    ['bxl-syntax'],
+  ],
+  [
+    'a readable formula that fails once compiled',
+    { mode: 'tag', source: 'End + 1' },
+    ['bxl-syntax'],
+  ],
+];
+
+for (const [name, formula, expected] of PLACED) {
+  check(`places ${name}`, () => deepStrictEqual(places(formula), expected));
+}
+
+const UNREAD: [string, BxlFormulaSource, string[]][] = [
+  [
+    'a call to it, whatever its arguments',
+    { mode: 'tag', source: 'net + net(Price) + net(Price; 10)' },
+    [],
+  ],
+  [
+    'a helper that calls it',
+    {
+      mode: 'tag',
+      source: 'total(Price)',
+      with: { total: { mode: 'fx', source: 'def total(x): net(x) + 1;' } },
+    },
+    [],
+  ],
+  [
+    'a call to a banned name it may have',
+    { mode: 'jq', source: 'now', unreadHelpers: ['now'] },
+    [],
+  ],
+  [
+    'a call it would be refused for, as the Excel function of its name',
+    { mode: 'tag', source: 'today(Born) + today()', unreadHelpers: ['today'] },
+    [],
+  ],
+  [
+    'a jq call that differs from it in case',
+    { mode: 'jq', source: 'NOW', unreadHelpers: ['now'] },
+    ['derive-call-banned'],
+  ],
+  // Each of these parses only when the helper takes parameters, or only when it
+  // takes none.
+  [
+    'a name that parses only as a field',
+    { mode: 'tag', source: 'Tags[net: 3]' },
+    [],
+  ],
+  [
+    'a name that parses only as a call',
+    { mode: 'tag', source: 'End + 1', unreadHelpers: ['End'] },
+    [],
+  ],
+  [
+    'one of each',
+    {
+      mode: 'tag',
+      source: 'Tags[net: 3] & End',
+      unreadHelpers: ['End', 'net'],
+    },
+    [],
+  ],
+  [
+    'a formula that parses neither way',
+    { mode: 'tag', source: 'net(Price' },
+    ['bxl-syntax'],
+  ],
+  [
+    'what it does not explain',
+    { mode: 'tag', source: 'net(NOW()) + fee(Price)' },
+    ['derive-call-banned', 'unknown-helper'],
+  ],
+];
+
+for (const [name, formula, expected] of UNREAD) {
+  check(`with an unread helper, judges ${name}`, () =>
+    deepStrictEqual(
+      violations({ unreadHelpers: ['net'], ...formula }),
+      expected,
+    ),
+  );
+}
+
 console.log(`BXL formula analysis: ${pass}/${pass + fail} cases passed`);
 if (fail > 0) {
   console.log('Failures:');

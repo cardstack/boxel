@@ -464,7 +464,13 @@ analyzeBxlFormula({
 ```
 
 Each violation has a stable `code`, such as `unknown-helper`,
-`recursive-helper` or `derive-call-banned`. `wholeReads` and `elementReads`
+`recursive-helper` or `derive-call-banned`, and a `span`, the offsets of what
+it is about in the formula's source, or in the helper's when `helper` names
+one. It has no `span` when the place can't be told. Name in `unreadHelpers` any
+helper the formula passes whose source you don't have, and only the violations
+that hold whatever it is are reported.
+
+`wholeReads` and `elementReads`
 name the paths whose contents the formula reads without naming them, as
 `tojson` and `map` do, and `returnedReads` the paths whose value it may return.
 Pass `schema` only for a formula that `bxl()` compiles with one.
