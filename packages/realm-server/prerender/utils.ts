@@ -5,6 +5,7 @@ import {
   shouldCarryForwardDeclaredEntry,
   delay,
   logger,
+  CardError,
   CAPTURE_DEFAULT_BACKGROUND,
   DECLARED_CAPTURE_DEFAULT_DEVICE_SCALE_FACTOR,
   DEFAULT_RASTER_OUTPUT_TYPE,
@@ -34,12 +35,16 @@ import {
   type RenderSettleReport,
   type CaptureRequestSpec,
 } from '@cardstack/runtime-common';
+import { serializableError } from '@cardstack/runtime-common/error';
 import {
   BROWSER_PROTOCOL_TIMEOUT_MS,
   prerenderRenderTimeoutMs,
   resolveRenderTimeoutDiagnosticsBudgetMs,
 } from './prerender-constants.ts';
-import { getPendingNetworkRequests } from './network-inflight-tracker.ts';
+import {
+  getPendingNetworkRequests,
+  getRefusedNetworkRequests,
+} from './network-inflight-tracker.ts';
 import {
   profileWindow,
   formatTopFrames,
@@ -144,6 +149,9 @@ export interface CaptureOptions {
   expectedNonce?: string;
   simulateTimeoutMs?: number;
   timeoutMs?: number;
+  // Capture-only: when the visit or on-demand render the capture belongs to
+  // started, so what the realm refused an earlier one isn't taken for its own.
+  renderStartedAt?: number;
   // Capture-only: per-capture viewport / scale / fullPage / clip overrides.
   // Ignored by the HTML/meta/module capture paths.
   captureSpec?: CaptureRequestSpec;
@@ -1466,9 +1474,10 @@ export interface CaptureStepTimings {
 // Block in the browser context until images, CSS background-image URLs, and
 // fonts have finished loading, then yield one animation frame so the browser
 // actually paints the result. Resolves on `error` events too — we'd rather
-// capture a broken-image placeholder than hang the capture. Internal
-// timeout (10s) guards against a slow or auth-failing image stalling the
-// whole flow indefinitely.
+// capture a broken-image placeholder than hang the capture. (An image refused
+// because the render's session is over fails the capture afterwards: see
+// `sessionOverError`.) Internal timeout (10s) guards against a slow or
+// auth-failing image stalling the whole flow indefinitely.
 // The full budget for the pre-loop wait that covers the initial resource load.
 const IMAGE_PAINT_WAIT_MS = 10_000;
 // A far tighter budget for the per-viewport-switch re-wait inside a batch. This
@@ -1477,6 +1486,9 @@ const IMAGE_PAINT_WAIT_MS = 10_000;
 // multiply across entries — that would blow past the render timeout and fail
 // the whole batch instead of returning one stale capture among good ones.
 const VIEWPORT_SWITCH_PAINT_WAIT_MS = 2_000;
+// How long the requests that ask why a capture was refused something may take
+// together. One whose answer doesn't arrive in time doesn't fail the capture.
+const REFUSAL_CHECK_MS = 2_000;
 
 // Wait for `<img>` element loads, CSS background-image fetches, and fonts that
 // the settle hook does not track, so the capture doesn't race them. The
@@ -1495,8 +1507,14 @@ async function waitForImagePaint(
     let race = <T>(p: Promise<T>): Promise<T | 'timeout'> =>
       Promise.race([
         p,
+        // The render route holds back the page's own timers, so the limit is
+        // an abort signal's.
         new Promise<'timeout'>((r) =>
-          setTimeout(() => r('timeout'), TIMEOUT_MS),
+          AbortSignal.timeout(TIMEOUT_MS).addEventListener(
+            'abort',
+            () => r('timeout'),
+            { once: true },
+          ),
         ),
       ]);
 
@@ -1547,6 +1565,72 @@ async function waitForImagePaint(
   log.debug(
     `waitForImagePaint done url=${page.url()} pendingImgs=${summary.pendingImgs} bgUrls=${summary.bgUrls} timedOut=${summary.timedOut}`,
   );
+}
+
+// The error of a render that was refused something because its session had
+// expired or been revoked, or undefined when the capture can go ahead. A file
+// refused or missing for another reason is the card's to show as it does.
+//
+// It is for requests that never pass through the host's fetch, where the
+// render's auth guard hears of a refusal: images, videos, and a file a
+// capture-only component fetches itself. It reads them from the tab's network
+// events, since the page may no longer show what was refused: a component can
+// replace a broken image with a fallback.
+//
+// Those events don't carry the refusal's wording, so each refused URL is
+// requested again from the page, through the auth service worker that puts
+// the tab's session on such requests. A session that is over stays over, so
+// the realm refuses the second request as it did the first.
+async function sessionOverError(
+  page: Page,
+  opts: Pick<CaptureOptions, 'expectedId' | 'renderStartedAt'>,
+): Promise<RenderError | undefined> {
+  let urls = getRefusedNetworkRequests(page, opts.renderStartedAt ?? 0);
+  if (urls.length === 0) {
+    return undefined;
+  }
+  let refusals = await page.evaluate(
+    async (refusedUrls, timeoutMs) => {
+      // The render route holds back the page's own timers, so the limit is
+      // the signal's.
+      let signal = AbortSignal.timeout(timeoutMs);
+      let answers = await Promise.all(
+        refusedUrls.map(async (url) => {
+          try {
+            let response = await fetch(url, { signal });
+            if (response.status !== 401) {
+              await response.body?.cancel();
+              return undefined;
+            }
+            return { url, body: await response.text() };
+          } catch {
+            // Another origin that doesn't allow the read, a network failure,
+            // or no answer in time.
+            return undefined;
+          }
+        }),
+      );
+      return answers.filter((answer) => answer !== undefined);
+    },
+    urls,
+    REFUSAL_CHECK_MS,
+  );
+  for (let { url, body } of refusals) {
+    let error = await CardError.fromFetchResponse(
+      url,
+      new Response(body, { status: 401, statusText: 'Unauthorized' }),
+    );
+    if (error.sessionExpired) {
+      return {
+        type: 'instance-error',
+        error: {
+          ...serializableError(error),
+          deps: fallbackRenderDeps(opts.expectedId),
+        },
+      };
+    }
+  }
+  return undefined;
 }
 
 // Puppeteer's default launch viewport (no `defaultViewport` override). Used to
@@ -2264,8 +2348,9 @@ export async function runCapture(
     // no-pending-resources path.
     stepStart = Date.now();
     await waitForImagePaint(page);
+    let sessionOver = await sessionOverError(page, opts);
     imagePaintMs += Date.now() - stepStart;
-    return undefined;
+    return sessionOver;
   };
 
   try {
@@ -2324,8 +2409,12 @@ export async function runCapture(
         await page.setViewport(entryViewport);
         await waitForReflow(page);
         await waitForImagePaint(page, VIEWPORT_SWITCH_PAINT_WAIT_MS);
+        let sessionOver = await sessionOverError(page, opts);
         currentViewport = entryViewport;
         cdpCaptureMs += Date.now() - switchStart;
+        if (sessionOver) {
+          return sessionOver;
+        }
       }
       let captureStart = Date.now();
       let item = await captureOneEntry(
@@ -2539,6 +2628,12 @@ async function captureRenderBasedEntry(
       opts.expectedId,
       name,
     );
+    // Asked first, since a component whose media was refused signals a failure
+    // that says nothing of the session.
+    let sessionOver = await sessionOverError(page, opts);
+    if (sessionOver) {
+      return sessionOver;
+    }
     if (pendingError) {
       return pendingError;
     }
@@ -2579,8 +2674,10 @@ async function captureRenderBasedEntry(
 // source bytes are unchanged, batches format-based entries per format
 // through runCapture, and renders capture-only components through
 // render.capture. Per-slot failures land in `errors` (the broken-links
-// model: the visit publishes normally, the manifest omits the name); only a
-// roster-level failure returns a RenderError.
+// model: the visit publishes normally, the manifest omits the name). Only a
+// roster-level failure, or a slot whose render lost its session, returns a
+// RenderError: every later slot would meet the same refusal, and the visit
+// that fails for it keeps the row's last good captures and is retried.
 export async function captureDeclared(
   page: Page,
   args: DeclaredCaptureVisitArgs,
@@ -2786,6 +2883,9 @@ export async function captureDeclared(
     });
     let groupMs = Date.now() - groupStart;
     if ('type' in shot) {
+      if (shot.error.sessionExpired) {
+        return shot;
+      }
       // A format group shares one render, so its failure fails every slot in
       // the group — but never the other groups or the visit.
       for (let resolved of group) {
@@ -2842,6 +2942,9 @@ export async function captureDeclared(
                   ));
           }
           if ('type' in outcome) {
+            if (outcome.error.sessionExpired) {
+              return outcome;
+            }
             errors.push({
               name: resolved.name,
               message: renderErrorMessage(outcome),
@@ -2878,6 +2981,9 @@ export async function captureDeclared(
         try {
           let outcome = await captureRenderBasedEntry(page, resolved, opts);
           if ('type' in outcome) {
+            if (outcome.error.sessionExpired) {
+              return outcome;
+            }
             errors.push({
               name: resolved.name,
               message: renderErrorMessage(outcome),
