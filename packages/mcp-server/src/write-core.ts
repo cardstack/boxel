@@ -139,7 +139,7 @@ export const UNKNOWN_NEXT =
   'Read the target before retrying; the write may have landed.';
 
 // What the model is told when the caller may write the workspace but not
-// read its indexing errors, as a caller a realm policy admits may not.
+// read its indexing errors, as a token whose scopes stop short of it may not.
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
 
@@ -518,11 +518,9 @@ export function writeURLRefusal(
     );
     return (
       (root !== undefined && (segments[0] ?? '').startsWith('_')) ||
-      segments.some(
-        (segment) =>
-          segment === '.' ||
-          segment === '..' ||
-          REFUSED_FOLDERS.includes(segment),
+      segments.some((segment) => segment === '.' || segment === '..') ||
+      decodedSegments(reading.pathname).some((segment) =>
+        REFUSED_FOLDERS.includes(segment),
       )
     );
   });
@@ -555,22 +553,23 @@ function pathProblem(path: string): string | undefined {
 }
 
 // Whether a reading of a file's URL leaves the workspace, or names a path in
-// it that no write names (a dot segment an escape left behind included).
+// it that no write names: a folder, or a dot segment an escape left behind.
+// `.history/` and `.git/` are refused anywhere in the URL, the workspace's
+// own URL included.
 function outsideOrRefused(reading: URL, root: URL): boolean {
   if (
     reading.origin !== root.origin ||
-    !reading.pathname.startsWith(root.pathname)
+    !reading.pathname.startsWith(root.pathname) ||
+    reading.pathname.endsWith('/')
   ) {
     return true;
   }
   let segments = decodedSegments(reading.pathname.slice(root.pathname.length));
   return (
     segments[0].startsWith('_') ||
-    segments.some(
-      (segment) =>
-        segment === '.' ||
-        segment === '..' ||
-        REFUSED_FOLDERS.includes(segment),
+    segments.some((segment) => segment === '.' || segment === '..') ||
+    decodedSegments(reading.pathname).some((segment) =>
+      REFUSED_FOLDERS.includes(segment),
     )
   );
 }

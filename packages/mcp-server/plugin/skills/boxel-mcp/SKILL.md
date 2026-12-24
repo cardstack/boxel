@@ -32,6 +32,7 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_create_workspace` | Creates a new workspace on your list, by `name` and an optional `endpoint` (the last segment of its URL, made from the name when not given), and answers its URL. Safe to retry: an endpoint that exists is refused `already-exists`.                                                                                                        |
 | `boxel_update_cards`     | Changes named fields and links on up to 200 cards of one workspace in one call, all or none, each from the `contentVersion` you read it at. A card that changed since is refused `version-conflict` with its new version in `stale`, and nothing is saved. Answers what was `saved` and how it `checks`.                                     |
 | `boxel_invoke_operation` | Runs one of a card's operations by name (`card`, or `type` with `workspace` for a create or a saved search), with its params in `payload`. A read answers its `result`; a write answers what was saved and its check, as the other write tools do. Not safe to retry: read the target first.                                                 |
+| `boxel_delete`           | Removes one card or file, by its path and the `etag` you read (`boxel_read_card`'s `etag` or `contentVersion`, or `fetch`'s `metadata.etag`). Final: delete only what the user asked to remove. What changed since is refused `version-conflict`. `checks` names cards that used a definition you removed.                                   |
 
 ## Writing
 

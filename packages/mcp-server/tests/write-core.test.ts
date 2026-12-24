@@ -662,6 +662,8 @@ test('refuses a path no write names before anything is sent', async () => {
     '%252Ehistory/a.json',
     'Person\\..\\..\\other.json',
     '.his\ttory/a.json',
+    // Read the way the realm reads a path, this names the folder `Person/`.
+    'Person\\',
   ]) {
     let { result, answer, saved, report } = await write({
       files: [
@@ -674,6 +676,18 @@ test('refuses a path no write names before anything is sent', async () => {
     assert.equal(typeof answer.next, 'string');
     assert.equal(saved.length, 0, `${JSON.stringify(path)} was not sent`);
     assert.equal(report.writeId, undefined, 'no write was made');
+  }
+});
+
+test('refuses a workspace URL inside `.history/` or `.git/` before anything is sent', async () => {
+  for (let workspace of [`${NOTES}.git/`, `${NOTES}.history/Person/`]) {
+    let { answer, saved } = await write({
+      workspace,
+      kind: 'source',
+      files: [{ path: 'HEAD', bytes: 1 }],
+    });
+    assert.equal(answer.refused, 'invalid-input', workspace);
+    assert.equal(saved.length, 0, `${workspace} was not sent`);
   }
 });
 

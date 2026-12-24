@@ -220,6 +220,21 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- A mutation program runs on a card whose source holds `null` for an item of
+  a list of compound values. The item reads as an object with no values, as a
+  `null` compound field does, and stays `null` in the source unless the program
+  writes to it or replaces the list. Planning used to fail with
+  `card-source-contained-item-shape`. Writing a member of a compound field or
+  list item stored as `null` makes it an object, as it does for an absent
+  field, where it used to fail with `card-source-path-missing`.
+
+- `append`, `prepend` and `insert_at` create a list the card's source holds
+  no value or `null` for, along with any compound field around it that isn't
+  stored either. They used to fail with `card-source-collection-shape`,
+  though the program reads such a list as empty and `+=` could already write
+  to it. `reorder_by` with an empty order leaves such a list as it is, where
+  it used to fail the same way.
+
 - A `def`'s filter parameter shadows a builtin of the same name in its body,
   as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where
   it used to call the builtin `floor/0` on the helper's input.

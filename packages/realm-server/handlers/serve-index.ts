@@ -1637,7 +1637,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
 // Where a redirect route sends the request: the route's target, resolved
 // under the realm's mount path, from either trailing-slash form. The request's
 // query string carries over when the target has none, minus the host app's
-// own params (`foreignQueryParams`).
+// own params (`foreignQueryParams`). A request that simulates host mode
+// (`?hostModeOrigin=`, as host submode's preview does) keeps simulating it on
+// a target of its own origin: without it the app there is operator mode.
 function routeRedirectTarget(
   location: string,
   realmURL: string,
@@ -1652,6 +1654,14 @@ function routeRedirectTarget(
     if (forwarded) {
       target.search = forwarded;
     }
+  }
+  let hostModeOrigin = requestURL.searchParams.get('hostModeOrigin');
+  if (
+    hostModeOrigin &&
+    target.origin === requestURL.origin &&
+    !target.searchParams.has('hostModeOrigin')
+  ) {
+    target.searchParams.set('hostModeOrigin', hostModeOrigin);
   }
   return target;
 }

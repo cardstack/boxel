@@ -227,11 +227,13 @@ export interface RealmProcedureHost {
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
   // How the indexing of the writes client request ids name went, in their
-  // order, waiting up to `waitMs` for it to finish (see `awaitWritesIndexed`).
-  // It reads the jobs table, so it answers the same on every replica.
+  // order, waiting up to `waitMs` for it to finish, or with `untilQueued`
+  // only for their index jobs to be queued (see `awaitWritesIndexed`). It
+  // reads the jobs table, so it answers the same on every replica.
   writeIndexOutcomes(
     clientRequestIds: string[],
     waitMs: number,
+    opts?: { untilQueued?: true },
   ): Promise<WriteIndexOutcome[]>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
@@ -529,6 +531,17 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     write: AtomicWrite,
   ): Promise<AtomicWritten | Refusal>;
+  // Cancels the realm's indexing jobs that are running, or every one of them,
+  // running or waiting to run.
+  cancelIndexingJobs(which: 'running' | 'all'): Promise<void>;
+  // Queues a reindex of the realm at the priority of a user's request, and
+  // returns once the job is queued. `clearLastModified` forgets when each
+  // file was last indexed, so every file is re-indexed.
+  queueReindex(opts: { clearLastModified: boolean }): Promise<void>;
+  // Re-indexes the URLs, each in the realm, as if each had been written,
+  // with what depends on them, attributed to `initiatedBy`, and tells the
+  // realm's subscribers what the pass invalidated.
+  invalidateIndex(urls: URL[], initiatedBy: string | null): Promise<void>;
 }
 
 // An index row as a dependency report reads it.

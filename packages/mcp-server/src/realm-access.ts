@@ -525,19 +525,24 @@ export interface GrantedPathsAnswer {
 // (a write's client request id) narrows it to what that write's indexing
 // rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
 // 50 000; 10 000 when absent). The answer then carries `meta.write`:
-// `{ touchedBy, outcome, indexedURLs?, complete?, failure? }`, where
+// `{ touchedBy, outcome, indexedURLs?, complete?, failure?, withheld? }`, where
 // `outcome` is `clean`, `errors` (the findings are in `data`), `incomplete`
 // (the write's indexing took more jobs than one report follows, with no
 // finding in the part it followed; `complete: false` marks such a partial
 // report, `errors` included), `pending` (not indexed within the wait),
 // `index-failed` (`failure` says why) or `no-index-pass`
 // (no indexing carries that id: the write changed nothing, or the id names no
-// write of this workspace). `waitMs` without `touchedBy`, or out of range, is
-// refused `invalid-input`. `touchedBy` as a list (1 to 20 distinct ids) reports on
-// each of those writes within one wait: the answer carries `meta.writes`, one
-// such report per distinct id in the list's order, and `data` lists each
-// finding on what any of them rewrote once. A list that is empty, longer, or
-// names an empty id is refused `invalid-input`.
+// write of this workspace). For a caller a realm policy admits, the report is
+// only on writes of their own, and `withheld` counts the findings on files
+// their policy doesn't let them read, which `data` leaves out. `waitMs`
+// without `touchedBy`, or out of range, is refused `invalid-input`.
+// `touchedBy` as a list (1 to 20 distinct ids) reports on each of those
+// writes within one wait: the answer carries `meta.writes`, one such report
+// per distinct id in the list's order, and `data` lists each finding on what
+// any of them rewrote once. A list that is empty, longer, or names an empty
+// id is refused `invalid-input`, and for a caller a realm policy admits, a
+// list with any write not theirs alone is refused as the realm ACL refuses
+// them.
 export interface IndexingErrorsInput {
   realm: string;
   touchedBy?: string | string[];

@@ -5,6 +5,7 @@ scope:
   - reindex-requests/**
   - packages/realm-server/lib/reindex-requests.ts
   - packages/realm-server/handlers/handle-post-deployment.ts
+  - scripts/check-reindex-requests.mts
 ---
 
 # 063. Request a deploy-time full reindex with a request file
