@@ -165,8 +165,15 @@ export class Drawer extends Component<DrawerSignature> {
         /* In a very short window a pinned title and footer leave a bottom
            drawer's body almost no room, so the whole panel scrolls instead. */
         @media (max-height: 20rem) {
+          .pretui-drawer[data-placement='bottom'] {
+            overscroll-behavior: contain;
+          }
           .pretui-drawer[data-placement='bottom'] .pretui-drawer-inner {
             max-height: none;
+          }
+          /* contain would keep the wheel from reaching the panel in Chrome */
+          .pretui-drawer[data-placement='bottom'] .pretui-drawer-body {
+            overscroll-behavior: auto;
           }
         }
         @media (prefers-reduced-motion: reduce) {
