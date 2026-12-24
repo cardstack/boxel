@@ -147,10 +147,10 @@ export async function fullestAutomationFolder(
 // One file an automation's runs created, and the bytes it takes:
 //
 // - `fileBytes`: its size on disk, as its write recorded it.
-// - `indexBytes`: the size of its rows in the index, as Postgres stores them:
-//   every `boxel_index` and `prerendered_html` row for it, such as a card's
-//   `instance` row and every file's `file` row. A file that isn't indexed yet
-//   has none.
+// - `indexBytes`: the size of the values in its index rows, as Postgres stores
+//   them: every `boxel_index` and `prerendered_html` row for it, such as a
+//   card's `instance` row and every file's `file` row. A file that isn't
+//   indexed yet has none.
 export interface AutomationFile {
   realmURL: string;
   path: string;
@@ -166,6 +166,25 @@ export interface AutomationStorage {
   indexBytes: number;
 }
 
+// SQL for the stored size of one row of `table`, summed over its columns.
+// `pg_column_size` of a column reads the size Postgres recorded for the value.
+// Of a whole row, it first fetches every large value the row keeps out of line,
+// which for an automation with many files reads gigabytes to add up sizes.
+async function storedRowBytes(
+  query: Querier,
+  table: 'boxel_index' | 'prerendered_html',
+  alias: string,
+): Promise<string> {
+  let columns = await query([
+    `SELECT quote_ident(attname) AS name FROM pg_attribute
+     WHERE attrelid = '${table}'::regclass AND attnum > 0 AND NOT attisdropped
+     ORDER BY attnum`,
+  ]);
+  return columns
+    .map(({ name }) => `COALESCE(pg_column_size(${alias}.${name}), 0)`)
+    .join(' + ');
+}
+
 // The files the automation's runs created that still exist, and the bytes they
 // take on disk and in the index.
 export async function getAutomationStorage(
@@ -173,13 +192,15 @@ export async function getAutomationStorage(
   automationId: RealmResourceIdentifier,
 ): Promise<AutomationStorage> {
   let query = dbAdapterQuerier(dbAdapter);
+  let indexRowBytes = await storedRowBytes(query, 'boxel_index', 'i');
+  let htmlRowBytes = await storedRowBytes(query, 'prerendered_html', 'h');
   let rows = await query([
     `SELECT f.realm_url, f.file_path, f.run_id, f.created_at,
        COALESCE(m.content_size, 0) AS file_bytes,
-       COALESCE((SELECT SUM(pg_column_size(i.*)) FROM boxel_index i
+       COALESCE((SELECT SUM(${indexRowBytes}) FROM boxel_index i
          WHERE i.realm_url = f.realm_url AND i.url = f.realm_url || f.file_path
            AND i.is_deleted IS NOT TRUE), 0)
-       + COALESCE((SELECT SUM(pg_column_size(h.*)) FROM prerendered_html h
+       + COALESCE((SELECT SUM(${htmlRowBytes}) FROM prerendered_html h
          WHERE h.realm_url = f.realm_url AND h.url = f.realm_url || f.file_path
            AND h.is_deleted IS NOT TRUE), 0)
          AS index_bytes
