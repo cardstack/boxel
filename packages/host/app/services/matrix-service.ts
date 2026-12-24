@@ -125,6 +125,7 @@ import {
 const HANDOFF_LOGIN_TYPE = 'ai.boxel.login.handoff';
 
 import { isSkillCard } from '../lib/file-def-manager';
+import { isMatrixError } from '../lib/matrix-utils';
 import { pickableModelIds, usedLLMsFromEvents } from '../lib/pickable-models';
 import { decideRoomInvite } from '../lib/room-invite-policy';
 import {
@@ -891,7 +892,10 @@ export default class MatrixService extends Service {
   // with the workspace-chooser state).
   async logout(opts?: {
     skipIndexTransition?: true;
-    serverLogoutAuth?: LoginResponse;
+    // The session to sign out on the Matrix server in place of the live
+    // client's. The request is sent, but not waited for: `onError` hears of a
+    // failure.
+    serverLogout?: { auth: LoginResponse; onError: (e: unknown) => void };
     // An account switch the secure origin marked as one keeps the outgoing
     // account's secure window sessions (ADR 005 §1.6).
     keepSecureWindows?: true;
@@ -909,13 +913,16 @@ export default class MatrixService extends Service {
     // never booted here — so the only way to log it out server-side is a
     // throwaway client built from its captured auth. Plain createClient has no
     // side effects (no setClient/saveAuth) and logout(true) on a never-started
-    // client just POSTs /logout.
-    let client = opts?.serverLogoutAuth
+    // client just POSTs /logout. Nothing waits for that request, so `keepalive`
+    // lets it finish if the page goes away first.
+    let client = opts?.serverLogout
       ? this.matrixSDK.createClient({
           baseUrl: matrixURL,
-          accessToken: opts.serverLogoutAuth.access_token,
-          userId: opts.serverLogoutAuth.user_id,
-          deviceId: opts.serverLogoutAuth.device_id,
+          accessToken: opts.serverLogout.auth.access_token,
+          userId: opts.serverLogout.auth.user_id,
+          deviceId: opts.serverLogout.auth.device_id,
+          fetchFn: (resource, init) =>
+            globalThis.fetch(resource, { ...init, keepalive: true }),
         })
       : this._client;
     let didResetState = false;
@@ -963,7 +970,11 @@ export default class MatrixService extends Service {
       didResetState = true;
       // Sent before the transition below, so a transition that throws can't
       // stop the server-side session from being revoked.
-      let serverLogout = client?.logout(true);
+      let serverLogout: Promise<unknown> | undefined = client?.logout(true);
+      if (opts?.serverLogout) {
+        serverLogout?.catch(opts.serverLogout.onError);
+        serverLogout = undefined;
+      }
       try {
         if (!opts?.skipIndexTransition) {
           // when user logs out we transition them back to an empty stack with
@@ -1059,8 +1070,10 @@ export default class MatrixService extends Service {
   // A loginToken next to a session stored in this browser means "switch to the
   // token's account" (`boxel browse --profile B` against a browser signed in as
   // A). Ordered so a bad/expired token is non-destructive:
-  //   snapshot A → redeem B (validates the token) → tear down A (revoking it
-  //   server-side via the snapshot) → boot B.
+  //   snapshot A → redeem B (validates the token) → tear down A (sending its
+  //   server-side revocation via the snapshot) → boot B.
+  // The boot doesn't wait for the revocation's answer, so a slow Matrix server
+  // can't hold the switch up (ADR 060 §1.2).
   // Redemption runs first, so a dead token throws before any teardown and the
   // caller stays signed in as A. The snapshot is taken up front because
   // loginWithSsoToken() rewrites the live client's access token in place and
@@ -1111,9 +1124,26 @@ export default class MatrixService extends Service {
       }
       return;
     }
+    let bootEnded = new Deferred<void>();
     await this.logout({
       skipIndexTransition: true,
-      serverLogoutAuth: previousAuth,
+      serverLogout: {
+        auth: previousAuth,
+        onError: async (e) => {
+          if (isMatrixError(e) && e.errcode === 'M_UNKNOWN_TOKEN') {
+            // The stored session had already ended.
+            return;
+          }
+          // Client telemetry is off between the two sessions, so an error
+          // reported before the boot ends would be lost.
+          await bootEnded.promise;
+          reportError(
+            new Error(
+              `Could not sign the previous account out of Matrix after an account switch: ${e}`,
+            ),
+          );
+        },
+      },
       ...(handoff.handoff?.keepWindows
         ? { keepSecureWindows: true as const }
         : {}),
@@ -1131,6 +1161,8 @@ export default class MatrixService extends Service {
       // revoked, so it is gone — tagged 'boot' so the caller falls through to
       // the login form rather than offering "back to your account".
       throw new AccountSwitchError('boot', e);
+    } finally {
+      bootEnded.fulfill();
     }
   }
 

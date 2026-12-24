@@ -1,14 +1,17 @@
-import { visit, waitFor } from '@ember/test-helpers';
+import { visit, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
+
+import { Deferred } from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
 import {
   noteRedirect,
   stripSignInAs,
 } from '@cardstack/host/lib/secure-sign-in';
+import { withLoginNonce } from '@cardstack/host/utils/login-token';
 
 import {
   setupLocalIndexing,
@@ -27,12 +30,37 @@ module('Acceptance | sign in as', function (hooks) {
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
 
+  // Each sign-out the Matrix server was asked for: the session it ends, and
+  // whether an account was up in the app when it was sent.
+  let signOuts: { accessToken?: string; whileSignedIn: boolean }[];
+  // While set, the Matrix server answers no sign-out until it settles.
+  let signOutAnswer: Deferred<{}> | undefined;
+
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
     activeRealms: [testRealmURL],
+    loginWithTokenInterceptor: async () => {
+      // The app has taken the token out of the address by now, which
+      // the recorded `replaceState` below doesn't do to the window mock.
+      window.location.href = '/';
+      return {
+        access_token: 'incoming-access-token',
+        device_id: 'incoming-device-id',
+        user_id: '@example-other:localhost',
+      };
+    },
+    logoutInterceptor: async (accessToken) => {
+      signOuts.push({
+        accessToken,
+        whileSignedIn: getService('matrix-service').isLoggedIn,
+      });
+      return (await signOutAnswer?.promise) ?? {};
+    },
   });
 
   hooks.beforeEach(async function () {
+    signOuts = [];
+    signOutAnswer = undefined;
     window.sessionStorage.clear();
     setupUserSubscription();
     setupAuthEndpoints();
@@ -143,5 +171,44 @@ module('Acceptance | sign in as', function (hooks) {
 
     assert.true(getService('matrix-service').isLoggedIn);
     assert.true(droppedSignInAs(), 'the account is taken out of the address');
+  });
+
+  test('a switch opens the new account before the old session’s sign-out is answered, and reports a sign-out that fails', async function (assert) {
+    signOutAnswer = new Deferred<{}>();
+    let reported: unknown[] = [];
+    let originalReportError = globalThis.reportError;
+    globalThis.reportError = (e: unknown) => reported.push(e);
+    // Back from a sign-in this tab started on the secure origin. The switch
+    // ends by refreshing the route, which aborts this visit's own transition.
+    window.location.href = `${withLoginNonce(new URL('/', window.location.origin).href)}#loginToken=handed-over`;
+    let opened = visit('/').catch((e) => {
+      if (e.message !== 'TransitionAborted') {
+        throw e;
+      }
+    });
+    try {
+      await waitFor('[data-test-dashboard]', { timeout: 20_000 });
+
+      let matrixService = getService('matrix-service');
+      assert.true(matrixService.isLoggedIn);
+      assert.strictEqual(matrixService.userId, '@example-other:localhost');
+      assert.deepEqual(
+        signOuts,
+        [{ accessToken: 'mock-access-token', whileSignedIn: false }],
+        'the old session’s sign-out was sent before the new account was up',
+      );
+      assert.deepEqual(reported, [], 'nothing has failed yet');
+
+      signOutAnswer.reject(new Error('the Matrix server is down'));
+      await waitUntil(() => reported.length > 0);
+
+      assert.strictEqual(reported.length, 1);
+      assert.true(String(reported[0]).includes('the Matrix server is down'));
+      assert.true(matrixService.isLoggedIn, 'the new account stays signed in');
+    } finally {
+      signOutAnswer.fulfill({});
+      await opened;
+      globalThis.reportError = originalReportError;
+    }
   });
 });
