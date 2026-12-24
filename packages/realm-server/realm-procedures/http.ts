@@ -48,7 +48,7 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
-import { tagGuard } from '../lib/route-guards.ts';
+import { guardOf, tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
@@ -478,4 +478,25 @@ export function serve<
       admitsOAuthTokens: server.oauthResource !== undefined,
     },
   });
+}
+
+// A route served through `serve` whose codec leaves its failures to Koa,
+// with whatever the work or the target reader throws and doesn't word for
+// its caller answered by `answer`, as the route's handler answered it before
+// it moved (ADR 055 §1.5). The handler keeps `serve`'s `cleared` tag.
+export function answeringFailures(
+  served: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>,
+  answer: (ctxt: Koa.Context, error: any) => Promise<void>,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let guard = guardOf(served);
+  if (!guard) {
+    throw new Error('serve() returned a handler without its guard tag');
+  }
+  return tagGuard(async function (ctxt: Koa.Context, next: Koa.Next) {
+    try {
+      await served(ctxt, next);
+    } catch (error: unknown) {
+      await answer(ctxt, error);
+    }
+  }, guard);
 }

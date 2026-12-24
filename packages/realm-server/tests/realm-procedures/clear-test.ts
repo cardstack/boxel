@@ -54,7 +54,10 @@ import {
   type ServeCodec,
 } from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
-import { requesterFromRunToken } from '../../realm-procedures/requester.ts';
+import {
+  anonymousRequester,
+  requesterFromRunToken,
+} from '../../realm-procedures/requester.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
@@ -964,6 +967,57 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(
         refusal.message,
         `${user} does not have enough permission to delete this realm`,
+      );
+    });
+
+    test('a route that asks for administration beside its level admits an OAuth token at that level, for administrators alone', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write'] });
+      let shared = await realm({ users: ['read', 'write'], [user]: ['read'] });
+      await getOrCreateUser(db, user);
+      let d = descriptor('write', 'realm', {
+        administers: true,
+        messages: {
+          forbidden: (caller) =>
+            `${caller} does not have enough permission to archive this realm`,
+        },
+      });
+      await cleared_(oauth(user, ['boxel:write'], 'write'), d, own);
+      await cleared_(session(user), d, own);
+
+      // `users` grants write, but administering takes a person's own row.
+      let refusal = await refused(session(user), d, shared);
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'forbidden' });
+      assert.strictEqual(
+        refusal.message,
+        `${user} does not have enough permission to archive this realm`,
+      );
+      // The level still holds the token to its ceiling.
+      assert.strictEqual(
+        (await refused(oauth(user, ['boxel:read'], 'read'), d, own)).reason
+          .code,
+        'ceiling-exceeded',
+      );
+    });
+
+    test('a caller with no credential is refused in the route’s words', async function (assert) {
+      let target = await realm({ [person('owner')]: ['read', 'write'] });
+      let refusal = await refused(
+        anonymousRequester(),
+        descriptor('read', 'realm', {
+          callers: 'user-or-anonymous',
+          messages: {
+            unauthenticated: (realmURL) =>
+              `Authorization required for realm: ${realmURL}`,
+          },
+        }),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(
+        refusal.message,
+        `Authorization required for realm: ${target.realm}`,
       );
     });
 

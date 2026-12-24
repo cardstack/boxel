@@ -94,6 +94,12 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // caller must be a direct writer there, a person with a `write` row of
   // their own, never a bot.
   asPerson?: true;
+  // The caller must administer the target realm, whatever the level. A route
+  // an OAuth token reaches by a realm scope declares the level the scope
+  // admits it at, which the ceiling holds it to, and this for the realm's
+  // administrators alone; `administer` as the level would refuse every OAuth
+  // token, since no scope reaches it (ADR 021 §1.3).
+  administers?: true;
   // For a `realms` target: a realm the caller may not read is carried as
   // reached only through its policy rather than refusing the call, so each
   // realm answers for itself (`UnreadableRealms`). Off by default: the call
@@ -110,6 +116,8 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
     secureSession?: string;
     // A caller the target realm's ACL, or the direct-writer check, declined.
     forbidden?: (caller: string, realm: string) => string;
+    // A caller with no user the target realm's ACL declined.
+    unauthenticated?: (realm: string) => string;
     archived?: (realm: string) => string;
     // A caller the route doesn't admit (`callers`): one who presented no
     // credential is refused 401 with `anonymous`, and any other 403 with

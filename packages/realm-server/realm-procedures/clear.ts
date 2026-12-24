@@ -573,8 +573,11 @@ async function judgeRealm(
       )
     : [...(rows['*'] ?? [])];
 
+  // Administration is the ACL's alone to grant, whether the level asks for it
+  // or the route does beside its level.
+  let administers = level === 'administer' || !!posture.administers;
   let allowed: boolean;
-  if (level === 'administer') {
+  if (administers) {
     allowed =
       !!user &&
       isRealmAdministrator(
@@ -585,7 +588,7 @@ async function judgeRealm(
         new URL(host.serverURL),
       );
   } else {
-    allowed = actions.includes(level);
+    allowed = level !== 'administer' && actions.includes(level);
   }
   if (allowed && posture.asPerson) {
     allowed =
@@ -598,14 +601,15 @@ async function judgeRealm(
     if (!user) {
       return refusal(
         requester,
-        level === 'administer' ? 'final' : 'unauthenticated',
+        administers ? 'final' : 'unauthenticated',
         { code: 'authentication-required' },
-        `Authorization required for realm ${target.realm}`,
+        posture.messages?.unauthenticated?.(target.realm) ??
+          `Authorization required for realm ${target.realm}`,
       );
     }
     return refusal(
       requester,
-      level === 'administer' ? 'final' : 'insufficient',
+      administers ? 'final' : 'insufficient',
       { code: 'forbidden' },
       posture.messages?.forbidden?.(user, target.realm) ??
         `${user} does not have enough permission to ${level} ${target.realm}`,
