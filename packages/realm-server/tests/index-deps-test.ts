@@ -55,12 +55,15 @@ export class Employee extends Person {
   };
 }
 `,
+  // Its formula reads the mayor's city, which can be the city itself.
   'city.gts': `
 import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl, jq } from '@cardstack/bxl';
 import { Person } from './person';
 export class City extends CardDef {
   @field label = contains(StringField);
   @field mayor = linksTo(() => Person);
+  @field mayorCity = contains(StringField, { computeVia: bxl(jq\`.mayor.city.label\`) });
 }
 `,
   'badge.gts': `export const Badge = <template><b>badge</b></template>;`,
@@ -134,10 +137,11 @@ export class Order extends Document {
   @field subtotal = contains(NumberField);
   @field price = contains(Price);
   @field total = contains(NumberField, { computeVia: bxl.with({ netOf })\`netOf(Subtotal; 10)\` });
-  @field customer = linksTo(() => Person, { searchable: true });
+  @field customer = linksTo(() => Person, { searchable: ['city'] });
   @field watchers = linksToMany(() => Person, { searchable: true });
   @field seller = linksTo(() => Person);
   @field sellerNick = contains(StringField, { computeVia: bxl(jq\`.seller.nick\`) });
+  @field sellerCity = contains(StringField, { computeVia: bxl(jq\`.seller.city.label\`) });
   @field unread = linksTo(() => Person);
   static badge = Badge;
 }
@@ -167,9 +171,27 @@ function card(
 }
 
 const CARDS: Record<string, { data: LooseCardResource }> = {
-  'people/ann.json': card('../person', 'Person', { nick: 'Ann' }),
-  'people/bob.json': card('../person', 'Person', { nick: 'Bob' }),
+  'people/ann.json': card(
+    '../person',
+    'Person',
+    { nick: 'Ann' },
+    { city: '../cities/nyc' },
+  ),
+  'people/bob.json': card(
+    '../person',
+    'Person',
+    { nick: 'Bob' },
+    { city: '../cities/rome' },
+  ),
   'people/eve.json': card('../employee', 'Employee', { nick: 'Eve' }),
+  // Ann's city, whose mayor is Ann.
+  'cities/nyc.json': card(
+    '../city',
+    'City',
+    { label: 'NYC' },
+    { mayor: '../people/ann' },
+  ),
+  'cities/rome.json': card('../city', 'City', { label: 'Rome' }),
   'orders/bare.json': card('../order', 'Order', { title: 'bare' }),
   'orders/linked.json': card(
     '../order',
@@ -219,7 +241,15 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
 
 // The links each card's searchable routes and formulas read.
 const READS: Record<string, string[]> = {
-  'orders/linked.json': ['people/ann', 'people/bob'],
+  // The mayor of Ann's city is Ann, so the city reads itself through her.
+  'cities/nyc.json': ['people/ann', 'cities/nyc'],
+  // The route reads Ann's city, and the formula Bob's.
+  'orders/linked.json': [
+    'people/ann',
+    'cities/nyc',
+    'people/bob',
+    'cities/rome',
+  ],
   'orders/subtypes.json': ['people/eve'],
   'orders/dangling.json': ['people/none', 'people/gone'],
   'orders/watched.json': ['people/ann', 'people/none'],
@@ -685,7 +715,7 @@ export class Runner {
               [
                 source,
                 ...Object.keys(CARDS)
-                  .filter((other) => other.startsWith('people/'))
+                  .filter((other) => /^(people|cities)\//.test(other))
                   .map((other) =>
                     sourceOf(other.replace(/\.json$/, ''), CARDS[other]),
                   ),
