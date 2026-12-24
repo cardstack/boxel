@@ -1328,15 +1328,14 @@ function isExcelErrorMessage(error: unknown): boolean {
 }
 
 /**
- * Alias of {@link bxl}. Reads more naturally than `bxl(...)` inside
- * Boxel `@field` decorators where the surrounding code talks about
- * "expressions".
+ * Older alias of {@link bxl}, for code outside a card definition. A
+ * definition's `computeVia` takes only `bxl`, as a tag or called with an
+ * `fx` or `jq` literal.
  *
  * @example
  * ```ts
- * @field total = contains(NumberField, {
- *   computeVia: expression('ROUND(.subtotal * (1 + .taxRate), 2)'),
- * });
+ * const total = expression('ROUND(.subtotal * (1 + .taxRate), 2)');
+ * total.call({ subtotal: 100, taxRate: 0.08 }); // 108
  * ```
  */
 export const expression: (
@@ -1355,15 +1354,10 @@ export const expr: typeof expression = bxl;
  *    JS string literal silently drops the backslash before `(`, and
  *    the runtime never sees the interpolation.
  *
- * Reach for `` jq`…` `` when the expression uses `\(...)` or any
- * character JS string-escaping would mangle. Plain prose paths stay
- * simple as a string:
- *
  * @example
  * ```ts
- * expression(jq`"\(.bpSystolic)/\(.bpDiastolic)"`)        // ✓
- * expression('"\(.bpSystolic)/\(.bpDiastolic)"')          // ✗ — backslashes stripped
- * expression('.firstName + " " + .lastName')              // ✓ — no escape needed
+ * bxl(jq`"\(.bpSystolic)/\(.bpDiastolic)"`)        // ✓
+ * bxl('"\(.bpSystolic)/\(.bpDiastolic)"')          // ✗ — backslashes stripped
  * ```
  */
 export function jq(
@@ -1375,17 +1369,14 @@ export function jq(
 
 /**
  * Tagged template marking the expression as Excel-like readable BXL
- * syntax. Identical to passing a plain string today (the readable-
- * syntax compiler runs in both cases), but the `fx` tag is explicit
- * at the call site — useful when a file mixes `jq` and `fx` sources
- * and you want the casing/PascalCase intent to be obvious.
+ * syntax, compiled as the `` bxl`…` `` tag's is. Use it to pass options,
+ * which the tag doesn't take, and to declare a helper.
  *
  * The name mirrors a spreadsheet's `fx` button.
  *
  * @example
  * ```ts
- * expression(fx`ROUND(Salary / 2080, 2)`)
- * expression(fx`PatientId & " — " & FirstName & " " & LastName`)
+ * bxl(fx`{ low: MIN(Scores), high: MAX(Scores) }`, { as: RangeField })
  * ```
  */
 export function fx(
