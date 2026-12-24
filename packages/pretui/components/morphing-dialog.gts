@@ -161,6 +161,7 @@ export class MorphingDialog extends Component<MorphingDialogSignature> {
         }
         .pretui-morph-actions {
           display: flex;
+          flex-wrap: wrap;
           justify-content: flex-end;
           gap: var(--space-3, 8px);
           margin-block-start: var(--space-4, 11px);

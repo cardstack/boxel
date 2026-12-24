@@ -17,6 +17,16 @@ This is the reference for what a card or field definition may contain. A definit
 
 The realm server never refuses to save a module because of its syntax, in any stage.
 
+One setting, `INDEXING_STAGE`, holds the stage for an environment: `shadow`, `browser-fallback` or `node-only`. Lint takes its severity from it, both in an editor and in the realm server's `_lint` endpoint, which the Boxel CLI and code mode call. When it isn't set, the stage is `shadow`.
+
+## How to read a lint message
+
+A lint message says what to change, then gives the reason code and a link to the code's entry on this page:
+
+> `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
+
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `unknown-serializer`, `bxl-syntax`, `with-key-mismatch`, `unknown-helper`, `recursive-helper` or the codes that start with `helper-` or `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+
 ## How to read an entry
 
 Each rejected form has one reason code, and each code has an entry on this page: the rule, an allowed example, a rejected example and the fix. The code is the entry's heading, so `#js-compute` links to the entry for `js-compute`. Codes never change meaning.
@@ -259,7 +269,7 @@ export class Invoice extends CardDef {
 }
 ```
 
-**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable.
+**Fix:** write the whole name as one string. For an `enumField`, write its second argument out as an object literal. Its `options` can still be a variable. If the code comes from a parent class, fix the parent's name.
 
 ### `non-literal-icon`
 
@@ -827,7 +837,7 @@ import { discount } from './money';
 export class Order extends CardDef {
   @field price = contains(NumberField);
   @field net = contains(NumberField, {
-    computeVia: bxl.with({ discount })`discount(Price; 10)`,
+    computeVia: bxl.with({ netOf: discount })`netOf(Price; 10)`,
   });
 }
 ```
@@ -836,7 +846,7 @@ export class Order extends CardDef {
 
 ### `helper-not-one-def`
 
-A helper literal holds one `def` and nothing after it. Anything else passed as a helper, such as a function or a value from an npm package, gets this code too.
+A helper literal holds one `def` and nothing after it. Anything else imported by name and passed as a helper, such as a function or a value from an npm package, gets this code too. A function written in the card's own module gets `with-not-literal`, and fails in the browser too, because it isn't a BXL helper.
 
 **Allowed**
 
@@ -1327,7 +1337,7 @@ export class WorkEmailField extends FieldDef {
 
 ### `operation-form`
 
-A declaration is an object literal on a static property. Its values are literals, class names, `params(…)`, `actor()`, `instance(…)`, `realmConfig(…)`, `card(…)`, `linkTo(…)` and the `bxl` tag, all imported from `@cardstack/base/operations`. It may use a constant that the module declares above it, if that constant's value follows the same rules. Any other call or expression is rejected.
+A declaration is an object literal on a static property. Its values are literals, class names, `params(…)`, `actor()`, `instance(…)`, `realmConfig(…)`, `card(…)`, `linkTo(…)` and the `bxl` tag, all imported from `@cardstack/base/operations`. Where a class name goes, `() => Name` works too, and an operation needs it to name its own class or one declared later in the module. It may use a constant that the module declares above it, if that constant's value follows the same rules. Any other call or expression is rejected.
 
 **Allowed**
 
@@ -1345,6 +1355,12 @@ export class Ticket extends CardDef {
     base: 'transform',
     params: { status: StringField },
     set: { status: params('status') },
+  } satisfies OperationDeclaration;
+
+  @operation static withStatus = {
+    base: 'query',
+    params: { status: StringField },
+    query: { filter: { on: () => Ticket, eq: { status: params('status') } } },
   } satisfies OperationDeclaration;
 }
 ```
