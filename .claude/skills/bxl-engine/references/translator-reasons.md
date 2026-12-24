@@ -23,9 +23,10 @@ arrow function or a method, TypeScript included. Spans are UTF-16 offsets into
 that text, so a caller holding the module IR's span adds its `start`.
 
 `translateComputeVia` reads the body alone, so any call to a function the
-author wrote is a `helper-call`. `HelperTranslator` (`helpers.ts`) also reads
-the module around the body and the modules it imports; see
-[Shared helpers](#shared-helpers).
+author wrote is a `helper-call`, and any module constant a `free-variable`.
+`HelperTranslator` (`helpers.ts`) also reads the module around the body and
+the modules it imports; see [Shared helpers](#shared-helpers) and
+[Constants and lookup tables](#constants-and-lookup-tables).
 
 The reasons come in source order, and a rejected node's children are still
 checked, so `formatTitle(this.price.toFixed(2))` reports `helper-call` and
@@ -37,7 +38,8 @@ are reported.
 
 ## What translates
 
-Field reads through `this`, optional chaining and literal indexes; local
+Field reads through `this`, optional chaining and literal indexes; module
+constants made of literals, and lookups in them by a computed key; local
 `const`s, `let`s that are never reassigned, and `var`s declared at the top
 of the function; object destructuring of `this` or a value; `??`, `&&`,
 `||`, `!` and ternaries; `if` chains, including branches that fall through
@@ -205,7 +207,7 @@ what the field holds. `as` is a `Ref`, as in the module IR.
   the left is `undefined`, card-api gives the field its empty value, and when it
   is `null` it doesn't, and BXL holds both as `null`. Use a ternary. For a `containsMany` it is
   an element of a returned array literal, or what the inline callback of a
-  returned `map` returns. One held in a constant, filtered, sorted, spread into
+  returned `map` returns. One made with `new` and held in a constant, filtered, sorted, spread into
   a list, returned from a `flatMap`, read from or nested in another is
   rejected, and so is one a helper returns.
 - **The class is the field's declared type,** which an object literal takes
@@ -220,6 +222,12 @@ what the field holds. `as` is a `Ref`, as in the module IR.
   body, a returned `list?.map(…)`, `filter`, `flatMap`, `flat`, `slice` or
   `sort` with no list, and a returned `find` that finds nothing, or finds a
   `null`. Any other returned `null` stays `null`.
+- **A lookup that may find nothing needs a fallback,** as one that is converted
+  does. As a value's field, `new Money({ amount: RATES[this.code] })` gives
+  `undefined` for a code the table lacks, which the search doc leaves out,
+  where it keeps a `null`. Returned as the field's value, it gives the empty
+  value or a `null` the body chose. Both are `computed-member`, and
+  `RATES[this.code] ?? 0` translates.
 - **The argument is nothing or an object literal,** with plain keys. `{ as }`
   sets the class's fields and ignores any other key.
 
@@ -275,6 +283,51 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
   function it sits in, and its span is an offset into that module's source. A
   helper reached twice reports its reasons once.
 
+## Constants and lookup tables
+
+`HelperTranslator` also finds the constants a body or a helper reads, in the
+same modules and through the same imports as helpers. A constant is a binding
+at the top level of a module that is never assigned again and holds a literal,
+or an array or object of literals, nested to any depth.
+
+| JavaScript                                                                      | BXL                                                                                                                           |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `const RATE = 0.2;` … `return this.total * RATE;`                               | `js_mul(.total; 0.2)`                                                                                                         |
+| `const LABELS = { open: 'Open' };` … `return LABELS[this.status] ?? 'Unknown';` | `{"open": "Open"} as $LABELS \| ((js_index($LABELS; .status)) as $value \| if $value == null then "Unknown" else $value end)` |
+
+- **A literal is written where it is read,** so it also serves as the literal
+  of a `===`, a `switch` case, a property key or a parameter default. A list
+  or object is bound once, at the start of the formula or of the helper's
+  `def`.
+- **A computed key reads only a constant,** or a table of literals the body
+  declares, because every value it can reach is then known. A computed key
+  into a card's own value could name a method, or a field the resolver can't
+  check, so it is `computed-member`.
+- **A key that may be `null` can't look in a table with a `null` or
+  `undefined` key.** JavaScript turns the two into different names, and BXL
+  holds both as `null`. `this.x ?? ''` translates.
+- **A table is a constant only when every use of it is a known read.** `const`
+  doesn't stop code from changing what a table holds, so `isTableOnlyRead`
+  (`constants.ts`) goes through each place the declaring module, and each
+  module it is imported through, names the table. Property reads,
+  comparisons, copies, `Object.keys`, `values` and `entries`, `for…of`, and
+  methods such as `map`, `find` and `join` are reads. Any other use, such as
+  passing the table to a function, returning it, storing it or naming it in a
+  template, makes it a `free-variable`, whether or not it changes the table.
+  A primitive, or a table's property that holds one, can be used in any way.
+- **A lookup that may find nothing translates only where `null` does the
+  same.** JavaScript gives `undefined` for a key the table lacks, and BXL
+  gives `null`. `??`, `||`, `&&`, a truthiness test, `===` with a literal,
+  `== null`, `join` and returning the value treat the two alike. Arithmetic,
+  `<`, string building, `String()`, `Number()` and `Math` don't, and neither
+  may a helper it is passed to, so there the lookup is a `computed-member`
+  until it has a fallback. `Held` (`translate.ts`) carries what is known of a
+  value through names, conditions, list items and what a helper returns.
+  `find` on a constant list may find nothing, so it is such a lookup too, and
+  so is a key in a `sort` comparator.
+- **A list of lookups that may find nothing can't be sorted.** JavaScript puts
+  an `undefined` element last without comparing it, and BXL holds it as `null`.
+
 ## Reason codes
 
 What the codemod tells a card's author about each code is in
@@ -293,16 +346,16 @@ again.
 | `async-or-generator`           | is `async` or a generator, or has a callback that is                                                                                                                                                                                                                                                                       | None: a computed value is synchronous                                                                                            |
 | `has-parameters`               | declares parameters (a TypeScript `this:` annotation isn't one)                                                                                                                                                                                                                                                            | Remove them; `computeVia` receives none                                                                                          |
 | `this-escape`                  | uses `this` other than to read a field: alone, passed on, through `this.constructor`, a private name, or in a function whose `this` isn't the card: an arrow `computeVia` or a `function` callback                                                                                                                         | `this.constructor.displayName` is `cardDisplayName`; the rest are rewrites                                                       |
-| `computed-member`              | reads a key computed from anything but a string or non-negative integer literal                                                                                                                                                                                                                                            | A rewrite                                                                                                                        |
-| `builtin-property`             | reads a JavaScript builtin property such as `.constructor`                                                                                                                                                                                                                                                                 | A new mapping, when the backlog shows it is worth one                                                                            |
+| `computed-member`              | reads a computed key from a value that isn't a constant or a lookup table of literals; reads a key that may be `null` from a table that has a `null` or `undefined` key; or converts a lookup that may have found nothing, as arithmetic and string building do                                                            | Look it up in a table of literals, and give the key or the result a fallback                                                     |
+| `builtin-property`             | reads a JavaScript builtin property such as `.constructor`, or one a constant inherits, such as `.toString`                                                                                                                                                                                                                | A new mapping, when the backlog shows it is worth one                                                                            |
 | `method-call`                  | calls a method the translator doesn't map on a value: `toFixed`, `findIndex`, `localeCompare` outside a comparator; calls one without an argument it needs; or calls one with `?.()`, which asks whether the value has the method                                                                                          | A new mapping, when the backlog shows it is worth one                                                                            |
 | `helper-call`                  | calls a function the author wrote that can't be read as a helper: one from a package or the host, one that another function built, one held by an object, or a method of the card or another class                                                                                                                         | Make it a function at the top level of a realm module                                                                            |
 | `recursive-helper`             | reaches a helper that calls itself, directly or through others                                                                                                                                                                                                                                                             | A list `map`, `filter` or `reduce`                                                                                               |
 | `helper-name-conflict`         | reaches two helpers of one name in different modules, and `bxl.with` takes one for each name                                                                                                                                                                                                                               | Rename one                                                                                                                       |
 | `nullable-argument`            | gives a parameter that has a default, of a helper or of a method, a value that may be `null` or `undefined`: the end of `slice`, `substring` or `endsWith`, the separator or limit of `split`, the fill of `padStart`, the depth of `flat`. JavaScript uses the default only for `undefined`, and BXL holds both as `null` | Give it a fallback: `value ?? fallback`                                                                                          |
-| `parameter-default`            | reaches a helper with a parameter default that isn't a literal                                                                                                                                                                                                                                                             | Apply the default in the body with `??`                                                                                          |
+| `parameter-default`            | reaches a helper with a parameter default that is neither a literal nor a constant that holds one                                                                                                                                                                                                                          | Apply the default in the body with `??`                                                                                          |
 | `unsupported-builtin`          | uses a JavaScript global the translator doesn't map: `Math.trunc`, `parseFloat`, `JSON`, `Object.keys`                                                                                                                                                                                                                     | A new mapping, when the backlog shows it is worth one                                                                            |
-| `free-variable`                | reads an identifier that isn't a local constant, such as a module constant or an import, or reads a name of its own before its declaration                                                                                                                                                                                 | Inline the value                                                                                                                 |
+| `free-variable`                | reads an identifier that is neither a local constant nor a module constant made of literals, such as one built by a call, reassigned, changed or from a package, or reads a name of its own before its declaration                                                                                                         | Inline the value, or write the constant out as literals                                                                          |
 | `reads-clock`                  | reads the current time: `new Date()`, `Date.now()`                                                                                                                                                                                                                                                                         | None by design: move it to a template                                                                                            |
 | `reads-random`                 | reads `Math.random()`                                                                                                                                                                                                                                                                                                      | None by design: store the value                                                                                                  |
 | `array-literal`                | builds an array with a hole                                                                                                                                                                                                                                                                                                | Write `null`                                                                                                                     |
@@ -310,7 +363,7 @@ again.
 | `regex-literal`                | uses a regular expression                                                                                                                                                                                                                                                                                                  | A new mapping, when the backlog shows it is worth one                                                                            |
 | `unsupported-literal`          | uses a bigint literal                                                                                                                                                                                                                                                                                                      | A rewrite                                                                                                                        |
 | `loose-equality`               | uses `==` or `!=` with something other than `null` or `undefined`                                                                                                                                                                                                                                                          | Use `===` against a literal                                                                                                      |
-| `equality-without-literal`     | compares two non-literals with `===`, `!==` or a `switch` case, either of which may be an object, which JavaScript compares by identity                                                                                                                                                                                    | A rewrite, such as `Number(a) === Number(b)`                                                                                     |
+| `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, either of which may be an object, which JavaScript compares by identity                                                                                                                                        | A rewrite, such as `Number(a) === Number(b)`                                                                                     |
 | `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch`, as its value or a case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                              |
 | `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                   | A rewrite                                                                                                                        |
 | `new-expression`               | constructs an object with `new`, other than `new Date()`, that isn't the field's value or isn't of its declared type; see [Compound values](#compound-values)                                                                                                                                                              | Return it from the body itself; Date and URL patterns                                                                            |
@@ -398,6 +451,17 @@ matter:
   object's values: `this.o.map((x) => x)` with `o` holding `{ z: 1 }` gives
   `[1]`. A typed field holds the kind its type says, so this takes a field
   whose value doesn't match its type.
+- **A lookup by an inherited name gives `null`.** With `status` of
+  `'toString'`, `LABELS[this.status]` finds a function in JavaScript, which no
+  field can hold, and reads `null` in BXL. A test and a fallback differ too:
+  `LABELS[this.status] ? 'yes' : 'no'` is `'yes'` in JavaScript and `'no'` in
+  BXL, and `LABELS[this.status] ?? '-'` with `status` of `'__proto__'` is an
+  object in JavaScript and `'-'` in BXL.
+- **A change made by a module off the import chain isn't seen.** The check
+  reads the module that declares a table and the ones the body imports it
+  through. When any other module imports the table and changes it, the formula
+  keeps the values the table was declared with. Row parity catches it when an
+  indexed card's value differs.
 - **A chain of helpers has a depth limit.** An evaluation stops with an error
   when helper calls nest more than 50 deep.
 - **A long list can pass the evaluator's step limit.** An evaluation stops

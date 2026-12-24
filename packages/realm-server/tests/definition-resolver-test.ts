@@ -642,14 +642,15 @@ export const misnamed = jq\`def other(x): x;\`;
 export const clock = fx\`def clock(x): NOW();\`;
 export const fine = jq\`def fine(x): x;\`;
 export const caller = jq\`def caller(x): fine(x);\`;
-export const value = 3;`;
+export const value = 3;
+export const formula = fx\`def twice(n): n * 2; twice(Price)\`;`;
       let interpolated = `import { jq } from '@cardstack/bxl';
 export const filled = jq\`def filled(x): x * ${'${'}2};\`;`;
       let source = `
 ${CARD_API}
 import { bxl, jq } from '@cardstack/bxl';
 import Component from '@glimmer/component';
-import { misnamed, clock, fine, caller, value } from './helpers';
+import { misnamed, clock, fine, caller, value, formula } from './helpers';
 import { filled } from './interpolated';
 import { packaged } from 'some-package';
 class Hidden extends FieldDef {}
@@ -659,6 +660,7 @@ export class Clock extends CardDef { @field f = contains(StringField, { computeV
 export class Key extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ ok: fine })\`ok(1)\` }); }
 export class Value extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ value })\`value(1)\` }); }
 export class Packaged extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ packaged })\`packaged(1)\` }); }
+export class Formula extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ formula })\`formula(1)\` }); }
 export class Filled extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ filled })\`filled(1)\` }); }
 export class Unknown extends CardDef { @field f = contains(StringField, { computeVia: bxl\`fine(1)\` }); }
 export class Omitted extends CardDef { @field f = contains(StringField, { computeVia: bxl.with({ caller })\`caller(1)\` }); }
@@ -677,6 +679,7 @@ export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: 
         ['Key', 'with-key-mismatch', 'a', 'bxl.with({ ok'],
         ['Value', 'helper-not-one-def', 'a', 'bxl.with({ value'],
         ['Packaged', 'helper-not-one-def', 'a', 'bxl.with({ packaged'],
+        ['Formula', 'helper-not-one-def', 'helpers', 'fx`def twice'],
         ['Filled', 'bxl-interpolation', 'interpolated', 'jq`def filled'],
         ['Unknown', 'unknown-helper', 'a', 'bxl`fine'],
         ['Omitted', 'unknown-helper', 'a', 'bxl.with({ caller'],

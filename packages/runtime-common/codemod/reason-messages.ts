@@ -113,7 +113,7 @@ const TRANSLATOR_MESSAGES: Record<
   'this-escape':
     "This code uses `this` for more than reading a field by name: it passes `this` on, looks up a name it works out, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs.",
   'computed-member':
-    'This code looks a property up by a name it works out. Write a BXL formula that names each field, or that chooses between the values with `if`.',
+    "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
     'This code reads a property that every JavaScript value has, such as `constructor`. A formula reads only fields. Store what you need in a field, and read that.',
   'method-call':
@@ -125,11 +125,11 @@ const TRANSLATOR_MESSAGES: Record<
   'nullable-argument':
     "This code passes a value that may be empty where JavaScript treats null and undefined differently, and a formula has only null. If the code can treat the two alike, give the value the parameter's own default as a fallback, as in `padStart(5, fill ?? ' ')`.",
   'parameter-default':
-    "This function has a parameter whose default isn't a plain value. Apply the default inside the function with `??`.",
+    "This function has a parameter whose default isn't a plain value or a constant that holds one. Apply the default inside the function with `??`.",
   'unsupported-builtin':
     "This code uses a JavaScript global the codemod can't translate. Use a BXL function that does the same in a formula.",
   'free-variable':
-    "This code reads a variable or an import the codemod can't follow. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
+    "This code reads a variable or an import the codemod can't follow, such as one from a package, a constant built by a call, or a table the module does more with than read. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
   'reads-clock':
     'This code reads the current time, but a computed field is stored when its card is indexed and keeps that value as time passes. Store the date, and move the calculation into the template that shows it.',
   'reads-random':
