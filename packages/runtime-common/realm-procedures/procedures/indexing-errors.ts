@@ -52,7 +52,8 @@ export interface IndexingErrorsInput {
   // request that asks not to wait, or one from inside a render.
   skipIndexWait: boolean;
   // The client request id of the write to report on, alone, or the ids of
-  // the writes to report on together (1 to `MAX_REPORTED_WRITES`). Absent,
+  // the writes to report on together (1 to `MAX_REPORTED_WRITES` distinct
+  // ids; one named twice is reported once). Absent,
   // the report covers the whole realm.
   touchedBy?: string | string[];
   // How long to wait for those writes' indexing to finish, in milliseconds,
@@ -259,7 +260,7 @@ function invalidWriteFilter(
   if (
     Array.isArray(touchedBy) &&
     (touchedBy.length === 0 ||
-      touchedBy.length > MAX_REPORTED_WRITES ||
+      new Set(touchedBy).size > MAX_REPORTED_WRITES ||
       !touchedBy.every((id) => typeof id === 'string' && id.length > 0))
   ) {
     return `touchedBy must name from 1 to ${MAX_REPORTED_WRITES} client request ids`;
