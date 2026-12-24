@@ -190,11 +190,13 @@ test('saves what autofix left, and answers the files it changed as saved', async
     sent[0]!.operations.map(({ data }) => data?.attributes?.content),
     [fixedText, 'export const a = 1;\n'],
   );
-  assert.deepEqual(answer.fixed, [{ path: 'person.gts', content: fixedText }]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'person.gts', content: fixedText, etag: 'v1' },
+  ]);
   assert.equal(answer.checks, 'ok');
 });
 
-test('reads each .json back, and answers the ones the realm stored formatted in fixed, beside what autofix changed', async () => {
+test('reads each .json and each file autofix changed back, and answers those stored with other text in fixed, with their versions', async () => {
   let fixedText = `${PERSON_GTS.replace(/'/g, '"')}`;
   let card = '{"data":{"attributes":{"name":"Ada"}}}';
   let stored = `{\n  "data": {\n    "type": "card",\n    "attributes": {\n      "name": "Ada"\n    }\n  }\n}`;
@@ -212,16 +214,28 @@ test('reads each .json back, and answers the ones the realm stored formatted in 
           : clean(input),
       readFile: async ({ url }) => ({
         url,
-        content: url.endsWith('ada.json') ? stored : '{"a":1}',
+        content: url.endsWith('ada.json')
+          ? stored
+          : url.endsWith('.gts')
+            ? fixedText
+            : '{"a":1}',
         contentType: 'application/json',
-        version: 'v1',
+        version: `version-of-${url.slice(NOTES.length)}`,
       }),
     },
   );
-  assert.deepEqual(read, [`${NOTES}Person/ada.json`, `${NOTES}data.json`]);
+  assert.deepEqual(read, [
+    `${NOTES}Person/ada.json`,
+    `${NOTES}person.gts`,
+    `${NOTES}data.json`,
+  ]);
   assert.deepEqual(answer.fixed, [
-    { path: 'Person/ada.json', content: stored },
-    { path: 'person.gts', content: fixedText },
+    {
+      path: 'Person/ada.json',
+      content: stored,
+      etag: 'version-of-Person/ada.json',
+    },
+    { path: 'person.gts', content: fixedText, etag: 'version-of-person.gts' },
   ]);
   assert.equal(answer.checks, 'ok');
 });
@@ -478,6 +492,34 @@ test("answers only the changed files' paths when their contents don't fit the si
   });
   assert.deepEqual(answer.saved, [{ path: 'big.ts' }]);
   assert.deepEqual(answer.fixed, [{ path: 'big.ts' }]);
+  assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
+});
+
+test('keeps the texts that fit the size limit, and lists the rest by path', async () => {
+  let files = Array.from({ length: 4 }, (_, i) => ({
+    path: `Card/${i}.json`,
+    content: '{}',
+  }));
+  let { answer } = await create(files, {
+    readFile: async ({ url }) => ({
+      url,
+      content: 'x'.repeat(700),
+      contentType: 'application/json',
+      version: 'v1',
+    }),
+    limits: { ...DEFAULT_LIMITS, resultBytes: 2_000 },
+  });
+  let shown = answer.fixed.filter((file: any) => 'content' in file);
+  assert.ok(shown.length > 0 && shown.length < 4, JSON.stringify(answer));
+  assert.deepEqual(
+    answer.fixed,
+    files.map(({ path }, i) =>
+      i < shown.length
+        ? { path, content: 'x'.repeat(700), etag: 'v1' }
+        : { path },
+    ),
+  );
+  assert.equal(answer.fixedCount, undefined);
   assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
 });
 

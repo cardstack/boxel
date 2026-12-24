@@ -16,6 +16,7 @@ import {
   EXISTING_PATH_NEXT,
   createFilesTool,
 } from '@cardstack/mcp-server/src/tools/create-files';
+import { editFileTool } from '@cardstack/mcp-server/src/tools/edit-file';
 import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
@@ -113,8 +114,11 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  // `boxel_create_files` as `/mcp` runs it for the writer.
-  async function create(files: { path: string; content: string }[]) {
+  // A tool as `/mcp` runs it for the writer.
+  async function call(
+    tool: typeof createFilesTool,
+    args: Record<string, unknown>,
+  ) {
     await query(db, [
       `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
       param(REALM),
@@ -125,8 +129,8 @@ module(basename(import.meta.filename), function (hooks) {
         String(url).startsWith(realm.url) ? realm : undefined,
       ),
     );
-    let result = await createFilesTool.call(
-      { workspace: REALM, files },
+    let result = await tool.call(
+      { workspace: REALM, ...args },
       writer(),
       {},
       {
@@ -140,6 +144,10 @@ module(basename(import.meta.filename), function (hooks) {
       isError: result.isError,
       answer: result.structuredContent as Record<string, any>,
     };
+  }
+
+  async function create(files: { path: string; content: string }[]) {
+    return await call(createFilesTool, { files });
   }
 
   async function contentOf(path: string): Promise<string | undefined> {
@@ -171,9 +179,26 @@ module(basename(import.meta.filename), function (hooks) {
       'the realm stored the card as it formats it',
     );
     assert.deepEqual(
-      answer.fixed,
+      answer.fixed.map(({ path, content }: any) => ({ path, content })),
       stored,
       'the cards as stored, and not the definition autofix left alone',
+    );
+
+    // An edit made from the answer alone, with no read in between.
+    let mango = answer.fixed[0];
+    let edited = await call(editFileTool, {
+      path: mango.path,
+      etag: mango.etag,
+      edits: [{ oldText: '"name": "Mango"', newText: '"name": "Mango II"' }],
+    });
+    assert.strictEqual(
+      edited.isError,
+      undefined,
+      JSON.stringify(edited.answer),
+    );
+    assert.strictEqual(
+      JSON.parse((await contentOf('Pet/mango.json'))!).data.attributes.name,
+      'Mango II',
     );
     let card = await realm.realmIndexQueryEngine.instance(
       new URL(`${REALM}Pet/mango`),

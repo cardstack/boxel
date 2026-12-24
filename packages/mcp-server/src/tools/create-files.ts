@@ -48,11 +48,12 @@ export const EXISTING_PATH_NEXT =
   "and don't write them again. To change a file that exists, use " +
   '`boxel_edit_file`.';
 
-// Added to `next` when files were saved with other text than was sent, and
-// the answer has no room for their content.
+// Added to `next` when the answer has no room for the content of some files
+// that may have been saved with other text than was sent.
 export const FIXED_UNSHOWN_NEXT =
-  ' The files listed in `fixed` (`fixedCount` of them, where the list is ' +
-  'cut) were saved with other text than you sent; read them before editing.';
+  ' The files listed in `fixed` by path alone (and any past `fixedCount`, ' +
+  'where the list is cut) may have been saved with other text than you ' +
+  'sent; read them before editing.';
 
 export const createFilesTool: McpTool = {
   scope: 'boxel:write',
@@ -72,10 +73,11 @@ export const createFilesTool: McpTool = {
       '`.ts`, `.js` and `.gjs` files are linted and autofixed first: an ' +
       "error autofix can't repair refuses the whole call and saves nothing. " +
       'Files saved with other text than you sent come back in `fixed` with ' +
-      'the text saved, so edit from it: code autofix changed, and card ' +
-      '`.json` the realm stored as it formats cards. A file in `fixed` ' +
-      "without `content` may differ in a way the answer can't show: read it " +
-      'before editing it. The files ' +
+      'the text saved and its `etag`, so edit them with `boxel_edit_file` ' +
+      'from that: code autofix changed, and card `.json` the realm stored ' +
+      'as it formats cards. A file in `fixed` without `content` or `etag` ' +
+      "may differ in a way the answer can't show: read it before editing " +
+      'it. The files ' +
       'are saved all or nothing, then checked: the answer says what was ' +
       '`saved`, whether indexing found errors in `checks`, the `writeId` ' +
       'for `boxel_check`, and what to do in `next`. Rules: only for files ' +
@@ -154,7 +156,12 @@ export const createFilesTool: McpTool = {
       return refusedResult(linted, report);
     }
     let files = linted.map(({ path, content }) => ({ path, content }));
-    let stored: Promise<(FixedFile | undefined)[]> | undefined;
+    // Read back: every `.json`, which the realm may store as it formats a
+    // card, and every file autofix changed, for the version an edit names.
+    let toRead = files.map(
+      ({ path }, index) => path.endsWith('.json') || linted[index]!.fixed,
+    );
+    let stored: Promise<(StoredFile | undefined)[]> | undefined;
     return await saveThenCheck(context, caller, report, {
       workspace: input.workspace,
       kind: 'source',
@@ -179,18 +186,32 @@ export const createFilesTool: McpTool = {
         }
         // Read while the write is checked. A read slower than the check holds
         // the answer, at most for the check's budget.
-        stored = readStored(context, caller, files, urls);
+        stored = readStored(context, caller, urls, toRead);
         return files.map(({ path }) => ({ path }));
       },
-      // The files saved with other text than the model sent, as saved, so
-      // its next edit starts from what the workspace holds (W7): those
-      // autofix changed, and card documents the realm stored as it formats
-      // them.
+      // The files saved with other text than the model sent, as saved and
+      // with their version, so its next edit starts from what the workspace
+      // holds (W7): those autofix changed, and card documents the realm
+      // stored as it formats them. A file read back that couldn't be read
+      // whole is named by its path, with the text autofix left where it
+      // changed it.
       async extra() {
         let read = (await stored) ?? [];
-        let fixed = files.flatMap((file, index): FixedFile[] => {
+        let fixed = files.flatMap(({ path, content }, index): FixedFile[] => {
           let asStored = read[index];
-          return asStored ? [asStored] : linted[index]!.fixed ? [file] : [];
+          if (asStored === 'unread') {
+            return [linted[index]!.fixed ? { path, content } : { path }];
+          }
+          if (!asStored || asStored.content === input.files[index]!.content) {
+            return [];
+          }
+          return [
+            {
+              path,
+              content: asStored.content,
+              ...(asStored.etag !== undefined ? { etag: asStored.etag } : {}),
+            },
+          ];
         });
         return fixed.length > 0
           ? {
@@ -267,17 +288,16 @@ async function lintAll<C extends McpCaller>(
   }));
 }
 
-// Each `.json` file as the realm stored it where that isn't the text sent,
-// one read per file, in the order `files` names them: the realm stores a card
-// document as it formats it. A read that fails, or doesn't answer within the
-// check's budget, names the file with no content, so the model reads it
-// before editing it. Every other file is stored as sent.
+// The files `toRead` marks as the realm stored them, with their version,
+// one read per file, in the order `urls` names them. A read that fails,
+// doesn't answer within the check's budget, or doesn't take the whole file
+// as text answers `unread`; a file not marked answers `undefined`.
 async function readStored<C extends McpCaller>(
   { realmAccess, limits, deadline }: ToolContext<C>,
   caller: C,
-  files: readonly WrittenFile[],
   urls: readonly string[],
-): Promise<(FixedFile | undefined)[]> {
+  toRead: readonly boolean[],
+): Promise<(StoredFile | undefined)[]> {
   let maxBytes = readBytesWithin(limits.resultBytes);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = new Promise<undefined>((resolve) => {
@@ -294,13 +314,13 @@ async function readStored<C extends McpCaller>(
   });
   try {
     return await Promise.all(
-      files.map(async ({ path, content }, index) => {
-        if (!path.endsWith('.json')) {
+      urls.map(async (url, index): Promise<StoredFile | undefined> => {
+        if (!toRead[index]) {
           return undefined;
         }
         let read = await Promise.race([
           realmAccess
-            .readFile({ url: urls[index]!, maxBytes }, caller)
+            .readFile({ url, maxBytes }, caller)
             .catch(() => undefined),
           timedOut,
         ]);
@@ -310,11 +330,9 @@ async function readStored<C extends McpCaller>(
           read.truncated ||
           read.encoding === 'base64'
         ) {
-          return { path };
+          return 'unread';
         }
-        return read.content === content
-          ? undefined
-          : { path, content: read.content };
+        return { content: read.content, etag: read.version };
       }),
     );
   } finally {
@@ -327,12 +345,17 @@ interface WrittenFile {
   content: string;
 }
 
-// A file in `fixed`: its text as saved, or only its path where the answer
-// can't show it.
+// A file in `fixed`: its text as saved and its version, which
+// `boxel_edit_file` takes as `etag`, or only its path where the answer can't
+// show them.
 interface FixedFile {
   path: string;
   content?: string;
+  etag?: string;
 }
+
+// A file read back: its text and version as stored, or `unread`.
+type StoredFile = { content: string; etag?: string } | 'unread';
 
 function sized(files: readonly WrittenFile[]) {
   return files.map(({ path, content }) => ({
