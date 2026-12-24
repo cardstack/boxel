@@ -11,7 +11,7 @@ When a pull request changes a `.gts`, `.hbs` or `.css` file outside tests, other
 - https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.32/skills/boxel-ui-guidelines/references/theme-token-contract.md
 - `.claude/skills/pr-review/references/ui-lens.md` §2
 
-The first three are the `boxel-ui-guidelines` skill in `cardstack/boxel-skills`; fetch them at the tag `.claude-plugin/marketplace.json` pins. Report each break of a rule in these files as P1. Host app chrome (`packages/host/app/**`) isn't user-themed: the `font:` shorthand is its house style there.
+The first three are the `boxel-ui-guidelines` skill in `cardstack/boxel-skills`, at the tag `.claude-plugin/marketplace.json` pins (CI Lint checks that the two match). Report each break of a rule in these files as P1. Host app chrome (`packages/host/app/**`) isn't user-themed: the `font:` shorthand is its house style there.
 
 ## Type checking
 
