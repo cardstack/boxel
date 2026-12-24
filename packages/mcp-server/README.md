@@ -96,8 +96,8 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   30 seconds: `ok`, `errors` (listed, the cards that use what was written
   included), `pending`, `index-failed`, `unavailable` or `incomplete` (clean as
   far as one report follows, but indexing went further), overall and for each
-  write, with what to do `next`. Each write is asked about through
-  `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
+  write, with what to do `next`. The writes are asked about in one
+  `indexingErrors` call with their writeIds as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
 - `boxel_create_workspace` (`boxel:write`): a new workspace owned by the

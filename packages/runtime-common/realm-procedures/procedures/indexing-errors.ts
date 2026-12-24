@@ -19,7 +19,10 @@
 // rewrote, which includes the written files' dependents. It reads the jobs
 // table rather than this replica's in-flight passes, so it answers the same
 // whichever replica took the write. `meta.write` says how the write's
-// indexing went (`WriteReport`).
+// indexing went (`WriteReport`). Given a list of ids, the report is on each
+// of those writes, within one wait: `meta.writes` says how each went, in the
+// list's order, and `data` lists each finding on what any of them rewrote
+// once.
 //
 // A run that has staged a file or a removal in the realm is refused the report
 // (`run-staged`, ADR 027 §1.3): the index holds only what the realm made from
@@ -27,10 +30,11 @@
 // sees.
 //
 // A caller the realm ACL refuses, whom the realm's policy judges, is served
-// only the report on a write of their own (`RouteOptions.
-// admitsOnlyOwnWriteReports`): a policy-only contributor asking how a write
+// only the report on writes of their own (`RouteOptions.
+// admitsOnlyOwnWriteReports`): a policy-only contributor asking how writes
 // they made indexed. Anything else they ask, the report on the whole realm or
-// on another user's write, is refused as the ACL refuses them. Their report
+// on a list naming any other user's write, is refused as the ACL refuses
+// them. Their report
 // keeps only the findings, and the indexed URLs, on paths their policy lets
 // them read; it counts the findings it leaves out (`WriteReport.withheld`).
 //
@@ -68,10 +72,12 @@ export interface IndexingErrorsInput {
   // Answer from the index as it stands, without waiting on indexing: a
   // request that asks not to wait, or one from inside a render.
   skipIndexWait: boolean;
-  // The client request id of the write to report on, alone. Absent, the
-  // report covers the whole realm.
-  touchedBy?: string;
-  // How long to wait for that write's indexing to finish, in milliseconds,
+  // The client request id of the write to report on, alone, or the ids of
+  // the writes to report on together (1 to `MAX_REPORTED_WRITES` distinct
+  // ids; one named twice is reported once). Absent,
+  // the report covers the whole realm.
+  touchedBy?: string | string[];
+  // How long to wait for those writes' indexing to finish, in milliseconds,
   // from 0 to `MAX_WRITE_WAIT_MS`. Absent, `DEFAULT_WRITE_WAIT_MS`. Only
   // with `touchedBy`. `skipIndexWait` makes it 0.
   waitMs?: number;
@@ -85,6 +91,10 @@ export const MAX_WRITE_WAIT_MS = 50_000;
 // The wait a report on one write takes when the caller names none: the read
 // budget a report on the whole realm waits within.
 export const DEFAULT_WRITE_WAIT_MS = 10_000;
+
+// The most writes one report is on: each one still pending is read again
+// whenever an index job finishes while the report waits.
+export const MAX_REPORTED_WRITES = 20;
 
 // How the indexing of the write a report is on went.
 //
@@ -167,14 +177,17 @@ export interface IndexingErrorsReport {
     // How many index rows and renderings are stale because their transient
     // render failures used up their retries.
     transientRenderRetriesExhausted: number;
-    // Present when the report is on one write (`touchedBy`).
+    // Present when the report is on one write (`touchedBy` names one id).
     write?: WriteReport;
+    // Present when the report is on a list of writes (`touchedBy` is a
+    // list): one report per distinct id, in the list's order.
+    writes?: WriteReport[];
   };
 }
 
 // The report on the whole realm reads the index alone, which no policy grant
-// opens, so the realm ACL alone decides who may read it. The report on one
-// write is also served to a caller the policy judges, where the write is
+// opens, so the realm ACL alone decides who may read it. The report on
+// writes is also served to a caller the policy judges, where the writes are
 // theirs, so the route consumes the ACL's outcome and refuses that caller the
 // rest itself (`RouteOptions.admitsOnlyOwnWriteReports`). It applies an
 // archived realm's seal itself, once it knows the write is the caller's, so a
@@ -194,7 +207,7 @@ type Reads = Pick<
   RealmProcedureHost,
   | 'runHasStaged'
   | 'drainForIndexReport'
-  | 'writeIndexOutcome'
+  | 'writeIndexOutcomes'
   | 'indexingErrorRows'
   | 'staleRenderingRows'
   | 'capabilityCore'
@@ -251,13 +264,25 @@ async function report(
     return runStagedRefusal(clearance, url, 'indexing errors');
   }
   if (touchedBy !== undefined) {
-    return await writeReport(
-      touchedBy,
+    let one = typeof touchedBy === 'string';
+    let reports = await writeReports(
+      typeof touchedBy === 'string' ? [touchedBy] : [...new Set(touchedBy)],
       skipIndexWait ? 0 : (waitMs ?? DEFAULT_WRITE_WAIT_MS),
       clearance,
       host,
       declined,
     );
+    if ('refusal' in reports) {
+      return reports;
+    }
+    let { data, writes } = reports;
+    return {
+      data,
+      meta: {
+        transientRenderRetriesExhausted: retriesExhaustedCount(data),
+        ...(one ? { write: writes[0] } : { writes }),
+      },
+    };
   }
   // A caller that pushes a fix and polls the report straight away sees the
   // error the fix cleared go, or a fresh failure from the same write.
@@ -278,11 +303,19 @@ async function report(
 
 // Why a filter to one write is not well formed, or undefined where it is.
 function invalidWriteFilter(
-  touchedBy: string | undefined,
+  touchedBy: string | string[] | undefined,
   waitMs: number | undefined,
 ): string | undefined {
-  if (touchedBy !== undefined && touchedBy.length === 0) {
+  if (typeof touchedBy === 'string' && touchedBy.length === 0) {
     return 'touchedBy must name a client request id';
+  }
+  if (
+    Array.isArray(touchedBy) &&
+    (touchedBy.length === 0 ||
+      new Set(touchedBy).size > MAX_REPORTED_WRITES ||
+      !touchedBy.every((id) => typeof id === 'string' && id.length > 0))
+  ) {
+    return `touchedBy must name from 1 to ${MAX_REPORTED_WRITES} client request ids`;
   }
   if (waitMs === undefined) {
     return undefined;
@@ -314,124 +347,138 @@ function aclRefusal(
   };
 }
 
-// The report on the one write `touchedBy` names. For a caller the realm ACL
-// refused (`declined`), the write must be theirs, and the report keeps only
-// what is on paths their policy lets them read.
-async function writeReport(
-  touchedBy: string,
+// The reports on the writes `touchedBy` names, in its order, and the
+// findings on every row their indexing rewrote, each once. For a caller the
+// realm ACL refused (`declined`), every write must be theirs, and the reports
+// keep only what is on paths their policy lets them read, each write counting
+// the findings on what it rewrote that are left out.
+async function writeReports(
+  touchedBy: string[],
   waitMs: number,
   clearance: Clearance,
   host: Reads,
   declined: Exclude<CoarseVerdict, string> | undefined,
-): Promise<IndexingErrorsReport | Refusal> {
-  let outcome: WriteIndexOutcome;
+): Promise<{ data: IndexingFinding[]; writes: WriteReport[] } | Refusal> {
+  let outcomes: WriteIndexOutcome[];
   if (declined) {
-    let verdict = await ownWriteOutcome(touchedBy, waitMs, clearance, host);
+    let verdict = await ownWriteOutcomes(touchedBy, waitMs, clearance, host);
     if (verdict === 'not-theirs') {
       return aclRefusal(clearance, declined);
     }
-    if ('refusal' in verdict) {
+    if (!Array.isArray(verdict)) {
       return verdict;
     }
-    outcome = verdict;
+    outcomes = verdict;
   } else {
-    outcome = await host.writeIndexOutcome(touchedBy, waitMs);
+    outcomes = await host.writeIndexOutcomes(touchedBy, waitMs);
   }
-  if (outcome.kind !== 'indexed') {
+  let indexedURLs = [
+    ...new Set(
+      outcomes.flatMap((outcome) =>
+        outcome.kind === 'indexed' ? outcome.urls : [],
+      ),
+    ),
+  ].sort();
+  let data = await findings(host, indexedURLs);
+  let readable = declined
+    ? await readablePaths(
+        [...indexedURLs, ...data.map(findingURL)],
+        clearance,
+        declined,
+        host,
+      )
+    : undefined;
+  let writes = touchedBy.map((id, index): WriteReport => {
+    let outcome = outcomes[index];
+    if (outcome.kind !== 'indexed') {
+      return {
+        touchedBy: id,
+        outcome: outcome.kind,
+        ...(outcome.kind === 'index-failed'
+          ? {
+              failure: declined ? POLICY_INDEX_FAILED_MESSAGE : outcome.message,
+            }
+          : {}),
+      };
+    }
+    let urls = new Set(outcome.urls);
+    let found = data.filter((finding) => urls.has(findingURL(finding)));
+    // How the write went is decided on every finding, so a write whose only
+    // findings are withheld still reads as having them.
+    let withheld = readable
+      ? found.filter((finding) => !readable.has(findingURL(finding))).length
+      : 0;
     return {
-      data: [],
-      meta: {
-        transientRenderRetriesExhausted: 0,
-        write: {
-          touchedBy,
-          outcome: outcome.kind,
-          ...(outcome.kind === 'index-failed'
-            ? {
-                failure: declined
-                  ? POLICY_INDEX_FAILED_MESSAGE
-                  : outcome.message,
-              }
-            : {}),
-        },
-      },
+      touchedBy: id,
+      outcome:
+        found.length > 0 ? 'errors' : outcome.complete ? 'clean' : 'incomplete',
+      indexedURLs: readable
+        ? outcome.urls.filter((url) => readable.has(url))
+        : outcome.urls,
+      ...(outcome.complete ? {} : { complete: false as const }),
+      ...(withheld > 0 ? { withheld } : {}),
     };
-  }
-  let data = await findings(host, outcome.urls);
-  // How the write went is decided on every finding, so a write whose only
-  // findings are withheld still reads as having them.
-  let writeOutcome: WriteOutcome =
-    data.length > 0 ? 'errors' : outcome.complete ? 'clean' : 'incomplete';
-  let indexedURLs = outcome.urls;
-  let withheld = 0;
-  if (declined) {
-    let readable = await readablePaths(
-      [...indexedURLs, ...data.map(findingURL)],
-      clearance,
-      declined,
-      host,
-    );
-    let shown = data.filter((finding) => readable.has(findingURL(finding)));
-    withheld = data.length - shown.length;
-    data = shown;
-    indexedURLs = indexedURLs.filter((url) => readable.has(url));
-  }
+  });
   return {
-    data,
-    meta: {
-      transientRenderRetriesExhausted: retriesExhaustedCount(data),
-      write: {
-        touchedBy,
-        outcome: writeOutcome,
-        indexedURLs,
-        ...(outcome.complete ? {} : { complete: false as const }),
-        ...(withheld > 0 ? { withheld } : {}),
-      },
-    },
+    data: readable
+      ? data.filter((finding) => readable.has(findingURL(finding)))
+      : data,
+    writes,
   };
 }
 
-// The outcome of a write, for a caller the realm ACL refused, or
-// `not-theirs` where it was made by anyone else. Whose write it is is learned
-// as soon as an index job carries its id, before the realm waits on its
-// indexing, so a caller can't make the realm wait on another's write; a write
-// made a moment ago, whose job isn't queued yet, is looked for within the
-// time that takes. A write
-// that matched what was stored queues no index job and has no writer to
-// check: its report says nothing but that. The archived seal is applied only
-// once the write is known to be theirs, so no one else is told the realm is
-// archived.
-async function ownWriteOutcome(
-  touchedBy: string,
+// The outcomes of writes, for a caller the realm ACL refused, or
+// `not-theirs` where any of them was made by anyone else. Whose writes they
+// are is learned as soon as an index job carries each id, before the realm
+// waits on their indexing, so a caller can't make the realm wait on
+// another's write; a write made a moment ago, whose job isn't queued yet, is
+// looked for within the time that takes. A write that matched what was
+// stored queues no index job and has no writer to check: its report says
+// nothing but that. The archived seal is applied only once some write is
+// known to be theirs, so no one else is told the realm is archived.
+async function ownWriteOutcomes(
+  touchedBy: string[],
   waitMs: number,
   clearance: Clearance,
   host: Reads,
-): Promise<WriteIndexOutcome | 'not-theirs' | Refusal> {
+): Promise<WriteIndexOutcome[] | 'not-theirs' | Refusal> {
   let started = Date.now();
-  let outcome = await host.writeIndexOutcome(
+  let outcomes = await host.writeIndexOutcomes(
     touchedBy,
     Math.min(WRITE_ENQUEUE_GRACE_MS, waitMs),
     { untilQueued: true },
   );
-  if (outcome.kind === 'no-index-pass') {
-    return outcome;
-  }
   let me = clearance.effectiveUser;
-  if (!madeOnlyBy(outcome, me)) {
+  let allTheirs = () =>
+    outcomes.every(
+      (outcome) => outcome.kind === 'no-index-pass' || madeOnlyBy(outcome, me),
+    );
+  if (!allTheirs()) {
     return 'not-theirs';
+  }
+  if (outcomes.every((outcome) => outcome.kind === 'no-index-pass')) {
+    return outcomes;
   }
   let { seal } = clearance;
   if (seal) {
     return workRefusal(clearance, { code: 'archived' }, seal.message);
   }
   let left = waitMs - (Date.now() - started);
-  if (outcome.kind === 'pending' && left > 0) {
-    outcome = await host.writeIndexOutcome(touchedBy, left);
+  let pending = touchedBy.filter(
+    (_id, index) => outcomes[index].kind === 'pending',
+  );
+  if (pending.length > 0 && left > 0) {
+    let again = await host.writeIndexOutcomes(pending, left);
+    let byId = new Map(pending.map((id, index) => [id, again[index]]));
+    outcomes = outcomes.map(
+      (outcome, index) => byId.get(touchedBy[index]) ?? outcome,
+    );
     // Another write may have sent the same request id while the realm waited.
-    if (outcome.kind !== 'no-index-pass' && !madeOnlyBy(outcome, me)) {
+    if (!allTheirs()) {
       return 'not-theirs';
     }
   }
-  return outcome;
+  return outcomes;
 }
 
 // Whether `me` made every write the outcome carries, since a client chooses

@@ -1174,14 +1174,18 @@ export class Flyer extends CardDef {}
       );
     }
 
-    function report(auth: string | undefined, touchedBy?: string) {
+    // The report on one write, on a list of writes (`touchedBy` repeated),
+    // or on the whole realm.
+    function report(auth: string | undefined, touchedBy?: string | string[]) {
+      let ids = touchedBy === undefined ? [] : [touchedBy].flat();
       let call = request
         .get(
-          `${path('_indexing-errors')}${
-            touchedBy !== undefined
-              ? `?touchedBy=${encodeURIComponent(touchedBy)}`
-              : ''
-          }`,
+          `${path('_indexing-errors')}${ids
+            .map(
+              (id, index) =>
+                `${index === 0 ? '?' : '&'}touchedBy=${encodeURIComponent(id)}`,
+            )
+            .join('')}`,
         )
         .set('Accept', SupportedMimeType.JSONAPI);
       return auth ? call.set('Authorization', auth) : call;
@@ -1196,6 +1200,7 @@ export class Flyer extends CardDef {}
           indexedURLs?: string[];
           withheld?: number;
         };
+        writes?: Report['meta']['write'][];
       };
     };
 
@@ -1280,6 +1285,21 @@ export class Flyer extends CardDef {}
         ),
         'only the module they may read is named',
       );
+      let listed = await report(AUTH.teacher(), [
+        'teacher-module',
+        'teacher-module',
+      ]);
+      assert.strictEqual(listed.status, 200, status(listed));
+      assert.deepEqual(
+        listed.body.data,
+        [],
+        'the list form shows no finding off their paths either',
+      );
+      assert.deepEqual(
+        listed.body.meta.writes,
+        [{ ...body.meta.write, touchedBy: 'teacher-module' }],
+        'and counts what it withholds for each write',
+      );
     });
 
     test('the report on another user’s write, or on the whole realm, is refused as the realm ACL refuses', async function (assert) {
@@ -1299,6 +1319,20 @@ export class Flyer extends CardDef {}
         whole.body,
         'the refusal the whole realm’s report gets',
       );
+      let own = await write(
+        'memos/m0.json',
+        AUTH.teacher(),
+        card({ module: '../memo', name: 'Memo' }, { body: 'Their own' }),
+        'teacher-own',
+      );
+      assert.strictEqual(own.status, 204, status(own));
+      let mixed = await report(AUTH.teacher(), ['teacher-own', 'admin-card']);
+      assert.strictEqual(
+        mixed.status,
+        403,
+        `a list naming another’s write is refused whole: ${status(mixed)}`,
+      );
+      assert.deepEqual(mixed.body, whole.body);
       let reused = await write(
         'memos/m0.json',
         AUTH.teacher(),

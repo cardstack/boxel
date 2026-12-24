@@ -27,6 +27,8 @@ interface RealmProbe extends Probe {
 }
 
 const RUN_COMMIT_CHECK_PATH = '/_run-commit-check';
+const RUN_STATE_PATH = '/_run-state';
+const RUN_LOG_PATH = '/_run-log';
 
 const REALM_PROBES: RealmProbe[] = [
   // read
@@ -91,6 +93,15 @@ const REALM_PROBES: RealmProbe[] = [
     method: 'GET',
     path: '/_automations',
     accept: SupportedMimeType.JSON,
+  },
+  {
+    // Not `/_run-admission`, which has the same posture but checks the run's
+    // operations.
+    label: `GET ${RUN_STATE_PATH}`,
+    lands: `GET ${SupportedMimeType.JSONAPI} ${RUN_STATE_PATH}`,
+    method: 'GET',
+    path: RUN_STATE_PATH,
+    accept: SupportedMimeType.JSONAPI,
   },
   {
     label: 'GET a directory listing',
@@ -410,6 +421,14 @@ const REALM_PROBES: RealmProbe[] = [
     body: 'not json',
   },
   {
+    label: `POST ${RUN_LOG_PATH}`,
+    lands: `POST ${SupportedMimeType.JSONAPI} ${RUN_LOG_PATH}`,
+    method: 'POST',
+    path: RUN_LOG_PATH,
+    accept: SupportedMimeType.JSONAPI,
+    body: 'not json',
+  },
+  {
     // Not `/_reindex`, which has the same posture but starts a reindex
     // whatever its body says.
     label: 'POST /_invalidate',
@@ -477,8 +496,13 @@ function postureOf(description: DispatchDescription): string {
       'takesRunWrites',
       'admitsOnlyModuleWriters',
       'admitsOnlyOwnWriteReports',
+      'vouchesSession',
     ] as const
   ).filter((flag) => description[flag]);
+  // Which runs a route only a run may call admits.
+  if (description.admitsOnlyRuns) {
+    flags.push(`admitsOnlyRuns ${description.admitsOnlyRuns.from}`);
+  }
   // What a route admits a caller who isn't signed in for, in full: routes that
   // differ only in that are different postures.
   if (description.anonymous) {

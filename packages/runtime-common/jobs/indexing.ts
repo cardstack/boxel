@@ -596,15 +596,15 @@ export async function awaitRealmIndexSettled(
 //   message, never its stack.
 // - `indexed`: every one finished, and `urls` is every index row they
 //   rewrote, spelled as `boxel_index.url` (a card keeps its `.json`, a module
-//   its extension). `complete` is false when the jobs went past
-//   `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so `urls` is
-//   what they rewrote, and the jobs left out may not have finished.
+//   its extension). `complete` is false when the jobs went
+//   past `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so
+//   `urls` is what they rewrote, and the jobs left out may not have finished.
 //
-// Every kind but `no-index-pass` carries `writers`: who the write was made by,
-// as its caller entry records it, so a caller can tell its own write from
-// another's before anything about its indexing is shown. They are Matrix user
-// ids, so an answer that carries them to anyone but their owner is held to
-// ADR 011.
+// Every outcome but `no-index-pass` carries `writers`: who the write was made
+// by, as its caller entries record it, so a caller can tell its own write
+// from another's. A caller who wasn't signed in is recorded as `null`. They
+// are Matrix user ids, so an answer that carries them to anyone but their
+// owner is held to ADR 011.
 //
 // A write to a realm's ignore rules (`.gitignore`, `.boxelignore`) also
 // starts a from-scratch index pass, which carries no caller, so it is not
@@ -672,187 +672,290 @@ export async function awaitWriteIndexed(
   dbAdapter: DBAdapter,
   realmURL: string,
   clientRequestId: string,
-  opts: { timeoutMs: number; pollIntervalMs?: number; untilQueued?: true },
+  opts: AwaitWritesIndexedOptions,
 ): Promise<WriteIndexOutcome> {
+  let [outcome] = await awaitWritesIndexed(
+    dbAdapter,
+    realmURL,
+    [clientRequestId],
+    opts,
+  );
+  return outcome;
+}
+
+// `awaitWriteIndexed` for several writes at once, within one wait: each
+// write's outcome, in the order `clientRequestIds` names them. A write whose
+// indexing settles keeps that answer while the wait goes on for the others,
+// and one waiter serves them all, so a finished job costs one re-check of the
+// writes still pending rather than one wake per write. With `untilQueued`,
+// it answers once a job carries each id, or the grace for one to be queued
+// runs out, without waiting for any write's indexing to finish.
+export async function awaitWritesIndexed(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  clientRequestIds: readonly string[],
+  opts: AwaitWritesIndexedOptions,
+): Promise<WriteIndexOutcome[]> {
   if (dbAdapter.kind !== 'pg') {
-    return { kind: 'no-index-pass' };
+    return clientRequestIds.map(() => ({ kind: 'no-index-pass' }));
   }
   let timeoutMs = Math.max(0, opts.timeoutMs);
   let deadline = Date.now() + timeoutMs;
-  let read = () => readWriteIndexOutcome(dbAdapter, realmURL, clientRequestId);
+  let outcomes = await readWriteIndexOutcomes(
+    dbAdapter,
+    realmURL,
+    clientRequestIds,
+  );
+  // Reads again, together, the writes whose last answer is `kind`, keeping
+  // the others'.
+  let reread = async (kind: WriteIndexOutcome['kind']) => {
+    let again = clientRequestIds.filter(
+      (_id, index) => outcomes[index].kind === kind,
+    );
+    let read = await readWriteIndexOutcomes(dbAdapter, realmURL, again);
+    let byId = new Map(again.map((id, index) => [id, read[index]]));
+    outcomes = outcomes.map((outcome, index) =>
+      outcome.kind === kind
+        ? (byId.get(clientRequestIds[index]) ?? outcome)
+        : outcome,
+    );
+  };
 
   // A write whose wait for its indexing ran out may have answered before its
   // job was queued, so finding no job is taken as an answer only once it
   // holds for `WRITE_ENQUEUE_GRACE_MS` (or the whole wait, when that is
   // shorter). Polled, since nothing signals a job being queued.
-  let first = await read();
   let graceEnd = Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs);
-  while (first.kind === 'no-index-pass' && Date.now() < graceEnd) {
+  while (
+    outcomes.some((outcome) => outcome.kind === 'no-index-pass') &&
+    Date.now() < graceEnd
+  ) {
     await new Promise((resolve) =>
       setTimeout(
         resolve,
         Math.min(WRITE_ENQUEUE_POLL_MS, Math.max(0, graceEnd - Date.now())),
       ),
     );
-    first = await read();
+    await reread('no-index-pass');
   }
-  if (first.kind !== 'pending' || opts.untilQueued) {
-    return first;
+  if (
+    opts.untilQueued ||
+    !outcomes.some((outcome) => outcome.kind === 'pending')
+  ) {
+    return outcomes;
   }
 
-  // The answer of the check that settled the wait, or, when the wait ran out,
-  // the latest check's. Kept apart so a check that read the jobs before the
-  // settling one can never replace its answer.
-  let settledOutcome: WriteIndexOutcome | undefined;
-  let latestOutcome: WriteIndexOutcome = first;
+  // Each write's answer from the check that settled it, or, when the wait ran
+  // out, the latest check's. A write's settled answer is never read again, so
+  // a check that read the jobs before the settling one can never replace it.
   await waitForJobsFinished(
     dbAdapter,
     async () => {
-      let outcome = await read();
-      latestOutcome = outcome;
-      if (outcome.kind === 'pending') {
-        return false;
-      }
-      settledOutcome ??= outcome;
-      return true;
+      await reread('pending');
+      return !outcomes.some((outcome) => outcome.kind === 'pending');
     },
     {
       timeoutMs: Math.max(0, deadline - Date.now()),
       pollIntervalMs: opts.pollIntervalMs ?? 1000,
     },
   );
-  return settledOutcome ?? latestOutcome;
+  return outcomes;
 }
 
-// The realm's index jobs that carry a write's client request id among their
-// callers. The expression and the job type are spelled as the partial index
-// `jobs_incremental_index_client_request_id_idx` is, so the planner uses it.
+interface AwaitWritesIndexedOptions {
+  timeoutMs: number;
+  pollIntervalMs?: number;
+  untilQueued?: true;
+}
+
+// The realm's index jobs that carry any of the writes' client request ids
+// among their callers. Each id is its own containment test, ORed, so the
+// planner serves each from the partial index
+// `jobs_incremental_index_client_request_id_idx` (spelled as it is, with its
+// job type) and combines them.
 export function writeIndexCarriersQuery(
   realmURL: string,
-  clientRequestId: string,
+  clientRequestIds: readonly string[],
 ): Expression {
   return [
     `SELECT id, status, result, args->'coalescedCallers' AS callers FROM jobs`,
-    `WHERE job_type = 'incremental-index'`,
-    `AND args->'coalescedCallers' @> jsonb_build_array(jsonb_build_object('clientRequestId',`,
-    param(clientRequestId),
-    `::text)) AND`,
+    `WHERE job_type = 'incremental-index' AND (`,
+    ...clientRequestIds.flatMap((id, index) => [
+      ...(index > 0 ? ['OR'] : []),
+      `args->'coalescedCallers' @> jsonb_build_array(jsonb_build_object('clientRequestId',`,
+      param(id),
+      `::text))`,
+    ]),
+    `) AND`,
     ...laneFamilyPredicate(indexingConcurrencyGroup(realmURL)),
     `ORDER BY id`,
   ];
 }
 
-async function readWriteIndexOutcome(
+// One write's walk over the jobs its indexing takes, from the jobs that carry
+// its id.
+interface WriteIndexWalk {
+  seen: Set<number>;
+  jobIds: number[];
+  pending: number[];
+  urls: Set<string>;
+  failed?: { jobId: number; message: string };
+  complete: boolean;
+  frontier: WriteIndexJobRow[];
+}
+
+// `WriteIndexOutcome` for each of the writes, in their order. The jobs that
+// carry their ids are read in one query, and the jobs those lead to one query
+// per step of the walk, for all the writes together.
+async function readWriteIndexOutcomes(
   dbAdapter: DBAdapter,
   realmURL: string,
-  clientRequestId: string,
-): Promise<WriteIndexOutcome> {
+  clientRequestIds: readonly string[],
+): Promise<WriteIndexOutcome[]> {
+  if (clientRequestIds.length === 0) {
+    return [];
+  }
   let family = indexingConcurrencyGroup(realmURL);
   let carriers = (await query(
     dbAdapter,
-    writeIndexCarriersQuery(realmURL, clientRequestId),
+    writeIndexCarriersQuery(realmURL, clientRequestIds),
   )) as unknown as WriteIndexJobRow[];
-  if (carriers.length === 0) {
-    return { kind: 'no-index-pass' };
-  }
-  // A write from a caller who wasn't signed in records no writer, which is
-  // kept as `null` so it is never taken for anyone's own.
-  let writers = new Set<string | null>();
-  for (let row of carriers) {
-    if (!Array.isArray(row.callers)) {
-      continue;
-    }
-    for (let caller of parseCoalescedCallers(row.callers)) {
-      if (caller.clientRequestId === clientRequestId) {
-        writers.add(caller.initiatedBy ?? null);
-      }
-    }
-  }
+  let callersOf = (row: WriteIndexJobRow) =>
+    Array.isArray(row.callers) ? parseCoalescedCallers(row.callers) : [];
+  let walks = clientRequestIds.map(
+    (clientRequestId): WriteIndexWalk => ({
+      seen: new Set(),
+      jobIds: [],
+      pending: [],
+      urls: new Set(),
+      complete: true,
+      frontier: carriers.filter((row) =>
+        callersOf(row).some(
+          (caller) => caller.clientRequestId === clientRequestId,
+        ),
+      ),
+    }),
+  );
 
-  let seen = new Set<number>();
-  let jobIds: number[] = [];
-  let pending: number[] = [];
-  let urls = new Set<string>();
-  let failed: { jobId: number; message: string } | undefined;
-  let complete = true;
-  let frontier: WriteIndexJobRow[] = carriers;
-  while (frontier.length > 0) {
-    let next: number[] = [];
-    for (let row of frontier) {
-      let id = Number(row.id);
-      if (seen.has(id)) {
+  for (;;) {
+    let wanted = new Map<WriteIndexWalk, number[]>();
+    for (let [index, walk] of walks.entries()) {
+      if (walk.frontier.length === 0) {
         continue;
       }
-      seen.add(id);
-      if (row.status === 'unfulfilled') {
-        pending.push(id);
-        continue;
+      let unseen = stepWriteIndexWalk(walk);
+      let room = WRITE_INDEX_JOBS_LIMIT - walk.seen.size;
+      if (unseen.length > Math.max(room, 0)) {
+        walk.complete = false;
+        log.warn(
+          `the indexing of write ${clientRequestIds[index]} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
+            .slice(Math.max(room, 0))
+            .join(', ')} are left out of its report`,
+        );
       }
-      if (row.status === 'rejected') {
-        failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
-        continue;
-      }
-      let toJobId = handedOffTo(row.result);
-      if (toJobId !== undefined) {
-        next.push(toJobId);
-        continue;
-      }
-      jobIds.push(id);
-      let result = isObjectLike(row.result)
-        ? (row.result as Record<string, unknown>)
-        : {};
-      if (isStringArray(result.invalidations)) {
-        for (let url of result.invalidations) {
-          urls.add(url);
-        }
-      }
-      let { dependentsJobId, followUpJobId } = (
-        isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
-      ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
-      for (let leftTo of [dependentsJobId, followUpJobId]) {
-        if (typeof leftTo === 'number') {
-          next.push(leftTo);
-        }
+      walk.frontier = [];
+      if (unseen.length > 0 && room > 0) {
+        wanted.set(walk, unseen.slice(0, room));
       }
     }
-    let unseen = [...new Set(next)].filter((id) => !seen.has(id));
-    let room = WRITE_INDEX_JOBS_LIMIT - seen.size;
-    if (unseen.length > Math.max(room, 0)) {
-      complete = false;
-      log.warn(
-        `the indexing of write ${clientRequestId} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
-          .slice(Math.max(room, 0))
-          .join(', ')} are left out of its report`,
-      );
-    }
-    if (unseen.length === 0 || room <= 0) {
+    let ids = [...new Set([...wanted.values()].flat())];
+    if (ids.length === 0) {
       break;
     }
-    frontier = (await query(dbAdapter, [
-      `SELECT id, status, result FROM jobs WHERE id IN (`,
-      ...unseen
-        .slice(0, room)
-        .flatMap((id, index) => [...(index > 0 ? [','] : []), param(id)]),
-      `) AND`,
-      ...laneFamilyPredicate(family),
-      `ORDER BY id`,
-    ])) as unknown as WriteIndexJobRow[];
+    let rows = new Map(
+      (
+        (await query(dbAdapter, [
+          `SELECT id, status, result FROM jobs WHERE id IN (`,
+          ...ids.flatMap((id, index) => [
+            ...(index > 0 ? [','] : []),
+            param(id),
+          ]),
+          `) AND`,
+          ...laneFamilyPredicate(family),
+          `ORDER BY id`,
+        ])) as unknown as WriteIndexJobRow[]
+      ).map((row) => [Number(row.id), row]),
+    );
+    for (let [walk, next] of wanted) {
+      walk.frontier = next.flatMap((id) => rows.get(id) ?? []);
+    }
   }
 
-  let writerList = [...writers].sort();
-  if (failed) {
-    return { kind: 'index-failed', ...failed, writers: writerList };
+  return clientRequestIds.map((clientRequestId, index): WriteIndexOutcome => {
+    let walk = walks[index];
+    if (walk.seen.size === 0) {
+      return { kind: 'no-index-pass' };
+    }
+    // A caller who wasn't signed in is kept as `null`, so a write one of them
+    // also sent is never taken for anyone's own.
+    let writerSet = new Set<string | null>();
+    for (let row of carriers) {
+      for (let caller of callersOf(row)) {
+        if (caller.clientRequestId === clientRequestId) {
+          writerSet.add(caller.initiatedBy ?? null);
+        }
+      }
+    }
+    let writers = [...writerSet].sort();
+    if (walk.failed) {
+      return { kind: 'index-failed', ...walk.failed, writers };
+    }
+    if (walk.pending.length > 0) {
+      return { kind: 'pending', jobIds: walk.pending, writers };
+    }
+    return {
+      kind: 'indexed',
+      jobIds: walk.jobIds,
+      urls: [...walk.urls].sort(),
+      writers,
+      complete: walk.complete,
+    };
+  });
+}
+
+// Takes in one write's frontier: records each job's state, and answers the
+// ids of the jobs not yet seen that its finished jobs lead to (the job a
+// hand-off went to, and dependents and follow-up jobs).
+function stepWriteIndexWalk(walk: WriteIndexWalk): number[] {
+  let next: number[] = [];
+  for (let row of walk.frontier) {
+    let id = Number(row.id);
+    if (walk.seen.has(id)) {
+      continue;
+    }
+    walk.seen.add(id);
+    if (row.status === 'unfulfilled') {
+      walk.pending.push(id);
+      continue;
+    }
+    if (row.status === 'rejected') {
+      walk.failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
+      continue;
+    }
+    let toJobId = handedOffTo(row.result);
+    if (toJobId !== undefined) {
+      next.push(toJobId);
+      continue;
+    }
+    walk.jobIds.push(id);
+    let result = isObjectLike(row.result)
+      ? (row.result as Record<string, unknown>)
+      : {};
+    if (isStringArray(result.invalidations)) {
+      for (let url of result.invalidations) {
+        walk.urls.add(url);
+      }
+    }
+    let { dependentsJobId, followUpJobId } = (
+      isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
+    ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
+    for (let leftTo of [dependentsJobId, followUpJobId]) {
+      if (typeof leftTo === 'number') {
+        next.push(leftTo);
+      }
+    }
   }
-  if (pending.length > 0) {
-    return { kind: 'pending', jobIds: pending, writers: writerList };
-  }
-  return {
-    kind: 'indexed',
-    jobIds,
-    urls: [...urls].sort(),
-    writers: writerList,
-    complete,
-  };
+  return [...new Set(next)].filter((id) => !walk.seen.has(id));
 }
 
 // The message a rejected job's result carries: a worker's thrown error

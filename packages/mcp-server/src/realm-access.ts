@@ -516,12 +516,19 @@ export interface GrantedPathsAnswer {
 // `index-failed` (`failure` says why) or `no-index-pass`
 // (no indexing carries that id: the write changed nothing, or the id names no
 // write of this workspace). For a caller a realm policy admits, the report is
-// only on a write of their own, and `withheld` counts the findings on files
-// their policy doesn't let them read, which `data` leaves out. `waitMs` without `touchedBy`, or out of range, is
-// refused `invalid-input`.
+// only on writes of their own, and `withheld` counts the findings on files
+// their policy doesn't let them read, which `data` leaves out. `waitMs`
+// without `touchedBy`, or out of range, is refused `invalid-input`.
+// `touchedBy` as a list (1 to 20 distinct ids) reports on each of those
+// writes within one wait: the answer carries `meta.writes`, one such report
+// per distinct id in the list's order, and `data` lists each finding on what
+// any of them rewrote once. A list that is empty, longer, or names an empty
+// id is refused `invalid-input`, and for a caller a realm policy admits, a
+// list with any write not theirs alone is refused as the realm ACL refuses
+// them.
 export interface IndexingErrorsInput {
   realm: string;
-  touchedBy?: string;
+  touchedBy?: string | string[];
   waitMs?: number;
 }
 

@@ -589,6 +589,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             settlesWriteLane,
             admitsOnlyModuleWriters,
             admitsOnlyOwnWriteReports,
+            vouchesSession,
+            admitsOnlyRuns,
           }) => ({
             method,
             mimeType,
@@ -606,6 +608,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             ...(settlesWriteLane ? { settlesWriteLane } : {}),
             ...(admitsOnlyModuleWriters ? { admitsOnlyModuleWriters } : {}),
             ...(admitsOnlyOwnWriteReports ? { admitsOnlyOwnWriteReports } : {}),
+            ...(vouchesSession ? { vouchesSession } : {}),
+            ...(admitsOnlyRuns ? { admitsOnlyRuns } : {}),
           }),
         )
         .sort((a, b) =>

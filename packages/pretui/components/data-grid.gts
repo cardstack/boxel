@@ -113,7 +113,7 @@ export class DataGrid extends Component<DataGridSignature> {
                 />
               </th>
             {{/if}}
-            {{#each @columns as |c|}}
+            {{#each @columns key='key' as |c|}}
               <th
                 data-sort={{this.sortState c}}
                 data-align={{if c.align c.align 'left'}}
@@ -141,7 +141,7 @@ export class DataGrid extends Component<DataGridSignature> {
                   />
                 </td>
               {{/if}}
-              {{#each @columns as |c|}}
+              {{#each @columns key='key' as |c|}}
                 <td
                   class='{{if c.num "pretui-num"}} {{if c.mono "pretui-mono"}}'
                   data-align={{if c.align c.align 'left'}}

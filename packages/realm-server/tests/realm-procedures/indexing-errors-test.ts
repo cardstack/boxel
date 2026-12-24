@@ -69,25 +69,28 @@ function unexpected(name: string) {
   };
 }
 
-// Runs the report on `TOUCHED_BY`, answering the host's reads of the write's
-// outcome in turn from `outcomes`.
+// Runs the report on `touchedBy` (`TOUCHED_BY` by default), answering the
+// host's reads of the writes' outcomes in turn from `reads`: each read is
+// answered with the outcomes of the ids it asks about, in their order.
 async function reportOn(
-  outcomes: WriteIndexOutcome[],
-  { archived = false } = {},
+  reads: (WriteIndexOutcome | Record<string, WriteIndexOutcome>)[],
+  { archived = false, touchedBy = TOUCHED_BY as string | string[] } = {},
 ): Promise<Executed<IndexingErrorsReport, Clearance>> {
-  let reads = [...outcomes];
+  let left = [...reads];
   let host: ProcedureHost<typeof indexingErrors> = {
     runHasStaged: unexpected('runHasStaged'),
     drainForIndexReport: unexpected('drainForIndexReport'),
-    writeIndexOutcome: async () => {
-      let next = reads.shift();
+    writeIndexOutcomes: async (ids) => {
+      let next = left.shift();
       if (!next) {
-        throw new Error('the work read the write outcome too many times');
+        throw new Error('the work read the write outcomes too many times');
       }
-      return next;
+      return ids.map((id) =>
+        'kind' in next ? (next as WriteIndexOutcome) : next[id],
+      );
     },
-    indexingErrorRows: unexpected('indexingErrorRows'),
-    staleRenderingRows: unexpected('staleRenderingRows'),
+    indexingErrorRows: async () => [],
+    staleRenderingRows: async () => [],
     capabilityCore: unexpected('capabilityCore'),
   };
   return await executeProcedure(
@@ -98,7 +101,7 @@ async function reportOn(
       input: async () => ({
         url: `${REALM}_indexing-errors`,
         skipIndexWait: false,
-        touchedBy: TOUCHED_BY,
+        touchedBy,
         waitMs: 30_000,
       }),
       transport: 'http',
@@ -170,5 +173,89 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     }
     assert.deepEqual(executed.reason, { code: 'forbidden' });
     assert.strictEqual(executed.message, DECLINED_MESSAGE);
+  });
+
+  test("a list of the caller's own writes is reported write by write", async function (assert) {
+    let executed = await reportOn(
+      [
+        {
+          w1: { kind: 'pending', jobIds: [1], writers: [ME] },
+          w2: {
+            kind: 'index-failed',
+            jobId: 2,
+            message: 'boom',
+            writers: [ME],
+          },
+        },
+        {
+          w1: {
+            kind: 'indexed',
+            jobIds: [1],
+            urls: [],
+            writers: [ME],
+            complete: true,
+          },
+        },
+      ],
+      { touchedBy: ['w1', 'w2'] },
+    );
+    if (isRefusal(executed)) {
+      throw new Error(`the call was refused: ${executed.message}`);
+    }
+    assert.deepEqual(executed.result.meta.writes, [
+      { touchedBy: 'w1', outcome: 'clean', indexedURLs: [] },
+      {
+        touchedBy: 'w2',
+        outcome: 'index-failed',
+        failure: POLICY_INDEX_FAILED_MESSAGE,
+      },
+    ]);
+  });
+
+  test("a list naming another's write is refused whole, before any wait", async function (assert) {
+    let executed = await reportOn(
+      [
+        {
+          w1: { kind: 'pending', jobIds: [1], writers: [ME] },
+          w2: { kind: 'pending', jobIds: [2], writers: [OTHER] },
+        },
+      ],
+      { touchedBy: ['w1', 'w2'] },
+    );
+    if (!isRefusal(executed)) {
+      throw new Error('the call was not refused');
+    }
+    assert.deepEqual(executed.reason, { code: 'forbidden' });
+    assert.strictEqual(executed.message, DECLINED_MESSAGE);
+  });
+
+  test('a list whose write another writer joined while the realm waited is refused whole', async function (assert) {
+    let executed = await reportOn(
+      [
+        {
+          w1: { kind: 'pending', jobIds: [1], writers: [ME] },
+          w2: {
+            kind: 'index-failed',
+            jobId: 2,
+            message: 'boom',
+            writers: [ME],
+          },
+        },
+        {
+          w1: {
+            kind: 'indexed',
+            jobIds: [1],
+            urls: [],
+            writers: [ME, OTHER],
+            complete: true,
+          },
+        },
+      ],
+      { touchedBy: ['w1', 'w2'] },
+    );
+    if (!isRefusal(executed)) {
+      throw new Error('the call was not refused');
+    }
+    assert.deepEqual(executed.reason, { code: 'forbidden' });
   });
 });

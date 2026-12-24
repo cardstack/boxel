@@ -492,6 +492,15 @@ function besselY1(x: number): number {
   return Math.sqrt(0.636619772 / x) * (Math.sin(xx) * p + z * Math.cos(xx) * q);
 }
 
+/**
+ * Charges a Bessel recurrence before it runs, since its length is the order
+ * it is given. An iteration takes 6 to 18ns, measured on Node 24, and a work
+ * unit about 50ns.
+ */
+function chargeRecurrence(iterations: number): void {
+  if (iterations > 0) chargeWork(Math.ceil(iterations / 4));
+}
+
 /** Bessel J of integer order n via stable recurrence (Miller's algorithm). */
 function besselJn(n: number, x: number): number {
   n = Math.trunc(n);
@@ -502,6 +511,7 @@ function besselJn(n: number, x: number): number {
   const ax = Math.abs(x);
   const tox = 2 / ax;
   if (ax > n) {
+    chargeRecurrence(n);
     let bjm = besselJ0(ax);
     let bj = besselJ1(ax);
     for (let j = 1; j < n; j++) {
@@ -512,6 +522,7 @@ function besselJn(n: number, x: number): number {
     return x < 0 && n & 1 ? -bj : bj;
   } else {
     const m = 2 * Math.floor((n + Math.floor(Math.sqrt(40 * n))) / 2);
+    chargeRecurrence(m);
     let jsum = 0;
     let bjp = 0;
     let bj = 1;
@@ -543,6 +554,7 @@ function besselYn(n: number, x: number): number {
   if (n === 0) return besselY0(x);
   if (n === 1) return besselY1(x);
   if (x <= 0) return Number.NaN;
+  chargeRecurrence(n);
   const tox = 2 / x;
   let bym = besselY0(x);
   let by = besselY1(x);
