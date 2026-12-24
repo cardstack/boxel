@@ -1049,6 +1049,33 @@ ${card}
     }
   },
 
+  'a parse error is not about a decorator the compiler accepts': async (
+    assert,
+  ) => {
+    for (let [name, decorated] of Object.entries({
+      'after export': 'export @mark class Note {}',
+      'on a parameter': 'export class Note { write(@mark line: string) {} }',
+    })) {
+      let source = `import { mark } from './mark';
+${decorated}
+export class Note {}
+`;
+      let { parseError } = await parseModuleIR(
+        'https://realm/note.gts',
+        source,
+      );
+      assert.true(
+        parseError?.message.includes("'Note' has already been declared"),
+        `${name}: ${parseError?.message}`,
+      );
+      assert.strictEqual(
+        parseError?.span.start,
+        source.lastIndexOf('Note'),
+        name,
+      );
+    }
+  },
+
   'reads string-named exports and re-exports': async (assert) => {
     let source = `const value = 1;
 export { value as "a-b" };

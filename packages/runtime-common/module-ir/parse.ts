@@ -158,7 +158,10 @@ function blankTemplates(source: string, templates: Templates): string {
 
 // Parses a module whose templates are blanked. No one Babel plugin reads every
 // decorator the compiler accepts: `decorators-legacy` rejects one after
-// `export`, and `decorators` rejects one on a parameter.
+// `export`, and `decorators` rejects one on a parameter. A module with both gets
+// a parse error, though it compiles. When neither plugin reads a module, the
+// error of the parse that got further is the one that isn't about a decorator
+// the other plugin reads.
 function parseScript(js: string): t.File {
   let options = { ...getBabelOptions(), tokens: false };
   try {
@@ -174,8 +177,12 @@ function parseScript(js: string): t.File {
           plugin === 'decorators-legacy' ? 'decorators' : plugin,
         ),
       });
-    } catch {
-      throw error;
+    } catch (retryError) {
+      if (retryError instanceof RangeError) {
+        throw retryError;
+      }
+      let posOf = (e: unknown) => (e as { pos?: number }).pos ?? 0;
+      throw posOf(retryError) > posOf(error) ? retryError : error;
     }
   }
 }
