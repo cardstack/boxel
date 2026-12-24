@@ -842,13 +842,18 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_flat/2`, `js_sort/1,3`, and the methods in its
 `METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
 `js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_index_of/2,3`,
-`js_starts_with/2,3`, `js_ends_with/2,3`, `js_pad_start/2,3` and
-`js_replace/3`. They reproduce JavaScript's
+`js_starts_with/2,3`, `js_ends_with/2,3`, `js_pad_start/2,3`, `js_replace/3`,
+`js_to_fixed/2`, `js_get_time/1`, `js_to_iso_string/1` and `js_get_utc_…/1` for
+each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
+`js_parse_float/1`, `js_is_nan/1`, `js_is_finite/1`, `js_number_is_nan/1`,
+`js_number_is_finite/1`, `js_to_locale_string/1`, `js_date/1` and
+`js_date_utc/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
 and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
-and the string methods they are named for,
+the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
+and the methods they are named for,
 coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
@@ -891,6 +896,19 @@ to call them.
   `null`: `js_slice(v; 0; null)` is empty, as `v.slice(0, null)` is. So the
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
+  A row is for a method on a string unless its `on` says a number or a date.
+- **No builtin reads the host's time zone or locale,** because the indexer, the
+  realm server and a viewer's browser don't share one. `js_date` takes a
+  number, a `Date`, or text whose instant the text itself fixes: a date alone,
+  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
+  throws on any other text JavaScript finds a date in, and on a day or second
+  that doesn't exist, such as `2026-02-30`, which engines read differently. It
+  gives an invalid date, as JavaScript does, when the text holds none. The
+  local getters and `toLocaleDateString` have no builtin, and
+  `js_to_locale_string` formats for `en-US` alone.
+- **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
+  and `js_number_is_finite` don't,** as the global functions and `Number`'s
+  differ.
 - **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
   because the translator doesn't know a value's type. `js_includes` and
   `js_index_of` refuse to look for an object in an array that holds one, which
@@ -937,9 +955,10 @@ to call them.
   whose value such a read reached (`undefinedReads`), and row parity
   (`compareIndexResults` in `runtime-common/index-runner/`) codes a
   difference there `undefined-read` when it has the shape this divergence
-  gives: `null` where BXL has a number, `"undefined"` where BXL printed
-  `"null"`, `false` where BXL's comparison was true, or absent where BXL
-  returned `null`. Any other difference at that field is still a mismatch.
+  gives: `null` where BXL has a number, text that prints `"undefined"` for
+  BXL's `"null"` or `"NaN"` for its number, `false` where BXL's comparison was
+  true, or absent where BXL returned `null`. Any other difference at that
+  field is still a mismatch.
   That includes a comparison feeding a condition: with `stock` omitted,
   `stock <= 0 ? "Out" : "In"` is `"In"` in JavaScript and `"Out"` in BXL. So
   a shadow mismatch on a field that read an omitted field or an empty link
