@@ -636,6 +636,54 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("an OAuth app's module check hands its tab its tab tokens in memory, never in storage", async function (assert) {
+    let { runner, tabs } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({
+        user: USER,
+        realm: REALM,
+        oauthTab: { grant: 'grant-1', purpose: 'module-check' },
+      }),
+    });
+
+    await runner.prerenderModuleAttempt({
+      affinityType: 'realm',
+      affinityValue: REALM,
+      realm: REALM,
+      url: `${REALM}person.gts`,
+      auth,
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+    });
+
+    let handoff = sessionsHandoff(tabs, auth)!;
+    assert.ok(handoff, 'the module check handed its tab its sessions');
+
+    // Run the handoff as the tab does: the tab tokens land on the global, and
+    // storage holds no session, even one an earlier render left there.
+    let stored = new Map<string, string>([
+      ['boxel-session', JSON.stringify({ [OTHER_REALM]: 'left-behind' })],
+    ]);
+    let storage = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    };
+    let global = globalThis as Record<string, unknown>;
+    let saved = global.localStorage;
+    global.localStorage = storage;
+    let held: unknown;
+    try {
+      handoff.fn(...handoff.args);
+      held = global[inMemorySessionsGlobal];
+    } finally {
+      global.localStorage = saved;
+      delete global.__boxelRenderActor;
+      delete global[inMemorySessionsGlobal];
+    }
+    assert.deepEqual(held, JSON.parse(auth), 'the tab holds them in memory');
+    assert.false(stored.has('boxel-session'), 'storage holds no session');
+  });
+
   test("another command's sessions go to its tab in memory too, and a command that never answers loses its tab", async function (assert) {
     let { runner, tabs } = await setup();
     let auth = JSON.stringify({

@@ -149,6 +149,15 @@ const SERVER_PROBES: ServerProbe[] = [
     body: 'not json',
   },
   {
+    label: 'POST /_prerender-card (render)',
+    lands: 'POST /_prerender-card',
+    method: 'POST',
+    path: '/_prerender-card',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
     label: 'DELETE /_secure-session',
     lands: 'DELETE /_secure-session',
     method: 'DELETE',

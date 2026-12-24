@@ -1074,11 +1074,10 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
-  // The module check, where the implementation serves it. The connector's
-  // callers are all OAuth callers, and a module check runs code the caller
-  // chose under the user's permissions, which only a tab token could hold to
-  // the grant (ADR 021 §1.5): until the route has a tab-token path, a module
-  // in a workspace the caller reads is refused for the render.
+  // The module check, where the implementation serves it: each way it is
+  // refused before anything is loaded. Loading a module needs a renderer,
+  // which the implementation's own tests bring; there an OAuth caller's
+  // render holds tab tokens its grant bounds (ADR 021 §1.5).
   if (served.has('prerenderModule')) {
     let check = (caller: C, url: string) =>
       harness.access().prerenderModule({ url }, caller);
@@ -1098,14 +1097,10 @@ export function realmAccessContract<C extends McpCaller>(
         );
       };
     tests[
-      'prerenderModule: a module in a workspace the caller reads is refused render-credential-unavailable'
+      'prerenderModule: a module in a workspace the caller may not read is forbidden'
     ] = async (assert) => {
-      let { url, reader } = await readWorkspace();
-      await refusedAs(
-        assert,
-        check(reader, `${url}person.gts`),
-        'render-credential-unavailable',
-      );
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(assert, check(stranger, `${url}person.gts`), 'forbidden');
     };
   }
 
