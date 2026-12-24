@@ -177,7 +177,8 @@ export const createFilesTool: McpTool = {
             ? { ...saved, next: EXISTING_PATH_NEXT }
             : saved;
         }
-        // Read while the write is checked, so the answer waits no longer.
+        // Read while the write is checked. A read slower than the check holds
+        // the answer, at most for the check's budget.
         stored = readStored(context, caller, files, urls);
         return files.map(({ path }) => ({ path }));
       },
