@@ -69,13 +69,16 @@ export interface CardSourceLayout {
   // `data.attributes.<field>` for each field the scan was asked about, when
   // the stored value is an array.
   arrays: Map<string, StoredContainer>;
+  // Where the stored value of each of those fields is `null`. An insertion
+  // writes a new array over it, since the member is already in the file.
+  nulls: Map<string, { at: number; length: number }>;
   // `data.meta.fields.<field>` for each of those fields, when the stored
   // sidecar is an array — the spelling a composite `containsMany` records its
   // items' types under.
   sidecars: Map<string, StoredContainer>;
   // The member names `data.attributes` and `data.meta.fields` carry. A field
-  // whose name is here but whose container is not above holds something other
-  // than an array, which is the one case an insertion has to tell apart from
+  // whose name is here but which is not above holds something other than an
+  // array or `null`, which is the one case an insertion has to tell apart from
   // the field being absent — creating the member a second time would leave the
   // file carrying the name twice.
   attributeKeys: Set<string>;
@@ -143,6 +146,7 @@ export async function scanCardSource(
   let watched = new Set(fields);
   let layout: CardSourceLayout = {
     arrays: new Map(),
+    nulls: new Map(),
     sidecars: new Map(),
     attributeKeys: new Set(),
     metaFieldKeys: new Set(),
@@ -185,6 +189,8 @@ export async function scanCardSource(
   let capturePath: string | undefined;
   let captureBytes: number[] | undefined;
   let captured = new Map<string, string>();
+  // The field whose `null` is being read, and where it starts.
+  let nullValue: { field: string; at: number } | undefined;
   // Whether the next string at this level is a key.
   let expectKey = false;
   // Whether the document's outermost value has closed, which is how a file
@@ -368,6 +374,13 @@ export async function scanCardSource(
             continue;
           }
           mode = 'value';
+          if (nullValue) {
+            layout.nulls.set(nullValue.field, {
+              at: nullValue.at,
+              length: offset - nullValue.at,
+            });
+            nullValue = undefined;
+          }
           closeValue(offset);
           break;
         case 'value':
@@ -470,6 +483,15 @@ export async function scanCardSource(
       }
 
       noteMemberIndent();
+      if (byte === 0x6e /* n */ && pendingKey !== undefined) {
+        let field = suffixUnder(
+          childPath(top(), pendingKey) ?? '',
+          'data.attributes.',
+        );
+        if (field !== undefined && watched.has(field)) {
+          nullValue = { field, at: offset };
+        }
+      }
       mode = isNumberStart(byte) ? 'number' : 'literal';
       resetWhitespace();
     }
