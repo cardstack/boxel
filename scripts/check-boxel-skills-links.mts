@@ -22,6 +22,13 @@ const tags = [
   ),
 ].map(([, tag]) => tag);
 
+if (tags.length === 0) {
+  process.stderr.write(
+    'check-boxel-skills-links: AGENTS.md has no boxel-skills links. Code Review Rules should link the boxel-ui-guidelines files at the pinned tag.\n',
+  );
+  process.exit(1);
+}
+
 const stale = [...new Set(tags.filter((tag) => tag !== pin))];
 if (stale.length > 0) {
   process.stderr.write(
