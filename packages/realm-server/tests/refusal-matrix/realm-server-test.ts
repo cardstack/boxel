@@ -131,6 +131,17 @@ const SERVER_PROBES: ServerProbe[] = [
     path: USER_KEYS_PATH,
     accept: SupportedMimeType.JSONAPI,
   },
+  // The sample of the routes Clear admits a user's own session to at write,
+  // behind `jwtMiddleware` alone, which no OAuth scope maps.
+  {
+    label: 'POST /_bot-commands (write, no OAuth scope maps it)',
+    lands: 'POST /_bot-commands',
+    method: 'POST',
+    path: '/_bot-commands',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: 'not json',
+  },
   {
     label: 'POST /_prerender-module (render)',
     lands: 'POST /_prerender-module',

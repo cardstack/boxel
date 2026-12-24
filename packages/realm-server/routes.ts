@@ -164,26 +164,47 @@ import {
 } from './realm-procedures/procedures/federated-reads.ts';
 import handleDownloadRealm from './handlers/handle-download-realm.ts';
 import {
-  handleBotRegistrationRequest,
-  handleBotRegistrationsRequest,
-  handleBotUnregistrationRequest,
+  listBotRegistrationsCodec,
+  registerBotCodec,
+  unregisterBotCodec,
 } from './handlers/handle-bot-registration.ts';
 import {
-  handleBotCommandDeleteRequest,
-  handleBotCommandsListRequest,
-  handleBotCommandsRequest,
+  listBotRegistrations,
+  registerBot,
+  unregisterBot,
+} from './realm-procedures/procedures/bot-registrations.ts';
+import {
+  addBotCommandCodec,
+  deleteBotCommandCodec,
+  listBotCommandsCodec,
 } from './handlers/handle-bot-commands.ts';
 import {
-  handleCreateIncomingWebhookRequest,
-  handleListIncomingWebhooksRequest,
-  handleDeleteIncomingWebhookRequest,
-  handleRotateIncomingWebhookSecretRequest,
+  addBotCommand,
+  deleteBotCommand,
+  listBotCommands,
+} from './realm-procedures/procedures/bot-commands.ts';
+import {
+  createIncomingWebhookCodec,
+  deleteIncomingWebhookCodec,
+  listIncomingWebhooksCodec,
+  rotateIncomingWebhookSecretCodec,
 } from './handlers/handle-incoming-webhook.ts';
 import {
-  handleCreateWebhookCommandRequest,
-  handleListWebhookCommandsRequest,
-  handleDeleteWebhookCommandRequest,
+  createIncomingWebhook,
+  deleteIncomingWebhook,
+  listIncomingWebhooks,
+  rotateIncomingWebhookSecret,
+} from './realm-procedures/procedures/incoming-webhooks.ts';
+import {
+  addWebhookCommandCodec,
+  deleteWebhookCommandCodec,
+  listWebhookCommandsCodec,
 } from './handlers/handle-webhook-commands.ts';
+import {
+  addWebhookCommand,
+  deleteWebhookCommand,
+  listWebhookCommands,
+} from './realm-procedures/procedures/webhook-commands.ts';
 import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts';
 import handleRunCommand from './handlers/handle-run-command.ts';
 import { captureCodec } from './handlers/handle-capture.ts';
@@ -1397,67 +1418,71 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_bot-registration',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleBotRegistrationRequest(args),
+    serve(registerBot, server, registerBotCodec),
   );
   router.get(
     '/_bot-registrations',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleBotRegistrationsRequest(args),
+    serve(listBotRegistrations, server, listBotRegistrationsCodec),
   );
   router.delete(
     '/_bot-registration',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleBotUnregistrationRequest(args),
+    serve(unregisterBot, server, unregisterBotCodec),
   );
   router.post(
     '/_bot-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleBotCommandsRequest(args),
+    serve(addBotCommand, server, addBotCommandCodec),
   );
   router.get(
     '/_bot-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleBotCommandsListRequest(args),
+    serve(listBotCommands, server, listBotCommandsCodec),
   );
   router.delete(
     '/_bot-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleBotCommandDeleteRequest(args),
+    serve(deleteBotCommand, server, deleteBotCommandCodec),
   );
   router.post(
     '/_incoming-webhooks',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateIncomingWebhookRequest(args),
+    serve(createIncomingWebhook, server, createIncomingWebhookCodec),
   );
   router.get(
     '/_incoming-webhooks',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleListIncomingWebhooksRequest(args),
+    serve(listIncomingWebhooks, server, listIncomingWebhooksCodec),
   );
   router.delete(
     '/_incoming-webhooks',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleDeleteIncomingWebhookRequest(args),
+    serve(deleteIncomingWebhook, server, deleteIncomingWebhookCodec),
   );
   router.post(
     '/_incoming-webhooks/rotate-signing-secret',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleRotateIncomingWebhookSecretRequest(args),
+    serve(
+      rotateIncomingWebhookSecret,
+      server,
+      rotateIncomingWebhookSecretCodec,
+    ),
   );
   router.post(
     '/_webhook-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateWebhookCommandRequest(args),
+    serve(addWebhookCommand, server, addWebhookCommandCodec),
   );
   router.get(
     '/_webhook-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleListWebhookCommandsRequest(args),
+    serve(listWebhookCommands, server, listWebhookCommandsCodec),
   );
   router.delete(
     '/_webhook-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleDeleteWebhookCommandRequest(args),
+    serve(deleteWebhookCommand, server, deleteWebhookCommandCodec),
   );
   router.post(
     '/_webhooks/:webhookPath',
