@@ -3187,7 +3187,7 @@ const rejectsHelpers: Record<
       }
       if (this.a) unset = 1;
       let bad = 0;
-      for (const v of out) if (isNaN(v)) bad++;
+      for (const v of out) if (Number.isNaN(v)) bad++;
       out.forEach((v) => { if (Number.isNaN(v)) bad++; });
       return [Number.isNaN(total), isNaN(last), Number.isNaN(out[0]), isFinite(unset), bad];
     }`,
