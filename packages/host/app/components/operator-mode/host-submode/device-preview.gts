@@ -90,22 +90,19 @@ export default class DevicePreview extends Component<Signature> {
   // The `loadKey` whose page has drawn its card. While it differs from
   // `loadKey`, the frame is still booting the app and the overlay covers it.
   @tracked private readyKey: string | undefined;
-  // The cards the page in a viewer's frame last said it has open, as a src,
-  // and the src that frame was given then.
+  // The cards the page in a frame last said it has open, as a src, and the
+  // src that frame was given then. A frame drawn under another key starts
+  // from the current cards, not from the src an earlier frame was given.
   @tracked private reported:
-    | { viewer: string; src: string; frameSrc: string }
+    | { frameKey: string; src: string; frameSrc: string }
     | undefined;
 
   private get loadKey() {
-    return `${this.frameKeys[0]} ${this.frameSrc}`;
+    return `${this.frameKey} ${this.frameSrc}`;
   }
 
   private get isLoading() {
     return this.readyKey !== this.loadKey;
-  }
-
-  private get viewer() {
-    return this.args.visitor ? 'visitor' : 'author';
   }
 
   private get frameName() {
@@ -116,12 +113,14 @@ export default class DevicePreview extends Component<Signature> {
   // a new one, which opens on the cards the last one had open. So does a
   // change to what a visitor may see: the author's frame hears the realm's
   // events and follows them, and the visitor's hears none.
+  private get frameKey() {
+    return this.args.visitor
+      ? `visitor ${this.args.visitorAccessKey ?? ''}`
+      : 'author';
+  }
+
   private get frameKeys() {
-    return [
-      this.args.visitor
-        ? `visitor ${this.args.visitorAccessKey ?? ''}`
-        : 'author',
-    ];
+    return [this.frameKey];
   }
 
   private get size() {
@@ -164,7 +163,7 @@ export default class DevicePreview extends Component<Signature> {
   // shows it, so it keeps the src it has: a new one would load the page again.
   private get frameSrc(): string | undefined {
     let { src, reported } = this;
-    return reported?.viewer === this.viewer && reported.src === src
+    return reported?.frameKey === this.frameKey && reported.src === src
       ? reported.frameSrc
       : src;
   }
@@ -189,7 +188,7 @@ export default class DevicePreview extends Component<Signature> {
       let src = this.srcFor(primaryCardId, stack);
       let frameSrc = frame.getAttribute('src');
       if (src && frameSrc) {
-        this.reported = { viewer: this.viewer, src, frameSrc };
+        this.reported = { frameKey: this.frameKey, src, frameSrc };
       }
       this.args.onNavigate(primaryCardId, stack);
     };
