@@ -36,12 +36,19 @@
 // - A computed field whose evaluation reaches the same card and field again
 //   is a computed cycle: every field on the loop evaluates to `null` with
 //   the reason `computed-cycle`.
+// - A computed field can be a function of the host's instead of a formula. It
+//   is handed the same stand-in, reads it as JavaScript reads a card, and is
+//   run again after a read it queued, as a formula is.
 
 import {
   RuntimeLimitError,
   type NativeRuntimeLimits,
 } from '../../jqtools/evaluate/runtimeState.ts';
-import { parseBxlAst } from '../ast/index.ts';
+import {
+  READS_UNDEFINED,
+  UndefinedReads,
+} from '../../jqtools/evaluate/undefinedReads.ts';
+import { bxlAstProgramFromNativeParsed } from '../ast/index.ts';
 import type { BuiltinLibraryName } from '../registry/index.ts';
 import { DEFAULT_BUILTIN_LIBRARIES } from '../registry/index.ts';
 import {
@@ -51,7 +58,17 @@ import {
 } from './card-input.ts';
 import { CARD_DISPLAY_NAME, CARD_META } from './card-input-native.ts';
 import { resolveLazyBuiltinLibrariesForExpressions } from './lazy-formulas.ts';
-import { prepareNativeJqForRuntime, type PreparedNativeJq } from './native.ts';
+import {
+  parseNativeJqForRuntime,
+  prepareParsedNativeJq,
+  type PreparedNativeJq,
+} from './native.ts';
+import {
+  callsOutOfScope,
+  parseWithHelpers,
+  programUnits,
+  type HelperSource,
+} from './with-helpers.ts';
 
 export type LinkedFieldKind =
   | 'contains'
@@ -60,11 +77,48 @@ export type LinkedFieldKind =
   | 'linksToMany';
 
 /** A computed field's formula, as the resolved definition records it. */
-export interface LinkedComputed {
+export interface LinkedFormula {
   /** `tag` and `fx` are readable BXL; `jq` is raw jq. */
   mode: 'tag' | 'fx' | 'jq';
   source: string;
+  /**
+   * Every helper the formula reaches, those its helpers call included, each
+   * under its `def` name.
+   */
+  helpers?: Record<string, HelperSource>;
+  /** The type the formula's value is made an instance of, as `{ as }` does. */
+  as?: LinkedCardType;
+  /**
+   * Whether the formula is a translation of a JavaScript body. The evaluation
+   * then says whether a value JavaScript saw as `undefined` reached its value.
+   */
+  translated?: boolean;
 }
+
+/**
+ * A computed field the host implements as a function. It is handed the card
+ * or compound value and reads fields from it as JavaScript does, so one that
+ * isn't there is `undefined`. It can run several times, and a link whose
+ * target isn't read yet is empty, so it must only read.
+ */
+export interface LinkedNative {
+  native: (value: any, about: LinkedNativeContext) => unknown;
+}
+
+/** What a function reads of a card or compound value beside its fields. */
+export interface LinkedNativeContext {
+  /** The display name of its type. */
+  displayName: string | undefined;
+  /**
+   * Where a relative URL in it resolves from: the card's id, or for a compound
+   * value, the id of the card it sits on.
+   */
+  base: string | undefined;
+  /** The card's metadata; a compound value has none. */
+  meta: LinkedCardMeta | undefined;
+}
+
+export type LinkedComputed = LinkedFormula | LinkedNative;
 
 export interface LinkedFieldDefinition {
   type: LinkedFieldKind;
@@ -80,6 +134,13 @@ export interface LinkedFieldDefinition {
    * `cardDisplayName()` answers for the value.
    */
   displayName?: string;
+  /** As on `LinkedCardType`, for a compound value's field type. */
+  keys?: string[];
+  /**
+   * What a primitive `contains` field holds when its JavaScript computes
+   * `undefined`, such as `false` for a boolean.
+   */
+  emptyValue?: unknown;
 }
 
 export type LinkedFields = Record<string, LinkedFieldDefinition>;
@@ -89,6 +150,30 @@ export interface LinkedCardType {
   fields: LinkedFields;
   /** The type's display name, which `cardDisplayName()` answers. */
   displayName?: string;
+  /**
+   * What identifies the type, then each type it adopts from. `{ as }` keeps a
+   * value that already is one of the type it names.
+   */
+  keys?: string[];
+}
+
+/**
+ * A compound value with a type of its own, where its field's type isn't
+ * enough: the card's file can name a subtype for one value or list item. The
+ * host puts one in a card's stored fields in place of the value's data.
+ */
+export class LinkedCompound {
+  readonly type: LinkedCardType;
+  readonly fields: LinkedStoredFields;
+
+  constructor(type: LinkedCardType, fields: LinkedStoredFields) {
+    this.type = type;
+    this.fields = fields;
+  }
+
+  toJSON(): LinkedStoredFields {
+    return this.fields;
+  }
 }
 
 /**
@@ -141,13 +226,20 @@ export type LinkedNullReason = 'computed-cycle' | 'evaluation-error';
 export interface LinkedFieldEvaluation {
   /**
    * The field's value as JSON. A linked card in the output is written as
-   * `{ id }`, and a compound value as its stored data.
+   * `{ id }`, and a compound value as its stored data, or as the
+   * `LinkedCompound` that holds it when it has a type of its own.
    */
   value: unknown;
   /** Why `value` is `null` when the formula itself didn't produce it. */
   reason?: LinkedNullReason;
   /** The error message, when `reason` is `evaluation-error`. */
   error?: string;
+  /**
+   * Set for a translated formula when a value JavaScript saw as `undefined`,
+   * and BXL reads as `null`, reached the field's value, through this formula
+   * or a computed field it read.
+   */
+  undefinedRead?: true;
   /**
    * Every linked card the evaluation read, found, missing or broken,
    * through the root's formula and every computed field it reached.
@@ -173,6 +265,8 @@ export interface LinkedEvaluationPass {
    * A pass reads one view of the realm, so a card's stored fields are fixed
    * for the pass: once it holds a card, by an earlier call or a link read,
    * that data is what every later call sees, whatever `card.fields` says.
+   * `within` is the compound value of the card's that has the field, when the
+   * field isn't the card's own.
    *
    * Rejects when the reader rejects, or when a runtime limit that says
    * nothing about the formula (an aborted `signal`, `maxMillis`) stops a run.
@@ -180,6 +274,7 @@ export interface LinkedEvaluationPass {
   evaluateField(
     card: LinkedCard,
     fieldName: string,
+    within?: LinkedCompound,
   ): Promise<LinkedFieldEvaluation>;
   stats(): LinkedEvaluationStats;
 }
@@ -198,17 +293,27 @@ interface RecordNode {
   // Where a relative URL in this record resolves from: a card's own id, or
   // for a compound value, the id of the card it sits on.
   base: string | undefined;
+  displayName: string | undefined;
+  meta: LinkedCardMeta | undefined;
   fields: LinkedFields;
   stored: LinkedStoredFields;
+  // The type's keys, when the host gives them.
+  keys: string[] | undefined;
+  // For a compound value, what its owner's stored fields hold: `stored`
+  // itself, or the `LinkedCompound` it is in.
+  value: unknown;
   // The stand-in handed to `materializeCardInput`.
   view: object;
   memo: Map<string, Evaluated>;
 }
 
 interface Evaluated {
+  // `undefined` when JavaScript would have computed it and the field's type
+  // has no empty value.
   value: unknown;
   reason?: LinkedNullReason;
   error?: string;
+  undefinedRead?: boolean;
   cardsRead: Set<string>;
 }
 
@@ -228,7 +333,7 @@ type ProgramSlot =
 interface Pending {
   node: RecordNode;
   field: string;
-  computed: LinkedComputed;
+  definition: LinkedFieldDefinition;
   // How many queuings its last run made, its pending child's included.
   queuings: number;
   parent?: Pending;
@@ -259,6 +364,9 @@ interface Frame {
   // Pending computeds this frame's run reached.
   blocked: Pending[];
   cardsRead: Set<string>;
+  // Whether this frame's run read a computed whose value an `undefined`
+  // changed.
+  undefinedRead: boolean;
 }
 
 // A runtime limit that says nothing about the formula, such as an aborted
@@ -281,6 +389,10 @@ function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
   return undefined;
 }
 
+function isTranslated({ computed }: LinkedFieldDefinition): boolean {
+  return !!computed && !('native' in computed) && !!computed.translated;
+}
+
 class Pass implements LinkedEvaluationPass {
   #reader: LinkedCardReader;
   #libraries: BuiltinLibraryName[];
@@ -289,6 +401,7 @@ class Pass implements LinkedEvaluationPass {
   #compounds = new WeakMap<object, RecordNode>();
   #nodesByView = new WeakMap<object, RecordNode>();
   #programs = new Map<string, ProgramSlot>();
+  #programKeys = new WeakMap<LinkedFormula, string>();
   // Reads and preparations the current attempt needs before its result can
   // be kept, keyed so an attempt queues each one once.
   #queued = new Map<string, () => Promise<void>>();
@@ -322,8 +435,12 @@ class Pass implements LinkedEvaluationPass {
   async evaluateField(
     card: LinkedCard,
     fieldName: string,
+    within?: LinkedCompound,
   ): Promise<LinkedFieldEvaluation> {
     let node = this.#rootNode(card);
+    if (within) {
+      node = this.#compoundNode(within, within.type, node);
+    }
     let definition = node.fields[fieldName];
     if (!definition?.computed) {
       throw new Error(
@@ -333,7 +450,7 @@ class Pass implements LinkedEvaluationPass {
     let root: Pending = {
       node,
       field: fieldName,
-      computed: definition.computed,
+      definition,
       queuings: 0,
     };
     // The bottom of the chain, which the next round resumes first.
@@ -355,8 +472,11 @@ class Pass implements LinkedEvaluationPass {
                 (id) => id !== card.id,
               );
               return {
-                value: this.#toJSON(evaluated.value),
+                value: this.#toJSON(evaluated.value ?? null),
                 ...(evaluated.reason ? { reason: evaluated.reason } : {}),
+                ...(evaluated.undefinedRead && isTranslated(definition)
+                  ? { undefinedRead: true as const }
+                  : {}),
                 ...(evaluated.error !== undefined
                   ? { error: evaluated.error }
                   : {}),
@@ -408,6 +528,7 @@ class Pass implements LinkedEvaluationPass {
         deferred: [],
         blocked: [],
         cardsRead: new Set(),
+        undefinedRead: false,
       });
     }
     this.#frames = ancestors;
@@ -419,7 +540,7 @@ class Pass implements LinkedEvaluationPass {
       evaluated = this.#computeField(
         pending.node,
         pending.field,
-        pending.computed,
+        pending.definition,
       );
     } finally {
       this.#frames = [];
@@ -440,8 +561,7 @@ class Pass implements LinkedEvaluationPass {
     if (slot?.state === 'found') {
       return slot.node;
     }
-    let node = this.#makeNode(card.id, card.type.fields, card.fields, {
-      displayName: card.type.displayName,
+    let node = this.#makeNode(card.id, card.type, card.fields, {
       meta: card.meta,
     });
     this.#cards.set(card.id, { state: 'found', node });
@@ -450,24 +570,33 @@ class Pass implements LinkedEvaluationPass {
 
   #makeNode(
     id: string | undefined,
-    fields: LinkedFields,
+    { fields, displayName, keys }: LinkedCardType,
     stored: LinkedStoredFields,
     about: {
-      displayName?: string;
       meta?: LinkedCardMeta;
       base?: string;
+      value?: unknown;
     } = {},
   ): RecordNode {
     let view: Record<string | symbol, unknown> = {};
     let base = id ?? about.base;
-    let node: RecordNode = { id, base, fields, stored, view, memo: new Map() };
+    let node: RecordNode = {
+      id,
+      base,
+      displayName,
+      meta: about.meta,
+      fields,
+      stored,
+      keys,
+      value: about.value ?? stored,
+      view,
+      memo: new Map(),
+    };
     // What the card-input builtins read: the type's display name, the card's
     // metadata, and, for a compound value, the card it sits on, under the
     // symbol card-api keeps a field value's location under.
-    if (about.displayName !== undefined) {
-      Object.defineProperty(view, CARD_DISPLAY_NAME, {
-        value: about.displayName,
-      });
+    if (displayName !== undefined) {
+      Object.defineProperty(view, CARD_DISPLAY_NAME, { value: displayName });
     }
     if (about.meta !== undefined) {
       Object.defineProperty(view, CARD_META, { value: about.meta });
@@ -488,6 +617,19 @@ class Pass implements LinkedEvaluationPass {
       return map;
     };
     Object.defineProperty(view, GET_FIELDS_BRIDGE, { value: getFields });
+    Object.defineProperty(view, READS_UNDEFINED, {
+      value: (name: string) => {
+        let definition = Object.hasOwn(fields, name) ? fields[name] : undefined;
+        if (!definition || (name === 'id' && id !== undefined)) {
+          return !Object.hasOwn(view, name);
+        }
+        // A computed that has no kept result was read as a placeholder, and
+        // the run that read it will be discarded.
+        return definition.computed
+          ? node.memo.has(name) && node.memo.get(name)!.value === undefined
+          : this.#readField(node, name, definition) === undefined;
+      },
+    });
     // Output accounting stringifies a formula's result. Without this, a
     // returned card would be serialized through its getters, reading every
     // link and computed field it can reach.
@@ -518,7 +660,15 @@ class Pass implements LinkedEvaluationPass {
     definition: LinkedFieldDefinition,
   ): unknown {
     if (definition.computed) {
-      return this.#computeField(node, name, definition.computed).value;
+      let evaluated = this.#computeField(node, name, definition);
+      // A reader sees a value that is itself `undefined` as one, and what it
+      // does with it decides. Any other value an `undefined` reached is
+      // already changed.
+      let reader = this.#frames[this.#frames.length - 1];
+      if (reader && evaluated.undefinedRead && evaluated.value !== undefined) {
+        reader.undefinedRead = true;
+      }
+      return evaluated.value;
     }
     let stored = node.stored[name];
     switch (definition.type) {
@@ -545,7 +695,22 @@ class Pass implements LinkedEvaluationPass {
             ? this.#compound({}, definition, node)
             : this.#compound(stored, definition, node);
         }
-        return stored === undefined ? null : stored;
+        return stored;
+    }
+  }
+
+  // What card-api gives a field whose JavaScript computes `undefined`.
+  #emptyValue(node: RecordNode, definition: LinkedFieldDefinition): unknown {
+    switch (definition.type) {
+      case 'containsMany':
+      case 'linksToMany':
+        return [];
+      case 'linksTo':
+        return null;
+      case 'contains':
+        return definition.fields
+          ? this.#compound({}, definition, node)
+          : definition.emptyValue;
     }
   }
 
@@ -557,17 +722,109 @@ class Pass implements LinkedEvaluationPass {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       return value ?? null;
     }
+    return this.#compoundNode(value, definition as LinkedCardType, owner).view;
+  }
+
+  // `declared` is the type of a value that doesn't have its own.
+  #compoundNode(
+    value: object,
+    declared: LinkedCardType,
+    owner: RecordNode,
+  ): RecordNode {
     let node = this.#compounds.get(value);
     if (!node) {
-      node = this.#makeNode(
-        undefined,
-        definition.fields!,
-        value as LinkedStoredFields,
-        { displayName: definition.displayName, base: owner.base },
-      );
+      let [type, stored] =
+        value instanceof LinkedCompound
+          ? [value.type, value.fields]
+          : [declared, value as LinkedStoredFields];
+      node = this.#makeNode(undefined, type, stored, {
+        base: owner.base,
+        value,
+      });
       this.#compounds.set(value, node);
     }
-    return node.view;
+    return node;
+  }
+
+  // A formula's value as an instance of the type its `{ as }` names, or a
+  // list of them, as `bxl()` makes it (`materializeAs`).
+  #instanceOf(
+    value: unknown,
+    type: LinkedCardType,
+    owner: RecordNode,
+  ): unknown {
+    if (Array.isArray(value)) {
+      return value.map((entry) => this.#instanceOf(entry, type, owner));
+    }
+    let stored = this.#storedAs(value, type);
+    return stored instanceof LinkedCompound
+      ? this.#compoundNode(stored, type, owner).view
+      : stored;
+  }
+
+  // The same, as a card's stored fields hold it. Only the fields `type` stores
+  // are copied, and a value that already is one of the type is kept.
+  #storedAs(value: unknown, type: LinkedCardType): unknown {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return value ?? null;
+    }
+    let source = this.#nodesByView.get(value);
+    if (source && type.keys && source.keys?.includes(type.keys[0])) {
+      return source.id !== undefined
+        ? value
+        : source.value instanceof LinkedCompound
+          ? source.value
+          : new LinkedCompound(
+              {
+                fields: source.fields,
+                displayName: source.displayName,
+                keys: source.keys,
+              },
+              source.stored,
+            );
+    }
+    let fields: LinkedStoredFields = {};
+    for (let [name, field] of Object.entries(type.fields)) {
+      let held = Object.hasOwn(value, name)
+        ? (value as Record<string, unknown>)[name]
+        : undefined;
+      if (field.computed || held === undefined) {
+        continue;
+      }
+      switch (field.type) {
+        case 'contains':
+          fields[name] = field.fields
+            ? this.#storedAs(held, field as LinkedCardType)
+            : held;
+          break;
+        case 'containsMany':
+          fields[name] = !Array.isArray(held)
+            ? []
+            : field.fields
+              ? held.map((entry) =>
+                  this.#storedAs(entry, field as LinkedCardType),
+                )
+              : held;
+          break;
+        case 'linksTo':
+          fields[name] = this.#idOf(held);
+          break;
+        case 'linksToMany':
+          fields[name] = Array.isArray(held)
+            ? held.map((entry) => this.#idOf(entry))
+            : [];
+          break;
+      }
+    }
+    return new LinkedCompound(type, fields);
+  }
+
+  #idOf(value: unknown): string | null {
+    let node =
+      value !== null && typeof value === 'object'
+        ? this.#nodesByView.get(value)
+        : undefined;
+    return node?.id ?? null;
   }
 
   #linkTarget(id: string): unknown {
@@ -577,7 +834,8 @@ class Pass implements LinkedEvaluationPass {
       this.#queue(`card:${id}`, () => this.#readCard(id));
       return null;
     }
-    return slot.state === 'found' ? slot.node.view : null;
+    // JavaScript reads a link it couldn't load as `undefined`.
+    return slot.state === 'found' ? slot.node.view : undefined;
   }
 
   #readCard(id: string): Promise<void> {
@@ -606,8 +864,7 @@ class Pass implements LinkedEvaluationPass {
         read.status === 'found'
           ? {
               state: 'found',
-              node: this.#makeNode(id, read.type.fields, read.fields, {
-                displayName: read.type.displayName,
+              node: this.#makeNode(id, read.type, read.fields, {
                 meta: read.meta,
               }),
             }
@@ -621,8 +878,9 @@ class Pass implements LinkedEvaluationPass {
   #computeField(
     node: RecordNode,
     name: string,
-    computed: LinkedComputed,
+    definition: LinkedFieldDefinition,
   ): Evaluated {
+    let computed = definition.computed!;
     let memoized = node.memo.get(name);
     if (memoized) {
       this.#stats.memoHits++;
@@ -647,12 +905,12 @@ class Pass implements LinkedEvaluationPass {
       return { value: null, reason: 'computed-cycle', cardsRead: new Set() };
     }
 
-    let program = this.#program(computed);
-    if (!program) {
+    let program = 'native' in computed ? undefined : this.#program(computed);
+    if (!program && !('native' in computed)) {
       this.#attach({
         node,
         field: name,
-        computed,
+        definition,
         queuings: 1,
       });
       return { value: null, cardsRead: new Set() };
@@ -665,30 +923,27 @@ class Pass implements LinkedEvaluationPass {
       deferred: [],
       blocked: [],
       cardsRead: new Set(),
+      undefinedRead: false,
     };
     let index = this.#frames.length;
     let queuingsBefore = this.#queuings;
     let evaluated: Evaluated;
     this.#frames.push(frame);
     try {
-      if (program.state === 'failed') {
+      if (program?.state === 'failed') {
         throw new Error(program.error);
       }
       this.#stats.attempts++;
-      let run = program.program.run(materializeCardInput(node.view), {
-        runtimeLimits: this.#runtimeLimits,
-      });
       // The memo keeps the values as the formula produced them, stand-ins
       // included, so a formula reading through this field can traverse
       // them. They become JSON when `evaluateField` returns.
-      let outputs = run.outputs;
+      let { value, undefinedRead } =
+        'native' in computed
+          ? { value: computed.native(node.view, node), undefinedRead: false }
+          : this.#run(program!.program, computed, node);
       evaluated = {
-        value:
-          outputs.length === 0
-            ? null
-            : outputs.length === 1
-              ? outputs[0]
-              : outputs,
+        value: value === undefined ? this.#emptyValue(node, definition) : value,
+        undefinedRead: undefinedRead || frame.undefinedRead,
         cardsRead: frame.cardsRead,
       };
     } catch (error) {
@@ -733,7 +988,7 @@ class Pass implements LinkedEvaluationPass {
       let entry: Pending = {
         node,
         field: name,
-        computed,
+        definition,
         queuings,
         child: waits ? child : undefined,
       };
@@ -750,6 +1005,28 @@ class Pass implements LinkedEvaluationPass {
       }
     }
     return evaluated;
+  }
+
+  // Runs a formula once. The value is `undefined` when it is a translation of
+  // JavaScript that gives `undefined`.
+  #run(
+    program: PreparedNativeJq,
+    formula: LinkedFormula,
+    node: RecordNode,
+  ): { value: unknown; undefinedRead: boolean } {
+    let undefinedReads = formula.translated ? new UndefinedReads() : undefined;
+    let { outputs } = program.run(materializeCardInput(node.view), {
+      runtimeLimits: this.#runtimeLimits,
+      undefinedReads,
+    });
+    let value =
+      outputs.length === 0 ? null : outputs.length === 1 ? outputs[0] : outputs;
+    if (undefinedReads?.gaveUndefined && outputs.length === 1) {
+      value = undefined;
+    } else if (formula.as) {
+      value = this.#instanceOf(value, formula.as, node);
+    }
+    return { value, undefinedRead: undefinedReads?.reached ?? false };
   }
 
   // The pending computed the last resumed run left below itself, if any.
@@ -780,48 +1057,69 @@ class Pass implements LinkedEvaluationPass {
     }
   }
 
-  #program(computed: LinkedComputed): ProgramSlot | undefined {
-    let key = `${computed.mode}\0${computed.source}`;
+  #program(computed: LinkedFormula): ProgramSlot | undefined {
+    let key = this.#programKeys.get(computed);
+    if (key === undefined) {
+      key = JSON.stringify([
+        computed.mode,
+        computed.source,
+        computed.helpers ?? {},
+      ]);
+      this.#programKeys.set(computed, key);
+    }
     let slot = this.#programs.get(key);
     if (!slot) {
-      this.#queue(`program:${key}`, () => this.#prepare(key, computed));
+      let queued = key;
+      this.#queue(`program:${key}`, () => this.#prepare(queued, computed));
     }
     return slot;
   }
 
-  async #prepare(key: string, computed: LinkedComputed): Promise<void> {
+  async #prepare(key: string, formula: LinkedFormula): Promise<void> {
     if (this.#programs.has(key)) {
       return;
     }
-    let readableSyntax = computed.mode !== 'jq';
+    let { source, helpers } = formula;
+    let readableSyntax = formula.mode !== 'jq';
     let slot: ProgramSlot;
     try {
       let libraries = await resolveLazyBuiltinLibrariesForExpressions(
-        [computed.source],
+        [source, ...Object.values(helpers ?? {}).map(({ source }) => source)],
         this.#libraries,
       );
-      // The derive profile is checked on the parsed tree before preparing,
-      // as `bxl()` does: preparation follows helper calls into their bodies.
-      let issues = parseBxlAst(computed.source, {
+      let joined =
+        helpers && Object.keys(helpers).length > 0
+          ? parseWithHelpers(source, helpers, { readableSyntax })
+          : undefined;
+      let parsed =
+        joined ?? parseNativeJqForRuntime(source, { readableSyntax });
+      // Checked before preparing, as `bxl()` does: preparation follows helper
+      // calls into their bodies.
+      let problems = bxlAstProgramFromNativeParsed(parsed, {
         attachment: 'formula',
         libraries,
         profile: 'derive',
         readableSyntax,
-      }).profileIssues.filter((issue) => issue.severity === 'error');
-      if (issues.length > 0) {
+      })
+        .profileIssues.filter((issue) => issue.severity === 'error')
+        .map((issue) => `${issue.code}: ${issue.message}`);
+      if (problems.length > 0) {
         throw new Error(
           [
             'computeVia expression violates the derive profile:',
-            ...issues.map((issue) => `${issue.code}: ${issue.message}`),
+            ...problems,
           ].join('\n'),
         );
       }
+      if (joined) {
+        let [unknown] = callsOutOfScope(programUnits(joined), libraries);
+        if (unknown) {
+          throw new Error(unknown.message);
+        }
+      }
       slot = {
         state: 'ready',
-        program: prepareNativeJqForRuntime(computed.source, {
-          readableSyntax,
-          libraries,
-        }),
+        program: prepareParsedNativeJq(parsed, { readableSyntax, libraries }),
       };
     } catch (error) {
       slot = {
@@ -840,7 +1138,7 @@ class Pass implements LinkedEvaluationPass {
     }
     let node = this.#nodesByView.get(value);
     if (node) {
-      return node.id !== undefined ? { id: node.id } : node.stored;
+      return node.id !== undefined ? { id: node.id } : node.value;
     }
     if (Array.isArray(value)) {
       return value.map((entry) => this.#toJSON(entry));

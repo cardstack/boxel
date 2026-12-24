@@ -4,6 +4,9 @@ date: 2026-12-21
 scope:
   - packages/bxl/src/bxl/bridge/card-input.ts
   - packages/bxl/src/bxl/bridge/js-semantics-native.ts
+  - packages/bxl/src/bxl/bridge/linked-cards.ts
+  - packages/bxl/src/jqtools/evaluate/undefinedReads.ts
+  - packages/runtime-common/node-indexer/computed-fields.ts
   - packages/runtime-common/translator/**
   - packages/runtime-common/index-runner/compare-index-results.ts
   - packages/runtime-common/helpers/row-parity.ts

@@ -17,13 +17,20 @@
 //     from the root follows it;
 //   - the card-input builtins read a stored card's display name and
 //     metadata, and resolve a compound value's URL against the card it sits
-//     on.
+//     on;
+//   - a translated formula says when a value JavaScript saw as `undefined`
+//     reached its value, and an `undefined` becomes the field's empty value;
+//   - formulas call helpers, a computed can be a host function, and a compound
+//     value can have a type of its own, given by the host or by `{ as }`.
 
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import {
   createLinkedEvaluationPass,
+  LinkedCompound,
   type LinkedCardRead,
   type LinkedCardType,
+  type LinkedFieldDefinition,
+  type LinkedFormula,
   type LinkedStoredFields,
 } from '../../src/index.ts';
 
@@ -995,6 +1002,273 @@ await check(
     ]);
   },
 );
+
+// ------------------------------------------ Undefined reads (ADR 069 §1.3)
+
+const noCards = { read: async () => ({ status: 'not-found' as const }) };
+
+function translated(source: string): LinkedFieldDefinition {
+  return {
+    type: 'contains',
+    computed: { mode: 'jq', source, translated: true },
+  };
+}
+
+await check(
+  'an omitted field is reported when it reaches a translated value',
+  async () => {
+    const type: LinkedCardType = {
+      fields: {
+        price: { type: 'contains' },
+        tax: { type: 'contains' },
+        total: translated('js_add(.price; .tax)'),
+        plain: translated('.tax'),
+        guarded: translated('if .tax == null then 0 else .tax end'),
+        truthy: translated('if js_truthy(.tax) then "taxed" else "free" end'),
+        label: translated('js_add("Total "; .total)'),
+        whenTotal: translated('if js_truthy(.plain) then 1 else 2 end'),
+        authored: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '.price + .tax' },
+        },
+      },
+    };
+    const reported = async (fields: LinkedStoredFields) => {
+      const p = createLinkedEvaluationPass(noCards);
+      const names: string[] = [];
+      for (const [name, { computed }] of Object.entries(type.fields)) {
+        if (
+          computed &&
+          (await p.evaluateField({ id: 'o/1', type, fields }, name))
+            .undefinedRead
+        ) {
+          names.push(name);
+        }
+      }
+      return names;
+    };
+    deepStrictEqual(await reported({ price: 5 }), ['total', 'plain', 'label']);
+    // JavaScript reads a stored `null` as `null`, as BXL does.
+    deepStrictEqual(await reported({ price: 5, tax: null }), []);
+    deepStrictEqual(await reported({ price: 5, tax: 1 }), []);
+  },
+);
+
+await check(
+  "a translated value of undefined becomes the field's empty value",
+  async () => {
+    const type: LinkedCardType = {
+      fields: {
+        on: { type: 'contains' },
+        flag: { ...translated('.on'), emptyValue: false },
+        list: { ...translated('.on'), type: 'containsMany' },
+        text: translated('.on'),
+        seen: translated('js_string(.flag)'),
+        authored: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '.on' },
+          emptyValue: false,
+        },
+      },
+    };
+    const p = createLinkedEvaluationPass(noCards);
+    const card = { id: 'o/1', type, fields: {} };
+    const valueOf = async (name: string) =>
+      (await p.evaluateField(card, name)).value;
+    strictEqual(await valueOf('flag'), false);
+    deepStrictEqual(await valueOf('list'), []);
+    strictEqual(await valueOf('text'), null);
+    strictEqual(await valueOf('seen'), 'false');
+    strictEqual(await valueOf('authored'), null, 'BXL gives null itself');
+  },
+);
+
+// ------------------------------------------ Helpers, functions, typed values
+
+await check('a formula calls helpers, and helpers call helpers', async () => {
+  const helpers = {
+    withFee: { mode: 'fx' as const, source: 'def withFee(x): double(x) + 1;' },
+    double: { mode: 'jq' as const, source: 'def double(x): x * 2;' },
+  };
+  const type = (source: string, given: LinkedFormula['helpers']) => ({
+    fields: {
+      price: { type: 'contains' as const },
+      total: {
+        type: 'contains' as const,
+        computed: { mode: 'fx' as const, source, helpers: given },
+      },
+    },
+  });
+  const p = createLinkedEvaluationPass(noCards);
+  const evaluate = (id: string, given: LinkedFormula['helpers']) =>
+    p.evaluateField(
+      { id, type: type('withFee(.price)', given), fields: { price: 5 } },
+      'total',
+    );
+  strictEqual((await evaluate('o/1', helpers)).value, 11);
+  // The same formula with another helper of that name is another program.
+  strictEqual(
+    (
+      await evaluate('o/2', {
+        withFee: { mode: 'jq', source: 'def withFee(x): x + 100;' },
+      })
+    ).value,
+    105,
+  );
+  const missing = await evaluate('o/3', { withFee: helpers.withFee });
+  strictEqual(missing.reason, 'evaluation-error');
+  strictEqual(/double/.test(missing.error ?? ''), true);
+});
+
+await check(
+  'a host function reads fields as JavaScript does, through a link',
+  async () => {
+    const { reader } = memoryReader({ 'c/alice': alice, 'c/usa': usa });
+    let sawUndefined: unknown;
+    const type: LinkedCardType = {
+      fields: {
+        nick: { type: 'contains' },
+        customer: { type: 'linksTo' },
+        title: {
+          type: 'contains',
+          computed: {
+            native: (card) => {
+              sawUndefined = card.nick === undefined;
+              return card.nick ?? card.customer?.country?.label;
+            },
+          },
+        },
+        shout: {
+          type: 'contains',
+          computed: { mode: 'fx', source: 'UPPER(.title)' },
+        },
+        broken: {
+          type: 'contains',
+          computed: {
+            native: () => {
+              throw new Error('no title');
+            },
+          },
+        },
+      },
+    };
+    const p = createLinkedEvaluationPass(reader);
+    const card = { id: 'i/1', type, fields: { customer: 'c/alice' } };
+    const title = await p.evaluateField(card, 'title');
+    strictEqual(title.value, 'Country: USA');
+    strictEqual(sawUndefined, true);
+    deepStrictEqual(title.cardsRead.sort(), ['c/alice', 'c/usa']);
+    strictEqual((await p.evaluateField(card, 'shout')).value, 'COUNTRY: USA');
+    const broken = await p.evaluateField(card, 'broken');
+    strictEqual(broken.value, null);
+    strictEqual(broken.reason, 'evaluation-error');
+  },
+);
+
+const Money: LinkedCardType = {
+  displayName: 'Money',
+  keys: ['Money', 'FieldDef'],
+  fields: {
+    amount: { type: 'contains' },
+    label: {
+      type: 'contains',
+      computed: { mode: 'jq', source: '"\\(.amount) \\(cardDisplayName)"' },
+    },
+  },
+};
+const TaxedMoney: LinkedCardType = {
+  displayName: 'Taxed',
+  keys: ['TaxedMoney', 'Money', 'FieldDef'],
+  fields: {
+    ...Money.fields,
+    rate: { type: 'contains' },
+    gross: {
+      type: 'contains',
+      computed: { mode: 'jq', source: '.amount * (1 + .rate)' },
+    },
+  },
+};
+
+await check('one value of a list can have a type of its own', async () => {
+  const type: LinkedCardType = {
+    fields: {
+      prices: { type: 'containsMany', ...Money },
+      labels: {
+        type: 'containsMany',
+        computed: { mode: 'jq', source: '[.prices[] | .label]' },
+      },
+      gross: {
+        type: 'containsMany',
+        computed: { mode: 'jq', source: '[.prices[] | .gross]' },
+      },
+      last: {
+        type: 'contains',
+        ...Money,
+        computed: { mode: 'jq', source: '.prices[-1]' },
+      },
+    },
+  };
+  const taxed = new LinkedCompound(TaxedMoney, { amount: 10, rate: 0.5 });
+  const card = {
+    id: 'o/1',
+    type,
+    fields: { prices: [{ amount: 1 }, taxed] },
+  };
+  const p = createLinkedEvaluationPass(noCards);
+  deepStrictEqual((await p.evaluateField(card, 'labels')).value, [
+    '1 Money',
+    '10 Taxed',
+  ]);
+  deepStrictEqual((await p.evaluateField(card, 'gross')).value, [null, 15]);
+  strictEqual((await p.evaluateField(card, 'last')).value, taxed);
+  strictEqual((await p.evaluateField(card, 'gross', taxed)).value, 15);
+});
+
+await check('{ as } makes instances of its type', async () => {
+  const type: LinkedCardType = {
+    fields: {
+      price: { type: 'contains', ...Money },
+      built: {
+        type: 'contains',
+        ...Money,
+        computed: {
+          mode: 'jq',
+          source: '{amount: 7, label: "ignored", extra: 1}',
+          as: Money,
+        },
+      },
+      kept: {
+        type: 'contains',
+        ...Money,
+        computed: { mode: 'jq', source: '.price', as: Money },
+      },
+      many: {
+        type: 'containsMany',
+        ...Money,
+        computed: { mode: 'jq', source: '[{amount: 1}, null]', as: Money },
+      },
+      builtLabel: {
+        type: 'contains',
+        computed: { mode: 'jq', source: '.built.label' },
+      },
+    },
+  };
+  const price = new LinkedCompound(TaxedMoney, { amount: 10, rate: 0.5 });
+  const card = { id: 'o/1', type, fields: { price } };
+  const p = createLinkedEvaluationPass(noCards);
+  const built = (await p.evaluateField(card, 'built')).value as LinkedCompound;
+  strictEqual(built.type, Money);
+  deepStrictEqual(built.fields, { amount: 7 });
+  strictEqual((await p.evaluateField(card, 'builtLabel')).value, '7 Money');
+  strictEqual(
+    (await p.evaluateField(card, 'kept')).value,
+    price,
+    'a value of a subtype keeps its own type',
+  );
+  const many = (await p.evaluateField(card, 'many')).value as LinkedCompound[];
+  deepStrictEqual(many[0].fields, { amount: 1 });
+  strictEqual(many[1], null);
+});
 
 console.log(`BXL link evaluation: ${pass}/${pass + fail} cases passed`);
 if (fail > 0) {

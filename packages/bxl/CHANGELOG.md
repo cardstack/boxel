@@ -64,6 +64,11 @@ versions may change syntax behavior until `1.0.0`.
   field it happened in `null` with the reason `evaluation-error`, and a
   computed field that reaches the same card and field again is `null` with
   the reason `computed-cycle`. Each result lists every linked card it read.
+  A computed field can also be a function of the host's (`LinkedNative`), and
+  a formula takes the helpers it calls and the type its `{ as }` names. A
+  compound value with a type of its own goes in as a `LinkedCompound`. For a
+  formula marked `translated`, a result says when a value JavaScript reads as
+  `undefined` reached it.
   Browser evaluation through `bxl()` is unchanged.
 
 - **Request-context builtins for card operations.** A new eager
