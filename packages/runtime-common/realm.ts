@@ -3574,7 +3574,9 @@ export interface WriteOptions {
 
 // One file of a platform rewrite (see `Realm.rewriteFiles`): the text to store
 // at `path`, and the hash of the content it was computed from, as
-// `computeContentHash` gives it.
+// `computeContentHash` gives it. A rewrite only changes files that exist: it
+// can't create, delete or move one, and a path that holds no file comes back
+// as a conflict.
 export interface RealmFileRewrite {
   path: LocalPath;
   content: string;
@@ -8088,7 +8090,8 @@ export class Realm {
   // Each file is compared, under the write locks, with the content the caller
   // computed its rewrite from. A file that has changed since is left alone and
   // named in the result, and the rest are committed. The bytes are stored as
-  // given: no card is serialized again.
+  // given: no card is serialized again, so a card document has to arrive in
+  // the 2-space form a realm stores (ADR 035 §1.1).
   //
   // It returns once the files are durable and their index pass is queued. The
   // pass runs at the system tier in `boxel-system`'s own lanes, so it never
@@ -8097,11 +8100,15 @@ export class Realm {
   // does, for the whole fan-out when it changed a module. A rewritten module
   // must compute what it computed before: until the pass lands, writes read
   // the values its dependents were indexed with (see
-  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`). The base
+  // realm's pass runs at the user tier instead (see
+  // `systemInitiatedIndexPriority`), so it is claimed alongside people's
+  // passes, and writes that read indexed values wait for it.
   //
   // Neither the write nor the pass announces anything to subscribers, so a
-  // browser with a rewritten file open keeps the copy it has, and saving that
-  // copy replaces the rewrite.
+  // browser with a rewritten file open keeps the copy it has. Code mode sends
+  // the version its copy came from with each save, so the realm refuses to save
+  // that copy over the rewrite. A write that sends no `If-Match` replaces it.
   //
   // Sending the same rewrite again is safe. One that failed partway leaves the
   // files it reached in place, recorded as a `partial` revision and indexed,
@@ -12526,16 +12533,16 @@ export class Realm {
   // identified. Another realm takes that user on this realm's word, so the
   // user has to be one this realm vouches for beyond itself: a token the
   // public path took unchecked counts only once `#sessionPrincipal` passes it,
-  // and a delegated session, bound to this realm, reads other realms as no
-  // one. A realm-internal dispatch is the realm's own read, which reads as its
-  // owner.
+  // and a delegated session or a connect session (ADR 052 §1.3), each bound to
+  // this realm, reads other realms as no one. A realm-internal dispatch is the
+  // realm's own read, which reads as its owner.
   async #crossRealmReaderOf(
     requestContext: RequestContext,
   ): Promise<CrossRealmReader | undefined> {
     if (requestContext.realmInternal) {
       return undefined;
     }
-    if (requestContext.delegatedSession) {
+    if (requestContext.delegatedSession || requestContext.connectSession) {
       return { anonymous: true };
     }
     let user = requestContext.unvouchedSession
@@ -16306,8 +16313,9 @@ export class Realm {
         // No HTTP route reaching here validates on the read's `version` —
         // each builds its own validator from a fingerprint of the file,
         // hashed from the bytes it caches or read off the handle it resolved
-        // — and `/mcp`'s read, which holds the whole body, hashes that, so
-        // none should pay to have one read off disk for it.
+        // — and `/mcp`'s read hashes the body where it reads all of it, and
+        // otherwise takes the hash the file's metadata records, so none
+        // should pay to have one read off disk for it.
         { ...opts, skipContentFingerprint: true },
       );
     } catch (e) {
@@ -20655,6 +20663,7 @@ export class Realm {
       ...(created ? { created } : {}),
       contentHash: result.meta.version,
       ...(minted ? { minted } : {}),
+      ...(override ? { overridden: true } : {}),
     };
   }
 
@@ -24909,9 +24918,16 @@ export class Realm {
 
   // The verbatim file writes' codec (`writeSource`, `writeBinary`): the
   // file's URL, its bytes unread and the headers the write reads in; a 204
-  // carrying the file's modification and creation times, and where a type's
-  // own `create` minted the card, out. A refusal of the realm's own error is
-  // logged as the router logs a handler's thrown `CardError`.
+  // carrying the file's modification and creation times, its new validator,
+  // and where a type's own `create` minted the card, out. A refusal of the
+  // realm's own error is logged as the router logs a handler's thrown
+  // `CardError`.
+  //
+  // The validator lets a client send its next write with `If-Match` without
+  // reading the file again, so it is sent only where it says the file holds
+  // the bytes the client sent (RFC 9110 §9.3.4). A write a type's own
+  // operation carried out may have stored others, and a sampled fingerprint
+  // can't tell every edit apart; a client answered without one re-reads.
   #fileWriteCodec(): RealmCodec<FileWriteInput, FileWritten> {
     return {
       target: (request) => ({ url: request.url }),
@@ -24936,6 +24952,11 @@ export class Realm {
                 : {}),
               ...(written.created
                 ? { 'x-created': formatRFC7231(written.created * 1000) }
+                : {}),
+              ...(written.contentHash &&
+              !written.overridden &&
+              !isSampledContentHash(written.contentHash)
+                ? { etag: quotedEtag(written.contentHash)! }
                 : {}),
               ...(written.minted ? { location: written.minted } : {}),
             },
@@ -27487,7 +27508,11 @@ export class Realm {
   // Lints a module's source as the realm's lint job does. ESLint does not run
   // well in a browser, so a test adapter can stand in for the job
   // (`RealmAdapter.lintStub`).
-  async #lint({ source, filename }: Required<LintArgs>): Promise<LintResult> {
+  async #lint({
+    source,
+    filename,
+    readAs,
+  }: Parameters<RealmProcedureHost['lint']>[0]): Promise<LintResult> {
     if (this.#adapter.lintStub) {
       return await this.#adapter.lintStub({ source, filename });
     }
@@ -27496,7 +27521,13 @@ export class Realm {
       concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
       timeout: 30,
       priority: userInitiatedPriority,
-      args: { source, filename } satisfies LintArgs,
+      args: {
+        source,
+        filename,
+        ...(readAs === undefined
+          ? {}
+          : { imports: { realmURL: this.url, readAs } }),
+      } satisfies LintArgs,
     });
     return await job.done;
   }
