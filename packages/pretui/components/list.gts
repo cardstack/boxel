@@ -613,10 +613,10 @@ export class List<T> extends Component<ListSignature<T>> {
         }
         .pretui-list-box {
           appearance: none;
-          width: 15px;
-          height: 15px;
+          width: 0.9375rem;
+          height: 0.9375rem;
           margin: 0;
-          border-radius: 5px;
+          border-radius: 0.1875rem;
           background: var(
             --pretui-control-rest,
             var(--field, var(--boxel-light))
@@ -636,24 +636,36 @@ export class List<T> extends Component<ListSignature<T>> {
             0 0 0 1px color-mix(in oklch, var(--primary) 70%, var(--border)),
             var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
         }
-        .pretui-list-box:checked::before {
+        /* the mark box is declared once, so the states below only paint it
+           and forced colors can drop it in one rule */
+        .pretui-list-box::before {
           content: '';
-          width: 9px;
-          height: 9px;
+          width: 0.5625rem;
+          height: 0.5625rem;
+        }
+        .pretui-list-box:checked::before {
           background: var(--primary-foreground);
           clip-path: polygon(
-            14% 47%,
-            38% 70%,
-            86% 18%,
-            96% 30%,
-            39% 89%,
-            4% 58%
+            15% 46%,
+            38% 68%,
+            83% 0%,
+            99% 11%,
+            41% 100%,
+            1% 60%
           );
         }
         .pretui-list-radio:checked::before {
-          clip-path: circle(50%);
-          width: 7px;
-          height: 7px;
+          clip-path: circle(0.21875rem);
+        }
+        /* forced colors drop the painted edge and mark, so the platform's
+           checkbox or radio, drawn in the system colors, stands in there */
+        @media (forced-colors: active) {
+          .pretui-list-box {
+            appearance: auto;
+          }
+          .pretui-list-box::before {
+            content: none;
+          }
         }
         .pretui-list-box:focus-visible {
           outline: 2px solid var(--ring);
@@ -670,8 +682,8 @@ export class List<T> extends Component<ListSignature<T>> {
             block-size: 2.4em;
           }
           .pretui-list-box {
-            width: 20px;
-            height: 20px;
+            width: 1.25rem;
+            height: 1.25rem;
           }
         }
       }
