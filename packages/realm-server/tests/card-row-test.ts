@@ -200,12 +200,25 @@ export class Basket extends CardDef {
     computeVia: bxl(fx\`{ amount: (.items | length), currency: "EUR" }\`, { as: Money }),
   });
   @field first = contains(Item, { computeVia: bxl\`.items[0]\` });
-  @field broken = contains(NumberField, { computeVia: bxl\`1 / 0\` });
+  @field broken = contains(NumberField, { computeVia: bxl\`MOD(1, 0)\` });
   @field discounted = contains(BooleanField, {
     computeVia: function (this: Basket) { return this.discount > 0; },
   });
   @field similarCount = contains(NumberField, { computeVia: bxl\`.similar | length\` });
   @field similarNext = contains(NumberField, { computeVia: bxl\`.similarCount + 1\` });
+}
+// Bodies that read the type's name, on a card and in a compound value.
+class Named extends FieldDef {
+  static displayName = 'Named';
+  @field kind = contains(StringField, {
+    computeVia: function (this: Named) { return 'A ' + this.constructor.displayName; },
+  });
+}
+export class TypeNames extends CardDef {
+  @field kind = contains(StringField, {
+    computeVia: function (this: TypeNames) { return this.constructor.displayName; },
+  });
+  @field named = contains(Named);
 }
 // Bodies that return a null of their own, and ones that return nothing.
 export class Nulls extends CardDef {
@@ -481,6 +494,7 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
   'computeds/nulls.json': card('../computeds', 'Nulls', {
     price: { amount: 1 },
   }),
+  'computeds/type-names.json': card('../computeds', 'TypeNames'),
   'computeds/on.json': card('../computeds', 'Nulls', {
     on: true,
     price: { amount: 1 },
