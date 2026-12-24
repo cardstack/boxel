@@ -48,6 +48,9 @@ export interface CheckedWrite {
   // The write's indexing went past what one report follows, so its `errors`
   // are those found in the part followed, and more may follow.
   complete?: false;
+  // How many of the write's errors are on files the caller may not read, and
+  // so are left out of `errors`.
+  withheld?: number;
 }
 
 export interface WriteCheck {
@@ -98,6 +101,12 @@ export const CHECK_NEXT: Record<NextKey, string> = {
 export const CHECK_NEXT_PARTIAL =
   ' Indexing went further than one check follows, so more errors may turn ' +
   'up when you check again.';
+
+// Added to `errors`' next when errors on files the caller may not read are
+// left out.
+export const CHECK_NEXT_WITHHELD =
+  " Some errors are on files you can't read, so they aren't listed; tell " +
+  'the user how many (`withheld`).';
 
 // The same, for several writes.
 export const CHECK_NEXT_MANY: Record<NextKey, string> = {
@@ -198,6 +207,8 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
   }
   let partial =
     worst === 'errors' && worstWrites.some((write) => write.complete === false);
+  let withheld =
+    worst === 'errors' && worstWrites.some((write) => write.withheld);
   return {
     indexed: writes.every(
       (write) =>
@@ -208,7 +219,8 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
     ...(errors.size > 0 ? { errors: [...errors.values()] } : {}),
     next:
       (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key] +
-      (partial ? CHECK_NEXT_PARTIAL : ''),
+      (partial ? CHECK_NEXT_PARTIAL : '') +
+      (withheld ? CHECK_NEXT_WITHHELD : ''),
     writes,
   };
 }
@@ -221,6 +233,7 @@ interface WriteReport {
   outcome?: unknown;
   failure?: unknown;
   complete?: unknown;
+  withheld?: unknown;
 }
 
 async function checkOne<C extends McpCaller>(
@@ -274,6 +287,9 @@ async function checkOne<C extends McpCaller>(
         {
           checks: 'errors',
           ...(report.complete === false ? { complete: false as const } : {}),
+          ...(typeof report.withheld === 'number' && report.withheld > 0
+            ? { withheld: report.withheld }
+            : {}),
         },
         Array.isArray(answer.data) ? answer.data : [],
       );

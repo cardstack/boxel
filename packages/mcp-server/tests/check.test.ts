@@ -20,6 +20,7 @@ import {
   CHECK_NEXT,
   CHECK_NEXT_MANY,
   CHECK_NEXT_PARTIAL,
+  CHECK_NEXT_WITHHELD,
   MAX_WRITE_WAIT_MS,
   WAIT_MARGIN_MS,
   checkWrites,
@@ -42,7 +43,12 @@ function finding(url: string, type = 'indexing-error'): JsonApiResource {
 function reportOn(
   touchedBy: string,
   outcome: string,
-  extra: { data?: JsonApiResource[]; failure?: string; complete?: false } = {},
+  extra: {
+    data?: JsonApiResource[];
+    failure?: string;
+    complete?: false;
+    withheld?: number;
+  } = {},
 ): JsonApiDocument {
   return {
     data: extra.data ?? [],
@@ -53,6 +59,7 @@ function reportOn(
         outcome,
         ...(extra.failure ? { failure: extra.failure } : {}),
         ...(extra.complete === false ? { complete: false } : {}),
+        ...(extra.withheld ? { withheld: extra.withheld } : {}),
       },
     },
   };
@@ -245,6 +252,32 @@ test('a write whose indexing went past what one check follows, with no errors in
     'unavailable',
     'a write the workspace reports nothing on outranks it',
   );
+});
+
+test('errors on files the caller may not read are counted, and the model is told to say so', async () => {
+  let card = finding(`${NOTES}Person/1.json`);
+  let result = await check(
+    {
+      w1: reportOn('w1', 'errors', { data: [card], withheld: 2 }),
+      w2: reportOn('w2', 'clean'),
+    },
+    ['w1', 'w2'],
+  );
+  assert.deepEqual(result, {
+    indexed: true,
+    checks: 'errors',
+    errors: [card],
+    next: CHECK_NEXT.errors + CHECK_NEXT_WITHHELD,
+    writes: [
+      { writeId: 'w1', checks: 'errors', withheld: 2 },
+      { writeId: 'w2', checks: 'ok' },
+    ],
+  });
+  let hidden = await check({ w1: reportOn('w1', 'errors', { withheld: 1 }) }, [
+    'w1',
+  ]);
+  assert.equal(hidden.checks, 'errors', 'errors none of which are listed');
+  assert.equal(hidden.errors, undefined);
 });
 
 test('errors found in the part one check follows are listed, and say more may follow', async () => {

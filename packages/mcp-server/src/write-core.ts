@@ -135,7 +135,7 @@ export const UNKNOWN_NEXT =
   'Read the target before retrying; the write may have landed.';
 
 // What the model is told when the caller may write the workspace but not
-// read its indexing errors, as a caller a realm policy admits may not.
+// read its indexing errors, as a token whose scopes stop short of it may not.
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
 
