@@ -43,7 +43,7 @@ export const TRANSLATOR_REASONS = {
   'loose-equality':
     '`==` or `!=` compares with something other than `null` or `undefined`.',
   'equality-without-literal':
-    '`===`, `!==` or a `switch` case compares two values that may both be objects, which JavaScript compares by identity.',
+    '`===`, `!==` or a `switch` case compares two non-literals, either of which may be an object, which JavaScript compares by identity.',
   'strict-nullish-equality':
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
@@ -61,7 +61,7 @@ export const TRANSLATOR_REASONS = {
     'The body changes something other than a variable of its own: it assigns to a property, a constant, or a variable from inside a callback, deletes, pushes to a list something else may hold, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too.',
   loop: 'The body has a loop other than `for…of` or `forEach`, or leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case.',
   'try-catch':
-    'A `try` has a `finally`, a `catch` that does more than return a value, or a block that can throw and would not give `null` there.',
+    'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',
   throw: 'The body throws.',
   destructuring:
     'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a list pattern or rest, or a callback parameter has a default.',

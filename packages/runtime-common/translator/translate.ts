@@ -1707,15 +1707,18 @@ class Translator {
         continue;
       }
       let matches = group.tests.map((test) => {
-        if (isNullish(test!, switchScope)) {
+        if (
+          isNullish(test!, switchScope) ||
+          isNullish(statement.discriminant, scope)
+        ) {
+          this.within(switchScope, test);
           this.reject(test!, 'strict-nullish-equality');
           return 'false';
         }
         let value = this.expression(test!, switchScope);
         if (
           isEqualityLiteral(test!, switchScope) ||
-          (isEqualityLiteral(statement.discriminant, scope) &&
-            !isNullish(statement.discriminant, scope))
+          isEqualityLiteral(statement.discriminant, scope)
         ) {
           return `${discriminant.code} == ${value.code}`;
         }
