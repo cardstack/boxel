@@ -49,6 +49,6 @@ test-services:realm-server`: the service leaves out what the suite doesn't
 
 ## Leave to CI
 
-- The whole realm-server suite (about 2 hours in one process; CI runs 6 shards).
+- The whole realm-server suite (about 2.5 hours in one process; CI runs 8 shards).
 - Host (Ember) tests, matrix Playwright tests and the full dev stack
   (`mise run dev`, `dev-all`): they don't fit an a1.medium orb.
