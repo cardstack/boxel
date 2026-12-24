@@ -53,6 +53,25 @@ export interface CheckedWrite {
   withheld?: number;
 }
 
+// One module a deep check loaded, or didn't:
+// - `ok`: it evaluated.
+// - `error`: it threw while loading; `message` says what.
+// - `unavailable`: it couldn't be loaded this time (the renderer was busy,
+//   the connection's rate ran out, or the check's time did); `message` says
+//   why.
+export interface ModuleCheck {
+  module: string;
+  status: 'ok' | 'error' | 'unavailable';
+  message?: string;
+}
+
+// What a deep check found: each module it loaded, and how many more modules
+// the writes' indexing rewrote than one check loads.
+export interface DeepCheck {
+  modules: ModuleCheck[];
+  skipped?: number;
+}
+
 export interface WriteCheck {
   // Every write's indexing finished, so `checks` is `ok` or `errors`, and was
   // followed all the way.
@@ -66,6 +85,9 @@ export interface WriteCheck {
   // What the model does next, for the worst check.
   next: string;
   writes: CheckedWrite[];
+  // With `deep`: the modules among the rows the writes' indexing rewrote,
+  // loaded through the renderer.
+  deep?: DeepCheck;
 }
 
 type NextKey = CheckResult | CheckCause;
@@ -136,15 +158,38 @@ export const CHECK_NEXT_MANY: Record<NextKey, string> = {
 export const MAX_WRITE_WAIT_MS = 50_000;
 export const WAIT_MARGIN_MS = 1_000;
 
+// Added to `next` when a deep check found a module that failed to load.
+export const DEEP_NEXT_ERRORS =
+  ' A module in `deep` failed to load: re-read it and fix it as you would ' +
+  'an indexing error.';
+
+// Added to `next` when a deep check couldn't load a module this time.
+export const DEEP_NEXT_UNAVAILABLE =
+  ' A module in `deep` could not be loaded this time: call `boxel_check` ' +
+  'with `deep` again in a minute to load it.';
+
+// The most modules one deep check loads, each a render the connection's
+// module-render rate counts.
+export const MAX_DEEP_MODULES = 5;
+
+// The files a deep check loads: the realm's modules, by extension.
+const MODULE_EXTENSION = /\.(gts|gjs|ts|js)$/;
+
+// The outcomes of a write whose indexing rewrote rows a deep check loads.
+const INDEXED_OUTCOMES: unknown[] = ['clean', 'errors', 'incomplete'];
+
 // The writes `writeIds` made to `workspace`, checked within `budgetMs`: a
-// write not indexed by then is `pending`. A refusal of the check, `forbidden`
-// included, is the answer (ADR 057 §1.2).
+// write not indexed by then is `pending`. With `deep`, each module among the
+// rows the writes' indexing rewrote is then loaded within what is left of the
+// budget. A refusal of the check, `forbidden` included, is the answer
+// (ADR 057 §1.2).
 export async function checkWrites<C extends McpCaller>(
   access: RealmAccess<C>,
   caller: C,
   { workspace, writeIds }: { workspace: string; writeIds: readonly string[] },
-  { budgetMs }: { budgetMs: number },
+  { budgetMs, deep = false }: { budgetMs: number; deep?: boolean },
 ): Promise<WriteCheck | RealmRefusal> {
+  let deadline = Date.now() + budgetMs;
   let waitMs = Math.max(
     0,
     Math.min(MAX_WRITE_WAIT_MS, Math.floor(budgetMs - WAIT_MARGIN_MS)),
@@ -179,19 +224,146 @@ export async function checkWrites<C extends McpCaller>(
         writeIds.map((writeId) => ({ writeId, checks: 'unavailable' })),
       );
     }
-    let reports = answer.meta.writes as WriteReport[];
-    return combinedChecks(
-      writeIds.map((writeId) =>
-        checkOne(
-          writeId,
-          reports.find((report) => report?.touchedBy === writeId),
-        ),
-      ),
+    let written = answer.meta.writes as WriteReport[];
+    let reports = writeIds.map((writeId) =>
+      written.find((report) => report?.touchedBy === writeId),
+    );
+    let combined = combinedChecks(
+      writeIds.map((writeId, i) => checkOne(writeId, reports[i])),
       Array.isArray(answer.data) ? answer.data : [],
     );
+    // A write still indexing is checked again, deep included, so nothing is
+    // loaded until every write has finished. A write whose indexing never
+    // started has no modules to load and holds up no other write's.
+    if (
+      !deep ||
+      combined.writes.some(
+        (write) => write.checks === 'pending' && write.cause !== 'not-started',
+      )
+    ) {
+      return combined;
+    }
+    let { held, more } = await heldModules(
+      access,
+      caller,
+      [
+        ...new Set(
+          reports.flatMap((report) =>
+            INDEXED_OUTCOMES.includes(report?.outcome) &&
+            Array.isArray(report?.indexedURLs)
+              ? report.indexedURLs.filter(
+                  (url): url is string =>
+                    typeof url === 'string' &&
+                    MODULE_EXTENSION.test(new URL(url).pathname),
+                )
+              : [],
+          ),
+        ),
+      ],
+      stopped,
+    );
+    let loaded = await loadModules(access, caller, held, deadline, stopped);
+    return {
+      ...combined,
+      next:
+        combined.next +
+        (loaded.some((module) => module.status === 'error')
+          ? DEEP_NEXT_ERRORS
+          : '') +
+        (loaded.some((module) => module.status === 'unavailable')
+          ? DEEP_NEXT_UNAVAILABLE
+          : ''),
+      deep: { modules: loaded, ...(more > 0 ? { skipped: more } : {}) },
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The first `MAX_DEEP_MODULES` of `modules` the workspace still holds, and
+// how many more there are, or may be, past them. The rows a write's indexing
+// rewrote include the files it deleted, which are left out rather than
+// loaded. A module whose read doesn't answer within the check's time is
+// kept, and its load says so.
+async function heldModules<C extends McpCaller>(
+  access: RealmAccess<C>,
+  caller: C,
+  modules: readonly string[],
+  stopped: Promise<typeof STOPPED>,
+): Promise<{ held: string[]; more: number }> {
+  let held: string[] = [];
+  let next = 0;
+  while (held.length < MAX_DEEP_MODULES && next < modules.length) {
+    let batch = modules.slice(next, next + MAX_DEEP_MODULES - held.length);
+    next += batch.length;
+    let answers = await Promise.all(
+      batch.map((url) =>
+        Promise.race([access.readFile({ url, maxBytes: 1 }, caller), stopped]),
+      ),
+    );
+    held.push(
+      ...batch.filter(
+        (_url, i) =>
+          !(
+            isRealmRefusal(answers[i]) &&
+            (answers[i] as RealmRefusal).refused === 'not-found'
+          ),
+      ),
+    );
+  }
+  return { held, more: modules.length - next };
+}
+
+// Each of `modules` loaded through the renderer, at once. A load the check's
+// budget ran out on, or that would start after it had, is `unavailable`
+// without taking a render.
+async function loadModules<C extends McpCaller>(
+  access: RealmAccess<C>,
+  caller: C,
+  modules: readonly string[],
+  deadline: number,
+  stopped: Promise<typeof STOPPED>,
+): Promise<ModuleCheck[]> {
+  let outOfTime = Date.now() >= deadline;
+  return await Promise.all(
+    modules.map(async (module): Promise<ModuleCheck> => {
+      if (outOfTime) {
+        return { module, status: 'unavailable', message: OUT_OF_TIME };
+      }
+      let answer = await Promise.race([
+        access.prerenderModule({ url: module }, caller),
+        stopped,
+      ]);
+      if (answer === STOPPED) {
+        return { module, status: 'unavailable', message: OUT_OF_TIME };
+      }
+      if (isRealmRefusal(answer)) {
+        return {
+          module,
+          status: 'unavailable',
+          message: answer.message,
+        };
+      }
+      let attributes = (
+        answer.data as { attributes?: Record<string, unknown> } | undefined
+      )?.attributes;
+      if (attributes?.status === 'ready') {
+        return { module, status: 'ok' };
+      }
+      let error = attributes?.error as { error?: ModuleError } | undefined;
+      if (rendererFailed(error?.error)) {
+        return { module, status: 'unavailable', message: RENDERER_FAILED };
+      }
+      return {
+        module,
+        status: 'error',
+        message:
+          typeof error?.error?.message === 'string'
+            ? error.error.message
+            : 'The module failed to load.',
+      };
+    }),
+  );
 }
 
 // What a check tells its call's record: how it went, how long it was given
@@ -258,6 +430,38 @@ function combinedChecks(
 
 const STOPPED = Symbol('stopped');
 
+const OUT_OF_TIME = "It didn't load within the check's time.";
+
+const RENDERER_FAILED = "The renderer couldn't finish loading it this time.";
+
+// The fields of a module check's error that say whether the module failed or
+// the renderer did. The connector can't import the realm's types (ADR 057
+// §1.1), so it reads them as data.
+interface ModuleError {
+  message?: unknown;
+  title?: unknown;
+  status?: unknown;
+  renderTimeout?: unknown;
+  rendererCrashed?: unknown;
+}
+
+// Whether a module check's error is the renderer's rather than the module's:
+// a render that timed out, a renderer that exited, a 502, 503 or 504 on the
+// way to it, or a stale response from a tab that had moved on. A module that
+// fails on its own carries none of these.
+function rendererFailed(error: ModuleError | undefined): boolean {
+  let status = Number(error?.status);
+  return (
+    error?.renderTimeout === true ||
+    error?.rendererCrashed === true ||
+    error?.title === 'Render timeout' ||
+    error?.title === 'Stale module response' ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
 // The realm's report on one write (an entry of `meta.writes`). The connector
 // can't import the realm's types (ADR 057 §1.1), so it reads the report as
 // data.
@@ -266,6 +470,7 @@ interface WriteReport {
   outcome?: unknown;
   failure?: unknown;
   complete?: unknown;
+  indexedURLs?: unknown;
   withheld?: unknown;
 }
 
