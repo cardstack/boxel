@@ -84,7 +84,10 @@ already there (`already-exists`), can't be done as asked
 file write or an operations batch the work refused at a status of its
 choosing (`card-write-refused`, `file-write-refused`,
 `operations-refused`), or is an atomic batch the write refused, a malformed
-one included (`atomic-write-refused`), beside the reasons Clear gives. What fails rather than refuses, because the server or an upstream
+one included (`atomic-write-refused`), beside the reasons Clear gives. A
+refusal that carries out a decision Clear deferred to the route (ADR 056
+§1.1: the archived seal, or the realm ACL's refusal of a caller asking for
+anything but the report on a write of their own) keeps the reason Clear decided. What fails rather than refuses, because the server or an upstream
 couldn't serve a call Clear admitted, MUST be thrown, never returned as a
 refusal. A failure the work words for its caller is a `ProcedureFailure`
 (`realm-procedures/contract.ts`) with its status, a 5xx, which every
