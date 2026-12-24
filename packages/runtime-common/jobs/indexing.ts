@@ -700,9 +700,11 @@ export async function awaitWritesIndexed(
       (_id, index) => outcomes[index].kind === kind,
     );
     let read = await readWriteIndexOutcomes(dbAdapter, realmURL, again);
-    let next = read.values();
-    outcomes = outcomes.map((outcome) =>
-      outcome.kind === kind ? next.next().value! : outcome,
+    let byId = new Map(again.map((id, index) => [id, read[index]]));
+    outcomes = outcomes.map((outcome, index) =>
+      outcome.kind === kind
+        ? (byId.get(clientRequestIds[index]) ?? outcome)
+        : outcome,
     );
   };
 
