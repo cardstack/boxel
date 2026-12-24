@@ -42,8 +42,8 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 - Read `boxel_card_schema` for a card's type first and send only the fields it lists: an attribute the type doesn't declare is dropped without an error.
 - Create every new file of a change in one `boxel_create_files` call, put every change to one file in one `boxel_edit_file` call, and update many cards in one `boxel_update_cards` call. The skills show scripts that loop over writes; here, batch them.
 - On `version-conflict`, re-read the cards in `stale`, reconcile your change with what they hold now, and send it again with their new `contentVersion`.
-- `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing; files `boxel_create_files` autofix changed come back in `fixed` as saved, so edit from that text.
-- A card `.json` is stored as the realm formats it, not as you sent it. Read it back before editing it.
+- `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing.
+- A card `.json` is stored as the realm formats it, not as you sent it. Files `boxel_create_files` saved with other text than you sent, from autofix or that formatting, come back in `fixed` with the text saved, so edit from that text. One listed without `content`: read it before editing it.
 - If a retry of `boxel_create_files` or `boxel_create_cards` is refused as `already-exists`, your first attempt probably landed. Read it; don't write it again.
 - Some workspaces choose the paths of the cards you create. Each saved card then gives the path you asked for as `requested`, and creating them again makes second copies, so read before retrying.
 - A tool says in its description whether a retry is safe. `boxel_invoke_operation` is not: an operation can append, so running it twice can write twice.

@@ -88,8 +88,10 @@ export interface WriteRequest {
   ): Promise<
     Outcome<SavedFile[] | SaveAnswer> | { nothingWritten: RealmRefusal }
   >;
-  // What the tool adds to a saved write's answer, if anything.
-  extra?: AnswerExtra;
+  // What the tool adds to a saved write's answer, if anything, read once the
+  // write's check has ended, so a tool can learn it from the realm while the
+  // check runs. It never throws.
+  extra?(): Promise<AnswerExtra | undefined>;
   // What the model is told when the save's outcome isn't known, in place of
   // `UNKNOWN_NEXT`, read once the save has ended, for a tool whose save may
   // land somewhere reading the target won't find.
@@ -310,16 +312,17 @@ export async function saveThenCheck<C extends McpCaller>(
     report.truncated = true;
   }
   let bounded = boundedSaved(saved, base, limits.resultBytes, report);
+  let extra = await request.extra?.();
   let answer: Record<string, unknown> = {
     ...bounded,
     ...base,
-    ...request.extra?.fields,
+    ...extra?.fields,
   };
   if (
-    request.extra &&
+    extra &&
     jsonBytes({ ...answer, ...(errors ? { errors } : {}) }) > limits.resultBytes
   ) {
-    let { list, items, next } = request.extra.ifTooLarge;
+    let { list, items, next } = extra.ifTooLarge;
     let withItems = (count: number) => ({
       ...bounded,
       ...base,

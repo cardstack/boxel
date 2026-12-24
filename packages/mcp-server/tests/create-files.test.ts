@@ -40,12 +40,15 @@ async function create(
     lint = async (input: LintInput): Promise<Outcome<LintReport>> =>
       clean(input),
     atomicWrite,
+    readFile,
     limits = DEFAULT_LIMITS,
     workspace = NOTES,
     deadline = Infinity,
   }: {
     lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
     atomicWrite?: RealmAccess['atomicWrite'];
+    // What a read answers; by default, the file as it was sent.
+    readFile?: RealmAccess['readFile'];
     limits?: Limits;
     workspace?: unknown;
     deadline?: number;
@@ -53,6 +56,7 @@ async function create(
 ) {
   let linted: LintInput[] = [];
   let sent: AtomicWriteInput[] = [];
+  let read: string[] = [];
   let report: McpCallReport = {};
   let result = await createFilesTool.call(
     { workspace, files },
@@ -74,6 +78,23 @@ async function create(
                 })),
               };
         },
+        async readFile(input, caller) {
+          read.push(input.url);
+          if (readFile) {
+            return readFile(input, caller);
+          }
+          let content = sent
+            .flatMap(({ operations }) => operations)
+            .find(({ href }) => href === input.url)?.data?.attributes?.content;
+          return typeof content === 'string'
+            ? {
+                url: input.url,
+                content,
+                contentType: 'text/plain',
+                version: 'v1',
+              }
+            : { refused: 'not-found', message: `${input.url} not found` };
+        },
         async indexingErrors(input) {
           return {
             data: [],
@@ -91,6 +112,7 @@ async function create(
     answer: result.structuredContent as Record<string, any>,
     linted,
     sent,
+    read,
     report,
   };
 }
@@ -170,6 +192,86 @@ test('saves what autofix left, and answers the files it changed as saved', async
   );
   assert.deepEqual(answer.fixed, [{ path: 'person.gts', content: fixedText }]);
   assert.equal(answer.checks, 'ok');
+});
+
+test('reads each .json back, and answers the ones the realm stored formatted in fixed, beside what autofix changed', async () => {
+  let fixedText = `${PERSON_GTS.replace(/'/g, '"')}`;
+  let card = '{"data":{"attributes":{"name":"Ada"}}}';
+  let stored = `{\n  "data": {\n    "type": "card",\n    "attributes": {\n      "name": "Ada"\n    }\n  }\n}`;
+  let { answer, read } = await create(
+    [
+      { path: 'Person/ada.json', content: card },
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'data.json', content: '{"a":1}' },
+      { path: 'notes.md', content: '# Notes' },
+    ],
+    {
+      lint: async (input) =>
+        input.filename === 'person.gts'
+          ? { output: fixedText, fixed: true, messages: [] }
+          : clean(input),
+      readFile: async ({ url }) => ({
+        url,
+        content: url.endsWith('ada.json') ? stored : '{"a":1}',
+        contentType: 'application/json',
+        version: 'v1',
+      }),
+    },
+  );
+  assert.deepEqual(read, [`${NOTES}Person/ada.json`, `${NOTES}data.json`]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'Person/ada.json', content: stored },
+    { path: 'person.gts', content: fixedText },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a .json whose read back fails is answered in fixed by its path, and the write as saved', async () => {
+  let { answer } = await create(
+    [
+      { path: 'a.json', content: '{}' },
+      { path: 'b.json', content: '{}' },
+      { path: 'c.json', content: '{}' },
+    ],
+    {
+      readFile: async ({ url }) => {
+        if (url.endsWith('a.json')) {
+          return { refused: 'unavailable', message: 'down' };
+        }
+        if (url.endsWith('b.json')) {
+          throw new Error('boom');
+        }
+        return {
+          url,
+          content: '{}',
+          contentType: 'application/json',
+          truncated: true,
+        };
+      },
+    },
+  );
+  assert.deepEqual(answer.saved, [
+    { path: 'a.json' },
+    { path: 'b.json' },
+    { path: 'c.json' },
+  ]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'a.json' },
+    { path: 'b.json' },
+    { path: 'c.json' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a read back that never answers stops within the time the call has left', async () => {
+  let started = Date.now();
+  let { answer } = await create([{ path: 'a.json', content: '{}' }], {
+    readFile: () => new Promise(() => {}),
+    deadline: started + ANSWER_MARGIN_MS + 200,
+  });
+  assert.ok(Date.now() - started < ANSWER_MARGIN_MS, 'answered in time');
+  assert.deepEqual(answer.saved, [{ path: 'a.json' }]);
+  assert.deepEqual(answer.fixed, [{ path: 'a.json' }]);
 });
 
 test("an error autofix can't repair in one file refuses the whole call, and nothing is sent", async () => {

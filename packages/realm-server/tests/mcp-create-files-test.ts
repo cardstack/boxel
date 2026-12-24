@@ -147,7 +147,7 @@ module(basename(import.meta.filename), function (hooks) {
     return file?.content;
   }
 
-  test('creates a definition and two cards adopting from it in one call, and checks them ok', async function (assert) {
+  test('creates a definition and two cards adopting from it in one call, checks them ok, and answers the cards as the realm stored them', async function (assert) {
     let { isError, answer } = await create([
       { path: 'pet.gts', content: PET },
       { path: 'Pet/mango.json', content: pet('Mango') },
@@ -161,7 +161,20 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
     assert.strictEqual(answer.checks, 'ok', JSON.stringify(answer));
     assert.strictEqual(answer.next, CHECK_NEXT.ok);
-    assert.strictEqual(answer.fixed, undefined, 'autofix changed nothing');
+    let stored = [
+      { path: 'Pet/mango.json', content: await contentOf('Pet/mango.json') },
+      { path: 'Pet/kiwi.json', content: await contentOf('Pet/kiwi.json') },
+    ];
+    assert.notStrictEqual(
+      stored[0].content,
+      pet('Mango'),
+      'the realm stored the card as it formats it',
+    );
+    assert.deepEqual(
+      answer.fixed,
+      stored,
+      'the cards as stored, and not the definition autofix left alone',
+    );
     let card = await realm.realmIndexQueryEngine.instance(
       new URL(`${REALM}Pet/mango`),
     );
