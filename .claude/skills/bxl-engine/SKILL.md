@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModule`), with what it edits in a module, what it never touches, and its read-back check.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModule`), with what it edits in a module, what it never touches, and its read-back check, and the `@boxel-codemod` comments it leaves on what it can't convert (`commentModule`).
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -1126,6 +1126,29 @@ writes no files.
 Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
 them compiles and loads a module before and after conversion, as the browser
 does, and compares what its fields compute.
+
+### The comments it leaves
+
+`commentModule` in `codemod/comment-module.ts` takes a module and the reasons
+that are in its own source, and writes a comment above the class member, class,
+helper or other top-level statement that holds each one.
+
+- **The caller gathers the reasons,** from the resolver, the parser's markers
+  and `convertModule`'s `left`, after converting. Their spans are offsets into
+  the source it passes. A reason in another module goes to that module's call,
+  so a card rejected only for a helper elsewhere gets no comment.
+- **`reason-messages.ts` holds one message for each code** the parser, the
+  resolver and the translator give, and the link to its entry in
+  `docs/card-definition-syntax.md`. A code only the translator gives links to
+  `js-compute`.
+- **A comment is a block that starts with `@boxel-codemod`.** Each run removes
+  every one and writes those its reasons call for, so none is stale or
+  repeated, and a run with no reasons leaves none. The author's comments are
+  never touched. One comment covers all the reasons of its member.
+- **It goes above directives** such as `// eslint-disable-next-line`, which
+  apply to the line after them.
+
+Its tests are in `realm-server/tests/comment-module-test.ts`, and need no stack.
 
 ## Key files
 

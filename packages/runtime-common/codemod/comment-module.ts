@@ -1,0 +1,194 @@
+import type { NodePath } from '@babel/traverse';
+import type * as t from '@babel/types';
+
+import { parseProgram } from '../module-ir/parse.ts';
+import { unwrap } from '../module-ir/syntax.ts';
+import type { Span } from '../module-ir/types.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
+import {
+  applyEdits,
+  TOOL_DIRECTIVE,
+  wholeLines,
+  type Edit,
+} from './convert-module.ts';
+import { messageFor, type ReasonCode } from './reason-messages.ts';
+
+export interface ModuleReason {
+  code: ReasonCode;
+  // Where the reason is in the module's source.
+  span: Span;
+}
+
+// Starts every comment the codemod writes, and no other: a later run finds
+// its own comments by it.
+const MARKER = '@boxel-codemod';
+const IS_CODEMOD_COMMENT = new RegExp(`^\\s*${MARKER}(?!\\S)`);
+
+const HEADING =
+  "Boxel's BXL codemod couldn't convert the code below. From rollout stage 3 (Node only) on, cards that use it won't be indexed. What to change:";
+
+const LINE_WIDTH = 80;
+
+// Writes a comment above each class member, class, helper or other top-level
+// statement that holds a reason, saying what to write instead. It replaces
+// every comment an earlier run left, so one whose reason is gone goes too, and
+// changes nothing else.
+//
+// `reasons` are all the reasons in this module's own source, as it is now.
+// One that sits in another module belongs in that module's comments. When
+// there are none, the module is left with no codemod comments.
+export async function commentModule(
+  { ir, source }: ModuleSource,
+  reasons: ModuleReason[],
+): Promise<string> {
+  if (ir.parseError) {
+    return source;
+  }
+  let { program } = await parseProgram(source);
+  // A template's own comments aren't among these.
+  let comments = (program.parent as t.File).comments ?? [];
+  let old = comments.filter(isCodemodComment);
+  let newline = source.includes('\r\n') ? '\r\n' : '\n';
+  let codesAt = new Map<number, Set<ReasonCode>>();
+  for (let { code, span } of [...reasons].sort(
+    (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
+  )) {
+    let start = startOf(program, span);
+    codesAt.set(start, (codesAt.get(start) ?? new Set()).add(code));
+  }
+  let edits: Edit[] = old.map((comment) => ({
+    span: withSpaceAfter(source, comment),
+    text: '',
+  }));
+  for (let [start, codes] of codesAt) {
+    let at = aboveDirectives(source, comments, start);
+    let indent = /(?:^|\n)([ \t]*)$/.exec(source.slice(0, at))?.[1];
+    let text = commentFor([...codes], indent ?? '', newline);
+    edits.push({
+      span: { start: at, end: at },
+      // Beside other code on its line, the comment goes between the two.
+      text: text + (indent === undefined ? ' ' : newline + indent),
+    });
+  }
+  return applyEdits(source, edits);
+}
+
+function isCodemodComment({ type, value }: t.Comment): boolean {
+  return type === 'CommentBlock' && IS_CODEMOD_COMMENT.test(value);
+}
+
+// A codemod comment, with the line break or the space written after it.
+function withSpaceAfter(source: string, comment: t.Comment): Span {
+  let span = { start: comment.start!, end: comment.end! };
+  let lines = wholeLines(source, span);
+  if (lines.end > span.end) {
+    // From the start of its line, so its indent goes too.
+    return {
+      start: source.lastIndexOf('\n', span.start - 1) + 1,
+      end: lines.end,
+    };
+  }
+  return source[span.end] === ' ' ? { ...span, end: span.end + 1 } : span;
+}
+
+// Where the class member that holds a span starts, its decorators included,
+// or the top-level statement when no member of a top-level class does.
+function startOf(program: NodePath<t.Program>, span: Span): number {
+  let holds = ({ start, end }: t.Node) =>
+    start! <= span.start && span.end <= end!;
+  let statement = program.node.body.find(holds);
+  if (!statement) {
+    throw new Error(
+      `no statement holds the reason at ${span.start}-${span.end}`,
+    );
+  }
+  let member = classesIn(statement)
+    .flatMap(({ body }) => body.body)
+    .find(holds);
+  return (member ?? statement).start!;
+}
+
+// The classes a top-level statement declares or assigns to a name.
+function classesIn(statement: t.Statement): t.Class[] {
+  let declared: t.Node | null | undefined =
+    statement.type === 'ExportNamedDeclaration' ||
+    statement.type === 'ExportDefaultDeclaration'
+      ? statement.declaration
+      : statement;
+  let values =
+    declared?.type === 'VariableDeclaration'
+      ? declared.declarations.map(({ init }) => init)
+      : [declared];
+  return values.flatMap((value) => {
+    let node = value && unwrap(value);
+    return node?.type === 'ClassDeclaration' || node?.type === 'ClassExpression'
+      ? [node]
+      : [];
+  });
+}
+
+// Above the comments right over the code that tell a tool about its next
+// line, such as `// eslint-disable-next-line`, which a comment in between
+// would take from the code.
+function aboveDirectives(
+  source: string,
+  comments: t.Comment[],
+  start: number,
+): number {
+  // Up to here, only directives and the comments an earlier run left.
+  let edge = start;
+  for (let comment of comments.filter(({ end }) => end! <= start).reverse()) {
+    let isOld = isCodemodComment(comment);
+    if (
+      !(isOld || TOOL_DIRECTIVE.test(comment.value)) ||
+      !/^\s*$/.test(source.slice(comment.end!, edge)) ||
+      !/(?:^|\n)[ \t]*$/.test(source.slice(0, comment.start!))
+    ) {
+      break;
+    }
+    edge = comment.start!;
+    if (!isOld) {
+      start = edge;
+    }
+  }
+  return start;
+}
+
+// A block with a `*` on each line, which formatters indent and leave alone.
+// It isn't a `/**` block, which an editor would show in place of the author's
+// own description of the code.
+function commentFor(
+  codes: ReasonCode[],
+  indent: string,
+  newline: string,
+): string {
+  let width = LINE_WIDTH - indent.length - ' * '.length;
+  let messages = codes.map((code) => ({ code, ...messageFor(code) }));
+  let lines = [
+    ...wrap(HEADING, width),
+    ...messages.flatMap(({ code, text, link }, i) => [
+      '',
+      ...wrap(`${code}: ${text}`, width),
+      // Once for reasons in a row that share it.
+      ...(link === messages[i + 1]?.link ? [] : [link]),
+    ]),
+  ];
+  return [
+    `/* ${MARKER}`,
+    ...lines.map((line) => `${indent} *${line && ` ${line}`}`),
+    `${indent} */`,
+  ].join(newline);
+}
+
+function wrap(text: string, width: number): string[] {
+  let lines: string[] = [];
+  for (let word of text.split(' ')) {
+    let line = lines.at(-1);
+    if (line !== undefined && line.length + 1 + word.length <= width) {
+      lines[lines.length - 1] = `${line} ${word}`;
+    } else {
+      lines.push(word);
+    }
+  }
+  return lines;
+}
