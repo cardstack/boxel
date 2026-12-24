@@ -101,7 +101,11 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   write, with what to do `next`. The writes are asked about in one
   `indexingErrors` call with their writeIds as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
-  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on. With
+  `deep`, once every write has finished, it also loads up to five of the
+  modules the writes' indexing rewrote that the workspace still holds through
+  `prerenderModule`, each `ok`, `error` or `unavailable`; the render holds
+  read-only tab tokens the caller's grant bounds (ADR 021 §1.5).
 - `boxel_create_workspace` (`boxel:write`): a new workspace owned by the
   signed-in user, on their workspace list. Its endpoint is made from the given
   `endpoint`, or from `name`, as the host app's New Workspace makes it, the
