@@ -23,10 +23,11 @@
 //   This runs for EVERY render, not just the ones that time out, so it
 //   must stay cheap: a single Map keyed by CDP requestId, mutated on
 //   request start / finish / fail, plus a capped list of the most recent
-//   failures, with no per-request logging. Reading the pending list
-//   (sort + cap + URL truncation) happens only on the timeout path, where
-//   the work is already bounded by a torn-down tab; the failure list is
-//   read only when a render fails.
+//   failures and one of refusals, with no per-request logging. Reading the
+//   pending list (sort + cap + URL truncation) happens only on the timeout
+//   path, where the work is already bounded by a torn-down tab; the failure
+//   list is read only when a render fails, and the refusals only when a
+//   capture is taken.
 //
 // Lifecycle:
 //
@@ -50,6 +51,7 @@ const log = logger('prerenderer');
 // persisted diagnostics row.
 const MAX_PENDING_REPORTED = 20;
 const MAX_FAILED_RETAINED = 20;
+const MAX_REFUSED_RETAINED = 20;
 const MAX_URL_LENGTH = 200;
 
 // Local subset of the CDP `Network.*` event payloads we read. We
@@ -60,6 +62,10 @@ const MAX_URL_LENGTH = 200;
 interface CdpRequestWillBeSentEvent {
   requestId: string;
   request: { url: string; method?: string };
+}
+interface CdpResponseReceivedEvent {
+  requestId: string;
+  response: { url: string; status: number };
 }
 interface CdpLoadingFinishedEvent {
   requestId: string;
@@ -105,12 +111,35 @@ export class NetworkInflightTracker {
   // MAX_FAILED_RETAINED. Read only when a render fails.
   #failed: (Omit<FailedNetworkRequest, 'ageMs'> & { failedAt: number })[] = [];
 
+  // The URLs of the most recent GET requests answered with a 401, with when
+  // the last such answer came, oldest first and capped at
+  // MAX_REFUSED_RETAINED. Whole URLs, since a capture requests them again.
+  #refused = new Map<string, number>();
+
   recordStarted(requestId: string, url: string, method?: string): void {
     this.#inFlight.set(requestId, { url, method, startedAt: Date.now() });
   }
 
   recordSettled(requestId: string): void {
     this.#inFlight.delete(requestId);
+  }
+
+  recordResponse(requestId: string, url: string, status: number): void {
+    if (status !== 401 || this.#inFlight.get(requestId)?.method !== 'GET') {
+      return;
+    }
+    this.#refused.delete(url);
+    this.#refused.set(url, Date.now());
+    if (this.#refused.size > MAX_REFUSED_RETAINED) {
+      this.#refused.delete(this.#refused.keys().next().value!);
+    }
+  }
+
+  // The URLs refused with a 401 at or after `sinceMs`, oldest first.
+  getRefusedSince(sinceMs: number): string[] {
+    return Array.from(this.#refused)
+      .filter(([, refusedAt]) => refusedAt >= sinceMs)
+      .map(([url]) => url);
   }
 
   recordFailed(event: CdpLoadingFailedEvent): void {
@@ -188,6 +217,17 @@ export async function attachNetworkInflightTracker(page: Page): Promise<void> {
         }
       },
     );
+    client.on('Network.responseReceived', (event: CdpResponseReceivedEvent) => {
+      try {
+        tracker.recordResponse(
+          event.requestId,
+          event.response.url,
+          event.response.status,
+        );
+      } catch {
+        // Best-effort.
+      }
+    });
     client.on('Network.loadingFinished', (event: CdpLoadingFinishedEvent) => {
       try {
         tracker.recordSettled(event.requestId);
@@ -244,4 +284,13 @@ export function getFailedNetworkRequests(
   } catch {
     return null;
   }
+}
+
+// Reads the URLs a page's GET requests were refused with a 401 at or after
+// `sinceMs`. Empty when no tracker exists.
+export function getRefusedNetworkRequests(
+  page: Page,
+  sinceMs: number,
+): string[] {
+  return trackersByPage.get(page)?.getRefusedSince(sinceMs) ?? [];
 }

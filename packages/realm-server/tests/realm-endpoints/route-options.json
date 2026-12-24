@@ -272,6 +272,18 @@
   {
     "method": "GET",
     "mimeType": "application/vnd.api+json",
+    "path": "/_module-definitions",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "operationalEndpoint": false,
+    "aclOnly": true,
+    "takesRunWrites": false
+  },
+  {
+    "method": "GET",
+    "mimeType": "application/vnd.api+json",
     "path": "/_mtimes",
     "consumesCoarseOutcome": false,
     "coarseReadOnly": false,

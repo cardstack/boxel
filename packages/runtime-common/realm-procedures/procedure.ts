@@ -9,7 +9,10 @@ import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
 import type { ResolvedCodeRef } from '../code-ref.ts';
-import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
+import type {
+  CachedDefinitionEntryResult,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -26,6 +29,7 @@ import type { RunOverlayEntry } from '../run-overlay.ts';
 import type {
   LooseSingleCardDocument,
   ModuleDefinitionResult,
+  RealmPermissions,
 } from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall, ProcedureFailure } from './contract.ts';
@@ -265,6 +269,17 @@ export interface RealmProcedureHost {
   // isn't built in time or the lookup failed transiently, and
   // `FilterRefersToNonexistentTypeError` where there is no such type.
   definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
+  // A module's whole entry in the realm's definition cache, every export it
+  // defines, read without rendering anything. Undefined when the cache
+  // doesn't hold the module yet.
+  cachedModuleDefinitions(
+    module: string,
+  ): Promise<DefinitionCacheEntry | undefined>;
+  // A module's whole entry, read through the cache as a request reads it: a
+  // miss renders the module, bounded by the request deadline, and throws
+  // `definition-not-ready` as `definitionEntry` does. Undefined where no such
+  // module exists.
+  moduleDefinitions(module: string): Promise<DefinitionCacheEntry | undefined>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
@@ -300,6 +315,20 @@ export interface RealmProcedureHost {
   // Lints and autofixes a module's source under its file name, as the
   // realm's lint job does, or as the adapter's `lintStub` does in a test.
   lint(args: Required<LintArgs>): Promise<LintResult>;
+  // The realm's permission rows, as the database holds them.
+  realmPermissions(): Promise<RealmPermissions>;
+  // Whether any user the permissions name administers the realm (see
+  // `isRealmAdministrator`).
+  hasAdministrator(permissions: RealmPermissions): boolean;
+  // Writes a change to the realm's permission rows, `current` being the rows
+  // it was judged against, and tells whom it concerns: the realm's peers drop
+  // what they derived from the rows, the realm's event room loses a user whose
+  // grant was revoked or invites one newly named, and every affected user
+  // hears their set of realms changed.
+  writePermissions(
+    patch: RealmPermissions,
+    current: RealmPermissions,
+  ): Promise<void>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;
@@ -318,8 +347,16 @@ export interface RealmProcedureHost {
       duringPrerender: boolean;
       resolveLinksOnly: boolean;
       unshareableFormats: PrerenderedHtmlFormat[];
+      // Serve the markup rendered as a visitor who isn't signed in under this
+      // publicly readable prerender epoch, and no markup where the card has
+      // no such copy (see `publicly-readable-prerender.ts`).
+      publiclyReadablePrerenderEpoch?: number;
     },
   ): Promise<EntrySingleDocument | undefined>;
+  // The realm's publicly readable prerender epoch where it has a host URL,
+  // or undefined where it has none and so holds no markup rendered as a
+  // visitor who isn't signed in.
+  publiclyReadablePrerenderEpoch(): Promise<number | undefined>;
   // The hash of the realm info the realm last read, which a validator over
   // documents carrying it folds in.
   realmInfoHash(): string | undefined;
