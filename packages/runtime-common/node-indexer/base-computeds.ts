@@ -44,7 +44,9 @@ export interface ComputedFieldContext {
 }
 
 // `self` stands in for the card or value: a field it doesn't have is
-// `undefined`, as card-api's getter gives it.
+// `undefined`, as card-api's getter gives it. Reading a field evaluates it, and
+// can make the value depend on a query or on itself, so an implementation reads
+// a field only where the original does.
 export type BaseComputed = (
   self: any,
   context: ComputedFieldContext,
@@ -95,10 +97,11 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
     cardTitle: () => 'Date Range',
   },
   [`${metadataFields}QuantityField`]: {
-    display: ({ displayText, value, unit }) => {
-      if (displayText) {
-        return displayText;
+    display: (self) => {
+      if (self.displayText) {
+        return self.displayText;
       }
+      let { value } = self;
       if (value == null) {
         return '';
       }
@@ -107,7 +110,7 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
           ? // The browser that renders for the index has this locale.
             value.toLocaleString('en-US')
           : String(Math.round(value * 1000) / 1000);
-      return unit ? `${magnitude} ${unit}` : magnitude;
+      return self.unit ? `${magnitude} ${self.unit}` : magnitude;
     },
   },
   [`${metadataFields}CodedValueField`]: {
@@ -126,10 +129,11 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
     },
   },
   [`${metadataFields}GeoLocationField`]: {
-    coordinates: ({ latitude, longitude }) => {
-      if (latitude == null || longitude == null) {
+    coordinates: (self) => {
+      if (self.latitude == null || self.longitude == null) {
         return '';
       }
+      let { latitude, longitude } = self;
       let degrees = (value: number, positive: string, negative: string) =>
         `${Math.abs(value).toFixed(4)}° ${value >= 0 ? positive : negative}`;
       return `${degrees(latitude, 'N', 'S')}, ${degrees(longitude, 'E', 'W')}`;
@@ -230,12 +234,11 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
   },
   [`${realm}style-reference/default`]: {
     themeName: ({ cardTitle }) => cardTitle,
-    cardTitle: ({ cardInfo, styleName }) =>
-      cardInfo?.name ?? styleName ?? 'Untitled Theme',
-    cardDescription: ({ cardInfo, visualDNA }) =>
-      cardInfo?.summary ?? visualDNA,
-    cardThumbnailURL: ({ cardInfo, wallpaperImages }) =>
-      cardInfo?.cardThumbnailURL ?? wallpaperImages?.[0],
+    cardTitle: (self) =>
+      self.cardInfo?.name ?? self.styleName ?? 'Untitled Theme',
+    cardDescription: (self) => self.cardInfo?.summary ?? self.visualDNA,
+    cardThumbnailURL: (self) =>
+      self.cardInfo?.cardThumbnailURL ?? self.wallpaperImages?.[0],
   },
   [`${realm}tag/default`]: {
     cardTitle: ({ name }) => name,

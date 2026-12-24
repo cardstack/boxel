@@ -235,6 +235,13 @@ export class Nulls extends CardDef {
   @field ownText = contains(StringField, {
     computeVia: function (this: Nulls) { return noneOf(this.on); },
   });
+  @field note = contains(StringField);
+  @field ownDefault = contains(BooleanField, {
+    computeVia: function (this: Nulls) { return orElse(this.on); },
+  });
+  @field ownPassed = contains(BooleanField, {
+    computeVia: function (this: Nulls) { return orElse(this.on, this.note); },
+  });
   @field ownWithin = contains(Line, {
     computeVia: bxl(fx\`{ label: "a", price: null }\`, { as: Line }),
   });
@@ -250,6 +257,7 @@ export class Nulls extends CardDef {
   });
 }
 function noneOf(on: boolean) { return on ? 'on' : null; }
+function orElse(on: boolean, other: any = null) { return on ? true : other; }
 // It goes by the name it inherits, 'Card'.
 export class Nameless extends CardDef {}
 `,
@@ -258,6 +266,7 @@ export class Nameless extends CardDef {}
   'overrides.gts': `
 import { CardDef, FieldDef, StringField, field, contains, linksToMany } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
+import MarkdownField from '@cardstack/base/markdown';
 import StyleReference from '@cardstack/base/style-reference';
 import StructuredTheme from '@cardstack/base/structured-theme';
 import ThemeVarField, { ThemeTypographyField } from '@cardstack/base/structured-theme-variables';
@@ -267,7 +276,12 @@ import { Person } from './person';
 export class Similar extends StyleReference {
   @field similar = linksToMany(() => Person, { query: { filter: { eq: { nick: 'Ann' } } } });
   @field styleName = contains(StringField, { computeVia: bxl\`"n: " + (.similar | length | tostring)\` });
+  @field visualDNA = contains(MarkdownField, { computeVia: bxl\`.styleName\` });
   @field shout = contains(StringField, { computeVia: bxl\`.cardTitle + "!"\` });
+}
+// Its title is its style's name, and its style is named by its title.
+export class SelfNamed extends StyleReference {
+  @field styleName = contains(StringField, { computeVia: bxl\`.cardTitle\` });
 }
 class Vars extends ThemeVarField {
   @field brand = contains(StringField, { computeVia: bxl\`"#123"\` });
@@ -503,6 +517,16 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     price: { amount: 1 },
   }),
   'computeds/similar.json': card('../overrides', 'Similar'),
+  'computeds/named-similar.json': card('../overrides', 'Similar', {
+    cardInfo: { name: 'Mine', summary: 'A style' },
+  }),
+  'computeds/self-named.json': card('../overrides', 'SelfNamed', {
+    cardInfo: { name: 'Mine' },
+  }),
+  'computeds/named-readers.json': card('../overrides', 'Readers', {
+    price: 2,
+    cardInfo: { name: 'Mine' },
+  }),
   'computeds/branded.json': card('../overrides', 'Branded', {
     rootVariables: { background: '#fff', extra: '1px' },
     typography: { note: 'hey', heading: { fontSize: '2rem' } },
@@ -640,6 +664,7 @@ const REALM_NAME = 'Unnamed Workspace';
 // Where JavaScript's `undefined` gives another value than BXL's `null`.
 const UNDEFINED_READS: Record<string, string[]> = {
   'computeds/undefined.json': ['cardTitle', 'first.total', 'items[0].total'],
+  'computeds/named-readers.json': ['next', 'styleName', 'total'],
   'computeds/readers.json': [
     'cardTitle',
     'next',
@@ -908,10 +933,28 @@ export class List extends CardDef {
     assert.true('cssVariables' in attributes, 'one that reads none');
   });
 
+  test("reads a fallback of the base realm's computed fields only when it is needed", async function (assert) {
+    let similar = await cellsOf('computeds/named-similar.json');
+    assert.strictEqual(similar.attributes.cardTitle, 'Mine');
+    assert.strictEqual(similar.attributes.themeName, 'Mine');
+    assert.strictEqual(similar.attributes.cardDescription, 'A style');
+    assert.false('styleName' in similar.attributes);
+
+    let selfNamed = await cellsOf('computeds/self-named.json');
+    assert.strictEqual(selfNamed.attributes.cardTitle, 'Mine');
+    assert.strictEqual(selfNamed.attributes.styleName, 'Mine');
+    assert.deepEqual(selfNamed.nulledFields, []);
+
+    let { undefinedReads } = await cellsOf('computeds/named-readers.json');
+    assert.deepEqual(undefinedReads, ['next', 'styleName', 'total']);
+  });
+
   test("keeps a null the JavaScript returns, and gives the type's empty value for nothing", async function (assert) {
     let { attributes, undefinedReads } = await cellsOf('computeds/nulls.json');
     assert.strictEqual(attributes.ownFlag, null);
     assert.strictEqual(attributes.ownTags, null);
+    assert.strictEqual(attributes.ownDefault, null);
+    assert.strictEqual(attributes.ownPassed, null);
     // card-api leaves a null compound value out of the document.
     assert.false('ownPrice' in attributes);
     assert.strictEqual(attributes.ownWithin.label, 'a');

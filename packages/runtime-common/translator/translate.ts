@@ -322,15 +322,26 @@ const NULL: Out = { code: 'null', kind: 'value', cheap: true };
 const WRITTEN = '\0';
 const WRITTEN_NULL: Out = { ...NULL, code: `${WRITTEN}null` };
 
+// Go around an argument whose parameter has a default of `null`, which
+// JavaScript uses for `undefined`. So a `null` there is the JavaScript's own.
+const NULL_DEFAULT_START = `${WRITTEN}(`;
+const NULL_DEFAULT_END = `${WRITTEN})`;
+
 // A translation's code as BXL.
 export function asBxl(code: string): string {
-  return code.replaceAll(WRITTEN, '');
+  return code
+    .replaceAll(NULL_DEFAULT_START, '')
+    .replaceAll(NULL_DEFAULT_END, '')
+    .replaceAll(WRITTEN, '');
 }
 
 // The same, for an evaluator that follows `undefined`: a `null` the JavaScript
 // wrote is `js_null`, so any other stands for `undefined`.
 export function asTrackedBxl(code: string): string {
-  return code.replaceAll(WRITTEN_NULL.code, 'js_null');
+  return code
+    .replaceAll(NULL_DEFAULT_START, '((')
+    .replaceAll(NULL_DEFAULT_END, ') | if . == null then js_null else . end)')
+    .replaceAll(WRITTEN_NULL.code, 'js_null');
 }
 
 // Properties every JavaScript value of some type has, so reading one isn't
@@ -2186,8 +2197,10 @@ class Translator {
       // one of `null` is what BXL reads for no argument.
       let value =
         param.type === 'AssignmentPattern'
-          ? (literalValue(param.right) ??
-            this.defaultConstant(helper, param.right))
+          ? unwrap(param.right).type === 'NullLiteral'
+            ? null
+            : (literalValue(param.right) ??
+              this.defaultConstant(helper, param.right))
           : undefined;
       let fallback =
         isScalar(value) && value !== null ? primitive(value) : undefined;
@@ -2202,7 +2215,12 @@ class Translator {
         // The helper may convert it.
         this.reject(arg.node, 'computed-member');
       }
-      return arg.out;
+      return value === null && !isNonNull(arg.out)
+        ? {
+            ...arg.out,
+            code: NULL_DEFAULT_START + arg.out.code + NULL_DEFAULT_END,
+          }
+        : arg.out;
     });
     return {
       ...(values.length > 0
