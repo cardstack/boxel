@@ -43,8 +43,10 @@ Expected: `8/8 expressions evaluated successfully`.
   the `\(...)` backslash that a regular JS string literal silently
   drops.
 - **The `expression(...)` factory** binds the source to `this` (the
-  patient record) so the call site reads exactly the way a Boxel
-  card's `computeVia` does.
+  patient record), as the `` bxl`…` `` tag in a Boxel card's
+  `computeVia` does. A card definition takes only the tag, or `bxl`
+  called with an `fx` or `jq` literal, never a plain string: see
+  [card definition syntax](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#computed-fields).
 - **`evaluateBxl(...)`** as the lower-level alternative — same
   result, no `this` binding required.
 

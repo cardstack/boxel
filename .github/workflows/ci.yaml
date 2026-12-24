@@ -172,6 +172,10 @@ jobs:
             eslint-plugin-boxel:
               - *shared
               - 'packages/eslint-plugin-boxel/**'
+              # One test lints the card definitions in every Markdown file, and
+              # compiles their formulas.
+              - '**/*.md'
+              - 'packages/bxl/src/**'
             eslint-plugin-cardstack-host:
               - *shared
               - 'packages/eslint-plugin-cardstack-host/**'

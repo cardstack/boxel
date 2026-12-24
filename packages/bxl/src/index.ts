@@ -1028,10 +1028,9 @@ function objectMemoKey(value: unknown): object | null {
  * binding inside `@field decorator { computeVia: bxl(...) }`).
  *
  * `input` may be:
- * - a plain string — readable BXL syntax, compiled before evaluation.
  * - `` jq`…` `` — plain jq; readable-syntax compilation is skipped.
- * - `` fx`…` `` — Excel-like readable BXL; identical to a plain
- *   string today, explicit at the call site for cross-tag clarity.
+ * - `` fx`…` `` — Excel-like readable BXL, compiled before evaluation.
+ * - a plain string — compiled as `fx` is. A card definition can't use one.
  *
  * Beyond plain `evaluateBxl`, the factory adds six behaviors that
  * Boxel realms need:
@@ -1071,8 +1070,8 @@ function objectMemoKey(value: unknown): object | null {
  * that reaches it at runtime throws; BXL's own `\(…)` interpolation is
  * kept verbatim. Use the call form for `jq` or `{ as }`.
  *
- * Aliased as {@link expression} and {@link expr} — pick whichever
- * reads best at the call site.
+ * {@link expression} and {@link expr} are older aliases, which a card
+ * definition can't use.
  */
 export function bxl(
   strings: TemplateStringsArray,
@@ -1335,15 +1334,14 @@ function isExcelErrorMessage(error: unknown): boolean {
 }
 
 /**
- * Alias of {@link bxl}. Reads more naturally than `bxl(...)` inside
- * Boxel `@field` decorators where the surrounding code talks about
- * "expressions".
+ * Older alias of {@link bxl}, for code outside a card definition. A
+ * definition's `computeVia` takes only `bxl`, as a tag or called with an
+ * `fx` or `jq` literal.
  *
  * @example
  * ```ts
- * @field total = contains(NumberField, {
- *   computeVia: expression('ROUND(.subtotal * (1 + .taxRate), 2)'),
- * });
+ * const total = expression('ROUND(.subtotal * (1 + .taxRate), 2)');
+ * total.call({ subtotal: 100, taxRate: 0.08 }); // 108
  * ```
  */
 export const expression: (
@@ -1362,15 +1360,10 @@ export const expr: typeof expression = bxl;
  *    JS string literal silently drops the backslash before `(`, and
  *    the runtime never sees the interpolation.
  *
- * Reach for `` jq`…` `` when the expression uses `\(...)` or any
- * character JS string-escaping would mangle. Plain prose paths stay
- * simple as a string:
- *
  * @example
  * ```ts
- * expression(jq`"\(.bpSystolic)/\(.bpDiastolic)"`)        // ✓
- * expression('"\(.bpSystolic)/\(.bpDiastolic)"')          // ✗ — backslashes stripped
- * expression('.firstName + " " + .lastName')              // ✓ — no escape needed
+ * bxl(jq`"\(.bpSystolic)/\(.bpDiastolic)"`)        // ✓
+ * bxl('"\(.bpSystolic)/\(.bpDiastolic)"')          // ✗ — backslashes stripped
  * ```
  */
 export function jq(
@@ -1382,17 +1375,14 @@ export function jq(
 
 /**
  * Tagged template marking the expression as Excel-like readable BXL
- * syntax. Identical to passing a plain string today (the readable-
- * syntax compiler runs in both cases), but the `fx` tag is explicit
- * at the call site — useful when a file mixes `jq` and `fx` sources
- * and you want the casing/PascalCase intent to be obvious.
+ * syntax, compiled as the `` bxl`…` `` tag's is. Use it to pass options,
+ * which the tag doesn't take, and to declare a helper.
  *
  * The name mirrors a spreadsheet's `fx` button.
  *
  * @example
  * ```ts
- * expression(fx`ROUND(Salary / 2080, 2)`)
- * expression(fx`PatientId & " — " & FirstName & " " & LastName`)
+ * bxl(fx`{ low: MIN(Scores), high: MAX(Scores) }`, { as: RangeField })
  * ```
  */
 export function fx(
