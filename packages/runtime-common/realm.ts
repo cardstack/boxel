@@ -9,7 +9,6 @@ import {
   type AnonymousRateLimit,
 } from './anonymous-access.ts';
 import {
-  ANONYMOUS_AUTOMATION_VIEW,
   ANONYMOUS_REALM_INFO,
   ANONYMOUS_BYTES_READ,
   ANONYMOUS_SEARCH,
@@ -30,7 +29,7 @@ import { resolveRangeHeader } from './http-range.ts';
 import { isPlainObject } from './is-plain-object.ts';
 import {
   awaitRealmIndexSettled,
-  awaitWriteIndexed,
+  awaitWritesIndexed,
   INDEX_WRITING_JOB_TYPES,
   indexLag,
   readLaneHoldersBestEffort,
@@ -317,7 +316,7 @@ import {
   RUN_LOG_PATH,
   appendRunLog,
   logRunPlatformLine,
-  scriptRunLogLines,
+  type RunLogLine,
 } from './automation-run-log.ts';
 import type { CallApiRunMeter } from './card-operations/call-api.ts';
 import {
@@ -513,7 +512,10 @@ import {
 } from './card-operations/explain.ts';
 import type { CallApiSender } from './card-operations/call-api.ts';
 import { withLocksAfterDrain } from './drain-before-locks.ts';
-import { requestDefinitionLookup } from './card-operations/request-definition-lookup.ts';
+import {
+  requestDefinitionLookup,
+  requestModuleDefinitions,
+} from './card-operations/request-definition-lookup.ts';
 import {
   assertCreationPathEntry,
   assertTravelsInEnvelope,
@@ -752,6 +754,12 @@ import {
   type ReadDefinitionInput,
 } from './realm-procedures/procedures/read-definition.ts';
 import {
+  moduleDefinitionsDocument,
+  readModuleDefinitions,
+  type ModuleDefinitionsRead,
+  type ReadModuleDefinitionsInput,
+} from './realm-procedures/procedures/read-module-definitions.ts';
+import {
   indexingErrors,
   runStagedMessage,
   type IndexingErrorRow,
@@ -763,6 +771,39 @@ import {
   readAutomationRunCard,
   type ReadAutomationRunCardInput,
 } from './realm-procedures/procedures/read-automation-run-card.ts';
+import {
+  automationList,
+  automationReaderList,
+  automationRunList,
+  automationStatus,
+  automationWebhooks,
+  type AutomationRunListDocument,
+  type AutomationRunListInput,
+  type AutomationStatusDocument,
+  type AutomationStatusInput,
+} from './realm-procedures/procedures/automation-views.ts';
+import {
+  appendScriptRunLog,
+  type AppendScriptRunLogInput,
+  type ScriptRunLogAppended,
+} from './realm-procedures/procedures/run-log.ts';
+import {
+  admitRunOperations,
+  type RunAdmitted,
+} from './realm-procedures/procedures/run-admission.ts';
+import { runState } from './realm-procedures/procedures/run-state.ts';
+import {
+  checkRunCommit,
+  commitRunOverlay,
+  type RunCommitCheckOutcome,
+  type RunCommitOutcome,
+} from './realm-procedures/procedures/run-commit.ts';
+import {
+  FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
+  followAutomationKeyApprovalsOnRequest,
+  type FollowAutomationKeyApprovalsInput,
+  type FollowAutomationKeyApprovalsRequest,
+} from './realm-procedures/procedures/follow-automation-key-approvals.ts';
 import {
   checkCapabilities as capabilityCheck,
   type CapabilityCheckResult,
@@ -1843,7 +1884,7 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // `_automation-runs`, `_automations`, `_automations-reading` and
 // `_automation-webhooks`. Each shows what it serves only to a direct writer of
 // the realm whom its ACL admits, and tells anyone else that they aren't one
-// (see `#statusViewer`). So a caller the realm hands to its policy is told
+// (see `automationViewer`). So a caller the realm hands to its policy is told
 // that too, and is shown nothing about the automations, their runs or the
 // realm's webhooks, rather than refused: a 401 or 403 the host reads while it
 // renders a card a grant admits them to fails whatever else it is loading.
@@ -1880,8 +1921,9 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   the whole realm at once: every type it holds, every file's modification
 //   time, and every card's indexing state. A grant reaches a card, not the
 //   realm.
-// - `_definition` answers what one of the realm's modules declares, which is
-//   code, as `_dependencies` analyzes it, and no grant reaches code.
+// - `_definition` and `_module-definitions` answer what one of the realm's
+//   modules declares, which is code, as `_dependencies` analyzes it, and no
+//   grant reaches code.
 // - `_dependencies` and `_card-dependencies` analyze the realm's modules for
 //   code mode, which a caller works in only with the realm's own read.
 // - `_sign-capture-urls` signs the URLs of the capture serve, which the ACL
@@ -1923,13 +1965,6 @@ const ACL_ONLY = { aclOnly: true } as const;
 const APPLIES_ARCHIVED_SEAL = {
   ...CONSUMES_COARSE_OUTCOME,
   appliesArchivedSeal: true,
-} as const;
-// The automation routes, which tell a caller the realm hands to its policy
-// that they aren't a direct writer, and never apply the archived seal, since
-// that answer runs nothing a grant admits (see `CONSUMES_COARSE_OUTCOME`).
-const AUTOMATION_VIEW_ROUTE = {
-  ...APPLIES_ARCHIVED_SEAL,
-  anonymous: ANONYMOUS_AUTOMATION_VIEW,
 } as const;
 // The realm's search routes. A verified user the ACL refuses is admitted to
 // them whether or not the realm names a policy, and a realm with none has no
@@ -2496,63 +2531,6 @@ export async function notifyRealmIndexUpdated(
       `notify ${REALM_INDEX_UPDATED_CHANNEL} failed for ${realmURL}: ${String(err)}`,
     );
   }
-}
-
-// The realm route the worker asks, once an index pass over the realm has
-// landed and its index hook has synced the realm's automations, to check
-// their key approvals in full, which the worker can't do, as it reads no
-// operation definitions. After a from-scratch pass it is a `POST` with no
-// body, and the realm checks every automation in it
-// (`Realm.followAutomationKeyApprovalsAfterFromScratchPass`). After an
-// incremental pass the body names the automations the pass touched
-// (`FollowAutomationKeyApprovalsRequest`), and the realm checks those
-// (`Realm.followAutomationKeyApprovalsAfterWorkerPass`). Either way it answers
-// 202 once the check has started, without waiting for it: the pass's job
-// holds the realm's exclusive index lane, so its writers would wait behind
-// the check's definition lookups. `Realm.incrementalIndexing()` holds the
-// check until it settles. Like every `POST`, it takes a caller the realm ACL
-// grants write, which includes the realm's own user (the worker asks as it);
-// it doesn't ask `isDirectWriter`, which counts no bot account.
-export const FOLLOW_AUTOMATION_KEY_APPROVALS_PATH =
-  '/_follow-automation-key-approvals';
-
-// The body of `FOLLOW_AUTOMATION_KEY_APPROVALS_PATH` after an incremental
-// pass.
-export interface FollowAutomationKeyApprovalsRequest {
-  // The automations the pass touched, by id: at least one, as an empty list
-  // is refused.
-  automationIds: string[];
-  // False when the writes behind the pass asked for no realm events: the
-  // check moves the rows all the same, and reports nothing. Absent, it
-  // reports.
-  reportChanges?: boolean;
-}
-
-function parseFollowAutomationKeyApprovalsRequest(
-  body: string,
-): FollowAutomationKeyApprovalsRequest | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (!parsed || typeof parsed !== 'object') {
-    return undefined;
-  }
-  let { automationIds, reportChanges } = parsed as Record<string, unknown>;
-  if (
-    !Array.isArray(automationIds) ||
-    automationIds.length === 0 ||
-    !automationIds.every((id) => typeof id === 'string') ||
-    (reportChanges !== undefined && typeof reportChanges !== 'boolean')
-  ) {
-    return undefined;
-  }
-  return {
-    automationIds,
-    ...(reportChanges !== undefined ? { reportChanges } : {}),
-  };
 }
 
 // Emit a bulk `<realmURL>:*` NOTIFY on the `realm_file_changes` channel so
@@ -4161,6 +4139,10 @@ export interface RouteFacts {
   // policy lets them update a module (see
   // `RouteOptions.admitsOnlyModuleWriters`).
   admitsOnlyModuleWriters?: true;
+  // Clear vouches for the call's session (see `RouteOptions.vouchesSession`).
+  vouchesSession?: true;
+  // Clear admits only an automation run (see `RouteOptions.admitsOnlyRuns`).
+  admitsOnlyRuns?: RouteOptions['admitsOnlyRuns'];
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -4427,10 +4409,190 @@ function automationRunCardCodec(
   };
 }
 
+// An automation view's answer: JSON, never cached, since its rows change
+// with every run, pause and resume, and permission rows and webhooks change,
+// without the realm hearing of it.
+function automationViewResponse(
+  document: unknown,
+  requestContext: RequestContext,
+): Response {
+  return createResponse({
+    body: JSON.stringify(document),
+    init: {
+      headers: {
+        'content-type': SupportedMimeType.JSON,
+        'cache-control': 'no-store',
+      },
+    },
+    requestContext,
+  });
+}
+
+// The codec of an automation view whose query names nothing.
+function automationViewCodec<O>(): RealmCodec<Record<string, never>, O> {
+  return {
+    target: (request) => ({ url: request.url }),
+    input: async () => ({}),
+    encode: (document, { requestContext }) =>
+      automationViewResponse(document, requestContext),
+  };
+}
+
+// The automation status route's codec: the automation card the query names,
+// and whether it asks for the card's key approvals too.
+const automationStatusCodec: RealmCodec<
+  AutomationStatusInput,
+  AutomationStatusDocument
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => {
+    // Loaded on first use: the schedule code the module reads stays out of
+    // every bundle that imports the realm.
+    let { AUTOMATION_STATUS_PARAM, AUTOMATION_STATUS_KEY_APPROVALS_PARAM } =
+      await import('./automation-status.ts');
+    let search = new URL(request.url).searchParams;
+    return {
+      automation: search.get(AUTOMATION_STATUS_PARAM),
+      keyApprovals:
+        search.get(AUTOMATION_STATUS_KEY_APPROVALS_PARAM) === 'true',
+    };
+  },
+  encode: (document, { requestContext }) =>
+    automationViewResponse(document, requestContext),
+};
+
+// The run list route's codec: the automation card, and the page or the run,
+// the query names.
+const automationRunListCodec: RealmCodec<
+  AutomationRunListInput,
+  AutomationRunListDocument
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => {
+    // Loaded on first use, like the run list itself.
+    let {
+      AUTOMATION_RUN_LIST_AUTOMATION_PARAM,
+      AUTOMATION_RUN_LIST_PAGE_PARAM,
+      AUTOMATION_RUN_LIST_LIMIT_PARAM,
+      AUTOMATION_RUN_LIST_RUN_PARAM,
+    } = await import('./automation-run-list.ts');
+    let search = new URL(request.url).searchParams;
+    return {
+      automation: search.get(AUTOMATION_RUN_LIST_AUTOMATION_PARAM),
+      page: search.get(AUTOMATION_RUN_LIST_PAGE_PARAM),
+      limit: search.get(AUTOMATION_RUN_LIST_LIMIT_PARAM),
+      run: search.get(AUTOMATION_RUN_LIST_RUN_PARAM),
+    };
+  },
+  encode: (document, { requestContext }) =>
+    automationViewResponse(document, requestContext),
+};
+
+// A run route's JSON:API document, at 200.
+function runRouteResponse(
+  data: { type: string; id: string; attributes: unknown },
+  requestContext: RequestContext,
+): Response {
+  return createResponse({
+    body: JSON.stringify({ data }),
+    init: {
+      status: 200,
+      headers: { 'content-type': SupportedMimeType.JSONAPI },
+    },
+    requestContext,
+  });
+}
+
+// The run log route's codec: the lines the run's tab sent, and the run's
+// token, which no stored line may carry. A body declared larger than a run's
+// log request may be isn't read: the procedure refuses it on its declared
+// size.
+const runLogCodec: RealmCodec<AppendScriptRunLogInput, ScriptRunLogAppended> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => {
+    let declaredBytes = Number(request.headers.get('content-length'));
+    let token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
+    return {
+      declaredBytes,
+      text:
+        declaredBytes > RUN_LOG_MAX_REQUEST_BYTES
+          ? undefined
+          : await request.text(),
+      secrets: token ? [token] : [],
+    };
+  },
+  encode: ({ runId, stored, dropped }, { requestContext }) =>
+    runRouteResponse(
+      { type: 'run-log', id: runId, attributes: { stored, dropped } },
+      requestContext,
+    ),
+};
+
+const runAdmissionCodec: RealmCodec<Record<string, never>, RunAdmitted> = {
+  target: (request) => ({ url: request.url }),
+  input: async () => ({}),
+  encode: ({ runId, answer }, { requestContext }) =>
+    runRouteResponse(
+      { type: 'run-admission', id: runId, attributes: answer },
+      requestContext,
+    ),
+};
+
+const runStateCodec: RealmCodec<Record<string, never>, { runId: string }> = {
+  target: (request) => ({ url: request.url }),
+  input: async () => ({}),
+  encode: ({ runId }, { requestContext }) =>
+    runRouteResponse(
+      { type: 'automation-run', id: runId, attributes: { state: 'running' } },
+      requestContext,
+    ),
+};
+
+const runCommitCodec: RealmCodec<
+  Record<string, never>,
+  { runId: string; files: string[]; removed: string[] }
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async () => ({}),
+  encode: ({ runId, files, removed }, { requestContext }) =>
+    runRouteResponse(
+      { type: 'run-commit', id: runId, attributes: { files, removed } },
+      requestContext,
+    ),
+};
+
+const runCommitCheckCodec: RealmCodec<
+  Record<string, never>,
+  { runId: string; files: string[] }
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async () => ({}),
+  encode: ({ runId, files }, { requestContext }) =>
+    runRouteResponse(
+      { type: 'run-commit-check', id: runId, attributes: { files } },
+      requestContext,
+    ),
+};
+
+// The key approvals follow's codec: the body the worker sent, empty after a
+// from-scratch pass. The follow has started when it answers, 202 with no
+// body.
+const followAutomationKeyApprovalsCodec: RealmCodec<
+  FollowAutomationKeyApprovalsInput,
+  void
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ body: (await request.text()).trim() }),
+  encode: (_result, { requestContext }) =>
+    createResponse({ body: null, init: { status: 202 }, requestContext }),
+};
+
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
 // index as it stands. `?touchedBy=<client request id>&waitMs=<n>` asks for
-// the report on that one write; a `waitMs` that isn't a whole number reaches
+// the report on that one write, and `touchedBy` repeated asks for the report
+// on each of those writes (so over the route a list of one is the one-write
+// report); a `waitMs` that isn't a whole number reaches
 // the procedure as one it refuses. The stored error documents lose their stacks for a
 // caller the realm withholds them from (`Disclosure.withholdStacks`), as a
 // 200 that reports them.
@@ -4441,12 +4603,16 @@ const indexingErrorsCodec: RealmCodec<
   target: (request) => ({ url: request.url }),
   input: async (request) => {
     let search = new URL(request.url).searchParams;
-    let touchedBy = search.get('touchedBy');
+    let touchedBy = search.getAll('touchedBy');
     let waitMs = search.get('waitMs');
     return {
       url: request.url,
       skipIndexWait: skipsIndexWait(request),
-      ...(touchedBy !== null ? { touchedBy } : {}),
+      ...(touchedBy.length === 1
+        ? { touchedBy: touchedBy[0] }
+        : touchedBy.length > 1
+          ? { touchedBy }
+          : {}),
       ...(waitMs !== null
         ? { waitMs: /^\d+$/.test(waitMs) ? Number(waitMs) : NaN }
         : {}),
@@ -4497,6 +4663,43 @@ const definitionCodec: RealmCodec<ReadDefinitionInput, DefinitionRead> = {
     }
     return createResponse({
       body: JSON.stringify(definitionDocument(read.definition), null, 2),
+      init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+      requestContext,
+    });
+  },
+};
+
+// The module definitions route's codec around `readModuleDefinitions`: the
+// module is named by the `module` query parameter, as on the definition route.
+// No such module is the realm's 404, and a module not rendered in time a 503
+// that says when to retry.
+const moduleDefinitionsCodec: RealmCodec<
+  ReadModuleDefinitionsInput,
+  ModuleDefinitionsRead
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ module: codeRefNamedBy(request).module }),
+  encode: (read, { request, requestContext }) => {
+    if (!read) {
+      return notFound(
+        request,
+        requestContext,
+        `${codeRefNamedBy(request).module} is not a module`,
+      );
+    }
+    if (read.kind === 'not-ready') {
+      let error = new CardError(read.detail, {
+        status: 503,
+        title: read.title,
+        id: request.url,
+      });
+      if (read.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: read.retryAfterSeconds };
+      }
+      return responseWithError(error, requestContext);
+    }
+    return createResponse({
+      body: JSON.stringify(moduleDefinitionsDocument(read), null, 2),
       init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
       requestContext,
     });
@@ -4879,6 +5082,8 @@ export type DispatchDescription =
       headAsksRead?: RouteOptions['headAsksRead'];
       settlesWriteLane?: true;
       admitsOnlyModuleWriters?: true;
+      vouchesSession?: true;
+      admitsOnlyRuns?: RouteOptions['admitsOnlyRuns'];
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -5949,6 +6154,11 @@ export class Realm {
         SupportedMimeType.JSONAPI,
         this.serve(readDefinition, definitionCodec),
       )
+      .get(
+        '/_module-definitions',
+        SupportedMimeType.JSONAPI,
+        this.serve(readModuleDefinitions, moduleDefinitionsCodec),
+      )
       // The realm's validated host routes, which answer for the whole realm
       // at once (see `HOST_ROUTES_READ`).
       .get(
@@ -6023,12 +6233,7 @@ export class Realm {
       .get(
         '/_automation-status',
         SupportedMimeType.JSON,
-        this.automationStatus.bind(this),
-        {
-          name: 'automation-status.read',
-          level: 'read',
-          posture: AUTOMATION_VIEW_ROUTE,
-        },
+        this.serve(automationStatus, automationStatusCodec),
       )
       // Every automation in the realm, with its state, next run, payer, cap,
       // spend this month and last result, for the realm config's Automations
@@ -6038,12 +6243,7 @@ export class Realm {
       .get(
         '/_automations',
         SupportedMimeType.JSON,
-        this.automationList.bind(this),
-        {
-          name: 'automations.read',
-          level: 'read',
-          posture: AUTOMATION_VIEW_ROUTE,
-        },
+        this.serve(automationList, automationViewCodec()),
       )
       // The switched-on automations in other realms whose runs read this
       // realm, for the realm config's Automations section. A caller who isn't
@@ -6052,12 +6252,7 @@ export class Realm {
       .get(
         '/_automations-reading',
         SupportedMimeType.JSON,
-        this.automationReaderList.bind(this),
-        {
-          name: 'automations-reading.read',
-          level: 'read',
-          posture: AUTOMATION_VIEW_ROUTE,
-        },
+        this.serve(automationReaderList, automationViewCodec()),
       )
       // An automation's runs, newest first, a page at a time, for the
       // Automation card's isolated view. A caller who isn't a direct writer,
@@ -6066,12 +6261,7 @@ export class Realm {
       .get(
         '/_automation-runs',
         SupportedMimeType.JSON,
-        this.automationRunList.bind(this),
-        {
-          name: 'automation-runs.read',
-          level: 'read',
-          posture: AUTOMATION_VIEW_ROUTE,
-        },
+        this.serve(automationRunList, automationRunListCodec),
       )
       // One run of an automation as a read-only AutomationRun card, for
       // the realm's direct writers; anyone else is told there is no such
@@ -6090,12 +6280,7 @@ export class Realm {
       .get(
         '/_automation-webhooks',
         SupportedMimeType.JSON,
-        this.automationWebhooks.bind(this),
-        {
-          name: 'automation-webhooks.read',
-          level: 'read',
-          posture: AUTOMATION_VIEW_ROUTE,
-        },
+        this.serve(automationWebhooks, automationViewCodec()),
       )
       .get(
         READINESS_CHECK_PATH,
@@ -6124,24 +6309,14 @@ export class Realm {
       .post(
         RUN_COMMIT_PATH,
         SupportedMimeType.JSONAPI,
-        this.commitRunOverlay.bind(this),
-        {
-          name: 'run.commit',
-          level: 'write',
-          posture: { ...ACL_ONLY, takesRunWrites: true },
-        },
+        this.serve(commitRunOverlay, runCommitCodec),
       )
       // Whether the realm would commit a run's files now, asked of every
       // realm a run writes before any of them commits. It writes nothing.
       .post(
         RUN_COMMIT_CHECK_PATH,
         SupportedMimeType.JSONAPI,
-        this.checkRunCommit.bind(this),
-        {
-          name: 'run-commit.check',
-          level: 'write',
-          posture: { ...ACL_ONLY, takesRunWrites: true },
-        },
+        this.serve(checkRunCommit, runCommitCheckCodec),
       )
       // An automation run's admission of the operations its automation
       // declares, asked by the worker with the run's token before the script
@@ -6150,8 +6325,7 @@ export class Realm {
       .get(
         RUN_ADMISSION_PATH,
         SupportedMimeType.JSONAPI,
-        this.admitRunOperations.bind(this),
-        { name: 'run-operations.admit', level: 'read', posture: ACL_ONLY },
+        this.serve(admitRunOperations, runAdmissionCodec),
       )
       // An automation run's script lines: its console, activity, milestones
       // and uncaught error, which the run's tab sends as they happen. They go
@@ -6159,12 +6333,7 @@ export class Realm {
       .post(
         RUN_LOG_PATH,
         SupportedMimeType.JSONAPI,
-        this.appendScriptRunLog.bind(this),
-        {
-          name: 'run-log.append',
-          level: 'write',
-          posture: { ...ACL_ONLY, takesRunWrites: true },
-        },
+        this.serve(appendScriptRunLog, runLogCodec),
       )
       // Whether an automation run is still running, which the run's tab asks
       // while its script runs. `Realm.handleAutomation` admits the call only
@@ -6174,8 +6343,7 @@ export class Realm {
       .get(
         RUN_STATE_PATH,
         SupportedMimeType.JSONAPI,
-        this.runState.bind(this),
-        { name: 'run-state.read', level: 'read', posture: ACL_ONLY },
+        this.serve(runState, runStateCodec),
       )
       // The worker's request, after an index pass over this realm, to check
       // its automations' key approvals in full. Answered on the realm ACL
@@ -6183,12 +6351,10 @@ export class Realm {
       .post(
         FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
         SupportedMimeType.JSONAPI,
-        this.followAutomationKeyApprovalsOnRequest.bind(this),
-        {
-          name: 'automation-key-approvals.follow',
-          level: 'write',
-          posture: ACL_ONLY,
-        },
+        this.serve(
+          followAutomationKeyApprovalsOnRequest,
+          followAutomationKeyApprovalsCodec,
+        ),
       )
       // The operations envelope, under the media type that carries its
       // extension and under the plain JSON:API one it extends. Both reach the
@@ -13326,6 +13492,12 @@ export class Realm {
       },
       settleWriteLane: (requestContext) =>
         this.#settleWriteLane(requestContext, via.anonymous),
+      vouchSession: async (requestContext) => {
+        let principal = await this.#sessionPrincipal(requestContext);
+        if (principal) {
+          this.#record(requestContext, { principal });
+        }
+      },
       refusalUnderPolicy: (url, dispatch, level, requestContext) =>
         this.#refusalUnderPolicy(url, dispatch, level, requestContext),
       indexUnavailable: (requestContext) => {
@@ -18974,88 +19146,15 @@ export class Realm {
     };
   }
 
-  // Commits a run's overlay to the realm as one all-or-nothing batch (ADR
-  // 027 §1.4): every file the attempt staged lands, or none does, under one
-  // write lock and one index pass that the commit doesn't wait for. A file
-  // whose text matches the stored file's changes nothing and causes no
-  // indexing.
-  //
-  // Only the run's own call, carrying its token, commits, and it was
-  // admitted as the run's identity under their current permissions. Inside
-  // the batch's write lock, before anything is staged, the commit checks
-  // again what staging checked: the identity is still a direct writer of the
-  // realm (ADR 026 §1.5), so someone who lost direct write but keeps a policy
-  // grant can't write through it; the files are within the run's `writes`
-  // cap; and none is refused by `#runFileRefusal`, which staging also asks:
-  // none is at a reserved path, `realm.json`, the realm's policy card, a
-  // RealmPolicy card or an automation card (ADR 026 §1.4), and none would be
-  // a file where the realm holds a directory, or under a path it holds as a
-  // file. Paths are realm-local, so every file is in the run's realm, and the
-  // batch is built from staged files alone, so it carries no `callApi` entry.
-  //
-  // Then it claims the commit on the run's row, which succeeds only while the
-  // run is running, owned by this attempt, has never claimed one, and its
-  // overlay still holds exactly the files read. Staging refuses a run whose
-  // commit is claimed, so those are the files the batch sends, and a run
-  // commits at most once however many times it is retried. A batch that
-  // refuses an entry writes nothing, and its claim is released. A batch that
-  // fails while writing (a file system error) may have written some files,
-  // so its claim stays, unrecorded, and the run finishes as an error. Once
-  // the batch lands, the run row records it, the files committed are added to
-  // the run's `writes`, and the overlay is discarded. Asking again after the
-  // batch landed answers the same success.
-  private async appendScriptRunLog(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let answer = (status: number, body: unknown) =>
-      createResponse({
-        body: JSON.stringify(body),
-        init: {
-          status,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
-      });
-    let refuse = (status: number, code: string, detail: string) =>
-      answer(status, { errors: [{ status: String(status), code, detail }] });
-    let call = requestContext.automationRun;
-    if (!call || !call.ownRealm) {
-      return refuse(
-        403,
-        'not-a-run',
-        "Only an automation run writes its log, in the run's own realm",
-      );
-    }
-    let declared = Number(request.headers.get('content-length'));
-    if (declared > RUN_LOG_MAX_REQUEST_BYTES) {
-      return refuse(
-        413,
-        'too-large',
-        `A run's log request carries at most ${RUN_LOG_MAX_REQUEST_BYTES} bytes`,
-      );
-    }
-    let text = await request.text();
-    if (text.length > RUN_LOG_MAX_REQUEST_BYTES) {
-      return refuse(
-        413,
-        'too-large',
-        `A run's log request carries at most ${RUN_LOG_MAX_REQUEST_BYTES} bytes`,
-      );
-    }
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      return refuse(400, 'invalid-body', 'The body is not JSON');
-    }
-    let parsed = scriptRunLogLines(body);
-    if (!parsed.ok) {
-      return refuse(400, 'invalid-body', parsed.error);
-    }
-    let token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
-    let result = await appendRunLog(this.#dbAdapter, call.runId, parsed.lines, {
-      secrets: token ? [token] : [],
+  // Appends a run's script lines to its log (see `appendScriptRunLog`), none
+  // of them carrying any of `secrets`.
+  async #appendScriptRunLog(
+    call: AutomationRunCall,
+    lines: RunLogLine[],
+    secrets: string[],
+  ): Promise<{ stored: number; dropped: number }> {
+    let result = await appendRunLog(this.#dbAdapter, call.runId, lines, {
+      secrets,
       attempt: call.attempt,
     });
     // One event for each request that records a milestone or a task. The
@@ -19067,13 +19166,7 @@ export class Realm {
       // is a report the run doesn't depend on.
       void this.reportRunChange(call.runId);
     }
-    return answer(200, {
-      data: {
-        type: 'run-log',
-        id: call.runId,
-        attributes: { stored: result.stored, dropped: result.dropped },
-      },
-    });
+    return { stored: result.stored, dropped: result.dropped };
   }
 
   // Checks each operation the run's automation declares as the run's
@@ -19086,45 +19179,17 @@ export class Realm {
   // owns, an interactive binding or such an approval. The operations checked
   // are those the attempt recorded with that version. A refused credential
   // that ends the run is recorded on its row.
-  private async admitRunOperations(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let respond = (status: number, body: unknown) =>
-      createResponse({
-        body: JSON.stringify(body),
-        init: {
-          status,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
-      });
-    let call = requestContext.automationRun;
-    if (!call || !call.ownRealm) {
-      return respond(403, {
-        errors: [
-          {
-            status: '403',
-            code: 'not-a-run',
-            title: 'Forbidden',
-            detail:
-              "Only an automation run is admitted, in the run's own realm",
-          },
-        ],
-      });
-    }
-    let answer = (attributes: RunAdmissionAnswer) =>
-      respond(200, {
-        data: { type: 'run-admission', id: call.runId, attributes },
-      });
+  async #admitRunOperations(
+    call: AutomationRunCall,
+  ): Promise<RunAdmissionAnswer> {
     let admit = this.#callApi?.admitAutomation;
     if (!admit) {
-      return answer({
+      return {
         refusal: {
           code: 'run-admission-unavailable',
           detail: "This realm can't check an automation's operations",
         },
-      });
+      };
     }
     let limits = await readRunLimits({
       dbAdapter: this.#dbAdapter,
@@ -19133,9 +19198,9 @@ export class Realm {
       automationId: call.automationId,
     });
     if (!limits.ok) {
-      return answer({
+      return {
         refusal: { code: 'not-an-automation', detail: limits.message },
-      });
+      };
     }
     // The operations the attempt read, with the version it read: an edit
     // landing after the attempt's read neither adds an operation the run
@@ -19164,9 +19229,9 @@ export class Realm {
       },
     );
     if (refusal) {
-      return answer({ refusal });
+      return { refusal };
     }
-    return answer({ refusal: null, operations: operations.length });
+    return { refusal: null, operations: operations.length };
   }
 
   // Checks each operation the automation declares for the key approvals a
@@ -19463,41 +19528,26 @@ export class Realm {
     }
   }
 
-  private async followAutomationKeyApprovalsOnRequest(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let body = (await request.text()).trim();
-    if (body) {
-      let touched = parseFollowAutomationKeyApprovalsRequest(body);
-      if (!touched) {
-        return badRequest({
-          message: `the body of ${FOLLOW_AUTOMATION_KEY_APPROVALS_PATH} names no automations as { automationIds: string[] (at least one), reportChanges?: boolean }`,
-          requestContext,
-        });
-      }
-      // Held in `#automationFollowsAfterPass` from here, so
-      // `incrementalIndexing()` waits for it; it never rejects.
+  // Starts the follow a worker's index pass asks for (see
+  // `followAutomationKeyApprovalsOnRequest`): of the automations it touched,
+  // or of every one after a from-scratch pass. Either is held in
+  // `#automationFollowsAfterPass`, so `incrementalIndexing()` waits for it;
+  // it never rejects.
+  #startKeyApprovalFollow(
+    touched: FollowAutomationKeyApprovalsRequest | undefined,
+  ): void {
+    if (touched) {
       void this.followAutomationKeyApprovalsAfterWorkerPass(
         touched.automationIds,
         { reportChanges: touched.reportChanges !== false },
       );
-      return createResponse({
-        body: null,
-        init: { status: 202 },
-        requestContext,
-      });
+      return;
     }
     let tracked = this.followAutomationKeyApprovalsAfterFromScratchPass();
     this.#automationFollowsAfterPass.add(tracked);
     void tracked.finally(() =>
       this.#automationFollowsAfterPass.delete(tracked),
     );
-    return createResponse({
-      body: null,
-      init: { status: 202 },
-      requestContext,
-    });
   }
 
   // The automation's version with `payer` as its payer, its card read as
@@ -19619,177 +19669,116 @@ export class Realm {
     return null;
   }
 
-  // Answers a run's own call that the run is running: the admission in
-  // `Realm.handleAutomation` has already checked its row.
-  private async runState(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let call = requestContext.automationRun;
-    let ok = Boolean(call && call.ownRealm);
-    return createResponse({
-      body: JSON.stringify(
-        ok
-          ? {
-              data: {
-                type: 'automation-run',
-                id: call!.runId,
-                attributes: { state: 'running' },
-              },
-            }
-          : {
-              errors: [
-                {
-                  status: '403',
-                  code: 'not-a-run',
-                  detail:
-                    "Only an automation run asks whether it is running, in the run's own realm",
-                },
-              ],
-            },
-      ),
-      init: {
-        status: ok ? 200 : 403,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
-  }
-
   // Commits a run's overlay, and logs on the run what the commit did.
-  private async commitRunOverlay(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let run = requestContext.automationRun;
+  async #commitRunOverlayLogged(
+    run: AutomationRunCall,
+  ): Promise<RunCommitOutcome> {
     let startedAt = Date.now();
     // Another realm the run writes names itself in its log lines; the
     // automation's own realm, which every other line is about, doesn't.
-    let named = run && !run.ownRealm ? { realm: this.url } : {};
-    let where = run && !run.ownRealm ? ` in ${this.url}` : '';
+    let named = !run.ownRealm ? { realm: this.url } : {};
+    let where = !run.ownRealm ? ` in ${this.url}` : '';
     // A repeat of a commit that already landed answers as it did, and its
     // line is already in the log.
-    let repeat =
-      run && !run.readOnly
-        ? run.ownRealm
-          ? Boolean(
-              (await getAutomationRun(this.#dbAdapter, run.runId))?.committedAt,
-            )
-          : await runRealmCommitted(this.#dbAdapter, run.runId, this.url)
-        : false;
-    let response: Response;
+    let repeat = run.ownRealm
+      ? Boolean(
+          (await getAutomationRun(this.#dbAdapter, run.runId))?.committedAt,
+        )
+      : await runRealmCommitted(this.#dbAdapter, run.runId, this.url);
+    let outcome: RunCommitOutcome;
     try {
-      response = await this.#commitRunOverlay(request, requestContext);
+      outcome = await this.#commitRunOverlay(run);
     } catch (err: unknown) {
-      if (run && !run.readOnly) {
-        await logRunPlatformLine(this.#dbAdapter, run.runId, {
-          kind: 'commit',
-          level: 'error',
-          message: `The commit${where} failed while writing, so some files may have been saved: ${err instanceof Error ? err.message : String(err)}`,
-          data: { ...named, ms: Date.now() - startedAt },
-        });
-      }
+      await logRunPlatformLine(this.#dbAdapter, run.runId, {
+        kind: 'commit',
+        level: 'error',
+        message: `The commit${where} failed while writing, so some files may have been saved: ${err instanceof Error ? err.message : String(err)}`,
+        data: { ...named, ms: Date.now() - startedAt },
+      });
       throw err;
     }
-    if (run && !run.readOnly && !repeat) {
-      let body = (await response
-        .clone()
-        .json()
-        .catch(() => undefined)) as
-        | {
-            data?: { attributes?: { files?: string[]; removed?: string[] } };
-            errors?: { code?: string; detail?: string }[];
-          }
-        | undefined;
-      let ms = Date.now() - startedAt;
-      if (response.ok) {
-        let files = body?.data?.attributes?.files ?? [];
-        let removed = body?.data?.attributes?.removed ?? [];
-        let count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
-        let saved =
-          files.length === 0
-            ? `The commit${where} saved no files`
-            : `The commit${where} saved ${count(files.length)}: ${files.join(', ')}`;
-        await logRunPlatformLine(this.#dbAdapter, run.runId, {
-          kind: 'commit',
-          level: 'info',
-          message:
-            removed.length === 0
-              ? saved
-              : `${saved}, and removed ${count(removed.length)}: ${removed.join(', ')}`,
-          data: {
-            ...named,
-            status: response.status,
-            files: files.length,
-            paths: files,
-            ...(removed.length > 0 ? { removedPaths: removed } : {}),
-            ms,
-          },
-        });
-      } else {
-        let error = body?.errors?.[0];
-        await logRunPlatformLine(this.#dbAdapter, run.runId, {
-          kind: 'commit',
-          level: 'error',
-          message: `The commit${where} was refused (${error?.code ?? response.status}): ${error?.detail ?? response.statusText}`,
-          data: {
-            ...named,
-            status: response.status,
-            ...(error?.code ? { code: error.code } : {}),
-            ms,
-          },
-        });
-      }
+    if (repeat) {
+      return outcome;
     }
-    return response;
+    let ms = Date.now() - startedAt;
+    if ('refused' in outcome) {
+      let { status, code, detail } = outcome.refused;
+      await logRunPlatformLine(this.#dbAdapter, run.runId, {
+        kind: 'commit',
+        level: 'error',
+        message: `The commit${where} was refused (${code}): ${detail}`,
+        data: { ...named, status, code, ms },
+      });
+      return outcome;
+    }
+    let { files, removed } = outcome;
+    let count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+    let saved =
+      files.length === 0
+        ? `The commit${where} saved no files`
+        : `The commit${where} saved ${count(files.length)}: ${files.join(', ')}`;
+    await logRunPlatformLine(this.#dbAdapter, run.runId, {
+      kind: 'commit',
+      level: 'info',
+      message:
+        removed.length === 0
+          ? saved
+          : `${saved}, and removed ${count(removed.length)}: ${removed.join(', ')}`,
+      data: {
+        ...named,
+        status: 200,
+        files: files.length,
+        paths: files,
+        ...(removed.length > 0 ? { removedPaths: removed } : {}),
+        ms,
+      },
+    });
+    return outcome;
   }
 
-  async #commitRunOverlay(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
+  // Commits a run's overlay to the realm as one all-or-nothing batch (ADR
+  // 027 §1.4): every file the attempt staged lands, or none does, under one
+  // write lock and one index pass that the commit doesn't wait for. A file
+  // whose text matches the stored file's changes nothing and causes no
+  // indexing.
+  //
+  // Only the run's own call, carrying its token, commits, and it was
+  // admitted as the run's identity under their current permissions. Inside
+  // the batch's write lock, before anything is staged, the commit checks
+  // again what staging checked: the identity is still a direct writer of the
+  // realm (ADR 026 §1.5), so someone who lost direct write but keeps a policy
+  // grant can't write through it; the files are within the run's `writes`
+  // cap; and none is refused by `#runFileRefusal`, which staging also asks:
+  // none is at a reserved path, `realm.json`, the realm's policy card, a
+  // RealmPolicy card or an automation card (ADR 026 §1.4), and none would be
+  // a file where the realm holds a directory, or under a path it holds as a
+  // file. Paths are realm-local, so every file is in the run's realm, and the
+  // batch is built from staged files alone, so it carries no `callApi` entry.
+  //
+  // Then it claims the commit on the run's row, which succeeds only while the
+  // run is running, owned by this attempt, has never claimed one, and its
+  // overlay still holds exactly the files read. Staging refuses a run whose
+  // commit is claimed, so those are the files the batch sends, and a run
+  // commits at most once however many times it is retried. A batch that
+  // refuses an entry writes nothing, and its claim is released. A batch that
+  // fails while writing (a file system error) may have written some files,
+  // so its claim stays, unrecorded, and the run finishes as an error. Once
+  // the batch lands, the run row records it, the files committed are added to
+  // the run's `writes`, and the overlay is discarded. Asking again after the
+  // batch landed answers the same success.
+  async #commitRunOverlay(call: AutomationRunCall): Promise<RunCommitOutcome> {
     let refuse = (
       status: number,
       code: string,
       title: string,
       detail: string,
-    ) =>
-      createResponse({
-        body: JSON.stringify({
-          errors: [{ status: String(status), code, title, detail }],
-        }),
-        init: {
-          status,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
-      });
+    ): RunCommitOutcome => ({ refused: { status, code, title, detail } });
     // `files` are the paths the commit saved, and `removed` the paths it
     // removed.
-    let committed = (files: string[], removed: string[] = []) =>
-      createResponse({
-        body: JSON.stringify({
-          data: {
-            type: 'run-commit',
-            id: runId,
-            attributes: { files, removed },
-          },
-        }),
-        init: {
-          status: 200,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
-      });
-    let call = requestContext.automationRun;
-    if (!call || call.readOnly) {
-      return refuse(
-        403,
-        'not-a-run',
-        'Forbidden',
-        "Only an automation run commits its overlay, in the run's own realm or in another realm the run writes",
-      );
-    }
+    let committed = (
+      files: string[],
+      removed: string[] = [],
+    ): RunCommitOutcome => ({ files, removed });
     let { runId, attempt, actsAs, ownRealm } = call;
     let key: RunOverlayKey = {
       runId,
@@ -20071,33 +20060,9 @@ export class Realm {
   // every realm it commits in before any of them commits, so a realm that
   // would refuse stops the run before any realm saves. The commit asks the
   // same questions again inside its write lock.
-  private async checkRunCommit(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let respond = (status: number, body: unknown) =>
-      createResponse({
-        body: JSON.stringify(body),
-        init: {
-          status,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
-      });
-    let call = requestContext.automationRun;
-    if (!call || call.readOnly) {
-      return respond(403, {
-        errors: [
-          {
-            status: '403',
-            code: 'not-a-run',
-            title: 'Forbidden',
-            detail:
-              "Only an automation run checks its commit, in the run's own realm or in another realm the run writes",
-          },
-        ],
-      });
-    }
+  async #checkRunCommit(
+    call: AutomationRunCall,
+  ): Promise<RunCommitCheckOutcome> {
     let key: RunOverlayKey = {
       runId: call.runId,
       attempt: call.attempt,
@@ -20110,24 +20075,10 @@ export class Realm {
       await countRunOverlayFiles(this.#dbAdapter, key),
     );
     if (refused) {
-      return respond(refused.status, {
-        errors: [
-          {
-            status: String(refused.status),
-            code: refused.code,
-            title: refused.title,
-            detail: refused.detail,
-          },
-        ],
-      });
+      let { status, code, title, detail } = refused;
+      return { refused: { status, code, title, detail } };
     }
-    return respond(200, {
-      data: {
-        type: 'run-commit-check',
-        id: call.runId,
-        attributes: { files: files.map(({ path }) => path) },
-      },
-    });
+    return { files: files.map(({ path }) => path) };
   }
 
   // Why a run's commit refuses to write the file at `path`, for a reason that
@@ -26761,8 +26712,8 @@ export class Realm {
         return key ? await this.#runHasStaged(key) : false;
       },
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
-      writeIndexOutcome: (clientRequestId, waitMs) =>
-        awaitWriteIndexed(this.#dbAdapter, this.url, clientRequestId, {
+      writeIndexOutcomes: (clientRequestIds, waitMs) =>
+        awaitWritesIndexed(this.#dbAdapter, this.url, clientRequestIds, {
           timeoutMs: waitMs,
         }),
       indexingErrorRows: (urls) => this.#indexingErrorRows(urls),
@@ -26781,12 +26732,117 @@ export class Realm {
         });
         return answer.status === 200 ? answer.document : undefined;
       },
-      sessionRevoked: (user, issuedAt) =>
-        isSessionRevoked(this.#dbAdapter, user, issuedAt),
+      automationStatus: async ({ viewer, automation, keyApprovals }) => {
+        // Loaded on first use: only a realm server answers it with a row,
+        // and the schedule code it reads stays out of every bundle that
+        // imports the realm.
+        let { answerAutomationStatus, automationRef } =
+          await import('./automation-status.ts');
+        return await answerAutomationStatus({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          virtualNetwork: this.#virtualNetwork,
+          automationTypeKey: internalKeyFor(
+            automationRef,
+            undefined,
+            this.#virtualNetwork,
+          ),
+          viewer,
+          automation,
+          readInstance: (url) =>
+            this.#realmIndexQueryEngine.instanceSource(url),
+          ...(keyApprovals
+            ? {
+                checkKeyApprovals: (args: {
+                  automationId: string;
+                  declaration: AutomationDeclaration;
+                  payer: string;
+                }) => this.checkAutomationKeyApprovals(args),
+              }
+            : {}),
+          credentialNotices: this.#callApi?.automationCredentialNotices,
+        });
+      },
+      automationList: async (viewer) => {
+        // Loaded on first use, like `automation-status.ts`: only a realm
+        // server has the automations' rows to list.
+        let [{ answerAutomationList }, { automationRef }] = await Promise.all([
+          import('./automation-list.ts'),
+          import('./automation-status.ts'),
+        ]);
+        return await answerAutomationList({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          virtualNetwork: this.#virtualNetwork,
+          automationTypeKey: internalKeyFor(
+            automationRef,
+            undefined,
+            this.#virtualNetwork,
+          ),
+          viewer,
+          listInstances: (typeKey) =>
+            this.#realmIndexQueryEngine.instanceSourcesOfType(typeKey),
+          credentialNotices: this.#callApi?.automationCredentialNotices,
+        });
+      },
+      automationReaderList: async (viewer) => {
+        // Loaded on first use: only a realm server has the automations' rows.
+        let { answerAutomationReaderList } =
+          await import('./automation-reader-list.ts');
+        return await answerAutomationReaderList({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          virtualNetwork: this.#virtualNetwork,
+          viewer,
+        });
+      },
+      automationRunList: async ({ viewer, automation, page, limit, run }) => {
+        // Loaded on first use, like `automation-status.ts`: only a realm
+        // server has the runs to list.
+        let { answerAutomationRunList } =
+          await import('./automation-run-list.ts');
+        return await answerAutomationRunList({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          virtualNetwork: this.#virtualNetwork,
+          viewer,
+          automation,
+          page,
+          limit,
+          run,
+        });
+      },
+      automationWebhooks: async (viewer) => {
+        // Loaded on first use, like `automation-status.ts`: only a realm
+        // server has the webhooks to list.
+        let { answerAutomationWebhooks } =
+          await import('./automation-webhooks.ts');
+        return await answerAutomationWebhooks({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          viewer,
+        });
+      },
+      appendScriptRunLog: (run, lines, secrets) =>
+        this.#appendScriptRunLog(run, lines, secrets),
+      admitRunOperations: (run) => this.#admitRunOperations(run),
+      commitRunOverlay: (run) => this.#commitRunOverlayLogged(run),
+      checkRunCommit: (run) => this.#checkRunCommit(run),
+      startKeyApprovalFollow: (touched) =>
+        this.#startKeyApprovalFollow(touched),
       cachedDefinitionEntry: (codeRef) =>
         this.#definitionLookup.lookupCachedDefinitionEntry(codeRef),
       definitionEntry: (codeRef) =>
         this.#requestDefinitionLookup.lookupDefinitionEntry(codeRef),
+      cachedModuleDefinitions: (module) =>
+        this.#definitionLookup.lookupCachedModuleEntry(module),
+      moduleDefinitions: (module) =>
+        requestModuleDefinitions(this.#definitionLookup, module),
       stagedFile: async (run, path) => {
         let key = overlay(run);
         return key
@@ -28105,234 +28161,6 @@ export class Realm {
       },
       requestContext,
     });
-  }
-
-  private async automationWebhooks(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // Loaded on first use, like `automation-status.ts`: only a realm server
-    // has the webhooks to list.
-    let { answerAutomationWebhooks } = await import('./automation-webhooks.ts');
-    let answer = await answerAutomationWebhooks({
-      dbAdapter: this.#dbAdapter,
-      realmURL: new URL(this.url),
-      matrixServerName: this.#matrixClient.serverName,
-      viewer: await this.#statusViewer(requestContext),
-    });
-    return createResponse({
-      body: JSON.stringify(answer.document),
-      init: {
-        headers: {
-          'content-type': SupportedMimeType.JSON,
-          // Webhooks come and go, and permission rows change, without the
-          // realm hearing of it.
-          'cache-control': 'no-store',
-        },
-      },
-      requestContext,
-    });
-  }
-
-  private async automationReaderList(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // Loaded on first use: only a realm server has the automations' rows.
-    let { answerAutomationReaderList } =
-      await import('./automation-reader-list.ts');
-    let answer = await answerAutomationReaderList({
-      dbAdapter: this.#dbAdapter,
-      realmURL: new URL(this.url),
-      matrixServerName: this.#matrixClient.serverName,
-      virtualNetwork: this.#virtualNetwork,
-      viewer: await this.#statusViewer(requestContext),
-    });
-    return createResponse({
-      body: JSON.stringify(answer.document),
-      init: {
-        headers: {
-          'content-type': SupportedMimeType.JSON,
-          // Rows change with every run, pause and resume.
-          'cache-control': 'no-store',
-        },
-      },
-      requestContext,
-    });
-  }
-
-  private async automationList(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // Loaded on first use, like `automation-status.ts`: only a realm server
-    // has the automations' rows to list.
-    let [{ answerAutomationList }, { automationRef }] = await Promise.all([
-      import('./automation-list.ts'),
-      import('./automation-status.ts'),
-    ]);
-    let answer = await answerAutomationList({
-      dbAdapter: this.#dbAdapter,
-      realmURL: new URL(this.url),
-      matrixServerName: this.#matrixClient.serverName,
-      virtualNetwork: this.#virtualNetwork,
-      automationTypeKey: internalKeyFor(
-        automationRef,
-        undefined,
-        this.#virtualNetwork,
-      ),
-      viewer: await this.#statusViewer(requestContext),
-      listInstances: (typeKey) =>
-        this.#realmIndexQueryEngine.instanceSourcesOfType(typeKey),
-      credentialNotices: this.#callApi?.automationCredentialNotices,
-    });
-    return createResponse({
-      body: JSON.stringify(answer.document),
-      init: {
-        headers: {
-          'content-type': SupportedMimeType.JSON,
-          // Rows change with every run, pause and resume, and cards come and
-          // go with the index.
-          'cache-control': 'no-store',
-        },
-      },
-      requestContext,
-    });
-  }
-
-  private async automationRunList(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // Loaded on first use, like `automation-status.ts`: only a realm server
-    // has the runs to list.
-    let {
-      answerAutomationRunList,
-      AUTOMATION_RUN_LIST_AUTOMATION_PARAM,
-      AUTOMATION_RUN_LIST_PAGE_PARAM,
-      AUTOMATION_RUN_LIST_LIMIT_PARAM,
-      AUTOMATION_RUN_LIST_RUN_PARAM,
-    } = await import('./automation-run-list.ts');
-    let params = new URL(request.url).searchParams;
-    let answer = await answerAutomationRunList({
-      dbAdapter: this.#dbAdapter,
-      realmURL: new URL(this.url),
-      matrixServerName: this.#matrixClient.serverName,
-      virtualNetwork: this.#virtualNetwork,
-      viewer: await this.#statusViewer(requestContext),
-      automation: params.get(AUTOMATION_RUN_LIST_AUTOMATION_PARAM),
-      page: params.get(AUTOMATION_RUN_LIST_PAGE_PARAM),
-      limit: params.get(AUTOMATION_RUN_LIST_LIMIT_PARAM),
-      run: params.get(AUTOMATION_RUN_LIST_RUN_PARAM),
-    });
-    if (answer.status !== 200) {
-      return createResponse({
-        body: JSON.stringify({
-          errors: [{ status: String(answer.status), detail: answer.message }],
-        }),
-        init: {
-          status: answer.status,
-          headers: { 'content-type': SupportedMimeType.JSON },
-        },
-        requestContext,
-      });
-    }
-    return createResponse({
-      body: JSON.stringify(answer.document),
-      init: {
-        headers: {
-          'content-type': SupportedMimeType.JSON,
-          // Runs start, move and end without the realm hearing of it.
-          'cache-control': 'no-store',
-        },
-      },
-      requestContext,
-    });
-  }
-
-  private async automationStatus(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // Loaded on first use: only a realm server answers it with a row, and
-    // the schedule code it reads stays out of every bundle that imports the
-    // realm.
-    let {
-      answerAutomationStatus,
-      automationRef,
-      AUTOMATION_STATUS_PARAM,
-      AUTOMATION_STATUS_KEY_APPROVALS_PARAM,
-    } = await import('./automation-status.ts');
-    let searchParams = new URL(request.url).searchParams;
-    let answer = await answerAutomationStatus({
-      dbAdapter: this.#dbAdapter,
-      realmURL: new URL(this.url),
-      matrixServerName: this.#matrixClient.serverName,
-      virtualNetwork: this.#virtualNetwork,
-      automationTypeKey: internalKeyFor(
-        automationRef,
-        undefined,
-        this.#virtualNetwork,
-      ),
-      viewer: await this.#statusViewer(requestContext),
-      automation: searchParams.get(AUTOMATION_STATUS_PARAM),
-      readInstance: (url) => this.#realmIndexQueryEngine.instanceSource(url),
-      ...(searchParams.get(AUTOMATION_STATUS_KEY_APPROVALS_PARAM) === 'true'
-        ? {
-            checkKeyApprovals: (args: {
-              automationId: string;
-              declaration: AutomationDeclaration;
-              payer: string;
-            }) => this.checkAutomationKeyApprovals(args),
-          }
-        : {}),
-      credentialNotices: this.#callApi?.automationCredentialNotices,
-    });
-    if (answer.status !== 200) {
-      return createResponse({
-        body: JSON.stringify({
-          errors: [{ status: String(answer.status), detail: answer.message }],
-        }),
-        init: {
-          status: answer.status,
-          headers: { 'content-type': SupportedMimeType.JSON },
-        },
-        requestContext,
-      });
-    }
-    return createResponse({
-      body: JSON.stringify(answer.document),
-      init: {
-        headers: {
-          'content-type': SupportedMimeType.JSON,
-          // The row changes with every run, pause and resume.
-          'cache-control': 'no-store',
-        },
-      },
-      requestContext,
-    });
-  }
-
-  // Who asks for an automation's status or runs, for the realm's
-  // automations, or for the webhooks the realm's automations may name: the
-  // session the realm vouches for (`#sessionPrincipal`), so a revoked session
-  // or one delegated to another realm asks as no one. A realm-authority session is a realm rendering its
-  // own cards, and a diagnostic session is an operator reading as a user;
-  // neither is a person looking at the card, so neither sees the payer. A
-  // caller the realm ACL refused, whom the realm handed to its policy, asks as
-  // no one too: no grant reaches what these routes serve, so they are told
-  // they aren't a direct writer, which reads nothing about the realm.
-  async #statusViewer(
-    requestContext: RequestContext,
-  ): Promise<string | undefined> {
-    if (
-      requestContext.coarseAllowed === false ||
-      requestContext.realmAuthority ||
-      requestContext.diagnosticSession
-    ) {
-      return undefined;
-    }
-    return await this.#sessionPrincipal(requestContext);
   }
 
   // Writes a change to the realm's permission rows, judged against

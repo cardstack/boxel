@@ -47,7 +47,6 @@
   "boxel-domain-availability-test.ts": 3.2,
   "browser-manager-launch-test.ts": 1,
   "bulk-write-render-hold-test.ts": 47,
-  "bxl-evaluation-pool-test.ts": 10.3,
   "bxl-node-smoke-test.ts": 0.9,
   "byte-serve-endpoints-test.ts": 8,
   "call-api-form-body-test.ts": 0,

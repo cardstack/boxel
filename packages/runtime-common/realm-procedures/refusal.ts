@@ -26,6 +26,8 @@ export * from './refusal-value.ts';
 //   direct writer of its realm; the run ends.
 // - `run-read-only-removal`: an automation run asked to remove a file in a
 //   realm it may only read, which has no overlay to stage the removal in.
+// - `not-a-run`: a call to a route only an automation run may call, which is
+//   no such run.
 export type DeclinedAs =
   | 'acl-unauthenticated'
   | 'acl-insufficient'
@@ -33,16 +35,19 @@ export type DeclinedAs =
   | 'authorization'
   | 'archived'
   | 'not-a-direct-writer'
-  | 'run-read-only-removal';
+  | 'run-read-only-removal'
+  | 'not-a-run';
 
 // A check's decline as a value. `refused` names whom it declined where the
 // check knew before the request context records it (a run's identity, a
 // session Identify verified); otherwise the context names them when the
-// decline becomes a refusal (`refusalOf`).
+// decline becomes a refusal (`refusalOf`). `title` is the title a decline
+// answered as a JSON:API error carries, where its route words one.
 export interface Declined {
   declined: DeclinedAs;
   message: string;
   refused?: RefusedIdentity;
+  title?: string;
 }
 
 // The realm ACL's own decline, which the realm records on the call rather
@@ -70,7 +75,7 @@ export function isAclDeclined(value: Declined): value is AclDeclined {
 // reason of the decision they are (authentication, authorization); the run's
 // direct-writer refusal is told apart from the other authorization refusals,
 // since it is answered differently.
-export function reasonOfDeclined({ declined }: Declined): RefusalReason {
+export function reasonOfDeclined({ declined, title }: Declined): RefusalReason {
   switch (declined) {
     case 'acl-unauthenticated':
     case 'authentication':
@@ -84,6 +89,8 @@ export function reasonOfDeclined({ declined }: Declined): RefusalReason {
       return { code: 'not-a-direct-writer' };
     case 'run-read-only-removal':
       return { code: 'run-write-not-staged' };
+    case 'not-a-run':
+      return { code: 'not-a-run', ...(title ? { title } : {}) };
   }
 }
 

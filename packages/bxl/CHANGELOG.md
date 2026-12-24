@@ -126,6 +126,11 @@ versions may change syntax behavior until `1.0.0`.
   `js_string` converts it and a `null` element prints as nothing. A `v` that
   isn't a list throws, as does a date inside one.
 
+- **`js_eq(a, b)` for translated computed fields.** It gives `a === b` as
+  JavaScript does, so two equal bigints are equal, which jq's `==` never finds
+  them. Comparing two lists, objects or dates throws, since JavaScript compares
+  those by identity.
+
 - **`js_length` and the string methods for translated computed fields.**
   `js_length`, `js_slice`, `js_includes`, `js_trim`, `js_upper`, `js_lower`,
   `js_substring`, `js_split`, `js_starts_with`, `js_ends_with`,
@@ -214,6 +219,14 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- A mutation program runs on a card whose source holds `null` for an item of
+  a list of compound values. The item reads as an object with no values, as a
+  `null` compound field does, and stays `null` in the source unless the program
+  writes to it or replaces the list. Planning used to fail with
+  `card-source-contained-item-shape`. Writing a member of a compound field or
+  list item stored as `null` makes it an object, as it does for an absent
+  field, where it used to fail with `card-source-path-missing`.
 
 - A `def`'s filter parameter shadows a builtin of the same name in its body,
   as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where

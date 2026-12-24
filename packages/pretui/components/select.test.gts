@@ -1,10 +1,11 @@
 // Pretui — Select unit tests: how the trigger is named.
 import { module, test } from 'qunit';
-import { render, click, fillIn, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
+import { render, click, fillIn, settled, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Select } from './select';
 import Globe from '@cardstack/boxel-icons/globe';
 import { Dialog } from './dialog';
+import { Popover } from './popover';
 import { EditInPlace } from './edit-in-place';
 
 const OPTIONS = [
@@ -279,5 +280,85 @@ module('Pretui | components/select', function (hooks) {
     let ids = (trigger().getAttribute('aria-labelledby') ?? '').split(' ');
     assert.strictEqual(ids[0], 'tea-heading', "the caller's label is kept");
     assert.strictEqual(document.getElementById(ids[1] ?? '')?.textContent, 'Green', 'then the current value');
+  });
+
+  // Presses Escape on `target` and says whether the key reached the document,
+  // where the host listens, and whether its default, closing a modal dialog,
+  // was prevented.
+  async function pressEscape(target: Element, init: KeyboardEventInit = {}) {
+    let reached = false;
+    let note = () => (reached = true);
+    let press = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
+    document.addEventListener('keydown', note);
+    target.dispatchEvent(press);
+    document.removeEventListener('keydown', note);
+    await settled();
+    return { reached, prevented: press.defaultPrevented };
+  }
+  function list(): Element | null {
+    return document.querySelector("[role='listbox']");
+  }
+
+  test('Escape closes the open list and nothing around it hears the key; closed, it passes', async function (assert) {
+    await render(<template><Select @options={{OPTIONS}} /></template>);
+    await click(trigger());
+    assert.ok(list(), 'the list is open');
+    let open = await pressEscape(trigger());
+    assert.notOk(list(), 'the list closes');
+    assert.false(open.reached, 'the key stops at the list');
+    assert.true(open.prevented, 'a dialog around the Select stays open');
+    assert.strictEqual(document.activeElement, trigger(), 'focus stays on the trigger');
+
+    let closed = await pressEscape(trigger());
+    assert.true(closed.reached, 'with the list closed the key reaches the page');
+    assert.false(closed.prevented);
+  });
+
+  test('Escape in the search box closes the list and returns focus to the trigger', async function (assert) {
+    await render(<template><Select @options={{OPTIONS}} @searchEnabled={{true}} /></template>);
+    await click(trigger());
+    let input = document.querySelector('[data-test-pretui-select-search-input]') as HTMLInputElement;
+    await waitUntil(() => document.activeElement === input);
+    let { reached } = await pressEscape(input);
+    assert.notOk(list(), 'the list closes');
+    assert.false(reached, 'the key stops at the list');
+    assert.strictEqual(document.activeElement, trigger(), 'focus is on the trigger');
+  });
+
+  test('inside a Popover the first Escape closes the list and the second the Popover', async function (assert) {
+    await render(
+      <template>
+        <Popover @defaultOpen={{true}} @label='Tea'>
+          <:trigger>Tea</:trigger>
+          <:default><Select @options={{OPTIONS}} /></:default>
+        </Popover>
+      </template>,
+    );
+    await click(trigger());
+    await pressEscape(trigger());
+    assert.notOk(list(), 'the list closes');
+    assert.ok(wrapper(), 'the Popover stays open');
+    await pressEscape(trigger());
+    assert.notOk(wrapper(), 'the Popover closes');
+  });
+
+
+  test('an Escape that cancels an IME composition leaves the list and the Popover around it open', async function (assert) {
+    await render(
+      <template>
+        <Popover @defaultOpen={{true}} @label='Tea'>
+          <:trigger>Tea</:trigger>
+          <:default><Select @options={{OPTIONS}} @searchEnabled={{true}} /></:default>
+        </Popover>
+      </template>,
+    );
+    await click(trigger());
+    let input = document.querySelector('[data-test-pretui-select-search-input]') as HTMLInputElement;
+    await waitUntil(() => document.activeElement === input);
+    let { reached, prevented } = await pressEscape(input, { isComposing: true });
+    assert.ok(list(), 'the list stays open');
+    assert.ok(wrapper(), 'the Popover stays open');
+    assert.false(reached, 'nothing around the list hears the key');
+    assert.false(prevented, 'the IME keeps its key');
   });
 });
