@@ -880,6 +880,22 @@ const translates: Record<string, Translates> = {
     bxl: 'if js_lt(1; .count) then js_add(.count; " items") else "\\(js_string(js_number(.count))) of \\(js_string(js_neg(.count)))" end',
     inputs: [{ count: 3n }, { count: 1n }, { count: 2 }, { count: null }],
   },
+  'a try whose string methods are called on text, at positions that are not bigints':
+    {
+      source: `function() {
+        try {
+          return (this.name ?? 'None').trim().slice(0, -1).padStart(4, this.fill ?? '-');
+        } catch {
+          return 0;
+        }
+      }`,
+      bxl: 'js_pad_start(js_slice(js_trim(if .name == null then "None" else .name end); 0; -1); 4; if .fill == null then "-" else .fill end)',
+      inputs: [
+        { name: ' abc ', fill: '*' },
+        { name: 'abcdefg', fill: 1n },
+        { name: null, fill: null },
+      ],
+    },
   'a read after a try, which its catch does not cover': {
     source:
       "function() { try { if (this.a) return this.a; } catch { return 'x'; } return 'b' + this.b.c; }",
@@ -946,6 +962,23 @@ const translates: Record<string, Translates> = {
         xs: [null],
         ys: [],
       },
+    ],
+  },
+  '=== between the results of string methods': {
+    source: `function() {
+      return [
+        this.a?.trim().toLowerCase() === this.b?.trim().toLowerCase(),
+        this.a?.startsWith('x') !== this.b?.includes('x'),
+        this.a?.replace('x', this.b).toUpperCase() === this.b?.substring(1).padStart(3),
+      ];
+    }`,
+    bxl: '[js_eq(js_lower(js_trim(.a)); js_lower(js_trim(.b))), (js_eq(js_starts_with(.a; "x"); js_includes(.b; "x")) | not), js_eq(js_upper(js_replace(.a; "x"; .b)); js_pad_start(js_substring(.b; 1); 3))]',
+    inputs: [
+      { a: ' Xy', b: 'xY ' },
+      { a: 'x', b: 'ax' },
+      { a: 'x', b: '1  X' },
+      { a: null, b: null },
+      { a: 'x', b: null },
     ],
   },
   "a callback's index compared with another": {
@@ -1201,6 +1234,29 @@ const nullsFallback: Record<
       [{ kind: 'item', items: null }, 'Error: failed'],
       [{ kind: 'item', items: [] }, 'Error: failed'],
       [{ kind: 'list', items: null }, 'Error: failed'],
+    ],
+  },
+  'a string method or a length whose result is returned': {
+    source: `function() {
+      try {
+        if (this.kind === 'length') return this.name.length;
+        if (this.kind === 'has') return this.name.includes('b');
+        return this.name.trim().split(',')[1].toUpperCase();
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if (.kind == "length") then js_length(.name) else if (.kind == "has") then js_includes(.name; "b") else js_upper(js_index(js_split(js_trim(.name); ","); 1)) end end',
+    inputs: [
+      { kind: 'length', name: 'ab' },
+      { kind: 'has', name: 'ab' },
+      { kind: 'part', name: ' a,b ' },
+    ],
+    caught: [
+      [{ kind: 'length', name: null }, 'None'],
+      [{ kind: 'has', name: null }, 'None'],
+      [{ kind: 'part', name: null }, 'None'],
+      [{ kind: 'part', name: 'a' }, 'None'],
     ],
   },
   'a catch that returns null, which the translation gives exactly': {
@@ -2285,6 +2341,78 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
         'try-catch',
         'try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }',
       ],
+    ],
+  },
+  'a try with a string method on null whose result goes on to another value': {
+    source: `function() {
+      if (this.k === 1) { try { return 'Hi ' + this.a.trim(); } catch { return 'x'; } }
+      if (this.k === 2) { try { if (this.a.includes('b')) return 'y'; } catch { return 'x'; } }
+      try { return this.a.length === 0; } catch { return 'x'; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        "try { return 'Hi ' + this.a.trim(); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { if (this.a.includes('b')) return 'y'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.a.length === 0; } catch { return 'x'; }",
+      ],
+    ],
+  },
+  "a try with a string method's position or length, which throws for a bigint":
+    {
+      source: `function() {
+      if (this.k === 1) { try { return this.a?.slice(this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 2) { try { return this.a?.substring(0, this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 3) { try { return this.a?.split(',', this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 4) { try { return this.a?.padStart(this.n); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.a?.includes('b', this.n); } catch { return 'x'; } }
+      if (this.k === 6) { try { return this.a?.startsWith('b', this.n); } catch { return 'x'; } }
+      try { return this.a?.endsWith('b', this.n ?? 0); } catch { return 'x'; }
+    }`,
+      reasons: [
+        [
+          'try-catch',
+          "try { return this.a?.slice(this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.substring(0, this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.split(',', this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.padStart(this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.includes('b', this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.startsWith('b', this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.endsWith('b', this.n ?? 0); } catch { return 'x'; }",
+        ],
+      ],
+    },
+  '=== with a slice, a split or a length, which may be a list or an object': {
+    source:
+      'function() { return [this.a?.slice(1) === String(this.b), this.a?.split(1) === String(this.b), this.a?.length === Number(this.b)]; }',
+    reasons: [
+      ['equality-without-literal', 'this.a?.slice(1) === String(this.b)'],
+      ['equality-without-literal', 'this.a?.split(1) === String(this.b)'],
+      ['equality-without-literal', 'this.a?.length === Number(this.b)'],
     ],
   },
   'a try that can throw, whose fallback is not text or whose result is not the field':

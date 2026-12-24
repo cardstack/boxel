@@ -25,11 +25,11 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // in `@cardstack/bxl`: `js_truthy` for every condition, `js_add` for `+`,
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_eq` for `===` without
-// a literal, `js_number` and `js_string` for `Number()` and `String()`, and
-// `js_round`, `js_floor`,
-// `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
-// `js_index` for a numeric index, `js_length` for `.length`, `js_join` for
-// `join`, and the builtins in `VALUE_METHODS` for the other methods.
+// a literal, `js_number` and `js_string` for `Number()` and `String()`,
+// `js_round`, `js_floor`, `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min`
+// for `Math`, `js_index` for a numeric index, `js_length` for `.length`,
+// `js_join` for `join`, and the builtins in `VALUE_METHODS` for the other
+// methods.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -296,18 +296,23 @@ const CALLBACK_BUILTINS = new Map([
   ['String', 'js_string'],
 ]);
 
-// The js-semantics builtins that give a number, a string or a boolean for any
-// arguments. One that can give a list or an object, such as `js_index`, must
-// stay out: `===` between two of those is by identity.
+// The js-semantics builtins that give a number, a string or a boolean, or
+// `null` for a method called on `null`. One that can give a list or an object
+// must stay out, since `===` between two of those is by identity: `js_index`,
+// `js_slice`, `js_split`, and `js_length`, which reads an object's own
+// `length`.
 const PRIMITIVE_BUILTINS = new Set([
   'js_abs',
   'js_add',
   'js_ceil',
   'js_div',
+  'js_ends_with',
   'js_eq',
   'js_floor',
+  'js_includes',
   'js_join',
   'js_le',
+  'js_lower',
   'js_lt',
   'js_max',
   'js_min',
@@ -315,11 +320,17 @@ const PRIMITIVE_BUILTINS = new Set([
   'js_mul',
   'js_neg',
   'js_number',
+  'js_pad_start',
   'js_pow',
+  'js_replace',
   'js_round',
+  'js_starts_with',
   'js_string',
   'js_sub',
+  'js_substring',
+  'js_trim',
   'js_truthy',
+  'js_upper',
 ]);
 
 const LIST_METHODS = new Set(['map', 'filter', 'reduce', 'join']);
@@ -333,6 +344,8 @@ interface ValueMethod {
   // left out, from `null`. Everywhere else the two convert alike or print
   // their names.
   defaulted?: number[];
+  // The positions JavaScript converts to a number, which throws for a bigint.
+  numeric?: number[];
   // What it gives: `same` is a string or a list, as its receiver is.
   gives: 'string' | 'bool' | 'list' | 'same';
 }
@@ -346,7 +359,14 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
   ['toLowerCase', { builtin: 'js_lower', max: 0, min: 0, gives: 'string' }],
   [
     'slice',
-    { builtin: 'js_slice', max: 2, min: 0, defaulted: [1], gives: 'same' },
+    {
+      builtin: 'js_slice',
+      max: 2,
+      min: 0,
+      defaulted: [1],
+      numeric: [0, 1],
+      gives: 'same',
+    },
   ],
   [
     'substring',
@@ -355,18 +375,39 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
       max: 2,
       min: 1,
       defaulted: [1],
+      numeric: [0, 1],
       gives: 'string',
     },
   ],
   [
     'split',
-    { builtin: 'js_split', max: 2, min: 1, defaulted: [0, 1], gives: 'list' },
+    {
+      builtin: 'js_split',
+      max: 2,
+      min: 1,
+      defaulted: [0, 1],
+      numeric: [1],
+      gives: 'list',
+    },
   ],
-  ['includes', { builtin: 'js_includes', max: 2, min: 1, gives: 'bool' }],
-  ['startsWith', { builtin: 'js_starts_with', max: 2, min: 1, gives: 'bool' }],
+  [
+    'includes',
+    { builtin: 'js_includes', max: 2, min: 1, numeric: [1], gives: 'bool' },
+  ],
+  [
+    'startsWith',
+    { builtin: 'js_starts_with', max: 2, min: 1, numeric: [1], gives: 'bool' },
+  ],
   [
     'endsWith',
-    { builtin: 'js_ends_with', max: 2, min: 1, defaulted: [1], gives: 'bool' },
+    {
+      builtin: 'js_ends_with',
+      max: 2,
+      min: 1,
+      defaulted: [1],
+      numeric: [1],
+      gives: 'bool',
+    },
   ],
   [
     'padStart',
@@ -375,6 +416,7 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
       max: 2,
       min: 1,
       defaulted: [1],
+      numeric: [0],
       gives: 'string',
     },
   ],
@@ -1223,7 +1265,8 @@ class Translator {
   }
 
   // Records that JavaScript throws at `node` for a bigint, which any field may
-  // hold: `Math` refuses one, and an operator refuses one beside a number.
+  // hold: `Math` refuses one, so does a method's position or length, and an
+  // operator refuses one beside a number.
   // BXL throws there too, but only where the formula evaluates it.
   private throwsOnBigInt(node: t.Node): void {
     this.throwing?.add(node);
@@ -1361,7 +1404,7 @@ class Translator {
           // A list tells `null` from `undefined`, as `===` does.
           return rejectCall('strict-nullish-equality', object);
         }
-        return this.valueMethod(valueMethod, object, args, scope);
+        return this.valueMethod(valueMethod, node, callee, args, scope);
       }
       return rejectCall('method-call', object);
     }
@@ -1450,12 +1493,16 @@ class Translator {
   // A method in `VALUE_METHODS`. Each builtin gives `null` for `null`, so an
   // optional chain needs no test of its own.
   private valueMethod(
-    { builtin, max, min, defaulted = [], gives }: ValueMethod,
-    object: t.Node,
+    { builtin, max, min, defaulted = [], numeric = [], gives }: ValueMethod,
+    node: t.Node,
+    callee: t.MemberExpression | t.OptionalMemberExpression,
     args: t.Expression[],
     scope: Scope,
   ): Out {
-    let receiver = this.expression(object, scope);
+    let receiver = this.expression(callee.object, scope);
+    if (!callee.optional) {
+      this.throwsOnNull(callee, receiver);
+    }
     let given = args.slice(0, max);
     while (
       given.length > min &&
@@ -1470,6 +1517,13 @@ class Translator {
         // JavaScript uses the default for `undefined` and not for `null`,
         // and BXL holds both as `null`.
         this.reject(arg, 'nullable-argument');
+      }
+      if (
+        numeric.includes(index) &&
+        out.kind === 'value' &&
+        !isEqualityLiteral(arg, scope)
+      ) {
+        this.throwsOnBigInt(node);
       }
       return out;
     });
