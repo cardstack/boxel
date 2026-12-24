@@ -18,8 +18,14 @@
  * as `undefined` reaches a translated body as `null`. A `Date` is in its own
  * cases below, because its JavaScript string form depends on the host time
  * zone and the helpers refuse it.
+ *
+ * The runner sweeps host time zones, so a date case that read the host's
+ * would fail under one of them.
  */
 import type { CoverageCase, Expectation } from './case.ts';
+
+// A fixed instant, so the cases agree under every zone the runner sweeps.
+const date = new Date('2026-12-21T15:30:00.5Z');
 
 const coercionValues: unknown[] = [
   '',
@@ -135,6 +141,64 @@ const mathFunctions: [string, (value: any) => unknown][] = [
   ['js_floor', (value) => Math.floor(value)],
   ['js_ceil', (value) => Math.ceil(value)],
   ['js_abs', (value) => Math.abs(value)],
+  ['js_trunc', (value) => Math.trunc(value)],
+  ['js_is_nan', (value) => isNaN(value)],
+  ['js_is_finite', (value) => isFinite(value)],
+  ['js_parse_float', (value) => parseFloat(value)],
+  ['js_number_is_nan', (value) => Number.isNaN(value)],
+  ['js_number_is_finite', (value) => Number.isFinite(value)],
+];
+
+// What `new Date(value)` takes that is the same instant under every zone:
+// numbers past either end of the range, fractions and conversions, and each
+// form of zoned text, some naming no day there is.
+const dateInputs: unknown[] = [
+  0,
+  -1.9,
+  1797866999999.9,
+  8.64e15,
+  8.64e15 + 1,
+  NaN,
+  Infinity,
+  null,
+  true,
+  [],
+  {},
+  '',
+  'soon',
+  '2026',
+  '2026-12',
+  '2026-12-21',
+  '2024-02-29',
+  '0000-02-29',
+  '2026-04-30',
+  '2026-04-32',
+  '2026-04-00',
+  '2026-13-01',
+  '2026-00-31',
+  '+002026-12-21',
+  '-000001-01-01',
+  '2026-12-21T15:30Z',
+  '2026-12-21T24:00:00Z',
+  '2026-12-21T25:00Z',
+  '2026-12-21T23:59:59Z',
+  '2026-12-21T15:30:00.123456789Z',
+  '2026-12-21T23:30:00-05:30',
+  ['2026-12-21'],
+  date,
+  new Date(NaN),
+];
+const dateMethods: [string, (value: Date) => unknown][] = [
+  ['js_get_time', (value) => value.getTime()],
+  ['js_to_iso_string', (value) => value.toISOString()],
+  ['js_get_utc_full_year', (value) => value.getUTCFullYear()],
+  ['js_get_utc_month', (value) => value.getUTCMonth()],
+  ['js_get_utc_date', (value) => value.getUTCDate()],
+  ['js_get_utc_day', (value) => value.getUTCDay()],
+  ['js_get_utc_hours', (value) => value.getUTCHours()],
+  ['js_get_utc_minutes', (value) => value.getUTCMinutes()],
+  ['js_get_utc_seconds', (value) => value.getUTCSeconds()],
+  ['js_get_utc_milliseconds', (value) => value.getUTCMilliseconds()],
 ];
 const binaryOperators: [string, (a: any, b: any) => unknown][] = [
   ['js_pow', (a, b) => Math.pow(a, b)],
@@ -323,9 +387,6 @@ function sortGives(operation: () => unknown): Expectation {
     ? { throws: /localeCompare is called on a string/ }
     : gives;
 }
-
-// A fixed instant, so the cases agree under every zone the runner sweeps.
-const date = new Date('2026-12-21T15:30:00.5Z');
 
 export const jsSemanticsCases: CoverageCase[] = [
   ...coercionValues.map(
@@ -757,6 +818,171 @@ export const jsSemanticsCases: CoverageCase[] = [
     input: {},
     throws: /allocation runtime limit/,
   },
+  ...['12.5kg', ' .5', '1e3x', '-Infinityx', '0x10', '1_000', '$5'].map(
+    (value): CoverageCase => ({
+      covers: 'js_parse_float/1',
+      source: 'js_parse_float(.value)',
+      input: { value },
+      ...javaScriptGives(() => parseFloat(value)),
+    }),
+  ),
+  ...[1.005, -0.5, 2.5, 1e21, 123.456, -0, NaN, Infinity].flatMap((value) =>
+    [0, 2, 1.9, 100, 101, -1, NaN, null, '3', 1n].map(
+      (digits): CoverageCase => ({
+        covers: 'js_to_fixed/2',
+        source: 'js_to_fixed(.value; .digits)',
+        input: { value, digits },
+        ...javaScriptGives(() => value.toFixed(digits as number)),
+      }),
+    ),
+  ),
+  ...[
+    0,
+    -0,
+    1234567.8915,
+    -1200,
+    1e21,
+    NaN,
+    -Infinity,
+    12345678901n,
+    '1234.5',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_to_locale_string/1',
+      source: 'js_to_locale_string(.value)',
+      input: { value },
+      ...javaScriptGives(() => (value as number).toLocaleString('en-US')),
+    }),
+  ),
+  ...dateInputs.map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      // Through its time, which tells two dates apart. `js_get_time` throws
+      // for anything but a date.
+      source: 'js_get_time(js_date(.value))',
+      input: { value },
+      ...javaScriptGives(() => new Date(value as string).getTime()),
+    }),
+  ),
+  {
+    covers: 'js_date/1',
+    // The value is a `Date`, as the JavaScript's is.
+    source: 'js_date(.value)',
+    input: { value: '2026-12-21T15:30:00.5Z' },
+    expected: date,
+  },
+  {
+    covers: 'js_date/1',
+    source: 'js_date(.value)',
+    input: { value: 1n },
+    ...javaScriptGives(() => new Date(1n as any)),
+  },
+  ...[
+    '2026-12-21T15:30',
+    '2026-12-21 15:30',
+    'Dec 21, 2026',
+    ' 2026-12-21',
+    '-000000-01-01',
+    '1',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      // JavaScript reads each of these in the host's zone.
+      source: 'js_date(.value)',
+      input: { value },
+      throws: /host time zone/,
+    }),
+  ),
+  ...[
+    '2026-02-30',
+    '2026-02-29',
+    '1900-02-29',
+    '2026-04-31',
+    '2026-04-31T09:00Z',
+    '2026-12-21T09:00:60Z',
+    '2026-12-21T24:00:00.001Z',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      // V8 and JavaScriptCore read each of these differently.
+      source: 'js_date(.value)',
+      input: { value },
+      throws: /engines/,
+    }),
+  ),
+  ...[
+    [2026],
+    [2026, 12, 0],
+    [26, 0, 1, 1, 1, 1, 1.9, 5],
+    [null, '3'],
+    [NaN, 1],
+    [2026, 1n],
+  ].map(
+    (parts): CoverageCase => ({
+      covers: 'js_date_utc/1',
+      source: 'js_date_utc(.parts)',
+      input: { parts },
+      ...javaScriptGives(() => Date.UTC(...(parts as [number]))),
+    }),
+  ),
+  {
+    covers: 'js_date_utc/1',
+    source: 'js_date_utc(2026)',
+    input: {},
+    throws: /js_date_utc takes a list/,
+  },
+  ...dateMethods.flatMap(([name, method]) => [
+    ...[date, new Date('-000001-02-03T04:05:06.007Z'), new Date(NaN)].map(
+      (value): CoverageCase => ({
+        covers: `${name}/1`,
+        source: `${name}(.value)`,
+        input: { value },
+        ...javaScriptGives(() => method(value)),
+      }),
+    ),
+    ...['2026-12-21', 5, {}].map(
+      (value): CoverageCase => ({
+        covers: `${name}/1`,
+        // None of these has the method to call in JavaScript.
+        source: `${name}(.value)`,
+        input: { value },
+        throws: new RegExp(`${name} takes a date`),
+      }),
+    ),
+  ]),
+  ...[true, {}, date].flatMap((value) =>
+    [
+      ['js_to_fixed/2', 'js_to_fixed(.value; 2)'],
+      ['js_to_locale_string/1', 'js_to_locale_string(.value)'],
+    ].map(
+      ([covers, source]): CoverageCase => ({
+        covers,
+        source,
+        input: { value },
+        throws: /takes a number/,
+      }),
+    ),
+  ),
+  {
+    covers: 'js_to_fixed/2',
+    source: 'js_to_fixed("5"; 2)',
+    input: {},
+    throws: /takes a number/,
+  },
+  // Optional chaining skips the method.
+  ...[
+    'js_to_fixed(.value; 2)',
+    'js_to_locale_string(.value)',
+    ...dateMethods.map(([name]) => `${name}(.value)`),
+  ].map((source): CoverageCase => {
+    const [name] = source.split('(');
+    return {
+      covers: `${name}/${name === 'js_to_fixed' ? 2 : 1}`,
+      source,
+      input: { value: null },
+      expected: null,
+    };
+  }),
   {
     covers: 'js_sub/2',
     // Two dates subtract as their epoch milliseconds, as JavaScript does.
