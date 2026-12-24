@@ -401,16 +401,22 @@ async function lookup(
   ref: CodeRef,
   context: CardContext,
 ): Promise<ResolvedDefinition> {
-  return await context.lookupDefinition(
-    mapModule(ref, (module) => {
-      // A file names a module by URL, by prefix or by a path that starts with
-      // a dot or slash. Anything else is a package, which no realm serves.
-      if (!isUrlLike(module) && !isPrefixForm(module)) {
-        throw new Error(`Cannot resolve bare package specifier "${module}"`);
-      }
-      return resolveRRIReference(module, context.id);
-    }),
-  );
+  return await context.lookupDefinition(absoluteRef(ref, context.id));
+}
+
+// A ref that a card's file names, with its module absolute.
+export function absoluteRef(
+  ref: CodeRef,
+  cardId: RealmResourceIdentifier,
+): CodeRef {
+  return mapModule(ref, (module) => {
+    // A file names a module by URL, by prefix or by a path that starts with
+    // a dot or slash. Anything else is a package, which no realm serves.
+    if (!isUrlLike(module) && !isPrefixForm(module)) {
+      throw new Error(`Cannot resolve bare package specifier "${module}"`);
+    }
+    return resolveRRIReference(module, cardId);
+  });
 }
 
 export function mapModule(

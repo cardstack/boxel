@@ -154,7 +154,7 @@ type Declaration =
 
 // A module specifier as an absolute identifier, or undefined when it names a
 // package or a host module rather than one a realm serves.
-function realmModule(
+export function realmModule(
   specifier: string,
   ir: ModuleAddress,
 ): RealmResourceIdentifier | undefined {
