@@ -82,12 +82,18 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // token, no delegated, diagnostic or capture session, and no session that
   // renders under a realm's authority (ADR 021 §1.6).
   ownSessionOnly?: true;
-  // The call runs code the caller chose in a render, under a session that
-  // holds the user's permissions in the realm, and has no tab-token path
-  // (ADR 021 §1.5). A credential with a ceiling (an OAuth access token, a
-  // tab token, a connect session) can't hold that code to its ceiling here,
-  // so Clear refuses it `render-credential-unavailable`, whatever its scopes.
-  rendersCallersCode?: true;
+  // The call runs code the caller chose in a render (ADR 021 §1.5).
+  //
+  // - `true`: the render holds a session with the user's permissions in the
+  //   realm and has no tab-token path. A credential with a ceiling (an OAuth
+  //   access token, a tab token, a connect session) can't hold that code to
+  //   its ceiling here, so Clear refuses it `render-credential-unavailable`,
+  //   whatever its scopes.
+  // - `'under-tab-tokens'`: the work renders an OAuth access token's caller
+  //   under tab tokens its grant bounds, so Clear lets that caller through
+  //   and still refuses every other credential with a ceiling: a tab token,
+  //   whose tab may not start another's work, and a connect session.
+  rendersCallersCode?: true | 'under-tab-tokens';
   // The session must have been signed in on the secure origin and still be
   // live (ADR 005 §1.2).
   requiresSecureSession?: true;
