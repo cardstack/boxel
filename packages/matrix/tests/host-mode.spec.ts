@@ -654,3 +654,127 @@ test.describe('Host mode routing rules', () => {
     await expect(page.locator('[data-test-host-mode-404]')).toBeVisible();
   });
 });
+
+test.describe('Host submode preview', () => {
+  test('a visitor preview holds no session, and draws the page again after the realm indexes a change', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const serverIndexUrl = new URL(appURL).origin;
+    const { username } = await createSubscribedUserAndLogin(
+      page,
+      'host-preview',
+      serverIndexUrl,
+    );
+    const realmName = `host-preview-${randomUUID()}`;
+    await createRealm(page, realmName);
+    const realmURL = new URL(`${username}/${realmName}/`, serverIndexUrl).href;
+    await page.goto(realmURL, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-test-stack-item-content]').first().waitFor();
+
+    await postCardSource(
+      page,
+      realmURL,
+      'preview-card.gts',
+      `
+        import { CardDef, Component } from '@cardstack/base/card-api';
+
+        export class PreviewCard extends CardDef {
+          static isolated = class Isolated extends Component<typeof this> {
+            <template>
+              <p data-test-preview-page>The preview page</p>
+            </template>
+          };
+        }
+      `,
+    );
+    await postCardSource(
+      page,
+      realmURL,
+      'page.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {},
+          meta: {
+            adoptsFrom: { module: './preview-card', name: 'PreviewCard' },
+          },
+        },
+      }),
+    );
+
+    let state = encodeURIComponent(
+      JSON.stringify({
+        stacks: [],
+        submode: 'host',
+        trail: [`${realmURL}page`],
+      }),
+    );
+    await page.goto(`${appURL}?operatorModeState=${state}`);
+
+    let frameElement = page.locator('[data-test-device-preview-frame]');
+    let frame = page.frameLocator('[data-test-device-preview-frame]');
+    // The author's frame reads the private realm with the author's session.
+    await expect(frame.locator('[data-test-preview-page]')).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(frameElement).not.toHaveAttribute('name', /.+/);
+
+    // A visitor who isn't signed in may read nothing in a private realm, and
+    // host mode answers a card it refuses them as not found.
+    await page
+      .locator(
+        '[data-test-preview-viewer] [data-test-pretui-segmented-option="visitor"]',
+      )
+      .click();
+    await expect(frameElement).toHaveAttribute('name', 'boxel-visitor-preview');
+    await expect(frame.locator('[data-test-host-mode-404]')).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(frame.locator('[data-test-preview-page]')).toHaveCount(0);
+
+    // Opening the realm to everyone sends the frame no event: it holds no
+    // session, so it hears none. The preview draws it again once the realm's
+    // next index pass reaches the author's page.
+    let status = await page.evaluate(async (realmURL) => {
+      let token = JSON.parse(localStorage['boxel-session'])[realmURL];
+      let response = await fetch(`${realmURL}_permissions`, {
+        method: 'PATCH',
+        headers: {
+          Accept: 'application/vnd.api+json',
+          'Content-Type': 'application/vnd.api+json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          data: {
+            id: realmURL,
+            type: 'permissions',
+            attributes: { permissions: { '*': ['read'] } },
+          },
+        }),
+      });
+      return response.status;
+    }, realmURL);
+    expect(status).toBeLessThan(300);
+    await expect(frame.locator('[data-test-host-mode-404]')).toBeVisible();
+
+    await postCardSource(
+      page,
+      realmURL,
+      'another-page.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {},
+          meta: {
+            adoptsFrom: { module: './preview-card', name: 'PreviewCard' },
+          },
+        },
+      }),
+    );
+    await expect(frame.locator('[data-test-preview-page]')).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(frameElement).toHaveAttribute('name', 'boxel-visitor-preview');
+  });
+});
