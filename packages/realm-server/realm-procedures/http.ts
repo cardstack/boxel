@@ -501,8 +501,8 @@ export function serve<
 
 // A route served through `serve` whose codec leaves its failures to Koa,
 // with whatever the work or the target reader throws and doesn't word for
-// its caller answered by `answer`, as the route's handler answered it before
-// it moved (ADR 055 §1.5). The handler keeps `serve`'s `cleared` tag.
+// its caller answered by `answer` (ADR 055 §1.5). The handler keeps
+// `serve`'s `cleared` tag.
 export function answeringFailures(
   served: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>,
   answer: (ctxt: Koa.Context, error: any) => Promise<void>,

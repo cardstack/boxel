@@ -107,6 +107,16 @@ export const unpublishRealm: ServerProcedure<
         publishedRealmNotFound(publishedRealmURL),
       );
     }
+    // Clear judged the source realm the caller named; the published realm
+    // must be a copy of that one.
+    if (
+      clearance.subject.kind !== 'realm' ||
+      new URL(published.source_url).href !== clearance.subject.realm
+    ) {
+      throw new Error(
+        `${publishedRealmURL} is not published from the realm unpublishRealm was cleared for`,
+      );
+    }
 
     let publishedRealmPath = join(
       realmsRootPath,

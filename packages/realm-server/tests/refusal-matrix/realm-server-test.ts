@@ -38,6 +38,7 @@ import { testOAuthSecureOriginURL } from '../helpers/oauth-provider.ts';
 import {
   prepareCredentials,
   REALM_KINDS,
+  realmURLOf,
   Recording,
   runMatrix,
   setupMatrixServer,
@@ -399,15 +400,16 @@ const SERVER_PROBES: ServerProbe[] = [
   },
   {
     // Cleared at write for the realm's administrators alone, as unarchive,
-    // delete, publish and unpublish are; the body names no realm, so a caller
-    // past Identify is answered 400 before Clear.
+    // delete, publish and unpublish are. The body names the public realm,
+    // which the work refuses to archive, so an administrator is answered
+    // 422 and nothing is archived.
     label: 'POST /_archive-realm (write, administrators)',
     lands: 'POST /_archive-realm',
     method: 'POST',
     path: '/_archive-realm',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSONAPI,
-    body: 'not json',
+    body: JSON.stringify({ data: { type: 'realm', id: realmURLOf('public') } }),
   },
   {
     // No OAuth scope maps it; the body names no realm.

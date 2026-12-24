@@ -146,9 +146,12 @@ return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It
 MUST run its checks in this order: who may call; what the credential itself
 allows; a secure session, where the posture asks for one; the OAuth ceiling
 against the level, unless the posture says the call reaches no realm; the
-target's ACL decision; the archived seal. The seal MUST apply only where the
-posture asks for it, and never at `administer`, since restoring a realm has to
-reach it. For an automation run, what its credential allows is its admission,
+target's ACL decision; the archived seal. A posture MAY ask for the realm's
+administrators beside a `read` or `write` level (`administers`), so that an
+OAuth token with that level's scope reaches the route and only an
+administrator is admitted. The seal MUST apply only where the posture asks for
+it, and never at `administer` or to a posture that asks for administrators,
+since restoring a realm has to reach it. For an automation run, what its credential allows is its admission,
 from the run's row on every call: the person it acts as kept their sessions,
 the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run

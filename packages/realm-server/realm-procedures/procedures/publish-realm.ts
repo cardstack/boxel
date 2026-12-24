@@ -516,6 +516,7 @@ export const publishRealm: ServerProcedure<
   'user',
   Reads
 > = defineProcedure(publishRealmDescriptor, async (input, clearance, deps) => {
+  assertClearedSource(input, clearance, 'publishRealm');
   let refused = await refusePublishedPath(input, clearance, deps);
   return refused ?? (await publish(input, clearance, deps));
 });
@@ -525,7 +526,41 @@ export const publishRealmOverride: ServerProcedure<
   PublishedRealm,
   'user',
   Reads
-> = defineProcedure(publishRealmOverrideDescriptor, publish);
+> = defineProcedure(
+  publishRealmOverrideDescriptor,
+  async (input, clearance, deps) => {
+    assertClearedSource(input, clearance, 'publishRealmOverride');
+    let overrideHost = parseDomainHost(
+      PUBLISHED_REALM_DOMAIN_OVERRIDES[input.sourceRealmURL] ?? '',
+    );
+    if (
+      !overrideHost ||
+      !isOnDomain(domainHostOf(new URL(input.publishedRealmURL)), overrideHost)
+    ) {
+      throw new Error(
+        `publishRealmOverride was called for ${input.publishedRealmURL}, which is not on ${input.sourceRealmURL}'s override domain`,
+      );
+    }
+    return await publish(input, clearance, deps);
+  },
+);
+
+// Clear judged the source realm the call named; the input must name the same
+// one.
+function assertClearedSource(
+  { sourceRealmURL }: PublishRealmInput,
+  clearance: ServerClearance<UserRequester>,
+  name: string,
+): void {
+  if (
+    clearance.subject.kind !== 'realm' ||
+    new URL(sourceRealmURL).href !== clearance.subject.realm
+  ) {
+    throw new Error(
+      `${name} was called for ${sourceRealmURL}, not the realm it was cleared for`,
+    );
+  }
+}
 
 // Refuses a publish into the owner's own published space at a path other
 // than the realm's name or its unlisted link. The override mode publishes to

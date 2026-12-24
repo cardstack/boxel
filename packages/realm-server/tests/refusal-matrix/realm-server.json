@@ -661,6 +661,16 @@
       ],
       "telemetry": []
     },
+    "17a42eb46e": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"@node-test_realm-server:localhost does not have enough permission to archive realm <public>/\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_archive-realm",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_archive-realm: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "19e23012fc": {
       "status": 403,
       "headers": "c0fb315247",
@@ -781,6 +791,16 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_create-realm?token=REDACTED",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_create-realm?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "221f175fea": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"@matrix-stranger:localhost does not have enough permission to archive realm <public>/\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_archive-realm",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_archive-realm: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1069,16 +1089,6 @@
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_publish-progress?published_realm_url=<published-archived-private-encoded>",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"GET /_publish-progress\",\"message\":\"token refused: insufficient scope, Boxel API, GET /_publish-progress, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_publish-progress?published_realm_url=<published-archived-private-encoded>: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "3885902de6": {
-      "status": 400,
-      "headers": "257e0a35e1",
-      "body": "{\"errors\":[\"Request body is not valid JSON-API - invalid JSON\"]}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <origin>/_archive-realm",
-        "info realm:requests: --> POST application/vnd.api+json <origin>/_archive-realm: 400 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2660,6 +2670,16 @@
       ],
       "telemetry": []
     },
+    "a2bff5f6c1": {
+      "status": 422,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Realm <public>/ is public and cannot be archived\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_archive-realm",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_archive-realm: 422 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a3b1df2e55": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -2933,6 +2953,16 @@
       "logs": [
         "info realm:requests: <-- GET undefined <origin>/_invite-check",
         "info realm:requests: --> GET undefined <origin>/_invite-check: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b7ad093b14": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"@matrix-reader:localhost does not have enough permission to archive realm <public>/\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_archive-realm",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_archive-realm: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6494,7 +6524,7 @@
         "webhook signature": "233fe4a0f9"
       },
       "POST /_archive-realm (write, administrators)": {
-        "assume-user: realm's own user as reader": "3885902de6",
+        "assume-user: realm's own user as reader": "17a42eb46e",
         "automation run token: acts as a revoked user": "4c566073c0",
         "automation run token: acts as the realm's own user": "4c566073c0",
         "automation run token: another realm": "4c566073c0",
@@ -6517,21 +6547,21 @@
         "OAuth token: boxel:read": "9c3f113683",
         "OAuth token: boxel:read, assuming the reader": "9c3f113683",
         "OAuth token: boxel:spend-credit": "89140cbcbb",
-        "OAuth token: boxel:write": "3885902de6",
+        "OAuth token: boxel:write": "a2bff5f6c1",
         "operator token: system-keys": "4c566073c0",
         "realm session: expired": "83e2163b02",
-        "realm session: owner": "3885902de6",
+        "realm session: owner": "a2bff5f6c1",
         "realm session: owner, carrying realm authority": "4c566073c0",
-        "realm session: reader": "3885902de6",
+        "realm session: reader": "b7ad093b14",
         "realm session: revoked": "1c7853c265",
-        "realm session: stale permissions": "3885902de6",
-        "realm session: stranger": "3885902de6",
-        "realm session: writer": "3885902de6",
+        "realm session: stale permissions": "b7ad093b14",
+        "realm session: stranger": "221f175fea",
+        "realm session: writer": "a2bff5f6c1",
         "realm-server session: expired": "83e2163b02",
         "realm-server session: expired over a week ago": "83e2163b02",
-        "realm-server session: owner": "3885902de6",
+        "realm-server session: owner": "a2bff5f6c1",
         "realm-server session: revoked": "1c7853c265",
-        "realm's own Matrix user": "3885902de6",
+        "realm's own Matrix user": "17a42eb46e",
         "render session: owner": "4c566073c0",
         "webhook signature": "6eadc5d2fe"
       },

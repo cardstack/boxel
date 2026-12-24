@@ -29,13 +29,15 @@
 //    by the controller, and not here.
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
-//    the realm's administrators for `administer`, its direct writers for a
+//    the realm's administrators for `administer` or a posture that sets
+//    `administers`, its direct writers for a
 //    call made in a person's name; for several realms, which the caller
 //    reads, which it reaches only through their policy, and which serve it
 //    nothing (`clearRealms`). For a caller who presented no credential on a
 //    route that carries the realms it can't read, those realms are left to
 //    be asked by the work, since asking a policy is not Clear's.
-// 6. The archived seal, where the route asks for it. Several realms are
+// 6. The archived seal, where the route asks for it and doesn't ask for the
+//    realm's administrators. Several realms are
 //    sealed by `clearRealms`: nothing is served from an archived one.
 //
 // A run is cleared only for a call about its caller, and goes from its

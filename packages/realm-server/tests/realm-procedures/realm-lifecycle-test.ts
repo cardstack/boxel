@@ -363,17 +363,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       refusal.message,
       `${writer} does not have enough permission to publish this realm`,
     );
-    // Cleared, then refused by the work: this server mounts no realm.
-    let override = await refused(
-      publishRealmOverride,
-      session(writer),
-      target,
-      input,
-    );
-    assert.deepEqual(override.reason, { code: 'invalid-input' });
-    assert.strictEqual(
-      override.message,
-      `Source realm ${target.realm} does not exist`,
+    // Cleared, then refused by the work: no override domain is configured
+    // for this realm, so the override mode doesn't run.
+    await assert.rejects(
+      run(publishRealmOverride, session(writer), target, input),
+      /not on .* override domain/,
     );
   });
 
@@ -411,6 +405,33 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       param(publishedURL),
     ]);
     assert.strictEqual(rows.length, 0, 'the published realm is unregistered');
+  });
+
+  test('an unpublish names a copy of the realm it was cleared for', async function (assert) {
+    let owner = person('owner');
+    let mine = await realm({ [owner]: ['read', 'write'] });
+    let theirs = await realm({ [person('other')]: ['read', 'write'] });
+    let publishedURL = `http://published.example/${uuidv4()}/`;
+    await query(db, [
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username, source_url, pinned) VALUES (`,
+      param(publishedURL),
+      `, 'published',`,
+      param(uuidv4()),
+      `, 'other',`,
+      param(theirs.realm),
+      `, false)`,
+    ]);
+    await assert.rejects(
+      run(unpublishRealm, session(owner), mine, {
+        publishedRealmURL: publishedURL,
+      }),
+      /is not published from the realm unpublishRealm was cleared for/,
+    );
+    let rows = await query(db, [
+      `SELECT url FROM realm_registry WHERE url =`,
+      param(publishedURL),
+    ]);
+    assert.strictEqual(rows.length, 1, 'the other realm’s copy stays');
   });
 
   test('the public realms are listed for a signed-in user', async function (assert) {
@@ -452,6 +473,20 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       capped: [],
       failed: false,
     });
+  });
+
+  test('a download is cleared for a reader granted through the `users` row only once they have an account', async function (assert) {
+    let caller = person('member');
+    let target = await realm({
+      [person('owner')]: ['read', 'write'],
+      users: ['read'],
+    });
+    let withoutAccount = await refused(downloadRealm, session(caller), target);
+    assert.deepEqual(withoutAccount.reason, { code: 'forbidden' });
+    await getOrCreateUser(db, caller);
+    // Cleared, then answered 404 by the work: this server stores no files.
+    let withAccount = await refused(downloadRealm, session(caller), target);
+    assert.strictEqual(withAccount.reason.code, 'not-found');
   });
 
   test('an archived realm is downloaded by nobody, in the route’s words', async function (assert) {
