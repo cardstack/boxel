@@ -1349,6 +1349,21 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a build that fails on the modules a tab holds is tried again without them', async function (assert) {
+      await makeTabRowDiffer(`${clinic}patient.gts`);
+      onRendered = (url, response) =>
+        rendered.at(-1)?.renderOptions?.clearCache
+          ? response
+          : failToEvaluate(url, response);
+      await runShadowJob(true, clinic, `${clinic}patient.gts`);
+
+      assert.deepEqual(
+        rendered.map(({ renderOptions }) => renderOptions?.clearCache),
+        [undefined, true],
+      );
+      assert.strictEqual((await verdicts(clinic))[0]?.verdict, 'match');
+    });
+
     test('a module the Node builder still cannot build is not rendered again', async function (assert) {
       shadowFetch = async (url) =>
         url === `${clinic}visit.gts`

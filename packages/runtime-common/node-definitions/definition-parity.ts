@@ -128,8 +128,9 @@ export async function checkDefinitionParity(
   //
   // A tab learns of edits to the module's own realm only, so when a module
   // that reaches another realm still differs, a tab builds it once more after
-  // dropping the modules it holds. That slows the tab's next render, so it
-  // isn't done sooner.
+  // dropping the modules it holds. So it does when the tab left no entry: an
+  // old module it holds can lack an export that a newer one imports. Dropping
+  // them slows the tab's next render, so it isn't done sooner.
   //
   // Undefined when the two Node builds don't agree, when a build left no
   // entry, or when the run ends.
@@ -145,25 +146,24 @@ export async function checkDefinitionParity(
         notBefore: Date.now(),
         reloadModules,
       });
-      let node =
-        tab &&
-        (await nodeDefinitions.entryOf(moduleURL, { notBefore: Date.now() }));
-      if (
-        !tab ||
-        !node ||
-        differ(compareDefinitions(before.entry, node.entry))
-      ) {
-        return undefined;
+      let rebuilt;
+      if (tab) {
+        let node = await nodeDefinitions.entryOf(moduleURL, {
+          notBefore: Date.now(),
+        });
+        if (!node || differ(compareDefinitions(before.entry, node.entry))) {
+          return undefined;
+        }
+        let checks = compareDefinitions(tab.entry, node.entry);
+        rebuilt = { identity: identityOf(node, indexerVersion), checks };
+        if (!differ(checks)) {
+          return rebuilt;
+        }
+        before = node;
       }
-      let checks = compareDefinitions(tab.entry, node.entry);
-      if (
-        reloadModules ||
-        !differ(checks) ||
-        !(await nodeDefinitions.reachesOtherRealm(node))
-      ) {
-        return { identity: identityOf(node, indexerVersion), checks };
+      if (reloadModules || !(await nodeDefinitions.reachesOtherRealm(before))) {
+        return rebuilt;
       }
-      before = node;
     }
     return undefined;
   }
