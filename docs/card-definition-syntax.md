@@ -25,10 +25,14 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `bxl-syntax`, `unknown-helper`, `recursive-helper`, `helper-not-one-def`, `helper-shadows-builtin` or the codes that start with `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
 
-Two codes depend on where lint runs or on what it can fix:
+A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
 
+Some messages depend on where lint runs, on what it can see or on what it can fix:
+
+- A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call with the wrong number of arguments, or a second helper the first one needs.
+- A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do.
 - `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
 - `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
 
