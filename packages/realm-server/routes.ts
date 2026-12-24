@@ -1335,12 +1335,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_delegate-session',
     checksItself('ai-bot delegation signature', handleDelegateSession(args)),
   );
-  // Handles a worker-originated request bridged in through the worker manager,
-  // dispatched on its `type`. Shared-secret authenticated (HMAC over body +
-  // timestamp), same as /_delegate-session — auth is inside the handler.
+  // Handles a request from a worker container, dispatched on its `type`.
+  // Shared-secret authenticated (HMAC over body + timestamp), same as
+  // /_delegate-session — auth is inside the handler.
   router.post(
     '/_worker-request',
-    checksItself('worker request signature', handleWorkerRequest(args)),
+    checksItself('worker request signature', handleWorkerRequest(server)),
   );
   router.get(
     '/_check-boxel-domain-availability',

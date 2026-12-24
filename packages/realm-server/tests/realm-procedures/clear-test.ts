@@ -283,6 +283,71 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('1. a worker job', function () {
+    const WORKER_ROUTE = { callers: 'worker', refuseArchived: true } as const;
+
+    test('is refused by every route that does not name it', async function (assert) {
+      for (let callers of [
+        'user',
+        'user-or-anonymous',
+        'run',
+        'user-or-run',
+      ] as const) {
+        let refusal = await refused(
+          { kind: 'worker' },
+          descriptor('write', 'caller', { callers }),
+        );
+        assert.strictEqual(refusal.kind, 'unauthenticated', callers);
+      }
+    });
+
+    test('a route for worker jobs refuses everyone else, whatever they may do in the realm', async function (assert) {
+      let owner = person('owner');
+      let target = await realm({
+        '*': ['read', 'write'],
+        [owner]: ['read', 'write', 'realm-owner'],
+      });
+      for (let requester of [
+        session(owner),
+        { kind: 'anonymous' },
+        { kind: 'unidentified' },
+        { kind: 'realm-internal' },
+      ] as Requester[]) {
+        let refusal = await refused(
+          requester,
+          descriptor('write', 'realm', WORKER_ROUTE),
+          target,
+        );
+        assert.notStrictEqual(
+          refusal.reason.code,
+          'archived',
+          `${requester.kind}: ${refusal.message}`,
+        );
+      }
+    });
+
+    test('is cleared to write a realm whose ACL names nobody, as no user', async function (assert) {
+      let clearance = await cleared_(
+        { kind: 'worker' },
+        descriptor('write', 'realm', WORKER_ROUTE),
+        await realm({}),
+      );
+      assert.deepEqual(clearance.requester, { kind: 'worker' });
+      assert.strictEqual(clearance.effectiveUser, undefined);
+    });
+
+    test('is refused by the archived seal', async function (assert) {
+      let target = await realm({}, { archived: true });
+      let refusal = await refused(
+        { kind: 'worker' },
+        descriptor('write', 'realm', WORKER_ROUTE),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'archived' });
+      assert.strictEqual(refusal.message, `${target.realm} is archived`);
+    });
+  });
+
   module('2. what the credential allows', function () {
     test('a delegated or realm-bound credential speaks for nobody on a call about its caller', async function (assert) {
       let user = person('a');

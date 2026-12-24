@@ -60,6 +60,7 @@ import {
 } from '@cardstack/runtime-common';
 import {
   installDelayedRuntimeRealmSearchPatch,
+  installBlockedRequestPatch,
   installFlakyRealmFetchPatch,
   installRealmServerAssertOwnRealmServerBypassPatch,
   installHeldRealmResponsePatch,
@@ -1547,6 +1548,26 @@ module(basename(import.meta.filename), function () {
                 },
               },
             },
+            // Evaluating this module leaves a rejected promise nobody handles,
+            // so the error reaches the window while the card's model is still
+            // building, before the render template is on the page.
+            'stray-rejection.gts': `
+              import { CardDef } from '@cardstack/base/card-api';
+              Promise.reject(new Error('stray rejection from the module'));
+              export class StrayRejection extends CardDef {
+                static displayName = "StrayRejection";
+              }
+            `,
+            'stray-rejection-card.json': {
+              data: {
+                meta: {
+                  adoptsFrom: {
+                    module: rri('./stray-rejection'),
+                    name: 'StrayRejection',
+                  },
+                },
+              },
+            },
             // Named `tall`, not `long`: an instance sharing its extensionless
             // alias with `long.gts` would make the render route's
             // extensionless card id ambiguous — the module source wins the
@@ -2354,6 +2375,60 @@ module(basename(import.meta.filename), function () {
       } finally {
         RenderRunner.prototype.runCaptureAttempt = originalAttempt;
         flakyPatch.restore();
+      }
+    });
+
+    test('a capture succeeds when the catalog realm list fails to load', async function (assert) {
+      // The host asks the realm server for its catalog realms when a render
+      // first uses the realm-server service. No card render reads the answer.
+      let blocked = installBlockedRequestPatch('/_catalog-realms');
+      try {
+        let { response } = await capture(`${realmURL}disco-card`, {
+          target: '[data-card-field="title"]',
+        });
+        assert.true(
+          blocked.failedRequests().length > 0,
+          'the catalog realm request failed in the tab that rendered the card',
+        );
+        assert.strictEqual(
+          response.status,
+          'ready',
+          `the capture succeeded (got ${response.status}: ${response.error ?? ''})`,
+        );
+        assert.strictEqual(response.width, 200, 'and cropped to the target');
+      } finally {
+        await blocked.restore();
+      }
+    });
+
+    test('an unhandled error raised before the render template mounts is reported by its message', async function (assert) {
+      // The prerenderer checks the page for a result once per animation
+      // frame. Slow frames, as on a loaded machine, let the template mount
+      // after the error and before the next check.
+      let throttle = installThrottledRAFPatch(500);
+      try {
+        let { response } = await capture(`${realmURL}stray-rejection-card`);
+        assert.strictEqual(response.status, 'unusable', 'the capture failed');
+        assert.strictEqual(
+          response.error,
+          'stray rejection from the module',
+          'the error is the one the page raised',
+        );
+
+        let visit = await prerenderCard(prerenderer, {
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: `${realmURL}stray-rejection-card.json`,
+          auth: auth(),
+        });
+        assert.strictEqual(
+          visit.response.error?.error.message,
+          'stray rejection from the module',
+          'an index visit reports the same error',
+        );
+      } finally {
+        throttle.restore();
       }
     });
 

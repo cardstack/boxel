@@ -15,7 +15,7 @@
 // and the realm judges it. In order:
 //
 // 1. Who may call: a user, a caller who presented no credential, an
-//    automation run, as the route's posture admits them.
+//    automation run, a worker job, as the route's posture admits them.
 // 2. What the credential itself allows. For a run, its admission: the
 //    person it acts as kept their sessions, its row says it is running,
 //    owned by the token's attempt, as the token's person, and that person
@@ -44,7 +44,10 @@
 // admission straight to its clearance: it has no secure session, no OAuth
 // ceiling and no realm to be judged in. A run refused because its person is
 // no longer a direct writer is stopped as well, as a realm's Clear stops it,
-// so every later call answers that the run is not running. Clear doesn't
+// so every later call answers that the run is not running. A worker job acts
+// for the platform and names no user, so it has no credential to judge, no
+// secure session and no ceiling, and no realm's ACL is asked about it: only
+// the archived seal can refuse it once the route admits it. Clear doesn't
 // clear the server as a target, and throws for one.
 
 import {
@@ -304,11 +307,13 @@ function admits<C extends ServerCallers>(
 ): requester is AdmittedRequester<C> {
   switch (requester.kind) {
     case 'user':
-      return callers !== 'run';
+      return callers !== 'run' && callers !== 'worker';
     case 'anonymous':
       return callers === 'user-or-anonymous';
     case 'run':
       return admitsRuns(callers);
+    case 'worker':
+      return callers === 'worker';
     default:
       return false;
   }
@@ -579,7 +584,9 @@ async function judgeRealm(
   // or the route does beside its level.
   let administers = level === 'administer' || !!posture.administers;
   let allowed: boolean;
-  if (administers) {
+  if (requester.kind === 'worker') {
+    allowed = true;
+  } else if (administers) {
     allowed =
       !!user &&
       isRealmAdministrator(
