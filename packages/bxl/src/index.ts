@@ -166,7 +166,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.33';
+export const VERSION = '0.7.0-unstable.34';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
@@ -916,12 +916,19 @@ function hasStructuredFields(value: unknown): value is new () => unknown {
   }
 }
 
+// The key card-api marks a primitive field class with. The value of such a
+// field is never an instance of the class: a date field holds a `Date`.
+const PRIMITIVE_FIELD = Symbol.for('cardstack-primitive');
+
 function materializeShape(
   raw: unknown,
   ShapeClass: new () => unknown,
 ): unknown {
   if (raw == null) return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  // A value the program read from the card rather than built. Copying one into
+  // `ShapeClass` would lose its subclass and that subclass's fields.
+  if (raw instanceof ShapeClass || PRIMITIVE_FIELD in ShapeClass) return raw;
   const instance = new ShapeClass() as Record<string, unknown>;
   const fieldMap = fieldMapForShape(ShapeClass, instance);
   if (!fieldMap) {

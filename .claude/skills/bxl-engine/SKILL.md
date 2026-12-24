@@ -531,9 +531,11 @@ the formula as written and `.bxl.helpers` holds each helper's source by key.
 
 ## Static analysis: what a formula reads
 
-`analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
-answers, without running anything, what the definition resolver needs of a
-formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
+`analyzeBxlFormula({ mode, source, with, unreadHelpers, schema })`
+(`src/bxl/analysis/`) answers, without running anything, what the definition
+resolver and lint need of a formula. Both reach it through
+`packages/runtime-common/definition-resolver/formula-reasons.ts`, so they
+reject a formula for the same reasons. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
 `{ mode, source }` by key. `schema` holds the field labels the formula is
 compiled with, so pass it only where `bxl()` gets it as an option. A
 `` bxl`…` `` tag compiles without one: given labels, the analysis would resolve
@@ -547,7 +549,7 @@ a name to a field the running formula doesn't read, and miss the one it does.
 | `returnedReads` | Paths whose value the formula may return, itself or inside what it builds.                                                 |
 | `calls`         | The keys of the helpers the formula reaches, directly or through others.                                                   |
 | `helperCalls`   | For each helper in `with`, the helpers it calls itself.                                                                    |
-| `violations`    | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+| `violations`    | `{ code, message, helper?, name?, span? }` for each reason the formula can't be a computed field.                          |
 
 It follows no path into another definition: `customer.name` is a path, and
 whether `customer` is a link, a list or a query field is for the caller, which
@@ -555,7 +557,8 @@ has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula tests or counts
 is only in `reads`, where `''` is the card itself. One it returns is in
 `returnedReads` too, because whatever takes the result can read everything
-inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+inside it: with `{ as }`, `materializeShape` copies its fields one by one,
+unless it is already an instance of that class.
 
 A computed key that could be a list (`.items[.others]`) reads the value it
 indexes whole, because `access` then searches for the list by comparing
@@ -568,6 +571,22 @@ the code for a `def` that recurses inside one formula or helper. A formula or
 helper that doesn't parse, or a helper that can't join the program, is the only
 violation reported and leaves everything else empty. Recursion leaves the reads
 empty. Beside any other violation the results are filled in.
+
+The ESLint rule `definition-syntax` turns each violation into a message at its
+`span`, offsets into the formula's source, or the helper's when `helper` is
+set. The compiled program has no source positions, so a violation is found by
+matching its `name` against the source's tokens, and gets a span only when
+there are as many matches as violations, and no string with a `\(…)` holds the name. A syntax error's span comes from the
+`position` on `ReadableSyntaxError` or `JqParseError`, which is dropped when the
+source was rewritten before it was read. A wrong place is worse than none, so
+keep both checks when changing either. A new check in the `derive` profile
+needs a `name` on its issue, or its violations are reported at the whole
+formula, and a new code needs a message in the rule and an entry in
+`docs/card-definition-syntax.md`.
+
+Lint has only one module, so it names the helpers imported from others in
+`unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
+here, so a new violation has to hold for every helper the unread one could be.
 
 Past its limits on steps, nesting and paths, the analysis stops and reports the
 whole card as read (`wholeReads: ['']`) beside what it found. A path over 32
@@ -641,6 +660,13 @@ Two rules at that boundary:
   cross-realm symbol, with `globalThis.__cardstackGetFields` as the ambient
   fallback. Keep both bridges working — the symbol is what stays correct when
   several loader universes are alive at once.
+
+`{ as: Money }` copies each object a program outputs into a new `Money`,
+field by field. A value the program read from the card rather than built comes
+back as it is when it is already an instance of the class, so a subclass keeps
+its own fields, or when its field is primitive, such as a `Date`. A primitive
+class is known by `Symbol.for('cardstack-primitive')`, the key card-api marks
+it with.
 
 Excel error sentinels thrown out of a program (`#N/A`, `#DIV/0!`, …) are caught
 at this boundary and surfaced as `null`, so a bad formula leaves a blank field
@@ -1012,6 +1038,9 @@ it writes is what the shadow measured. It reads and writes no files.
   ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
   formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
   which is about the JavaScript.
+- **It writes a compound value's class as the module does.** A formula with an
+  `as` becomes ``bxl(jq`…`, { as: Money })``, by the class's local or
+  imported name, and that import stays.
 - **It exports a BXL helper for each JavaScript helper a formula needs,** as
   `helper_<name>` in the module that declares the function (naming is the
   translator's, see [Shared
@@ -1066,7 +1095,9 @@ it writes is what the shadow measured. It reads and writes no files.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
   `realm-not-writable`, for a field that needs a helper added to a realm
-  `canWrite` is false for; `import-cycle`; `read-back-failed`;
+  `canWrite` is false for; `import-cycle`; `class-name-hidden`, for a
+  compound value whose class has the name of a class expression around the
+  field, so the formula can't name it; `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1075,7 +1106,8 @@ it writes is what the shadow measured. It reads and writes no files.
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
 - **It reads its output back.** The result is parsed again, and each converted
-  field and added helper must be exactly what the translator gave. If one
+  field, with its `{ as }` class, and each added helper must be exactly what
+  the translator gave. If one
   isn't, it returns the authored source: that field is `read-back-failed` and
   the others it would have converted are `module-unchanged`. A
   `read-back-failed` is a bug in the codemod or the parser, never in the card.

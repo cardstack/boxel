@@ -1,8 +1,9 @@
 import { parseExpression } from '@babel/parser';
 import type * as t from '@babel/types';
+import { isEqual } from 'lodash-es';
 
 import { getBabelOptions } from '../babel-options.ts';
-import type { Span } from '../module-ir/types.ts';
+import type { FieldIR, Ref, Span } from '../module-ir/types.ts';
 import {
   inherits,
   isScalar,
@@ -44,6 +45,10 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // and the builtins in `VALUE_METHODS` for the other methods. The type name,
 // `this.constructor.displayName`, is `cardDisplayName`.
 //
+// A body whose result is a compound value it builds, `new Money({ … })` or an
+// object literal, becomes a jq object, and `as` names the class that
+// `bxl(jq`…`, { as })` makes an instance of from it.
+//
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
 // JavaScript would throw, reading a property of `null`, the translation reads
@@ -62,7 +67,9 @@ export interface TranslatorReason {
 export type ComputeViaTranslation =
   | {
       status: 'translated';
-      formula: { mode: 'jq'; source: string };
+      // `as` is the class of the compound value the body builds, or of each
+      // item of the list it builds.
+      formula: { mode: 'jq'; source: string; as?: Ref };
       // Every helper the formula reaches, directly or through another, by its
       // `def` name. All of them go in `bxl.with`, which puts nothing else in
       // scope for the formula or for the helpers.
@@ -93,6 +100,9 @@ export interface HelperFunction {
   node: HelperNode;
 }
 
+// The field a body computes, as the module IR records it.
+export type ComputedFieldType = Pick<FieldIR, 'call' | 'type' | 'thunk'>;
+
 export type HelperNode = InlineFunction | t.FunctionDeclaration;
 
 // The module the code being translated is written in.
@@ -100,6 +110,8 @@ export interface EnclosingModule {
   // The function an expression names, or undefined when it isn't one the
   // translator can read.
   findHelper(callee: t.Node): HelperFunction | undefined;
+  // The class or import an expression names, as the module IR records it.
+  refOf(callee: t.Node): Ref | undefined;
   // The value of the constant an expression names, or undefined when it isn't
   // one, or may change. With `helper`, the name is one in the helper's module.
   findConstant(
@@ -121,6 +133,7 @@ export interface TranslatedFunction {
   code: string;
   reasons: TranslatorReason[];
   calls: HelperCall[];
+  as?: Ref;
   // For a helper, the indexes of the parameters whose `undefined` it can tell
   // from `null`: each one it does more with than `??`, `||`, a condition or a
   // comparison with a literal.
@@ -152,10 +165,12 @@ const MAX_SOURCE_LENGTH = 50_000;
 // `source` is the text of the `computeVia` value: a function expression, an
 // arrow function, or a method (`computeVia() { … }`), TypeScript included.
 // Only the body is read, so a call to any function the author wrote is
-// rejected; `HelperTranslator` reads the module around it too.
+// rejected, and so is a compound value; `HelperTranslator` reads the module
+// around it too.
 export function translateComputeVia(source: string): ComputeViaTranslation {
   let alone: EnclosingModule = {
     findHelper: () => undefined,
+    refOf: () => undefined,
     findConstant: () => undefined,
     returnedBy: () => ({}),
     binds: () => false,
@@ -174,6 +189,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
 export function translateBody(
   source: string,
   module: EnclosingModule,
+  field?: ComputedFieldType,
 ): TranslatedFunction {
   let parsed = parseFunction(source);
   if (!parsed) {
@@ -189,8 +205,19 @@ export function translateBody(
     };
   }
   let { node, offset } = parsed;
-  let translator = new Translator(offset, module);
-  return translator.run(node, () => translator.translateFunction(node));
+  let translate = (empty?: Out) => {
+    let translator = new Translator(offset, module);
+    return translator.run(node, () =>
+      translator.translateFunction(node, field, empty),
+    );
+  };
+  let translated = translate();
+  // card-api gives a field its empty value where the JavaScript returns
+  // `undefined`, and keeps the `null` a formula gives. Only a body that builds
+  // a compound value shows that the empty value is an instance or a list.
+  return translated.as
+    ? translate(field!.call === 'containsMany' ? list('[]') : object([]))
+    : translated;
 }
 
 // The `def` of a helper. Its spans are offsets into its module's source.
@@ -358,6 +385,9 @@ interface Argument {
   node: t.Node;
   rejected: boolean;
 }
+
+// One compound value, or a list of them.
+type Built = 'value' | 'list';
 
 type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
 
@@ -565,6 +595,15 @@ const LIST_METHODS = new Set([
   'map',
   'reduce',
   'some',
+  'sort',
+]);
+// The list methods that give a list.
+const LIST_RESULTS = new Set<unknown>([
+  'filter',
+  'flat',
+  'flatMap',
+  'map',
+  'slice',
   'sort',
 ]);
 // The list methods that take no callback, or can go without one.
@@ -821,6 +860,20 @@ class Translator {
   // Set inside a `reduce` body, where jq's `.` is the accumulator: the
   // variable that holds the card, named once a field is read through it.
   private card: { variable?: Out } | undefined;
+  // The type the field declares, when a formula can name it.
+  private declared: Ref | undefined;
+  // The same, once the body builds a compound value of it.
+  private as: Ref | undefined;
+  // What the function being translated returns: one compound value or a list of
+  // them. Undefined when its result isn't the field's value or an item of it.
+  private builds: Built | undefined;
+  // What gives all or part of the field's value: expressions that build a
+  // compound value, and callbacks that return one.
+  private results = new Set<t.Node>();
+  // The field's value where the function being translated returns `undefined`,
+  // when that isn't `null`, and the expressions that return it.
+  private empty: Out | undefined;
+  private empties = new Set<t.Node>();
   // The function bodies' own statements, the only place a `var` is scoped
   // the way a translated binding is.
   private topLevel = new Set<t.Statement>();
@@ -896,6 +949,7 @@ class Translator {
       code,
       reasons: this.reasons,
       calls: this.calls,
+      ...(this.as ? { as: this.as } : {}),
       needs: this.needs,
       mayGiveUndefined: this.mayGiveUndefined,
       returned: this.returned ?? {},
@@ -993,7 +1047,19 @@ class Translator {
     return text(`(${this.card.variable.code} | cardDisplayName)`);
   }
 
-  translateFunction(node: t.Node): string {
+  translateFunction(
+    node: t.Node,
+    field?: ComputedFieldType,
+    empty?: Out,
+  ): string {
+    if (field?.call === 'contains' || field?.call === 'containsMany') {
+      this.builds = field.call === 'contains' ? 'value' : 'list';
+      // A base realm module may declare a contained type through a thunk, whose
+      // class may not be initialized yet when the formula is made.
+      this.declared =
+        'reason' in field.type || field.thunk ? undefined : field.type;
+      this.empty = empty;
+    }
     let fn = unwrap(node);
     if (
       fn.type !== 'FunctionExpression' &&
@@ -1032,7 +1098,7 @@ class Translator {
         fn.body.body,
         0,
         this.enterBlock(fn.body.body, scope),
-        () => 'null',
+        () => this.end().code,
       );
     }
     return checked(bound(this.constantBindings, code));
@@ -1122,10 +1188,14 @@ class Translator {
 
   // The value a function returns. Nothing in the function runs after it, so it
   // may be an assignment to a variable of the function's own, or a list the
-  // function goes on to change on another path.
+  // function goes on to change on another path. A field that has an empty value
+  // takes it for `undefined` and not for `null`; any other holds both as `null`.
   private returnValue(node: t.Node, scope: Scope): Out {
     node = unwrap(node);
-    if (this.returnsTo === 'alike') {
+    if (this.builds) {
+      this.markResult(node, this.builds, scope, this.empty !== undefined);
+    }
+    if (this.returnsTo === 'alike' && !this.empty) {
       this.nullishAlike.add(node);
     }
     let out =
@@ -1136,12 +1206,20 @@ class Translator {
           : this.expression(node, scope);
     if (out.unassigned && this.returnsTo === 'caller') {
       this.end();
-    } else if (out.unassigned && this.returnsTo === 'method') {
+    } else if (
+      out.unassigned &&
+      (this.empty || (this.returnsTo === 'method' && !this.builds))
+    ) {
       // The code that gets a callback's result can't tell that it may be
-      // `undefined`.
+      // `undefined`, and neither can a field that has an empty value. A list
+      // the field is given holds `undefined` and `null` alike.
       this.reject(node, 'unassigned-variable');
     }
-    return out;
+    // The field is `null` or its empty value, depending on whether a lookup
+    // that finds nothing gives `null` or `undefined`.
+    return this.empty && out.missing
+      ? this.reject(node, 'computed-member')
+      : out;
   }
 
   // What a function gives when it ends without a value, or with `undefined`.
@@ -1149,7 +1227,7 @@ class Translator {
     if (this.returnsTo === 'caller' && !this.discarding) {
       this.mayGiveUndefined = true;
     }
-    return NULL;
+    return this.empty ?? NULL;
   }
 
   // Translates an expression whose place treats `undefined` and `null` alike.
@@ -1325,6 +1403,9 @@ class Translator {
       !fallback ||
       finalizer ||
       throwing.size > 0 ||
+      // Whether the field is then `null` or its empty value depends on what
+      // threw and on what the `catch` returned.
+      (canThrow && this.empty) ||
       (canThrow && fallback.code !== 'null' && fallback.kind !== 'string')
     ) {
       this.reject(statement, 'try-catch');
@@ -1357,7 +1438,7 @@ class Translator {
     this.within(inner, ...statements.slice(0, -1));
     let { argument } = last;
     return argument
-      ? this.discard(() => this.expression(argument, inner))
+      ? this.discard(() => this.returnValue(argument, inner))
       : NULL;
   }
 
@@ -2286,8 +2367,129 @@ class Translator {
     return checked(prefix + code);
   }
 
+  // Marks the parts of `node` whose value becomes all or part of the field's
+  // as it is, which is where the body may build a compound value. Anywhere
+  // else the JavaScript would go on to read an instance, and the translation
+  // an object with only the keys it was given. The right of `&&` isn't one:
+  // the left may be `undefined`, which gives the field its empty value, or
+  // `null`, which doesn't, and BXL holds both as `null`.
+  //
+  // `isWhole` is whether an `undefined` here would be the field's own value,
+  // not an item of its list or the left of an operator that goes on to its
+  // right.
+  private markResult(
+    node: t.Node,
+    built: Built,
+    scope: Scope,
+    isWhole: boolean,
+  ): void {
+    node = unwrap(node);
+    if (node.type === 'ConditionalExpression') {
+      this.markResult(node.consequent, built, scope, isWhole);
+      this.markResult(node.alternate, built, scope, isWhole);
+    } else if (node.type === 'LogicalExpression' && node.operator !== '&&') {
+      this.markResult(node.left, built, scope, false);
+      this.markResult(node.right, built, scope, isWhole);
+    } else if (built === 'list' && node.type === 'ArrayExpression') {
+      for (let element of node.elements) {
+        if (element) {
+          this.markResult(element, 'value', scope, false);
+        }
+      }
+    } else if (built === 'list' && isInlineMap(node)) {
+      this.results.add(unwrap(node.arguments[0]));
+      this.markEmpty(node, built, scope, isWhole);
+    } else if (
+      built === 'value' &&
+      (node.type === 'NewExpression' || node.type === 'ObjectExpression')
+    ) {
+      this.results.add(node);
+    } else {
+      this.markEmpty(node, built, scope, isWhole);
+    }
+  }
+
+  // Marks a whole result that is `undefined` where its translation is `null`:
+  // `undefined` itself, a `find` that finds nothing, or `list?.map(…)` and the
+  // other methods that give a list, when there is no list.
+  private markEmpty(
+    node: t.Node,
+    built: Built,
+    scope: Scope,
+    isWhole: boolean,
+  ): void {
+    let method = calledMethod(node);
+    if (
+      isWhole &&
+      (isUndefined(node, scope) ||
+        method === 'find' ||
+        (built === 'list' &&
+          node.type === 'OptionalCallExpression' &&
+          LIST_RESULTS.has(method)))
+    ) {
+      this.empties.add(node);
+    }
+  }
+
+  // A compound value the body builds, as a jq object, or undefined when a
+  // formula can't build it.
+  private compound(
+    node: t.NewExpression | t.ObjectExpression,
+    scope: Scope,
+  ): Out | undefined {
+    if (!this.results.has(node)) {
+      return undefined;
+    }
+    let fields: t.Node | undefined = node;
+    if (node.type === 'NewExpression') {
+      let callee = unwrap(node.callee);
+      let root = callee.type === 'MemberExpression' ? callee.object : callee;
+      if (
+        root.type !== 'Identifier' ||
+        !this.isModules(root.name, scope) ||
+        !isEqual(this.module.refOf(callee), this.declared) ||
+        node.arguments.length > 1
+      ) {
+        return undefined;
+      }
+      fields = node.arguments[0] && unwrap(node.arguments[0]);
+    }
+    if (!this.declared || (fields && fields.type !== 'ObjectExpression')) {
+      return undefined;
+    }
+    let entries: { key: string; value: t.Node }[] = [];
+    for (let property of fields?.properties ?? []) {
+      let key =
+        property.type === 'ObjectProperty' && !property.computed
+          ? property.key.type === 'Identifier'
+            ? property.key.name
+            : property.key.type === 'StringLiteral'
+              ? property.key.value
+              : undefined
+          : undefined;
+      if (key === undefined || key === '__proto__') {
+        return undefined;
+      }
+      entries.push({ key, value: (property as t.ObjectProperty).value });
+    }
+    this.as = this.declared;
+    return object(
+      // The search doc tells a field given `undefined` from one given `null`.
+      entries.map(({ key, value }) => [key, this.converted(value, scope)]),
+    );
+  }
+
   private expression(node: t.Node, scope: Scope): Out {
     node = unwrap(node);
+    if (this.empties.delete(node)) {
+      let empty = this.empty!;
+      let out = this.expression(node, scope);
+      return isNonNull(out)
+        ? out
+        : out.code === 'null'
+          ? empty
+          : { ...empty, code: `(${out.code}) // ${empty.code}` };
+    }
     switch (node.type) {
       case 'NumericLiteral':
         return literal(numberLiteral(node.value));
@@ -2314,7 +2516,7 @@ class Translator {
       case 'OptionalCallExpression':
         return this.call(node, scope);
       case 'NewExpression':
-        return this.newExpression(node, scope);
+        return this.compound(node, scope) ?? this.newExpression(node, scope);
       case 'UnaryExpression':
         return this.unary(node, scope);
       case 'BinaryExpression':
@@ -2359,18 +2561,7 @@ class Translator {
         };
       }
       case 'ObjectExpression':
-        for (let property of node.properties) {
-          if (property.type === 'ObjectProperty') {
-            this.within(
-              scope,
-              property.computed ? property.key : undefined,
-              property.value,
-            );
-          } else if (property.type === 'SpreadElement') {
-            this.within(scope, property.argument);
-          }
-        }
-        return this.reject(node, 'object-literal');
+        return this.compound(node, scope) ?? this.rejectObject(node, scope);
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
         return this.reject(node, 'callback');
@@ -2385,6 +2576,21 @@ class Translator {
       default:
         return this.reject(node, 'unsupported-expression');
     }
+  }
+
+  private rejectObject(node: t.ObjectExpression, scope: Scope): Out {
+    for (let property of node.properties) {
+      if (property.type === 'ObjectProperty') {
+        this.within(
+          scope,
+          property.computed ? property.key : undefined,
+          property.value,
+        );
+      } else if (property.type === 'SpreadElement') {
+        this.within(scope, property.argument);
+      }
+    }
+    return this.reject(node, 'object-literal');
   }
 
   private arrayLiteral(elements: t.Node[], scope: Scope): Out {
@@ -2934,13 +3140,15 @@ class Translator {
   // The helper `callee` names, unless a name in the function hides it.
   private helper(callee: t.Node, scope: Scope): HelperFunction | undefined {
     let root = callee.type === 'MemberExpression' ? callee.object : callee;
-    if (root.type !== 'Identifier') {
-      return undefined;
-    }
-    let bound = scope.get(root.name);
-    return !bound || bound === MODULE_BINDING
+    return root.type === 'Identifier' && this.isModules(root.name, scope)
       ? this.module.findHelper(callee)
       : undefined;
+  }
+
+  // Whether no binding in the function hides the module's own of that name.
+  private isModules(name: string, scope: Scope): boolean {
+    let bound = scope.get(name);
+    return !bound || bound === MODULE_BINDING;
   }
 
   // An argument and what a `nullable-argument` reason would point at, which
@@ -3664,7 +3872,7 @@ class Translator {
       inner.set(fn.id.name, UNINITIALIZED);
     }
     let { thisIsCard, loop, inCallback, returnsHidden, returned } = this;
-    let { owner, state, departures, returnsTo } = this;
+    let { owner, state, departures, returnsTo, builds, empty } = this;
     if (!end) {
       this.owner = {};
       this.loop = undefined;
@@ -3700,6 +3908,8 @@ class Translator {
     // A `function`'s `this` is not the card's; an arrow function keeps it.
     this.thisIsCard = thisIsCard && fn.type === 'ArrowFunctionExpression';
     this.inCallback = true;
+    this.builds = this.results.has(fn) ? 'value' : undefined;
+    this.empty = undefined;
     this.returnsHidden = false;
     this.returned = undefined;
     try {
@@ -3727,6 +3937,8 @@ class Translator {
       this.returnsTo = returnsTo;
       this.returnsHidden = returnsHidden;
       this.inCallback = inCallback;
+      this.builds = builds;
+      this.empty = empty;
       this.returned = returned;
       if (!end) {
         this.owner = owner;
@@ -4168,6 +4380,27 @@ function isInlineFunction(node: t.Node): node is InlineFunction {
     node.type === 'ArrowFunctionExpression' ||
     node.type === 'FunctionExpression'
   );
+}
+
+// `list.map(…)` with its callback written inline.
+function isInlineMap(
+  node: t.Node,
+): node is t.CallExpression | t.OptionalCallExpression {
+  return (
+    calledMethod(node) === 'map' &&
+    (node as t.CallExpression).arguments.length > 0 &&
+    isInlineFunction(unwrap((node as t.CallExpression).arguments[0]))
+  );
+}
+
+// The name of the method that a call calls, or undefined for any other node.
+function calledMethod(node: t.Node): string | number | undefined {
+  return (node.type === 'CallExpression' ||
+    node.type === 'OptionalCallExpression') &&
+    (node.callee.type === 'MemberExpression' ||
+      node.callee.type === 'OptionalMemberExpression')
+    ? propertyKey(node.callee)
+    : undefined;
 }
 
 // The parameters of a callback or helper, without a TypeScript `this:`
@@ -4805,6 +5038,22 @@ function changedNames(node: t.Node, names = new Set<string>()): Set<string> {
     }
   }
   return names;
+}
+
+// A jq object. A key is quoted unless jq reads it as a name, and a value that
+// isn't a single term goes in parentheses.
+function object(entries: [string, Out][]): Out {
+  let body = entries.map(([key, value]) => {
+    let name =
+      IDENTIFIER.test(key) && !JQ_KEYWORDS.has(key) ? key : stringLiteral(key);
+    return `${name}: ${term(value)}`;
+  });
+  return {
+    code: body.length > 0 ? `{ ${body.join(', ')} }` : '{}',
+    kind: 'value',
+    cheap: false,
+    nonNull: true,
+  };
 }
 
 function isNonNull(out: Out): boolean {

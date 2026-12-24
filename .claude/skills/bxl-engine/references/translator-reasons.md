@@ -62,8 +62,10 @@ callback is written inline, is a helper, or is `Boolean`, `Number`, `String` or
 `substring`, `split`, `startsWith`, `endsWith`, `padStart` and `replace` on a
 string, with text and never a regular expression to look for. A callback may
 take the index and the list, destructure its parameters as a constant does, and
-have a block body; `reduce` needs an initial value. `console` calls and
-TypeScript type declarations are dropped.
+have a block body; `reduce` needs an initial value. A field value
+the body builds and returns translates too; see
+[Compound values](#compound-values). `console` calls and TypeScript type
+declarations are dropped.
 
 `this.constructor.displayName`, the name of the card's type, becomes
 `cardDisplayName`, which gives a subtype's own name as the JavaScript does. A
@@ -171,8 +173,9 @@ These stay rejected, because the translation would give another value:
   It goes for putting one in a list, with a literal or `push`, for comparing one
   in a `sort` comparator, and for returning one from a callback such as `map`'s,
   since the code that reads it there can't tell. Reading one otherwise
-  translates, and so does returning one as the field's value or from a callback
-  that is only tested, such as `filter`'s. So does converting a constant where
+  translates, and so does returning one as the field's value, unless the body
+  builds a [compound value](#compound-values), or from a callback that is only
+  tested, such as `filter`'s. So does converting a constant where
   it was just tested, as in ``v ? `(${v})` : ''``. Passing one to a helper is
   `missing-argument`, and returning one from a helper makes its calls
   `missing-return`, when the code there tells `undefined` from `null`.
@@ -236,7 +239,9 @@ What the `catch` returned is lost, so the block has to be one of these:
 - **It can throw, and gives `null` where it does.** `.a.b.c` is `null` in BXL
   where `this.a.b.c` throws, so the field is `null` in place of the fallback.
   Row parity allows that as `fallback-null` for a fallback that is text, so
-  the `catch` must return text or `null`.
+  the `catch` must return text or `null`. In a body that builds a
+  [compound value](#compound-values) it is `try-catch`: JavaScript may give
+  the field its empty value there.
 
 Anything else is `try-catch`. BXL reads a property of `null` as `null` and
 goes on, so dropping the `try` from `try { return 'Hi ' + this.a.b; } catch {
@@ -272,6 +277,60 @@ A new mapping must call `throwsOnNull` if it throws on `null`, and
 `throwsOnBigInt` if it throws on a bigint, and a method that throws for another
 reason says so in its `throws` in `VALUE_METHODS`, or a `try` around it is dropped as
 if it couldn't throw.
+
+## Compound values
+
+A body that returns a compound value it builds becomes a jq object, and
+`formula.as` is the class the formula is given to make an instance of:
+
+| JavaScript, for a `contains(Money)`                                                    | BXL                                                     |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `return new Money({ amount: this.a, code: 'USD' });`                                   | ``bxl(jq`{ amount: .a, code: "USD" }`, { as: Money })`` |
+| `return { amount: this.a };`                                                           | ``bxl(jq`{ amount: .a }`, { as: Money })``              |
+| `return this.rows.map((r) => new Money({ amount: r.n }));` for a `containsMany(Money)` | the list of objects, with the same `{ as: Money }`      |
+
+Only `HelperTranslator` translates one, and only when it is passed the field,
+`translateComputeVia(source, module, field)`: the module IR's `FieldIR` says
+what the field holds. `as` is a `Ref`, as in the module IR.
+
+- **The object has to be what the body returns,** alone, on a branch of a
+  ternary or an `if`, or beside `??` or `||`. One after `&&` is rejected: when
+  the left is `undefined`, card-api gives the field its empty value, and when it
+  is `null` it doesn't, and BXL holds both as `null`. Use a ternary. For a `containsMany` it is
+  an element of a returned array literal, or what the inline callback of a
+  returned `map` returns. One made with `new` and held in a constant, filtered, sorted, spread into
+  a list, returned from a `flatMap`, read from or nested in another is
+  rejected, and so is one a helper returns.
+- **The class is the field's declared type,** which an object literal takes
+  too. Any other class is rejected, a subclass included: the formula reads its
+  class when the card's module loads, where `new` reads it when the field is
+  computed, so in modules that import each other it may not be initialized yet.
+  The declared type is read at load either way. A type declared through a thunk
+  (`contains(() => Money)`) isn't, so it is rejected.
+- **A path that returns nothing gives the field's empty value,** as card-api
+  does for `undefined`: `{}`, an instance with no values, or `[]` for a
+  `containsMany`. That covers `return;`, `return undefined`, the end of the
+  body, a returned `list?.map(…)`, `filter`, `flatMap`, `flat`, `slice` or
+  `sort` with no list, and a returned `find` that finds nothing, or finds a
+  `null`. Any other returned `null` stays `null`, including the result of one of
+  those calls that a variable held first, where card-api gives JavaScript's
+  `undefined` the empty value.
+- **A returned variable that may have no value is `unassigned-variable`,** as
+  after `let main; for (…) if (…) main = price;`: the field is empty when
+  nothing was assigned and `null` when a `null` was. `main ?? new Money()`
+  translates. An item of the field's list may be `undefined`, since the list
+  holds it and `null` alike.
+- **A lookup that may find nothing needs a fallback,** as one that is converted
+  does. As a value's field, `new Money({ amount: RATES[this.code] })` gives
+  `undefined` for a code the table lacks, which the search doc leaves out,
+  where it keeps a `null`. Returned as the field's value, it gives the empty
+  value or a `null` the body chose. Both are `computed-member`, and
+  `RATES[this.code] ?? 0` translates.
+- **So does a helper that may return nothing,** as the field's value or in one:
+  `new Money({ amount: known(this.n) })` is `missing-return`, and
+  `known(this.n) ?? 0` translates.
+- **The argument is nothing or an object literal,** with plain keys. `{ as }`
+  sets the class's fields and ignores any other key.
 
 ## Shared helpers
 
@@ -414,14 +473,14 @@ again.
 | `reads-zone-or-locale`         | reads the time zone or locale of the browser or process it runs in: `getFullYear`, `getMonth` and the other local getters, `toLocaleDateString`, `toLocaleString` other than `toLocaleString('en-US')`, `new Date(year, month, day)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Use the `getUTC…` methods, `toISOString` or `Date.UTC`, or move the formatting to a template. `formatNumber(n)` and `formatNumber(n; decimals)` format a number for `en-US` |
 | `reads-random`                 | reads `Math.random()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | None by design: store the value                                                                                                                                             |
 | `array-literal`                | builds an array with a hole                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Write `null`                                                                                                                                                                |
-| `object-literal`               | builds an object                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bxl(…, { as })` compound values                                                                                                                                            |
+| `object-literal`               | builds an object that isn't the field's value, or one with a spread, a computed key or a method; see [Compound values](#compound-values)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | A rewrite                                                                                                                                                                   |
 | `regex-literal`                | uses a regular expression                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | A new mapping, when the backlog shows it is worth one                                                                                                                       |
 | `unsupported-literal`          | uses a bigint literal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | A rewrite                                                                                                                                                                   |
 | `loose-equality`               | uses `==` or `!=` with something other than `null` or `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Use `===` against a literal                                                                                                                                                 |
 | `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, either of which may be an object, which JavaScript compares by identity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A rewrite, such as `Number(a) === Number(b)`                                                                                                                                |
 | `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch`, as its value or a case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                                                                         |
 | `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | A rewrite                                                                                                                                                                   |
-| `new-expression`               | constructs an object with `new`, other than a `Date`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | URL patterns                                                                                                                                                                |
+| `new-expression`               | constructs an object with `new`, other than a `Date`, that isn't the field's value or isn't of its declared type; see [Compound values](#compound-values)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Return it from the body itself; URL patterns                                                                                                                                |
 | `callback`                     | defines a function other than an inline callback of `forEach` or a list method the translator maps, such as a nested helper or the callback of a method it doesn't map                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Inline it, or make it a BXL helper                                                                                                                                          |
 | `callback-reference`           | passes a list method such as `map`, `find` or `sort` a function that is neither inline nor a helper: a local variable, a method, or a call's result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Write the callback inline, or make it a helper                                                                                                                              |
 | `comparator`                   | gives `sort` a comparator that isn't a plain comparison of the same thing from each element; see [Sorting](#sorting)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Write it as one of the forms that translate                                                                                                                                 |
@@ -462,7 +521,9 @@ matter:
   JavaScript, since `undefined <= 0` is false, and `'Paid'` in BXL, since
   `null <= 0` is true. Arithmetic gives a number for JavaScript's `NaN`, and
   `String()` gives `"null"`. A guard such as `?? 0`, or an `if` that returns
-  first, as most surveyed bodies have, avoids it.
+  first, as most surveyed bodies have, avoids it. Returned as a compound value,
+  `this.vendor?.price` with `vendor` empty leaves the field `null` where
+  JavaScript gives it an empty value.
 - **A card already on the path reads as `{ id }`.** The card input clips a
   cycle where the card reappears, so `this.manager.reports[0].name` reads
   `null` when that report is the card itself, where JavaScript gives its
@@ -546,6 +607,28 @@ matter:
   items, and a loop with a guard and two variables at around five thousand.
   A callback that goes through the whole list again for each item reaches it
   at around a hundred.
+- **An object literal for a compound field starts to work.** JavaScript gives
+  the field a plain object, which card-api can't serialize, so indexing the
+  card fails. The translation gives an instance of the field's type.
+- **A `null` list inside a compound value becomes `[]`.** `{ as }` gives `[]` for a
+  `containsMany` that is given `null`, where JavaScript keeps the `null`. The
+  search doc is the same, and the serialized value isn't. Where the list is
+  `undefined`, as `tags` is in `new Money({ tags: this.vendor?.tags })` with
+  `vendor` empty, card-api can't serialize the JavaScript's value, so indexing
+  the card fails. The translation gives `[]`.
+- **Any other field of a compound value holds `null` where JavaScript's holds
+  `undefined`,** as `amount` does in `new Money({ amount: this.vendor?.amount })`
+  with `vendor` empty. The serialized value is the same. So is the search doc for
+  a number or a date, but for a string it holds `null` where JavaScript's leaves
+  the key out. A computed field of the compound value that reads `amount`
+  coerces a `null`, as above.
+- **A field class's own constructor isn't given the values.** `{ as }` makes
+  the instance with no arguments and then sets its fields, so a constructor
+  that changes what it is passed has nothing to change.
+- **A card's value of the wrong class becomes one of the declared type.**
+  card-api doesn't check what a `computeVia` returns, so
+  `this.price ?? new Fee(…)` for a `contains(Fee)` may give a `Money`. `{ as }`
+  copies it into a `Fee`.
 - **The translator doesn't know the card's fields.** `this.anything` reads
   `.anything`; the resolver checks each read against the definition and marks
   a read it can't resolve as tainted.
