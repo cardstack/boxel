@@ -95,8 +95,10 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @tracked isOpenSitePopoverOpen = false;
   @tracked private previewSize: PreviewSize = 'fill';
   @tracked private viewer: Viewer = 'author';
-  // Counts the changes that may change what a visitor is let see.
+  // Counts the changes to who may read the realm, which send no event.
   @tracked private accessChanges = 0;
+  // Counts the realm's index passes since host submode opened.
+  @tracked private realmChanges = 0;
 
   private setPreviewSize = (size: string) => {
     this.previewSize = size as PreviewSize;
@@ -110,12 +112,11 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     return this.viewer === 'visitor';
   }
 
-  // Changes whenever what a visitor may see could have changed: the realm's
-  // host URLs, an index pass in the realm (a policy or realm.json edit is
-  // in force only once the realm has indexed it), or the Host URLs dialog
-  // closing, which covers a change to who may read the realm, since that
-  // sends no event. The visitor's frame holds no session, so it hears none
-  // of the realm's events itself, and draws the page again on this.
+  // Changes whenever what a visitor may see could have changed in a way the
+  // realm sends no event for: its host URLs, or the Host URLs dialog
+  // closing, which covers a change to who may read the realm. An index pass
+  // (a policy or realm.json edit is in force only once the realm has indexed
+  // it) draws every frame again through `realmChanges`.
   private get visitorAccessKey() {
     let hostURLs = this.realmURL
       ? this.hostUrlService
@@ -127,7 +128,11 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     return `${this.accessChanges} ${hostURLs}`;
   }
 
-  private watchRealmAccess = modifier(
+  // The page in the frame doesn't start the Matrix client, so it hears none
+  // of the realm's events and would keep showing a card as it was when the
+  // frame loaded. The preview draws the page again after each index pass
+  // instead, so an edit made elsewhere shows in it.
+  private watchRealm = modifier(
     (_element: HTMLElement, [realmURL]: [string | undefined]) => {
       if (!realmURL) {
         return;
@@ -137,14 +142,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           event.eventName === 'index' &&
           (event.indexType === 'incremental' || event.indexType === 'full')
         ) {
-          this.accessChanges++;
+          this.realmChanges++;
         }
       });
     },
   );
 
-  // Cards opened in the preview become the trail, so leaving host submode,
-  // publishing and Open Site all start from the page the person is on.
+  // Cards opened in the preview become the trail, so publishing and Open
+  // Site start from the page the person is on.
   private followPreview = (primaryCardId: string | null, stack: string[]) => {
     this.operatorModeStateService.setHostModeTrail(primaryCardId, stack);
   };
@@ -533,7 +538,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @device={{this.previewSize}}
           @visitor={{this.previewsAsVisitor}}
           @visitorAccessKey={{this.visitorAccessKey}}
-          {{this.watchRealmAccess this.realmURL}}
+          @reloadKey={{this.realmChanges}}
+          {{this.watchRealm this.realmURL}}
           @onNavigate={{this.followPreview}}
           @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
           class='host-submode-content'
@@ -702,6 +708,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           height: 1px;
           overflow: hidden;
           clip-path: inset(50%);
+        }
+      }
+
+      /* Too narrow for the size picker beside the bar's other controls. A
+         window this narrow shows about what Phone does anyway. */
+      @container (width < 32rem) {
+        .preview-size {
+          display: none;
         }
       }
 

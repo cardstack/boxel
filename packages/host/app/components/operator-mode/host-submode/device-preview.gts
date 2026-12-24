@@ -4,12 +4,13 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { Alert } from '@cardstack/pretui/components/alert';
+import { Button } from '@cardstack/pretui/components/button';
 import { LoadingOverlay } from '@cardstack/pretui/components/loading-overlay';
 import { modifier } from 'ember-modifier';
 
-import { BoxelButton } from '@cardstack/boxel-ui/components';
-
 import { VISITOR_PREVIEW_FRAME_NAME } from '@cardstack/host/lib/visitor-preview';
+
 import {
   HOST_MODE_TRAIL_MESSAGE,
   type HostModeTrailMessage,
@@ -54,6 +55,9 @@ interface Signature {
     stack: string[];
     // `fill` draws the frame across the whole pane.
     device: Device | 'fill';
+    // A change draws the page in a new frame, which opens on the cards the
+    // last one had open.
+    reloadKey?: number;
     // Called with the cards the page in the frame has open, when a person
     // opens or closes one there.
     onNavigate: (primaryCardId: string | null, stack: string[]) => void;
@@ -76,6 +80,11 @@ const STAGE_PADDING_REM = 1.5;
 const READY_POLL_MS = 100;
 const READY_TIMEOUT_MS = 30_000;
 
+// The events a click in the frame passes to the frame element, so a menu or
+// popover open over the pane closes as it does on a click anywhere else: a
+// click inside a frame never reaches this document.
+const FORWARDED_EVENTS = ['pointerdown', 'mousedown', 'click'] as const;
+
 // Shows the open card's page as the site shows it, across the pane or as a
 // phone, tablet or desktop shows it. The page loads in an iframe at the
 // device's true width, so its media queries and container queries both read
@@ -90,38 +99,50 @@ export default class DevicePreview extends Component<Signature> {
   // The `loadKey` whose page has drawn its card. While it differs from
   // `loadKey`, the frame is still booting the app and the overlay covers it.
   @tracked private readyKey: string | undefined;
+  // The `loadKey` whose page never drew a card before READY_TIMEOUT_MS.
+  @tracked private failedKey: string | undefined;
+  // Bumped by Try again, to draw a new frame.
+  @tracked private attempt = 0;
   // The cards the page in a frame last said it has open, as a src, and the
-  // src that frame was given then. A frame drawn under another key starts
-  // from the current cards, not from the src an earlier frame was given.
+  // src that frame was given then. A new frame starts from the current
+  // cards, not from the src an earlier frame was given.
   @tracked private reported:
     | { frameKey: string; src: string; frameSrc: string }
     | undefined;
+
+  // Each frame is drawn under its own key. A frame keeps the session it
+  // booted with, so a change of viewer draws a new one, and so does a change
+  // to what a visitor may see that the realm sends no event for.
+  private get frameKey() {
+    let viewer = this.args.visitor
+      ? `visitor ${this.args.visitorAccessKey ?? ''}`
+      : 'author';
+    return `${this.attempt} ${this.args.reloadKey ?? 0} ${viewer}`;
+  }
+
+  private get frameKeys() {
+    return [this.frameKey];
+  }
 
   private get loadKey() {
     return `${this.frameKey} ${this.frameSrc}`;
   }
 
   private get isLoading() {
-    return this.readyKey !== this.loadKey;
+    return this.readyKey !== this.loadKey && !this.didFail;
   }
 
   private get frameName() {
     return this.args.visitor ? VISITOR_PREVIEW_FRAME_NAME : undefined;
   }
 
-  // A frame keeps the session it booted with, so a change of viewer draws
-  // a new one, which opens on the cards the last one had open. So does a
-  // change to what a visitor may see: the author's frame hears the realm's
-  // events and follows them, and the visitor's hears none.
-  private get frameKey() {
-    return this.args.visitor
-      ? `visitor ${this.args.visitorAccessKey ?? ''}`
-      : 'author';
+  private get didFail() {
+    return this.failedKey === this.loadKey;
   }
 
-  private get frameKeys() {
-    return [this.frameKey];
-  }
+  private retry = () => {
+    this.attempt++;
+  };
 
   private get size() {
     let { device } = this.args;
@@ -137,7 +158,7 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   private get label() {
-    return this.size?.label ?? 'Full width';
+    return this.size?.label ?? 'Fill the pane';
   }
 
   private srcFor(primaryCardId: string | null, stack: string[]) {
@@ -167,6 +188,33 @@ export default class DevicePreview extends Component<Signature> {
       ? reported.frameSrc
       : src;
   }
+
+  private forwardClicks = modifier((frame: HTMLIFrameElement) => {
+    let doc: Document | null = null;
+    let forward = (event: Event) => {
+      frame.dispatchEvent(new Event(event.type, { bubbles: true }));
+    };
+    let detach = () => {
+      for (let type of FORWARDED_EVENTS) {
+        doc?.removeEventListener(type, forward, true);
+      }
+      doc = null;
+    };
+    // Each page the frame loads has a document of its own.
+    let attach = () => {
+      detach();
+      doc = frame.contentDocument;
+      for (let type of FORWARDED_EVENTS) {
+        doc?.addEventListener(type, forward, true);
+      }
+    };
+    frame.addEventListener('load', attach);
+    attach();
+    return () => {
+      frame.removeEventListener('load', attach);
+      detach();
+    };
+  });
 
   private followFrame = modifier((frame: HTMLIFrameElement) => {
     let onMessage = (event: MessageEvent) => {
@@ -221,8 +269,8 @@ export default class DevicePreview extends Component<Signature> {
   });
 
   // Lifts the overlay once the page in the frame has rendered its primary
-  // card, or gives up after READY_TIMEOUT_MS so a page that never renders one
-  // (an error page, say) is not hidden forever.
+  // card. A page that renders none by READY_TIMEOUT_MS, such as one whose
+  // request failed, ends in a state that says so and offers to load it again.
   private watchReady = modifier((frame: HTMLIFrameElement, [key]: string[]) => {
     let timer: number | undefined;
     let started = 0;
@@ -230,8 +278,12 @@ export default class DevicePreview extends Component<Signature> {
       let found = frame.contentDocument?.querySelector(
         '[data-host-mode-primary-card]',
       );
-      if (found || Date.now() - started > READY_TIMEOUT_MS) {
+      if (found) {
         this.readyKey = key;
+        return;
+      }
+      if (Date.now() - started > READY_TIMEOUT_MS) {
+        this.failedKey = key;
         return;
       }
       timer = window.setTimeout(check, READY_POLL_MS);
@@ -242,7 +294,7 @@ export default class DevicePreview extends Component<Signature> {
       check();
     };
     frame.addEventListener('load', onLoad);
-    // The modifier runs again whenever `frameSrc` is recomputed, which can be
+    // The modifier runs again whenever `loadKey` is recomputed, which can be
     // after the frame has loaded, so it starts looking without a load event.
     onLoad();
     return () => {
@@ -309,7 +361,7 @@ export default class DevicePreview extends Component<Signature> {
           style={{this.boxStyle}}
           data-test-device-preview-loading={{this.isLoading}}
         >
-          {{#each this.frameKeys as |_key|}}
+          {{#each this.frameKeys key='@identity'}}
             <iframe
               src={{this.frameSrc}}
               name={{this.frameName}}
@@ -317,9 +369,25 @@ export default class DevicePreview extends Component<Signature> {
               style={{this.frameStyle}}
               {{this.watchReady this.loadKey}}
               {{this.followFrame}}
+              {{this.forwardClicks}}
               data-test-device-preview-frame
             />
           {{/each}}
+          {{#if this.didFail}}
+            <div class='failed' data-test-device-preview-failed>
+              <Alert @tone='warning' @title="This page didn't load">
+                <:default>It may be offline, or slow to answer.</:default>
+                <:action>
+                  <Button
+                    @tone='neutral'
+                    @appearance='outlined'
+                    {{on 'click' this.retry}}
+                    data-test-device-preview-retry
+                  >Try again</Button>
+                </:action>
+              </Alert>
+            </div>
+          {{/if}}
         </LoadingOverlay>
         {{#if this.caption}}
           <p
@@ -331,10 +399,12 @@ export default class DevicePreview extends Component<Signature> {
       {{else}}
         <div class='empty' data-test-device-preview-empty>
           <p>Open a card to preview its page.</p>
-          <BoxelButton
+          <Button
+            @tone='neutral'
+            @appearance='outlined'
             {{on 'click' @openInteractSubmode}}
             data-test-switch-to-interact
-          >View in Interact mode</BoxelButton>
+          >View in Interact mode</Button>
         </div>
       {{/if}}
     </section>
@@ -370,6 +440,15 @@ export default class DevicePreview extends Component<Signature> {
         transform-origin: top left;
         background-color: var(--boxel-light);
       }
+      .failed {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: var(--boxel-sp-lg);
+        background-color: var(--boxel-light);
+      }
       .fill {
         padding: 0;
       }
@@ -395,6 +474,11 @@ export default class DevicePreview extends Component<Signature> {
         flex-direction: column;
         align-items: center;
         gap: var(--boxel-sp-sm);
+        /* The pane is dark, whatever theme the app has. */
+        --background: var(--boxel-dark);
+        --foreground: var(--boxel-light);
+        --muted-foreground: var(--boxel-300);
+        --border: var(--boxel-500);
       }
       .empty p {
         margin: 0;

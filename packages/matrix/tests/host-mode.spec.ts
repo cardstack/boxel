@@ -788,4 +788,96 @@ test.describe('Host submode preview', () => {
     await expect(frame.locator('[data-test-preview-page]')).toBeVisible();
     await expect(page).toHaveURL(/another-page/);
   });
+
+  test('Back steps through the pages opened in the preview, then leaves it', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const serverIndexUrl = new URL(appURL).origin;
+    const { username } = await createSubscribedUserAndLogin(
+      page,
+      'host-preview-back',
+      serverIndexUrl,
+    );
+    const realmName = `host-preview-back-${randomUUID()}`;
+    await createRealm(page, realmName);
+    const realmURL = new URL(`${username}/${realmName}/`, serverIndexUrl).href;
+    await page.goto(realmURL, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-test-stack-item-content]').first().waitFor();
+
+    await postCardSource(
+      page,
+      realmURL,
+      'pages.gts',
+      `
+        import { CardDef, Component } from '@cardstack/base/card-api';
+
+        export class PageOne extends CardDef {
+          static isolated = class Isolated extends Component<typeof this> {
+            <template>
+              <p data-test-page-one>Page one</p>
+              <a href='page-two' data-test-page-two-link>Page two</a>
+            </template>
+          };
+        }
+
+        export class PageTwo extends CardDef {
+          static isolated = class Isolated extends Component<typeof this> {
+            <template>
+              <p data-test-page-two>Page two</p>
+            </template>
+          };
+        }
+      `,
+    );
+    for (let name of ['PageOne', 'PageTwo']) {
+      await postCardSource(
+        page,
+        realmURL,
+        name === 'PageOne' ? 'page-one.json' : 'page-two.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module: './pages', name } },
+          },
+        }),
+      );
+    }
+
+    let state = encodeURIComponent(
+      JSON.stringify({
+        stacks: [],
+        submode: 'host',
+        trail: [`${realmURL}page-one`],
+      }),
+    );
+    await page.goto(`${appURL}?operatorModeState=${state}`);
+
+    let frameElement = page.locator('[data-test-device-preview-frame]');
+    let frame = page.frameLocator('[data-test-device-preview-frame]');
+    await expect(frame.locator('[data-test-page-one]')).toBeVisible({
+      timeout: 60_000,
+    });
+
+    // A link in the frame opens the next page there, and the trail follows.
+    await frame.locator('[data-test-page-two-link]').click();
+    await expect(frame.locator('[data-test-page-two]')).toBeVisible();
+    await expect(page).toHaveURL(/page-two/);
+
+    // Back returns the frame to the page before, and the trail with it. The
+    // history call, since this Back moves only the frame and Playwright's
+    // goBack waits for the page itself to navigate.
+    await page.evaluate(() => history.back());
+    await expect(frame.locator('[data-test-page-one]')).toBeVisible();
+    await expect(page).toHaveURL(/page-one/);
+
+    // The next Back leaves host submode for the page opened before it,
+    // rather than opening page two again.
+    await page.evaluate(() => history.back());
+    await expect(frameElement).toHaveCount(0);
+    await expect(
+      page.locator('[data-test-stack-item-content]').first(),
+    ).toBeVisible();
+  });
 });

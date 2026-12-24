@@ -1007,7 +1007,12 @@ module('Acceptance | host mode tests', function (hooks) {
       .dom(`[data-test-host-mode-card="${testHostModeRealmURL}index"]`)
       .exists();
     assert.strictEqual(getPageTitle(), 'Test Workspace B');
-    assert.dom('[data-test-host-mode-content]').hasClass('is-wide');
+    assert
+      .dom('[data-test-host-mode-primary-card]')
+      .hasStyle(
+        { 'border-radius': '0px' },
+        'the card is drawn full width, with no rounded corners',
+      );
 
     await percySnapshot(assert);
   });
