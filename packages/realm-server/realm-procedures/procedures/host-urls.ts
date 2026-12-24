@@ -395,10 +395,12 @@ async function mountHostURLRun(
 // Both changes are made in one transaction, the canonical mark first, so a
 // call can move the mark and turn the switch on at its new host URL at once.
 async function updateHostURLRun(
-  { id, markCanonical, connect }: UpdateHostURLInput,
+  { id: givenId, markCanonical, connect }: UpdateHostURLInput,
   clearance: Cleared,
   deps: UpdateReads,
 ): Promise<HostURL | Refusal> {
+  // The database returns a uuid in lowercase, and accepts one in any case.
+  let id = givenId.toLowerCase();
   let { dbAdapter, hostURLResolver, reconciler } = deps;
   let realm = administeredRealm(clearance);
   let { requester } = realm;
@@ -478,10 +480,12 @@ async function updateHostURLRun(
 }
 
 async function unmountHostURLRun(
-  { id }: UnmountHostURLInput,
+  { id: givenId }: UnmountHostURLInput,
   clearance: Cleared,
   { dbAdapter, hostURLResolver, queue, reconciler }: ChangeReads,
 ): Promise<void | Refusal> {
+  // The database returns a uuid in lowercase, and accepts one in any case.
+  let id = givenId.toLowerCase();
   let realm = administeredRealm(clearance);
   let { requester } = realm;
   let outcome = await changeHostURLs(

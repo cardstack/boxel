@@ -217,8 +217,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     let first = await hostURL(target.registry.id, 'one.sites.example', true);
     let second = await hostURL(target.registry.id, 'two.sites.example', false);
 
+    // A uuid names its host URL in any case.
     let updated = await run(updateHostURL, session(owner), target, {
-      id: second,
+      id: second.toUpperCase(),
       markCanonical: true,
     });
     assert.deepEqual(updated, {
@@ -273,7 +274,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     }
 
     assert.strictEqual(
-      await run(unmountHostURL, session(owner), target, { id: other }),
+      await run(unmountHostURL, session(owner), target, {
+        id: other.toUpperCase(),
+      }),
       undefined,
     );
     let left = await query(db, [
