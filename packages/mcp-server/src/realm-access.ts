@@ -365,10 +365,14 @@ export interface GrantedPathsAnswer {
 // `index-failed` (`failure` says why) or `no-index-pass`
 // (no indexing carries that id: the write changed nothing, or the id names no
 // write of this workspace). `waitMs` without `touchedBy`, or out of range, is
-// refused `invalid-input`.
+// refused `invalid-input`. `touchedBy` as a list (1 to 20 ids) reports on
+// each of those writes within one wait: the answer carries `meta.writes`, one
+// such report per distinct id in the list's order, and `data` lists each
+// finding on what any of them rewrote once. A list that is empty, longer, or
+// names an empty id is refused `invalid-input`.
 export interface IndexingErrorsInput {
   realm: string;
-  touchedBy?: string;
+  touchedBy?: string | string[];
   waitMs?: number;
 }
 

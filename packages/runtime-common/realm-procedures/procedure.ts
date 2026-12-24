@@ -194,13 +194,13 @@ export interface RealmProcedureHost {
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
-  // How the indexing of the write a client request id names went, waiting up
-  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
-  // table, so it answers the same on every replica.
-  writeIndexOutcome(
-    clientRequestId: string,
+  // How the indexing of the writes client request ids name went, in their
+  // order, waiting up to `waitMs` for it to finish (see `awaitWritesIndexed`).
+  // It reads the jobs table, so it answers the same on every replica.
+  writeIndexOutcomes(
+    clientRequestIds: string[],
     waitMs: number,
-  ): Promise<WriteIndexOutcome>;
+  ): Promise<WriteIndexOutcome[]>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
   // ordered by type and URL. Given `urls` (spelled as `boxel_index.url`),

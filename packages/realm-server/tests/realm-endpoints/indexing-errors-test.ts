@@ -925,6 +925,17 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Authorization', auth());
     }
 
+    function reportOnEach(touchedBy: string[], waitMs: number) {
+      return request
+        .get(
+          `/_indexing-errors?${touchedBy
+            .map((id) => `touchedBy=${encodeURIComponent(id)}`)
+            .join('&')}&waitMs=${waitMs}`,
+        )
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth());
+    }
+
     function patchPerson(firstName: string, clientRequestId: string) {
       return request
         .patch('/person-1')
@@ -1247,6 +1258,83 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `${id} is found`,
         );
         assert.notStrictEqual(response.body.meta.write.outcome, 'pending');
+      }
+    });
+
+    test('several writes are reported on in one request, each by its own outcome', async function (assert) {
+      assert.strictEqual(
+        (await patchPerson('Paper', 'listed-clean')).status,
+        200,
+      );
+      assert.strictEqual(
+        (
+          await writeSource(
+            'broken-3.json',
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: {},
+                meta: {
+                  adoptsFrom: { module: rri('./missing'), name: 'Missing' },
+                },
+              },
+            }),
+            'listed-broken',
+          )
+        ).status,
+        204,
+      );
+      assert.strictEqual(
+        (await report('listed-clean', 30_000)).body.meta.write.outcome,
+        'clean',
+        'the clean write is indexed before the lane is held',
+      );
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
+      try {
+        assert.strictEqual(
+          (await patchPerson('Pencil', 'listed-held')).status,
+          200,
+        );
+        let response = await reportOnEach(
+          ['listed-held', 'listed-broken', 'listed-unknown', 'listed-clean'],
+          300,
+        );
+        assert.strictEqual(response.status, 200, response.text);
+        assert.strictEqual(response.body.meta.write, undefined);
+        assert.deepEqual(
+          response.body.meta.writes.map(
+            (write: { touchedBy: string; outcome: string }) => [
+              write.touchedBy,
+              write.outcome,
+            ],
+          ),
+          [
+            ['listed-held', 'pending'],
+            ['listed-broken', 'errors'],
+            ['listed-unknown', 'no-index-pass'],
+            ['listed-clean', 'clean'],
+          ],
+        );
+        assert.deepEqual(
+          findingURLs(response.body),
+          [`${realmURL.href}broken-3.json`],
+          'the findings are those on what the writes rewrote',
+        );
+      } finally {
+        await release();
+      }
+
+      for (let query of [
+        'touchedBy=some-write&touchedBy=',
+        Array.from({ length: 21 }, (_, n) => `touchedBy=write-${n}`).join('&'),
+      ]) {
+        let refused = await request
+          .get(`/_indexing-errors?${query}`)
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Authorization', auth());
+        assert.strictEqual(refused.status, 400, `${query}: ${refused.text}`);
       }
     });
 

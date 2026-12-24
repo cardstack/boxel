@@ -663,54 +663,85 @@ export async function awaitWriteIndexed(
   clientRequestId: string,
   opts: { timeoutMs: number; pollIntervalMs?: number },
 ): Promise<WriteIndexOutcome> {
+  let [outcome] = await awaitWritesIndexed(
+    dbAdapter,
+    realmURL,
+    [clientRequestId],
+    opts,
+  );
+  return outcome;
+}
+
+// `awaitWriteIndexed` for several writes at once, within one wait: each
+// write's outcome, in the order `clientRequestIds` names them. A write whose
+// indexing settles keeps that answer while the wait goes on for the others,
+// and one waiter serves them all, so a finished job costs one re-check of the
+// writes still pending rather than one wake per write.
+export async function awaitWritesIndexed(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  clientRequestIds: readonly string[],
+  opts: { timeoutMs: number; pollIntervalMs?: number },
+): Promise<WriteIndexOutcome[]> {
   if (dbAdapter.kind !== 'pg') {
-    return { kind: 'no-index-pass' };
+    return clientRequestIds.map(() => ({ kind: 'no-index-pass' }));
   }
   let timeoutMs = Math.max(0, opts.timeoutMs);
   let deadline = Date.now() + timeoutMs;
-  let read = () => readWriteIndexOutcome(dbAdapter, realmURL, clientRequestId);
+  let outcomes: WriteIndexOutcome[] = await Promise.all(
+    clientRequestIds.map((id) =>
+      readWriteIndexOutcome(dbAdapter, realmURL, id),
+    ),
+  );
+  // Reads again the writes whose last answer is `kind`, keeping the others'.
+  let reread = async (kind: WriteIndexOutcome['kind']) => {
+    let again = outcomes.map((outcome) => outcome.kind === kind);
+    let read = await Promise.all(
+      clientRequestIds.map((id, index) =>
+        again[index]
+          ? readWriteIndexOutcome(dbAdapter, realmURL, id)
+          : outcomes[index],
+      ),
+    );
+    outcomes = read;
+  };
 
   // A write whose wait for its indexing ran out may have answered before its
   // job was queued, so finding no job is taken as an answer only once it
   // holds for `WRITE_ENQUEUE_GRACE_MS` (or the whole wait, when that is
   // shorter). Polled, since nothing signals a job being queued.
-  let first = await read();
   let graceEnd = Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs);
-  while (first.kind === 'no-index-pass' && Date.now() < graceEnd) {
+  while (
+    outcomes.some((outcome) => outcome.kind === 'no-index-pass') &&
+    Date.now() < graceEnd
+  ) {
     await new Promise((resolve) =>
       setTimeout(
         resolve,
         Math.min(WRITE_ENQUEUE_POLL_MS, Math.max(0, graceEnd - Date.now())),
       ),
     );
-    first = await read();
+    await reread('no-index-pass');
   }
-  if (first.kind !== 'pending') {
-    return first;
+  if (!outcomes.some((outcome) => outcome.kind === 'pending')) {
+    return outcomes;
   }
 
-  // The answer of the check that settled the wait, or, when the wait ran out,
-  // the latest check's. Kept apart so a check that read the jobs before the
-  // settling one can never replace its answer.
-  let settledOutcome: WriteIndexOutcome | undefined;
-  let latestOutcome: WriteIndexOutcome = first;
+  // Each write's answer from the check that settled it, or, when the wait ran
+  // out, the latest check's. A write's settled answer is never read again, so
+  // a check that read the jobs before the settling one can never replace it.
   await waitForJobsFinished(
     dbAdapter,
     async () => {
-      let outcome = await read();
-      latestOutcome = outcome;
-      if (outcome.kind === 'pending') {
-        return false;
-      }
-      settledOutcome ??= outcome;
-      return true;
+      await reread('pending');
+      return !outcomes.some((outcome) => outcome.kind === 'pending');
     },
     {
       timeoutMs: Math.max(0, deadline - Date.now()),
       pollIntervalMs: opts.pollIntervalMs ?? 1000,
     },
   );
-  return settledOutcome ?? latestOutcome;
+  return outcomes;
 }
 
 // The realm's index jobs that carry a write's client request id among their

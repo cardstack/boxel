@@ -277,6 +277,39 @@ export function realmAccessContract<C extends McpCaller>(
       );
     };
     tests[
+      'indexingErrors: a filter to a list of writes is answered as a report on each, in order'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let ids = [`no-such-write-${unique()}`, `no-such-write-${unique()}`];
+      let outcome = await harness
+        .access()
+        .indexingErrors(
+          { realm: url, touchedBy: [ids[1], ids[0], ids[1]], waitMs: 0 },
+          reader,
+        );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let document = outcome as {
+        data: unknown[];
+        meta?: {
+          write?: unknown;
+          writes?: { touchedBy?: string; outcome?: string }[];
+        };
+      };
+      assert.deepEqual(document.data, [], 'no findings for unknown writes');
+      assert.strictEqual(document.meta?.write, undefined);
+      assert.deepEqual(
+        document.meta?.writes?.map(({ touchedBy, outcome }) => ({
+          touchedBy,
+          outcome,
+        })),
+        [
+          { touchedBy: ids[1], outcome: 'no-index-pass' },
+          { touchedBy: ids[0], outcome: 'no-index-pass' },
+        ],
+        'one report per write, in the order first named',
+      );
+    };
+    tests[
       'indexingErrors: a filter that is not well formed is refused invalid-input'
     ] = async (assert) => {
       let { url, reader } = await readWorkspace();
@@ -285,6 +318,14 @@ export function realmAccessContract<C extends McpCaller>(
         { touchedBy: 'client-request-1', waitMs: -1 },
         { touchedBy: 'client-request-1', waitMs: 50_001 },
         { touchedBy: '' },
+        { touchedBy: [] },
+        { touchedBy: ['client-request-1', ''] },
+        {
+          touchedBy: Array.from(
+            { length: 21 },
+            (_, n) => `client-request-${n}`,
+          ),
+        },
       ]) {
         let outcome = await harness
           .access()

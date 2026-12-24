@@ -11,6 +11,7 @@ import {
 import '@cardstack/runtime-common/tasks/indexer';
 import {
   awaitWriteIndexed,
+  awaitWritesIndexed,
   indexingConcurrencyGroup,
   makeIncrementalArgsWithCallerMetadata,
   WRITE_ENQUEUE_GRACE_MS,
@@ -224,6 +225,77 @@ module(basename(import.meta.filename), function (hooks) {
         `${id} is found`,
       );
     }
+  });
+
+  test('several writes are each answered in one wait, in the order named, and the last to settle ends it', async function (assert) {
+    let done = await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'done-write' }],
+      result: indexed([`${realmURL}done.json`]),
+    });
+    let rejected = await seedJob(dbAdapter, {
+      status: 'rejected',
+      callers: [{ clientRequestId: 'failed-write' }],
+      result: { status: 500, message: 'the pass broke' },
+    });
+    let later = await seedJob(dbAdapter, {
+      callers: [{ clientRequestId: 'later-write' }],
+    });
+    let started = Date.now();
+    let waiting = awaitWritesIndexed(
+      dbAdapter,
+      realmURL,
+      ['later-write', 'no-such-write', 'done-write', 'failed-write'],
+      { timeoutMs: 20_000 },
+    );
+    setTimeout(() => {
+      void finish(dbAdapter, later, 'resolved', indexed([`${realmURL}b.json`]));
+    }, 200);
+    assert.deepEqual(await waiting, [
+      {
+        kind: 'indexed',
+        jobIds: [later],
+        urls: [`${realmURL}b.json`],
+        writers: [],
+        complete: true,
+      },
+      { kind: 'no-index-pass' },
+      {
+        kind: 'indexed',
+        jobIds: [done],
+        urls: [`${realmURL}done.json`],
+        writers: [],
+        complete: true,
+      },
+      { kind: 'index-failed', jobId: rejected, message: 'the pass broke' },
+    ]);
+    assert.ok(
+      Date.now() - started < 10_000,
+      'the wait ended once every write had settled, well before its limit',
+    );
+
+    let still = await seedJob(dbAdapter, {
+      callers: [{ clientRequestId: 'still-write' }],
+    });
+    assert.deepEqual(
+      await awaitWritesIndexed(
+        dbAdapter,
+        realmURL,
+        ['done-write', 'still-write'],
+        { timeoutMs: 300 },
+      ),
+      [
+        {
+          kind: 'indexed',
+          jobIds: [done],
+          urls: [`${realmURL}done.json`],
+          writers: [],
+          complete: true,
+        },
+        { kind: 'pending', jobIds: [still] },
+      ],
+      'a write still indexing when the wait runs out is pending beside the settled ones',
+    );
   });
 
   test('a job that handed its work off counts as the job it handed it to', async function (assert) {
