@@ -56,7 +56,7 @@ What the component does, from its rendered markup and its tests:
 
 - **The `<ul>` is named** from `@label`.
 - **Exactly one `<li>` is in the tab sequence** (`tabindex='0'`, the rest `-1`), and the stop roves with ArrowDown, ArrowUp, Home and End. Focus arriving by click or by Tab from outside is followed rather than stolen.
-- **Selection is a real `<input type='checkbox'>` or `<input type='radio'>`** with an `aria-label` from `@rowLabel`; radios share one `name`. Space on the focused row toggles it, and the row carries `data-selected` for CSS while a selection mode is on.
+- **Selection is a real `<input type='checkbox'>` or `<input type='radio'>`** with an `aria-label` from `@rowLabel`; radios share one `name`. Space on the focused row toggles it, and the row carries `data-selected` for CSS while a selection mode is on. The `<:item>` API's `selected` reports the selection (`@selected`, or the one List keeps itself) in every mode, including `none`, so a caller that draws its own treatment decides what it means there.
 - **Enter on the focused row calls `@onActivate`** and does not select.
 - **The expander is a native `<button type='button'>`** with `aria-expanded`, an `aria-label` built from `@rowLabel` ("Expand Gyokuro" / "Collapse Gyokuro"), and `aria-controls` naming the detail **only while it is open**, since a collapsed row's detail does not exist. Enter and Space come from the button; the row's own keys are unchanged, and there is no ArrowRight/ArrowLeft expansion, which belongs to a tree grid.
 - **The open detail is a `role='region'`** named "{row label} details".

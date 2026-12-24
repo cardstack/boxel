@@ -849,7 +849,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
     return this.table.selectedKeys.length;
   }
   get hasSelection(): boolean {
-    return this.selectedCount > 0;
+    return this.selectable && this.selectedCount > 0;
   }
   get selectAllLabel(): string {
     let verb = this.allSelected ? 'Deselect all ' : 'Select all ';
@@ -1028,7 +1028,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           <span class='pretui-dt-bar-gap'></span>
 
           {{#if this.hasSelection}}
-            <span class='pretui-dt-selcount'>{{this.selectionSummary}}</span>
+            <span
+              class='pretui-dt-selcount'
+              data-test-pretui-dt-selcount
+            >{{this.selectionSummary}}</span>
             <Button
               @appearance='plain'
               @size='s'

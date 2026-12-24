@@ -46,7 +46,7 @@ Not built, and not stubbed: virtualization (the kit already has one windowing en
 
 **Pinning is declared, never measured.** A pinned column and every pinned column before it must declare `width`; offsets are summed from those declared widths. A pinned column that follows an unmeasurable one is left unpinned rather than laid on top of it. Ant's `fixed: true` is accepted and means `pin: 'start'`.
 
-**The toolbar earns its space.** It renders only when there is a `<:toolbar>` block, a filterable column, a hideable column, or a current selection. A selectable table with nothing selected has no bar.
+**The toolbar earns its space.** It renders only when there is a `<:toolbar>` block, a filterable column, a hideable column, or a current selection while a selection mode is on. A selectable table with nothing selected has no bar.
 
 ## Prior art
 

@@ -342,6 +342,13 @@ module('Pretui | reading-listing', function (hooks) {
     assert.strictEqual(bodyRows()[0]?.getAttribute('aria-selected'), 'true');
     assert.strictEqual(bodyRows()[0]?.getAttribute('data-selected'), 'true');
     assert.deepEqual(knobs.selections[0], ['B-1']);
+    assert.strictEqual(
+      tableRoot()
+        .querySelector('[data-test-pretui-dt-selcount]')
+        ?.textContent?.trim(),
+      `1 of ${LOTS.length} selected`,
+      'the toolbar reports the selection',
+    );
 
     let all = tableRoot().querySelector(
       '[data-test-pretui-dt-selectall]',
@@ -425,6 +432,11 @@ module('Pretui | reading-listing', function (hooks) {
     assert.strictEqual(
       tableRoot().querySelector('[data-test-pretui-dt-select]'),
       null,
+    );
+    assert.strictEqual(
+      tableRoot().querySelector('[data-test-pretui-dt-selcount]'),
+      null,
+      'the toolbar reports no selection either',
     );
 
     await render(
