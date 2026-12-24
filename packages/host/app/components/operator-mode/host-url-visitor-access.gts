@@ -1,3 +1,4 @@
+import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
@@ -7,12 +8,14 @@ import { tracked } from '@glimmer/tracking';
 
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
+import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 
 import type {
   VisitorAccessCard,
+  VisitorAccessFoundType,
   VisitorAccessOption,
   VisitorAccessPreview,
   VisitorAccessReport,
@@ -46,11 +49,17 @@ import {
 // and the permission that lets everyone read the realm. Rules anyone else
 // wrote stay.
 //
+// A search in a card's template can show cards nothing links to. The dialog
+// lists their types, and opens only the ones the user checks: the server
+// proposes the rules again for each choice.
+//
 // The two choices it writes are shortcuts for common setups. A third, custom
 // choice writes nothing: it explains that the policy card can open anything
 // else, and opens that card in code mode.
 
 type Choice = VisitorAccessOption | 'everyone' | 'custom';
+
+type Linked = NonNullable<VisitorAccessReport['options']['linked']>;
 
 // What visitors can see now, as far as the dialog can tell.
 type Current =
@@ -65,6 +74,9 @@ type Current =
 // How many cards each list in the preview names before it says how many more
 // there are.
 const LISTED = 8;
+
+// How many cards each found type names.
+const FOUND_LISTED = 3;
 
 const CHOICE_LABELS: Record<Choice, string> = {
   linked: 'The home card and the cards it leads to',
@@ -94,6 +106,11 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   @service declare private realmServer: RealmServerService;
 
   @tracked private report: VisitorAccessReport | undefined;
+  // The proposal for the found types the user checked, once they change the
+  // ones the report opened.
+  @tracked private proposal: Linked | undefined;
+  // The found types the user checked, by type key.
+  @tracked private chosenFound: string[] | undefined;
   // The rules the dialog wrote before, as found in the policy card.
   @tracked private dialogRules: VisitorAccessRule[] = [];
   // How many rules in the policy card someone else wrote.
@@ -124,6 +141,8 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         otherRuleCount = rules.length - dialogRules.length;
       }
       this.report = report;
+      this.proposal = undefined;
+      this.chosenFound = undefined;
       this.dialogRules = dialogRules;
       this.otherRuleCount = otherRuleCount;
       this.choice = undefined;
@@ -131,6 +150,69 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       this.loadError = messageOf(error);
     }
   });
+
+  // A failure leaves the last proposal, so nothing is saved for a choice it
+  // didn't read.
+  private proposalTask = restartableTask(async (found: string[]) => {
+    this.saveError = undefined;
+    try {
+      let report = await this.realmServer.visitorAccess(
+        this.args.realmURL,
+        found,
+      );
+      this.proposal = report.options.linked;
+    } catch (error) {
+      this.chosenFound = undefined;
+      this.saveError = messageOf(error);
+    }
+  });
+
+  private get linked(): Linked | undefined {
+    return this.proposal ?? this.report?.options.linked;
+  }
+
+  private get foundTypes(): VisitorAccessFoundType[] {
+    return this.linked?.foundTypes ?? [];
+  }
+
+  private isFoundChosen = (type: VisitorAccessFoundType) =>
+    this.chosenFound ? this.chosenFound.includes(typeKey(type)) : type.included;
+
+  @action
+  private toggleFound(type: VisitorAccessFoundType, checked: boolean) {
+    let key = typeKey(type);
+    let chosen = this.foundTypes
+      .filter((t) => this.isFoundChosen(t))
+      .map(typeKey)
+      .filter((k) => k !== key);
+    this.chosenFound = checked ? [...chosen, key] : chosen;
+    this.proposalTask.perform(this.chosenFound);
+  }
+
+  // "Author in people/: Ada, Bob and 3 more. Any Author added to people/
+  // later is shown too."
+  private foundSummary = (type: VisitorAccessFoundType) => {
+    let { name } = type.targetType;
+    let names = type.cards
+      .slice(0, FOUND_LISTED)
+      .map((card) => card.title ?? this.path(card.id));
+    let more = type.count - names.length;
+    let sample =
+      more > 0 ? `${names.join(', ')} and ${more} more` : names.join(', ');
+    let folders = type.paths.filter((path) => path.endsWith('/'));
+    let later =
+      folders.length > 0
+        ? ` Any ${name} added to ${folders.join(', ')} later is shown too.`
+        : '';
+    return `${name} in ${type.paths.join(', ')}: ${sample}.${later}`;
+  };
+
+  // Whether the checked found types open other cards than the saved rules.
+  private get foundChanged(): boolean {
+    return Boolean(
+      this.proposal && !sameRules(this.dialogRules, this.proposal.rules),
+    );
+  }
 
   private get current(): Current {
     let report = this.report;
@@ -237,7 +319,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     let selected = this.selected;
     return selected === 'everyone' || selected === 'custom'
       ? undefined
-      : this.report?.options[selected]?.preview;
+      : this.linked?.preview;
   }
 
   private get currentSummary(): string {
@@ -259,8 +341,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     let selected = this.selected;
     return (
       !this.report ||
+      this.proposalTask.isRunning ||
       selected === 'custom' ||
-      selected === this.current ||
+      (selected === this.current &&
+        !(selected === 'linked' && this.foundChanged)) ||
       (selected !== 'everyone' && !this.canWritePolicy)
     );
   }
@@ -273,7 +357,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   }
 
   private get isBusy() {
-    return this.saveTask.isRunning;
+    return this.saveTask.isRunning || this.proposalTask.isRunning;
   }
 
   @action
@@ -326,8 +410,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
           });
         }
       } else {
-        let rules =
-          target === 'private' ? [] : (report.options[target]?.rules ?? []);
+        let rules = target === 'private' ? [] : (this.linked?.rules ?? []);
         if (this.canWritePolicy) {
           // The new rules are written before the realm-wide permission is
           // removed, so the home page stays open while it changes.
@@ -399,6 +482,23 @@ export default class HostURLVisitorAccess extends Component<Signature> {
 
         {{#if this.preview}}
           <div class='preview' data-test-visitor-access-preview>
+            {{#if this.foundTypes.length}}
+              <fieldset class='found' data-test-visitor-access-found>
+                <legend class='subtitle'>Cards a search on a page shows</legend>
+                <p class='muted'>
+                  No card links to these cards, but a search in a card’s
+                  template shows them. Check each type visitors can see.
+                </p>
+                {{#each this.foundTypes as |type|}}
+                  <Checkbox
+                    @checked={{this.isFoundChosen type}}
+                    @disabled={{this.isBusy}}
+                    @onCheckedChange={{fn this.toggleFound type}}
+                    data-test-visitor-access-found-type={{type.targetType.name}}
+                  >{{this.foundSummary type}}</Checkbox>
+                {{/each}}
+              </fieldset>
+            {{/if}}
             <p data-test-visitor-access-opened-count>
               Visitors will see
               {{this.preview.openedCount}}
@@ -461,32 +561,6 @@ export default class HostURLVisitorAccess extends Component<Signature> {
                   {{/if}}
                 {{/let}}
               </ul>
-            {{/if}}
-            {{#if this.preview.foundCount}}
-              <Alert
-                @tone='warning'
-                @title='A search on a page shows some of these cards'
-                data-test-visitor-access-found
-              >
-                No card links to these cards, but a search in a card’s template
-                shows them on a page, so visitors will see them too. Check that
-                each one belongs on the site:
-                <ul class='cards'>
-                  {{#each (this.listed this.preview.found) as |card|}}
-                    <li data-test-visitor-access-found-card={{card.id}}>
-                      {{this.label card}}
-                    </li>
-                  {{/each}}
-                  {{#let
-                    (this.more this.preview.foundCount this.preview.found)
-                    as |more|
-                  }}
-                    {{#if more}}
-                      <li class='muted'>and {{more}} more</li>
-                    {{/if}}
-                  {{/let}}
-                </ul>
-              </Alert>
             {{/if}}
             {{#if this.preview.refusedLinks.length}}
               <Alert
@@ -649,6 +723,15 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         font-size: var(--boxel-font-size-sm);
         line-height: var(--boxel-line-height-sm);
       }
+      .found {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xxs);
+        margin: 0;
+        padding: 0 0 var(--boxel-sp-xs);
+        border: none;
+        border-bottom: 1px solid var(--border);
+      }
       .cards {
         margin: 0;
         padding-inline-start: var(--boxel-sp);
@@ -673,6 +756,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       }
     </style>
   </template>
+}
+
+function typeKey({ targetType }: VisitorAccessFoundType): string {
+  return `${targetType.module}/${targetType.name}`;
 }
 
 function messageOf(error: unknown): string {

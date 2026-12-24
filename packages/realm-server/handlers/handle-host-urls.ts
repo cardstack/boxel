@@ -59,6 +59,7 @@ import {
 import {
   VISITOR_ACCESS_FAILURE,
   type VisitorAccessOutcome,
+  type VisitorAccessProcedureInput,
 } from '../realm-procedures/procedures/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
@@ -203,19 +204,23 @@ export function handleHostURLHomePageCheck(
   };
 }
 
-// `GET /_host-urls/visitor-access?realm=…`: the adapter over the
+// `GET /_host-urls/visitor-access?realm=…[&found=…]`: the adapter over the
 // `visitorAccess` procedure. The answer is a `visitor-access` resource: what
 // the Host URLs dialog can open to visitors who aren't signed in
-// (`lib/visitor-access.ts`), and the cards it would show and keep private. It
-// writes nothing.
+// (`lib/visitor-access.ts`), and the cards it would show and keep private.
+// `found` names the types a template's search found to open, by type key,
+// separated by spaces; an empty value opens none of them. It writes nothing.
 export const visitorAccessCodec: ServeCodec<
-  Record<string, never>,
+  VisitorAccessProcedureInput,
   VisitorAccessOutcome,
   AdmittedRequester<'user'>
 > = {
   target: realmTarget((ctxt) => ctxt.query.realm),
-  async input() {
-    return {};
+  async input(ctxt) {
+    let found = ctxt.query.found;
+    return typeof found === 'string'
+      ? { found: found.split(' ').filter(Boolean) }
+      : {};
   },
   async encode(ctxt, outcome, clearance) {
     if ('notMounted' in outcome) {

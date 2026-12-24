@@ -47,15 +47,21 @@ export const VISITOR_ACCESS_FAILURE = {
   log: 'read what a realm can open to visitors',
 };
 
+// The found types to open, by type key, or undefined for the ones the
+// dialog's saved rules open (see `lib/visitor-access.ts`).
+export interface VisitorAccessProcedureInput {
+  found?: string[];
+}
+
 export const visitorAccess: ServerProcedure<
-  Record<string, never>,
+  VisitorAccessProcedureInput,
   VisitorAccessOutcome,
   'user',
   Reads
 > = defineProcedure(visitorAccessDescriptor, visitorAccessRun);
 
 async function visitorAccessRun(
-  _input: Record<string, never>,
+  input: VisitorAccessProcedureInput,
   clearance: ServerClearance<AdmittedRequester<'user'>>,
   { dbAdapter, reconciler }: Reads,
 ): Promise<VisitorAccessOutcome> {
@@ -69,5 +75,5 @@ async function visitorAccessRun(
   if (!realm) {
     return { notMounted: realmURL };
   }
-  return await readVisitorAccess(realm, dbAdapter);
+  return await readVisitorAccess(realm, dbAdapter, input.found);
 }

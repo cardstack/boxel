@@ -33,11 +33,13 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 //
 // A card's template can also run its own search. The realm renders its cards
 // as itself, so the search finds cards a visitor can't, and the render
-// records them as deps. The walk follows them: a page drawn for a visitor
-// runs the same search, and shows only what the rules open. Their types are
-// opened to a visitor's searches too, and the preview lists these cards on
-// their own, since a search shows whatever it finds and nothing links to
-// them.
+// records them as deps. A page drawn for a visitor runs the same search, and
+// shows only what the rules open (ADR 062). Nothing links to these cards, so
+// their types are not opened unless the person opening the site chooses
+// them: the report lists each such type with the cards a search found, and
+// opens only the ones chosen, to reads and to searches. When nothing is
+// chosen, the realm's own rules decide: a type the dialog opened to searches
+// before stays chosen.
 //
 // Nothing narrower is offered. A visitor's read leaves out the linked cards
 // they may not read (ADR 062 §1.5), so opening only the home card would show
@@ -107,6 +109,20 @@ export interface VisitorAccessLink {
   to: string;
 }
 
+// A type whose cards only a search in a card's template shows, which the
+// rules open only when it is chosen.
+export interface VisitorAccessFoundType {
+  targetType: { module: string; name: string };
+  // Whether this report's rules and preview open it.
+  included: boolean;
+  // The cards of this type a search found, and how many there are.
+  cards: VisitorAccessCard[];
+  count: number;
+  // The paths its rule names: folders, so that a card of this type added to
+  // one later is opened too, or the file of a card at the realm's root.
+  paths: string[];
+}
+
 export interface VisitorAccessPreview {
   // The cards in this realm a visitor would see: the cards the rules let a
   // visitor read or find, and the cards they link to that the rules let a
@@ -124,12 +140,6 @@ export interface VisitorAccessPreview {
   // because a card a visitor sees shows them, by their path in the realm.
   files: string[];
   fileCount: number;
-  // The cards above that a visitor sees because a card's template shows them,
-  // as a search on a page does, and not because a card links to them. A
-  // search shows whatever it finds, so the person opening the site checks
-  // that each of these belongs on it.
-  found: VisitorAccessCard[];
-  foundCount: number;
   // Whether the walk from the home card stopped before it reached every card
   // they link to or their query-backed fields name.
   truncated: boolean;
@@ -142,6 +152,7 @@ export interface VisitorAccessPreview {
 export interface VisitorAccessProposal {
   rules: VisitorAccessRule[];
   preview: VisitorAccessPreview;
+  foundTypes: VisitorAccessFoundType[];
 }
 
 export interface VisitorAccessReport {
@@ -176,6 +187,9 @@ interface IndexRow {
 export async function visitorAccess(
   realm: Realm,
   dbAdapter: DBAdapter,
+  // The found types to open, by type key (`<module>/<name>`). Undefined
+  // chooses the ones the dialog's saved rules open to searches.
+  chosenTypes?: string[],
 ): Promise<VisitorAccessReport> {
   let permissions = await fetchRealmPermissions(dbAdapter, new URL(realm.url));
   let everyoneCanRead = Boolean(permissions['*']?.includes('read'));
@@ -195,7 +209,7 @@ export async function visitorAccess(
   let routes = await routeSeeds(realm);
   let kept = policyCardInRealm
     ? await keptRules(realm, policyCard!)
-    : { matchers: [], unjudgedGrants: 0 };
+    : { matchers: [], unjudgedGrants: 0, searchedByDialog: new Set<string>() };
 
   let linksByCard = new Map<string, Promise<CardLinks>>();
   let linksOf = (id: string) => {
@@ -213,9 +227,48 @@ export async function visitorAccess(
     ...routes.cardIds,
     ...routeServedCards(realm, rows, routes),
   ];
-  let linkedReach = await reach(realm, rows, seeds, queryTargets);
-  let found = await foundByTemplates(rows, seeds, linkedReach, linksOf);
-  let linkedRules = rulesFor(realm, rows, linkedReach, routes, found);
+  let fullReach = await reach(realm, rows, seeds, queryTargets);
+  let found = await foundByTemplates(rows, seeds, fullReach, linksOf);
+  let foundByType = new Map<string, string[]>();
+  for (let id of [...found].sort()) {
+    let typeKey = rows.get(id)?.typeKey;
+    if (typeKey) {
+      foundByType.set(typeKey, [...(foundByType.get(typeKey) ?? []), id]);
+    }
+  }
+  let chosen = new Set(
+    [...foundByType.keys()].filter((key) =>
+      chosenTypes ? chosenTypes.includes(key) : kept.searchedByDialog.has(key),
+    ),
+  );
+  // The walk again, without the found cards of the types not chosen.
+  let skipped = new Set(
+    [...found].filter((id) => !chosen.has(rows.get(id)?.typeKey ?? '')),
+  );
+  let linkedReach =
+    skipped.size > 0
+      ? await reach(realm, rows, seeds, queryTargets, skipped)
+      : fullReach;
+  let linkedRules = rulesFor(realm, rows, linkedReach, routes, chosen);
+  let foundTypes: VisitorAccessFoundType[] = [];
+  for (let [typeKey, ids] of foundByType) {
+    let ref = codeRefFromInternalKey(typeKey);
+    if (!ref) {
+      continue;
+    }
+    foundTypes.push({
+      targetType: { module: ref.module, name: ref.name },
+      included: chosen.has(typeKey),
+      cards: ids.slice(0, MAX_CARDS_LISTED).map((id) => ({
+        id,
+        ...(rows.get(id)?.title ? { title: rows.get(id)!.title } : {}),
+      })),
+      count: ids.length,
+      paths: sortedPaths(
+        new Set(ids.map((id) => pathFor(cardLocalPath(realm, id)))),
+      ),
+    });
+  }
 
   return {
     ...base,
@@ -227,10 +280,10 @@ export async function visitorAccess(
           rules: linkedRules,
           kept,
           files: linkedReach.files,
-          found,
           truncated: linkedReach.truncated,
           policyCard,
         }),
+        foundTypes,
       },
     },
   };
@@ -391,6 +444,8 @@ interface CardMatcher {
 interface KeptRules {
   matchers: CardMatcher[];
   unjudgedGrants: number;
+  // The types the dialog's own rules open to searches, by type key.
+  searchedByDialog: Set<string>;
 }
 
 // The grants in the policy's other rules that may admit a visitor who isn't
@@ -401,7 +456,11 @@ interface KeptRules {
 // visitor who isn't signed in some other way, such as with other terms beside
 // it, can't be judged here, and is only counted.
 async function keptRules(realm: Realm, policyCard: string): Promise<KeptRules> {
-  let result: KeptRules = { matchers: [], unjudgedGrants: 0 };
+  let result: KeptRules = {
+    matchers: [],
+    unjudgedGrants: 0,
+    searchedByDialog: new Set(),
+  };
   let source = await realm.realmIndexQueryEngine.instanceSource(
     new URL(policyCard),
   );
@@ -415,10 +474,22 @@ async function keptRules(realm: Realm, policyCard: string): Promise<KeptRules> {
       continue;
     }
     let { targetType, paths, grants, source } = rule as Record<string, unknown>;
-    if (source === VISITOR_RULE_SOURCE || !Array.isArray(grants)) {
+    if (!Array.isArray(grants)) {
       continue;
     }
     let key = typeKeyOf(targetType, policyCard);
+    if (source === VISITOR_RULE_SOURCE) {
+      if (
+        key &&
+        grants.some(
+          (grant) =>
+            (grant as { operation?: unknown } | null)?.operation === 'query',
+        )
+      ) {
+        result.searchedByDialog.add(key);
+      }
+      continue;
+    }
     let rulePaths = specifierOf(paths);
     for (let grant of grants) {
       if (!grant || typeof grant !== 'object') {
@@ -509,7 +580,7 @@ interface Reach {
 }
 
 // The cards, files and modules in this realm that serving the seed cards
-// needs. Every card in this realm a seed's deps name is walked
+// needs, leaving out the cards in `skip`. Every card in this realm a seed's deps name is walked
 // in turn. A card's deps (both index channels, see `IndexRow`) name the
 // cards it links to and the files it shows, as well as its modules (see
 // `cardModules`). The rules open every card walked, so a read of each
@@ -519,6 +590,7 @@ async function reach(
   rows: Map<string, IndexRow>,
   seeds: string[],
   queryTargets: (id: string) => Promise<IndexRow[]>,
+  skip: Set<string> = new Set(),
 ): Promise<Reach> {
   let result: Reach = {
     cards: new Set(),
@@ -529,7 +601,7 @@ async function reach(
   let queue = seeds.filter((id) => rows.get(id)?.kind === 'instance');
   while (queue.length > 0) {
     let id = queue.shift()!;
-    if (result.cards.has(id)) {
+    if (result.cards.has(id) || skip.has(id)) {
       continue;
     }
     if (result.cards.size >= MAX_CARDS_WALKED) {
@@ -698,7 +770,10 @@ function rulesFor(
   rows: Map<string, IndexRow>,
   reached: Reach,
   { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
-  found: Set<string>,
+  // The found types chosen: a search runs only under a `query` grant, so
+  // without one the template's search finds nothing when the page is drawn
+  // for a visitor.
+  searchedTypes: Set<string>,
 ): VisitorAccessRule[] {
   let grant = (operation: 'read' | 'query' | 'readSource') => [
     { operation, where: ANONYMOUS_VISITOR },
@@ -728,12 +803,6 @@ function rulesFor(
       }
     }
   }
-  // A search runs only under a `query` grant, so a type whose cards a search
-  // in a template found can be searched too. Without it, the template's
-  // search finds nothing when the page is drawn for a visitor.
-  let searchedTypes = new Set(
-    [...found].flatMap((id) => rows.get(id)?.typeKey ?? []),
-  );
   let rules: VisitorAccessRule[] = [];
   for (let [typeKey, paths] of [...pathsByType].sort(([a], [b]) =>
     a.localeCompare(b),
@@ -827,14 +896,12 @@ async function preview(
     rules,
     kept,
     files,
-    found,
     truncated,
     policyCard,
   }: {
     rules: VisitorAccessRule[];
     kept: KeptRules;
     files: Set<string>;
-    found: Set<string>;
     truncated: boolean;
     policyCard: string | undefined;
   },
@@ -936,11 +1003,6 @@ async function preview(
       .sort()
       .slice(0, MAX_CARDS_LISTED),
     fileCount: files.size,
-    found: opened
-      .filter((row) => found.has(row.url.href))
-      .slice(0, MAX_CARDS_LISTED)
-      .map(card),
-    foundCount: opened.filter((row) => found.has(row.url.href)).length,
     truncated,
     unjudgedGrants: kept.unjudgedGrants,
   };

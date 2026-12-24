@@ -2046,8 +2046,12 @@ export default class RealmServerService
     return this.hostURLOperation(checkHostURLHomePageOperation, { realmURL });
   }
 
-  async visitorAccess(realmURL: string): Promise<VisitorAccessReport> {
-    return this.hostURLOperation(visitorAccessOperation, { realmURL });
+  // `found` names the types a template's search found to open, by type key.
+  async visitorAccess(
+    realmURL: string,
+    found?: string[],
+  ): Promise<VisitorAccessReport> {
+    return this.hostURLOperation(visitorAccessOperation, { realmURL, found });
   }
 
   // Runs a shared host URL operation with the realm-server token. A refusal

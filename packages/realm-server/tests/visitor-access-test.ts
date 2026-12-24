@@ -536,7 +536,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.deepEqual(linked.preview.refusedLinks, []);
     assert.deepEqual(
-      linked.preview.found,
+      linked.foundTypes,
       [],
       'an author reached through a post counts as linked, not found',
     );
@@ -691,7 +691,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a search in the home card's template opens the cards it finds, to reads and searches, and the preview lists them apart", async function (assert) {
+  test("a search in the home card's template lists the types it finds, and opens one only when it is chosen", async function (assert) {
     let searching = realm(SEARCHING);
     await settlePrerenderHtmlJobs(db, SEARCHING, { timeout: 120_000 });
     let home = await prerenderedHtmlRowFor(db, `${SEARCHING}index.json`);
@@ -700,34 +700,72 @@ module(basename(import.meta.filename), function (hooks) {
       html.includes(`${SEARCHING}secret/bob`),
       `the render drew the author the search found: ${html}`,
     );
+    let author = { module: `${SEARCHING}author`, name: 'Author' };
+    let authorRule = (linked: { rules: VisitorAccessRule[] }) =>
+      linked.rules.find(({ targetType }) => targetType.name === 'Author');
 
     let linked = (await visitorAccess(searching, db)).options.linked!;
     assert.deepEqual(
-      linked.preview.found.map(({ id }) => id),
-      [`${SEARCHING}secret/bob`],
-      'only the author nothing links to is listed as found by a search',
+      linked.foundTypes,
+      [
+        {
+          targetType: author,
+          included: false,
+          cards: [{ id: `${SEARCHING}secret/bob`, title: 'Bob' }],
+          count: 1,
+          paths: ['secret/'],
+        },
+      ],
+      'only the author nothing links to is listed, and not chosen',
     );
-    assert.strictEqual(linked.preview.foundCount, 1);
-    assert.true(
-      linked.preview.opened.some(({ id }) => id === `${SEARCHING}secret/bob`),
-      'the author is counted as seen',
-    );
-    assert.deepEqual(linked.preview.private, []);
     assert.deepEqual(
-      linked.rules.find(({ targetType }) => targetType.name === 'Author'),
+      linked.preview.private.map(({ id }) => id),
+      [`${SEARCHING}secret/bob`],
+      'an author found only by the search stays private',
+    );
+    assert.deepEqual(
+      authorRule(linked),
       {
-        targetType: { module: `${SEARCHING}author`, name: 'Author' },
+        targetType: author,
+        paths: ['people/'],
+        grants: grant('read'),
+        source: VISITOR_RULE_SOURCE,
+      },
+      'the linked author is opened to reads only',
+    );
+
+    let chosen = (
+      await visitorAccess(searching, db, [`${SEARCHING}author/Author`])
+    ).options.linked!;
+    assert.true(chosen.foundTypes[0]?.included, 'the author type is chosen');
+    assert.deepEqual(chosen.preview.private, []);
+    assert.deepEqual(
+      authorRule(chosen),
+      {
+        targetType: author,
         paths: ['people/', 'secret/'],
         grants: [...grant('read'), ...grant('query')],
         source: VISITOR_RULE_SOURCE,
       },
-      'the author type can be read and searched where the authors are stored',
+      'the chosen type can be read and searched where its cards are stored',
     );
     assert.deepEqual(
-      linked.rules.find(({ targetType }) => targetType.name === 'Post')?.grants,
+      chosen.rules.find(({ targetType }) => targetType.name === 'Post')?.grants,
       grant('read'),
       'a type reached only by links is not opened to searches',
     );
+
+    await searching.write('policy.json', policyJSON(chosen.rules));
+    await searching.write(
+      'realm.json',
+      realmConfigCardJSON({ name: 'Searching', policy: `${SEARCHING}policy` }),
+    );
+    let saved = (await visitorAccess(searching, db)).options.linked!;
+    assert.true(
+      saved.foundTypes[0]?.included,
+      'a type the saved rules open to searches stays chosen',
+    );
+    assert.deepEqual(saved.rules, chosen.rules);
   });
 
   test("a card a visitor may read answers its query-backed fields with what the visitor's own search finds, and the proposed rules open what they name", async function (assert) {
