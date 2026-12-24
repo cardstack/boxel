@@ -704,6 +704,12 @@ that fired:
   to about 1 MB/s at zero. One in elastic mode reports no credits, so this
   alert never fires for it.
 
+The database alert (`rds-group.json`, one copy for each environment) posts to
+the same channel. "Boxel database disk reads slow" fires when the average disk
+read has taken more than 20 ms for 15 minutes; a healthy one takes about 1 ms.
+It names the realm server's database by its identifier, so a replaced database
+leaves it watching nothing. The Synapse and Grafana databases aren't watched.
+
 The WAF alert (`waf-group.json`, one copy for each environment) posts to the
 same channel. "WAF blocked an address for sending too many requests" fires when
 the web ACL in front of the realm server refuses any request under its

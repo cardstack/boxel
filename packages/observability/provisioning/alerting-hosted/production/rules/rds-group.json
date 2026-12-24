@@ -1,0 +1,111 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "rds-group",
+      "folder": "defd2d156sav4d",
+      "interval": "300s",
+      "rules": [
+        {
+          "uid": "rds-read-latency-high",
+          "title": "Boxel database disk reads slow",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 1200,
+                "to": 0
+              },
+              "datasourceUid": "cef5x9o3yzawwf",
+              "model": {
+                "datasource": {
+                  "type": "cloudwatch",
+                  "uid": "cef5x9o3yzawwf"
+                },
+                "id": "a",
+                "refId": "A",
+                "queryMode": "Metrics",
+                "metricQueryType": 0,
+                "metricEditorMode": 0,
+                "expression": "",
+                "namespace": "AWS/RDS",
+                "metricName": "ReadLatency",
+                "dimensions": {
+                  "DBInstanceIdentifier": "boxel-production-20240506133206218700000002"
+                },
+                "statistic": "Average",
+                "period": "300",
+                "region": "default",
+                "matchExact": true,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "reducer": "mean",
+                "type": "reduce",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "B"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0.02],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "expression": "B",
+                "type": "threshold",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "15m",
+          "annotations": {
+            "summary": "{{ if $values }}Disk reads on the Boxel database {{ $labels.DBInstanceIdentifier }} are taking {{ humanizeDuration $values.B.Value }} on average; a healthy read takes about 1 ms. Queries that read a lot then run for hours, and jobs that wait on them time out. A gp2 disk does this when its burst credits run out (BurstBalance in CloudWatch reads 0), and a gp3 one when it is asked for more than 3,000 operations a second (ReadIOPS plus WriteIOPS). Look for a full reindex in progress and for the longest-running queries in pg_stat_activity: a job that timed out can leave its query running.{{ else }}Grafana could not run this rule's CloudWatch query, so this alert says nothing about the database: the Error annotation's text says why, usually throttling or a missing permission.{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-production-internal"
+          }
+        }
+      ]
+    }
+  ]
+}
