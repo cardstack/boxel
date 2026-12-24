@@ -166,7 +166,10 @@ Before Clear, only two steps MAY answer a call: the middleware that verifies
 the credential, for a credential that fails to verify or a route the OAuth
 route map doesn't admit (ADR 021 §1.3); and the reading of the target, which
 refuses a malformed or unregistered realm as a value that `serve` answers as
-the route's own 400 or 404.
+the route's own 400 or 404. The Matrix OpenID token that `POST /_server-session`
+carries is that procedure's input, not a credential, as a connect code is
+(§1.3): the procedure exchanges it with the homeserver for the session it
+mints, so Clear admits that call for any caller.
 
 ### 1.6. What Clear records
 

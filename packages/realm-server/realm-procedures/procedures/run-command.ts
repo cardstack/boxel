@@ -86,11 +86,12 @@ async function runCommandRun(
     );
   }
   let { requester } = clearance;
+  let createPrerenderAuth = tabAuthFor(requester, reads);
   try {
     let outcome = await prepareRunCommand({
       dbAdapter,
       matrixServerName,
-      createPrerenderAuth: tabAuthFor(requester, reads),
+      createPrerenderAuth,
       realmURL: input.realmURL,
       runAs: requester.bearer,
       command: input.command,
