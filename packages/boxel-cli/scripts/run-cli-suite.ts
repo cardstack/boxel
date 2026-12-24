@@ -101,16 +101,22 @@ function packTarball(destDir: string): string {
 // dist-tag like `unstable` / `latest`.
 const CONCRETE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-// npm accepts a publish minutes before `npm view` can resolve it: four
-// releases on one day resolved 4m10s to 8m14s after pnpm reported them
-// published, so the wait allows well over twice the slowest of those.
-const PROPAGATION_TIMEOUT_MS = 20 * 60_000;
+// npm accepts a publish minutes before the registry serves it: 22 releases
+// were listed 11m16s to 25m19s after pnpm reported them published, so the
+// wait allows over twice the slowest of those.
+const PROPAGATION_TIMEOUT_MS = 60 * 60_000;
 
 /**
- * Poll `npm view` until `version` is resolvable, absorbing post-publish
- * registry propagation delay.
+ * Poll the registry until `version` can be downloaded, absorbing its
+ * post-publish propagation delay.
  *
- * This only does something useful for a CONCRETE version: `npm view
+ * The poll downloads the tarball with `npm pack` because the registry can
+ * list a version while its tarball still answers 404, which would fail the
+ * install that follows. `--prefer-online` makes every attempt ask the
+ * registry: npm 11.8 otherwise reuses the version list an earlier attempt
+ * cached, for up to five minutes.
+ *
+ * This only does something useful for a CONCRETE version: `npm pack
  * pkg@1.2.3` errors until that exact version exists, so the poll actually
  * waits for it. A dist-tag (`unstable` / `latest`) already resolves to
  * some prior release, so the poll returns on the first attempt and cannot
@@ -120,7 +126,7 @@ const PROPAGATION_TIMEOUT_MS = 20 * 60_000;
  * workflow's job outputs); a dist-tag is only for ad-hoc local runs and
  * gets a loud warning here.
  */
-function waitForPublishedVersion(version: string): void {
+function waitForPublishedVersion(version: string, downloadDir: string): void {
   if (!CONCRETE_VERSION.test(version)) {
     console.warn(
       `WARNING: "${version}" is a dist-tag, not a concrete version. This ` +
@@ -134,16 +140,26 @@ function waitForPublishedVersion(version: string): void {
   for (;;) {
     let result = spawnSync(
       'npm',
-      ['view', `${PKG_NAME}@${version}`, 'version'],
+      [
+        'pack',
+        `${PKG_NAME}@${version}`,
+        '--pack-destination',
+        downloadDir,
+        '--prefer-online',
+        '--loglevel',
+        'error',
+      ],
       { encoding: 'utf8' },
     );
-    if (result.status === 0 && result.stdout.trim()) {
-      console.log(`Resolved ${PKG_NAME}@${version} → ${result.stdout.trim()}`);
+    if (result.status === 0) {
+      console.log(
+        `Downloaded ${PKG_NAME}@${version} → ${result.stdout.trim()}`,
+      );
       return;
     }
     if (Date.now() > deadline) {
       throw new Error(
-        `${PKG_NAME}@${version} not resolvable after ${PROPAGATION_TIMEOUT_MS / 60_000} minutes. Last npm error:\n${result.stderr}`,
+        `${PKG_NAME}@${version} not downloadable after ${PROPAGATION_TIMEOUT_MS / 60_000} minutes. Last npm error:\n${result.stderr}`,
       );
     }
     let delay = Math.min(15_000, 2_000 * ++attempt);
@@ -193,7 +209,7 @@ function main(): void {
     if (source === 'tarball') {
       spec = packTarball(workDir);
     } else {
-      waitForPublishedVersion(version);
+      waitForPublishedVersion(version, workDir);
       spec = `${PKG_NAME}@${version}`;
     }
 
