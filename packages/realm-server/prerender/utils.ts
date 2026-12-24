@@ -1285,6 +1285,25 @@ export async function captureResult(
       let finalStatus: RenderStatus = statuses.includes(statusAttr)
         ? (statusAttr as RenderStatus)
         : 'error';
+      if (finalStatus === 'unusable' && !errorElement?.textContent?.trim()) {
+        // An error raised before the render template mounts is written to a
+        // container the host adds for it. The template's own container then
+        // mounts `unusable` with no error in it, so read the other one's.
+        errorElement =
+          elements
+            .filter(
+              ({ dataset }) =>
+                dataset.prerenderStatus === 'unusable' &&
+                (!targetNonce ||
+                  !dataset.prerenderNonce ||
+                  dataset.prerenderNonce === targetNonce),
+            )
+            .map((candidate) =>
+              candidate.querySelector<HTMLElement>('[data-prerender-error]'),
+            )
+            .find((candidate) => candidate?.textContent?.trim()) ??
+          errorElement;
+      }
       if (finalStatus === 'unusable' || errorElement) {
         // Extract only the JSON payload (between the first '{' and the last '}')
         let raw =
@@ -1646,6 +1665,12 @@ async function detectTerminalPrerenderError(
     let elements = Array.from(
       document.querySelectorAll('[data-prerender]'),
     ) as HTMLElement[];
+    // An error raised before the render template mounts is written to a
+    // container the host adds for it, and the template's own container then
+    // mounts with the failed status and no error in it. So a container with no
+    // error text is reported only when no other one says what failed.
+    let withoutText: { status: 'error' | 'unusable'; raw: string } | null =
+      null;
     for (let element of elements) {
       let status = element.dataset.prerenderStatus ?? '';
       if (status === 'error' || status === 'unusable') {
@@ -1657,8 +1682,15 @@ async function detectTerminalPrerenderError(
           errorElement?.innerHTML ??
           ''
         ).trim();
-        return { status: status as 'error' | 'unusable', raw };
+        let terminal = { status: status as 'error' | 'unusable', raw };
+        if (raw.length > 0) {
+          return terminal;
+        }
+        withoutText ??= terminal;
       }
+    }
+    if (withoutText) {
+      return withoutText;
     }
     let stray = document.querySelector(
       '[data-prerender-error]',

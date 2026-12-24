@@ -1,5 +1,8 @@
 import { isStagedFile, type StagedFile } from './staged-file.ts';
-import { PROJECTED_CARD_JSON_CACHE_CONTROL } from './publicly-readable-prerender.ts';
+import {
+  PROJECTED_CARD_JSON_CACHE_CONTROL,
+  readHostedAndEpoch,
+} from './publicly-readable-prerender.ts';
 import { Deferred } from './deferred.ts';
 import {
   DEFAULT_ANONYMOUS_RATE_LIMIT,
@@ -36,6 +39,7 @@ import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
   CONTENT_MOVING_INDEX_JOB_TYPES,
   prerenderSpawnedPriority,
+  systemInitiatedIndexPriority,
   unbuiltIndexFailure,
 } from './jobs/indexing.ts';
 import {
@@ -331,6 +335,7 @@ import {
   getFileMetaForPaths,
 } from './file-meta.ts';
 import {
+  SYSTEM_AUTHOR,
   unavailableHistoryReader,
   withChangeEvent,
   writeContextForEvent,
@@ -2936,6 +2941,7 @@ function buildEntryHtmlEtag(
   resolveLinksOnly = false,
   unboundedAssembly = false,
   unshareableFormats: readonly string[] = [],
+  publiclyReadablePrerenderEpoch?: number,
 ): string {
   let indexGeneration = doc.data.meta?.generation ?? 0;
   let htmlIds = doc.data.relationships.html?.data ?? [];
@@ -2980,6 +2986,12 @@ function buildEntryHtmlEtag(
   // pure-html body keeps the `<index>:<html>` validator a client rebuilds.
   if (unshareableFormats.length > 0) {
     base = `${base}:dataonly-${unshareableFormats.join(',')}`;
+  }
+  // Markup rendered as a visitor who isn't signed in is a different body from
+  // the realm's own at the same generations, and stops being served when the
+  // realm's epoch moves while they stand still, so it names the epoch.
+  if (publiclyReadablePrerenderEpoch !== undefined) {
+    base = `${base}:visitor-${publiclyReadablePrerenderEpoch}`;
   }
   return `"${base}"`;
 }
@@ -3500,6 +3512,9 @@ export interface WriteOptions {
   // shares with writers that do announce is still announced, by one of them.
   // Defaults to true. See `REALM_EVENTS_HEADER`.
   broadcastRealmEvents?: boolean;
+  // The priority the write's index pass is queued at, which the renders the
+  // pass spawns derive theirs from. Absent, it is the user-initiated tier's.
+  indexPriority?: number;
   // The matrix user whose request produced this write — the effective user
   // (post assume-user) that `#decide` records on the request context
   // as `authenticatedUser`. Tags the resulting incremental index job so read
@@ -3523,9 +3538,10 @@ export interface WriteOptions {
   // request handler fills it from the request's headers
   // (`writeContextFromHeaders`). A writer with no request sets it itself,
   // naming one of the realm server's own channels, such as `mcp` for a write
-  // made through the MCP connector, or an intent, such as `revert` for a
-  // write that restores an earlier revision. Absent, the write is recorded
-  // as `api`. It never decides the author, which is `initiatingUser`.
+  // made through the MCP connector or `system` for a platform rewrite, or an
+  // intent, such as `revert` for a write that restores an earlier revision.
+  // Absent, the write is recorded as `api`. It never decides the author,
+  // which is `initiatingUser`.
   history?: WriteContext;
   // The automation run whose batch this write commits. Set only by the commit
   // of a run's batch. The files the write creates are recorded as the run's
@@ -3556,6 +3572,29 @@ export interface WriteOptions {
   // Called at most once, and not at all by a write that failed before reaching
   // durability.
   onDurable?: () => void;
+}
+
+// One file of a platform rewrite (see `Realm.rewriteFiles`): the text to store
+// at `path`, and the hash of the content it was computed from, as
+// `computeContentHash` gives it.
+export interface RealmFileRewrite {
+  path: LocalPath;
+  content: string;
+  baseContentHash: string;
+}
+
+// What a platform rewrite did with each file it was given. Every file is in
+// exactly one of the lists.
+export interface RealmRewriteResult {
+  // Stored by this rewrite.
+  written: { path: LocalPath; contentHash: string }[];
+  // Already held the content the rewrite would have stored, as every file
+  // does when a rewrite that landed is sent again.
+  alreadyApplied: LocalPath[];
+  // Left as they are, because the file no longer holds the content the
+  // rewrite was computed from. `contentHash` is what it holds now, or null
+  // when it is gone.
+  conflicts: { path: LocalPath; contentHash: string | null }[];
 }
 
 // Who a realm event is delivered to. By default it goes to every session room
@@ -6847,6 +6886,8 @@ export class Realm {
     opts?: {
       clientRequestId?: string | null;
       initiatedBy?: string | null;
+      // See `WriteOptions.indexPriority`.
+      indexPriority?: number;
       // See `WriteOptions.requestActor`.
       requestActor?: string | null;
       // Ask the pass not to enqueue its own prerender_html job; the returned
@@ -6908,6 +6949,7 @@ export class Realm {
         opts?.announcesPass !== false && opts?.broadcastRealmEvents !== false,
       realmEvents: opts?.broadcastRealmEvents !== false,
       initiatedBy: opts?.initiatedBy ?? null,
+      priority: opts?.indexPriority,
       ...(opts?.requestActor !== undefined
         ? { requestActor: opts.requestActor }
         : {}),
@@ -6989,6 +7031,8 @@ export class Realm {
       // nor broadcasts the failure of one.
       broadcastRealmEvents?: boolean;
       initiatedBy?: string | null;
+      // See `WriteOptions.indexPriority`.
+      indexPriority?: number;
       // See `WriteOptions.requestActor`.
       requestActor?: string | null;
       // Invalidation sets earlier passes of this same write deferred, folded
@@ -7022,6 +7066,7 @@ export class Realm {
       announcesPass: opts.broadcastRealmEvents !== false,
       realmEvents: opts.broadcastRealmEvents !== false,
       initiatedBy: opts?.initiatedBy ?? null,
+      priority: opts?.indexPriority,
       ...(opts?.requestActor !== undefined
         ? { requestActor: opts.requestActor }
         : {}),
@@ -7890,6 +7935,152 @@ export class Realm {
     );
   }
 
+  // Rewrites files on the platform's behalf, as one commit nobody made: its
+  // author is `boxel-system` and its channel `system`, so realm-historian
+  // records it as a revision of its own.
+  //
+  // Each file is compared, under the write locks, with the content the caller
+  // computed its rewrite from. A file that has changed since is left alone and
+  // named in the result, and the rest are committed. The bytes are stored as
+  // given: no card is serialized again.
+  //
+  // It returns once the files are durable and their index pass is queued. The
+  // pass runs at the system tier in `boxel-system`'s own lanes, so it never
+  // coalesces with a person's pass and is claimed after them. Once running, it
+  // counts against the realm's cap on concurrent writer lanes as any pass
+  // does, for the whole fan-out when it changed a module. A rewritten module
+  // must compute what it computed before: until the pass lands, writes read
+  // the values its dependents were indexed with (see
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
+  //
+  // Neither the write nor the pass announces anything to subscribers, so a
+  // browser with a rewritten file open keeps the copy it has, and saving that
+  // copy replaces the rewrite.
+  //
+  // Sending the same rewrite again is safe. One that failed partway leaves the
+  // files it reached in place, recorded as a `partial` revision and indexed,
+  // and a second attempt writes the rest. One whose files landed but whose
+  // index pass was never queued gets the pass from the second attempt.
+  //
+  // It admits nobody itself and checks no seal: the realm server's Clear does
+  // both, for the one procedure that calls it (`rewriteRealmFiles`). A rewrite
+  // that can't be made as asked is refused with a `CardError` before anything
+  // is written.
+  async rewriteFiles(files: RealmFileRewrite[]): Promise<RealmRewriteResult> {
+    this.#assertRewritable(files);
+    let result = await this.#withFileWriteLocksAfterDrain(
+      files.map(({ path }) => path),
+      () => false,
+      async (releaseLocks) => {
+        let writes = new Map<LocalPath, string>();
+        let alreadyApplied: LocalPath[] = [];
+        let conflicts: RealmRewriteResult['conflicts'] = [];
+        for (let { path, content, baseContentHash } of files) {
+          let stored = (
+            await readFileAsText(path, (p) => this.#adapter.openFile(p))
+          )?.content;
+          let contentHash =
+            stored === undefined ? null : computeContentHash(stored);
+          if (stored === content) {
+            alreadyApplied.push(path);
+          } else if (contentHash !== baseContentHash) {
+            conflicts.push({ path, contentHash });
+          } else {
+            writes.set(path, content);
+          }
+        }
+        if (writes.size === 0) {
+          return { written: [], alreadyApplied, conflicts };
+        }
+        let results = await this._batchWriteUnlocked(writes, {
+          initiatingUser: SYSTEM_AUTHOR,
+          requestActor: null,
+          history: { channel: 'system' },
+          indexPriority: systemInitiatedIndexPriority(this.url),
+          broadcastRealmEvents: false,
+          waitForIndex: false,
+          onDurable: releaseLocks,
+        });
+        return {
+          written: results.map(({ path, contentHash }) => ({
+            path,
+            contentHash,
+          })),
+          alreadyApplied,
+          conflicts,
+        };
+      },
+    );
+    await this.#indexRewritesLeftUnindexed(
+      files.filter(({ path }) => result.alreadyApplied.includes(path)),
+    );
+    return result;
+  }
+
+  // Queues a pass over the files a rewrite found already applied that the
+  // index doesn't describe: an earlier attempt can have stored them and then
+  // failed to queue their pass. When that pass is only still pending, this one
+  // coalesces with it.
+  async #indexRewritesLeftUnindexed(files: RealmFileRewrite[]): Promise<void> {
+    let unindexed: URL[] = [];
+    for (let { path, content } of files) {
+      let url = this.paths.fileURL(path);
+      if (!(await this.#indexDescribesFile(url, computeContentHash(content)))) {
+        unindexed.push(url);
+      }
+    }
+    if (unindexed.length === 0) {
+      return;
+    }
+    let { settled } = await this.enqueueIndexUpdateAndCollectInvalidations(
+      asUpdates(unindexed),
+      {
+        broadcastRealmEvents: false,
+        initiatedBy: SYSTEM_AUTHOR,
+        requestActor: null,
+        indexPriority: systemInitiatedIndexPriority(this.url),
+      },
+    );
+    settled.catch((err: unknown) => {
+      this.#log.error(
+        `indexing the files an earlier rewrite of ${this.url} left unindexed did not settle: ${stringifyErrorForLog(err)}`,
+      );
+    });
+  }
+
+  // Refuses a rewrite no attempt could make, before it takes a lock: checked
+  // file by file as the commit writes, a file over the size limit would leave
+  // the files ahead of it written.
+  #assertRewritable(files: RealmFileRewrite[]): void {
+    let refuse = (detail: string): never => {
+      throw new CardError(detail, {
+        status: 422,
+        title: 'Unprocessable Entity',
+      });
+    };
+    let seen = new Set<LocalPath>();
+    for (let { path, content } of files) {
+      if (seen.has(path)) {
+        refuse(`${path} is named more than once`);
+      }
+      seen.add(path);
+      let url = this.paths.fileURL(path);
+      if (!this.paths.inRealm(url) || this.paths.local(url) !== path) {
+        refuse(`${path} is not a path in ${this.url}`);
+      }
+      let reserved = reservedWriteDestination(path);
+      if (reserved) {
+        refuse(reserved);
+      }
+      // Every write to the realm waits for a pass over its config to land, and
+      // a system-tier pass can sit behind a backlog for hours.
+      if (path === 'realm.json') {
+        refuse(`realm.json can't be rewritten: writes wait for its index pass`);
+      }
+      this.assertWriteSize(content, writeSizeType(path, content), path);
+    }
+  }
+
   // The file write locks, taken once the indexing the commit's gate would wait
   // for has settled, when `drains` says the commit will wait for it. `screen`
   // is `withLocksAfterDrain`'s: a refusal decided under the locks before
@@ -8617,6 +8808,7 @@ export class Realm {
         announcesPass: true,
         broadcastRealmEvents,
         initiatedBy: initiatingUser,
+        indexPriority: options?.indexPriority,
         requestActor,
         // The write answers from the index once this lands, so it cannot be
         // settled by a pass that read the file before these bytes did.
@@ -9091,6 +9283,7 @@ export class Realm {
               clientRequestId,
               broadcastRealmEvents,
               initiatedBy: initiatingUser,
+              indexPriority: options?.indexPriority,
               requestActor,
               runIndexing,
               onSettled: (landedInvalidations, meta) => {
@@ -9275,6 +9468,7 @@ export class Realm {
             ...(clientAuthored ? { clientAuthored } : {}),
             broadcastRealmEvents,
             initiatedBy: initiatingUser,
+            indexPriority: options?.indexPriority,
             requestActor,
             runIndexing: carriedRunIndexing,
             // Route the post-worker broadcast through onSettled so it runs
@@ -26646,6 +26840,7 @@ export class Realm {
           duringPrerender,
           resolveLinksOnly,
           unshareableFormats,
+          publiclyReadablePrerenderEpoch,
         },
       ) =>
         this.#realmIndexQueryEngine.searchEntry(url, query, {
@@ -26656,8 +26851,18 @@ export class Realm {
             : {}),
           ...(resolveLinksOnly ? { resolveLinksOnly: true } : {}),
           ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
+          ...(publiclyReadablePrerenderEpoch !== undefined
+            ? { publiclyReadablePrerenderEpoch }
+            : {}),
         }),
       realmInfoHash: () => this.getCachedRealmInfoHash(),
+      publiclyReadablePrerenderEpoch: async () => {
+        let { hosted, epoch } = await readHostedAndEpoch(
+          this.#dbAdapter,
+          this.url,
+        );
+        return hosted ? epoch : undefined;
+      },
       instanceMarkdown: async (url) => {
         let entry = await this.#realmIndexQueryEngine.instance(url, {
           includeErrors: true,
@@ -26723,12 +26928,17 @@ export class Realm {
             return notFound(request, requestContext);
           case 'entry': {
             let { doc, validator } = read;
+            // A caller who isn't signed in is served different markup and
+            // items from a signed-in one at the same URL, so a shared cache
+            // keys on the credential too.
+            let varyOn = [...LINK_SHAPE_VARY, 'Authorization'];
             let etag = buildEntryHtmlEtag(
               doc,
               validator.realmInfoHash,
               validator.resolveLinksOnly,
               validator.duringPrerender,
               validator.withheldFormats,
+              validator.publiclyReadablePrerenderEpoch,
             );
             // An item carries the cards it reaches in another realm as this
             // reader may read them. A pure-html body carries none, and keeps
@@ -26740,7 +26950,7 @@ export class Realm {
             if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
               return createResponse({
                 requestContext,
-                varyOn: LINK_SHAPE_VARY,
+                varyOn,
                 body: null,
                 init: {
                   status: 304,
@@ -26753,7 +26963,7 @@ export class Realm {
               init: {
                 headers: { 'content-type': mimeType, etag },
               },
-              varyOn: LINK_SHAPE_VARY,
+              varyOn,
               requestContext,
             });
           }

@@ -206,7 +206,12 @@ export default class RealmServerService
   constructor(owner: Owner) {
     super(owner);
     this.session.register(this);
-    this.fetchCatalogRealms();
+    // Nothing else handles this promise's rejection, and an unhandled one
+    // fails whichever card a prerender tab is rendering. After a failure,
+    // `ready` stays pending until a later `fetchCatalogRealms` succeeds.
+    this.fetchCatalogRealms().catch((e) =>
+      console.error('Failed to load the catalog realm list', e),
+    );
     this.messageService.onFirstSubscription((realm) =>
       this.joinRealmEventRoom(realm),
     );
