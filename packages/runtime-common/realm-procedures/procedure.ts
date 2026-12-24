@@ -68,6 +68,8 @@ import type {
   RunOperationsInput,
 } from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
+import type { SessionGrant } from './procedures/create-session.ts';
+import type { CaptureURLTokenClaims } from '../capture-url-token.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -146,6 +148,33 @@ export interface RealmProcedureHost {
   ): Promise<ConnectionState | undefined>;
   // Renews the connection a connect session names (see `renewConnection`).
   renewConnectionOf(claims: ConnectSessionClaims): Promise<RenewalOutcome>;
+  // Signs the realm's own Matrix client in, where its access token is no
+  // longer valid.
+  ensureMatrixLogin(): Promise<void>;
+  // The Matrix user a homeserver says an OpenID token vouches for, asked
+  // through the federation endpoint, or undefined where it vouches for no
+  // one. A token with no homeserver named is the paired homeserver's.
+  verifyOpenIdToken(
+    openIdToken: string,
+    matrixServerName: string | undefined,
+  ): Promise<string | undefined>;
+  // The session room of a user signing in to this realm, made where they have
+  // none, or none for the realm's own Matrix user, who has no room with
+  // itself. A user with no Boxel account on this realm server has no room,
+  // and the message says so.
+  sessionRoomOf(
+    user: string,
+  ): Promise<{ room: string | undefined } | { noAccount: string }>;
+  // A session in this realm for a user, signed as the realm signs its
+  // sessions, carrying the user's permissions read from the realm's rows.
+  mintSession(grant: SessionGrant): Promise<string>;
+  // The user a capture-URL token minted for this call binds: the reader the
+  // call vouches for, whom a capture on the URL is drawn as and served to, or
+  // undefined where it vouches for no one.
+  captureSigner(clearance: Clearance): Promise<string | undefined>;
+  // A capture-URL token for the claims, signed under the capture family's
+  // own key (see `captureURLTokenSecret`).
+  signCaptureToken(claims: CaptureURLTokenClaims): string;
   // Waits, scoped to the requester and bounded, on the incremental indexing
   // their own writes started, so a read sees what they just wrote (see
   // `Realm.drainRequestersOwnIndexing`). `anonymous` is a caller that

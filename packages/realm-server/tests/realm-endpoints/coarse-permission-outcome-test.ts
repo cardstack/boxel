@@ -18,6 +18,8 @@ import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/proc
 import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import { ATOMIC_WRITE } from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
 import { LINT } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
+import { SESSION_CREATE } from '@cardstack/runtime-common/realm-procedures/procedures/create-session';
+import { SIGN_CAPTURE_URLS } from '@cardstack/runtime-common/realm-procedures/procedures/sign-capture-urls';
 import {
   WRITE_BINARY,
   WRITE_SOURCE,
@@ -921,6 +923,57 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         'a route that leaves the outcome to the ACL refuses to register as admitting only module writers',
       );
     });
+
+    for (let [label, method, path, mimeType, descriptor] of [
+      [
+        'session',
+        'POST',
+        '/_session',
+        SupportedMimeType.Session,
+        SESSION_CREATE,
+      ],
+      [
+        'capture URL signing',
+        'QUERY',
+        '/_sign-capture-urls',
+        SupportedMimeType.JSON,
+        SIGN_CAPTURE_URLS,
+      ],
+    ] as const) {
+      test(`the ${label} route takes its options and level from the procedure's descriptor`, async function (assert) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter((route) => route.method === method && route.path === path);
+        assert.strictEqual(others.length, 0, 'one route');
+        let {
+          method: _m,
+          mimeType: routeMimeType,
+          path: _p,
+          name,
+          level,
+          ...options
+        } = route;
+        assert.strictEqual(routeMimeType, mimeType);
+        assert.strictEqual(name, descriptor.name, 'name');
+        assert.strictEqual(level, descriptor.level, 'level');
+        assert.deepEqual(
+          options,
+          routeFlagsOf(descriptor.posture),
+          "the options are the procedure's posture",
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}${path.slice(1)}`, {
+            method,
+            headers: { Accept: mimeType },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          "the pipeline asks for the procedure's level",
+        );
+      });
+    }
 
     // The dispatches made on a request's path alone declare descriptors of
     // their own, one per entry mode for the catch-alls, which no router
