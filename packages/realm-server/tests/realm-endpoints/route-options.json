@@ -245,13 +245,14 @@
     "method": "GET",
     "mimeType": "application/vnd.api+json",
     "path": "/_indexing-errors",
-    "consumesCoarseOutcome": false,
+    "consumesCoarseOutcome": true,
     "coarseReadOnly": false,
-    "appliesArchivedSeal": false,
+    "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
-    "aclOnly": true,
-    "takesRunWrites": false
+    "aclOnly": false,
+    "takesRunWrites": false,
+    "admitsOnlyOwnWriteReports": true
   },
   {
     "method": "GET",

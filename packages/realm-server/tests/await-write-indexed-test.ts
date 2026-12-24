@@ -168,7 +168,11 @@ module(basename(import.meta.filename), function (hooks) {
     let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
       timeoutMs: 50,
     });
-    assert.deepEqual(pending, { kind: 'pending', jobIds: [jobId] });
+    assert.deepEqual(
+      pending,
+      { kind: 'pending', jobIds: [jobId], writers: ['@writer:localhost'] },
+      'a pending write names its writer, as an indexed one does',
+    );
 
     let started = Date.now();
     let waiting = awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
@@ -240,7 +244,7 @@ module(basename(import.meta.filename), function (hooks) {
     let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
       timeoutMs: 0,
     });
-    assert.deepEqual(pending, { kind: 'pending', jobIds: [to] });
+    assert.deepEqual(pending, { kind: 'pending', jobIds: [to], writers: [] });
 
     await finish(dbAdapter, to, 'resolved', indexed([`${realmURL}a.json`]));
     let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
@@ -272,7 +276,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(
       pending,
-      { kind: 'pending', jobIds: [dependents, followUp] },
+      { kind: 'pending', jobIds: [dependents, followUp], writers: [] },
       'the write is pending while the jobs it left work to are',
     );
 
@@ -381,6 +385,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'index-failed',
       jobId: dependents,
       message: 'Job abandoned after 2 attempts',
+      writers: [],
     });
   });
 

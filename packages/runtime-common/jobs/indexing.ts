@@ -596,12 +596,15 @@ export async function awaitRealmIndexSettled(
 //   message, never its stack.
 // - `indexed`: every one finished, and `urls` is every index row they
 //   rewrote, spelled as `boxel_index.url` (a card keeps its `.json`, a module
-//   its extension). `writers` is who the write was made by, as its caller
-//   entry records it, so a caller can tell its own write from another's.
-//   They are Matrix user ids, so an answer that carries them to anyone but
-//   their owner is held to ADR 011. `complete` is false when the jobs went
-//   past `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so
-//   `urls` is what they rewrote, and the jobs left out may not have finished.
+//   its extension). `complete` is false when the jobs went past
+//   `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so `urls` is
+//   what they rewrote, and the jobs left out may not have finished.
+//
+// Every kind but `no-index-pass` carries `writers`: who the write was made by,
+// as its caller entry records it, so a caller can tell its own write from
+// another's before anything about its indexing is shown. They are Matrix user
+// ids, so an answer that carries them to anyone but their owner is held to
+// ADR 011.
 //
 // A write to a realm's ignore rules (`.gitignore`, `.boxelignore`) also
 // starts a from-scratch index pass, which carries no caller, so it is not
@@ -609,8 +612,13 @@ export async function awaitRealmIndexSettled(
 // incremental pass lands.
 export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
-  | { kind: 'pending'; jobIds: number[] }
-  | { kind: 'index-failed'; jobId: number; message: string }
+  | { kind: 'pending'; jobIds: number[]; writers: string[] }
+  | {
+      kind: 'index-failed';
+      jobId: number;
+      message: string;
+      writers: string[];
+    }
   | {
       kind: 'indexed';
       jobIds: number[];
@@ -826,17 +834,18 @@ async function readWriteIndexOutcome(
     ])) as unknown as WriteIndexJobRow[];
   }
 
+  let writerList = [...writers].sort();
   if (failed) {
-    return { kind: 'index-failed', ...failed };
+    return { kind: 'index-failed', ...failed, writers: writerList };
   }
   if (pending.length > 0) {
-    return { kind: 'pending', jobIds: pending };
+    return { kind: 'pending', jobIds: pending, writers: writerList };
   }
   return {
     kind: 'indexed',
     jobIds,
     urls: [...urls].sort(),
-    writers: [...writers].sort(),
+    writers: writerList,
     complete,
   };
 }

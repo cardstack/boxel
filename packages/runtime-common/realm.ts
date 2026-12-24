@@ -1852,11 +1852,18 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // they save it (see `RouteOptions.admitsOnlyModuleWriters`). Everyone else
 // is refused as the ACL refuses them.
 //
+// `_indexing-errors` consumes it too, and resolves no operation: of the
+// verified users the ACL refuses, it serves only the report on a write of
+// their own, and keeps from it what is on paths their policy doesn't let them
+// read (see `RouteOptions.admitsOnlyOwnWriteReports`). The report on the
+// whole realm, and on another user's write, it refuses them as the ACL
+// refuses them.
+//
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
-// declared (or by its procedure's descriptor, as `_indexing-errors` is), or
-// serves code and the file tree (`COARSE_READ_ONLY`), and each
-// is one no grant can reach rather than one left out:
+// declared (or by its procedure's descriptor, as `_types` is), or serves code
+// and the file tree (`COARSE_READ_ONLY`), and each is one no grant can reach
+// rather than one left out:
 //
 // - The realm's administration routes (`_reindex`, `_invalidate`,
 //   `_permissions` and the rest) do not act on a card at all.
@@ -1865,10 +1872,9 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   is consulted and no projection it declares narrows what they serve. A
 //   caller a grant admits reads the card through the card+json read or the
 //   search, which resolve the read through the gate.
-// - `_types`, `_mtimes`, `_publishability` and `_indexing-errors` answer for
-//   the whole realm at once: every type it holds, every file's modification
-//   time, and every card's indexing state. A grant reaches a card, not the
-//   realm.
+// - `_types`, `_mtimes` and `_publishability` answer for the whole realm at
+//   once: every type it holds, every file's modification time, and whether
+//   it can be published. A grant reaches a card, not the realm.
 // - `_definition` answers what one of the realm's modules declares, which is
 //   code, as `_dependencies` analyzes it, and no grant reaches code.
 // - `_dependencies` and `_card-dependencies` analyze the realm's modules for
@@ -4116,6 +4122,10 @@ export interface RouteFacts {
   // policy lets them update a module (see
   // `RouteOptions.admitsOnlyModuleWriters`).
   admitsOnlyModuleWriters?: true;
+  // Clear admits a verified user the ACL refused as it does on any route
+  // that consumes its outcome, and the route serves them only the report on
+  // a write of their own (see `RouteOptions.admitsOnlyOwnWriteReports`).
+  admitsOnlyOwnWriteReports?: true;
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -4791,6 +4801,7 @@ export type DispatchDescription =
       headAsksRead?: RouteOptions['headAsksRead'];
       settlesWriteLane?: true;
       admitsOnlyModuleWriters?: true;
+      admitsOnlyOwnWriteReports?: true;
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -13780,8 +13791,9 @@ export class Realm {
   //   outcome, is shown as told to authenticate in the form the route's own
   //   refusals take: an `actor-required` error. It gets the same answer for a
   //   path that names a card and one that names nothing. A route that admits
-  //   only module writers runs no operation, so it has no such form, and
-  //   such a request gets the ACL's own answer there.
+  //   only module writers, or only reports on a caller's own writes, runs no
+  //   operation, so it has no such form, and such a request gets the ACL's
+  //   own answer there.
   // - A caller the ACL does not let read the realm, on a coarse-read-only
   //   route, is shown as told nothing is there. That is what such a caller is
   //   told of a card no grant admits, and of a card that does not exist, so
@@ -13800,7 +13812,8 @@ export class Realm {
     let unauthenticated =
       refusal?.declined === 'acl-unauthenticated' &&
       dispatch.consumesCoarseOutcome &&
-      !dispatch.admitsOnlyModuleWriters;
+      !dispatch.admitsOnlyModuleWriters &&
+      !dispatch.admitsOnlyOwnWriteReports;
     let unreadable =
       refusal?.declined === 'acl-insufficient' &&
       dispatch.coarseReadOnly === true &&

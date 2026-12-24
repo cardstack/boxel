@@ -26,14 +26,30 @@
 // its committed files, so the report would describe files the run no longer
 // sees.
 //
+// A caller the realm ACL refuses, whom the realm's policy judges, is served
+// only the report on a write of their own (`RouteOptions.
+// admitsOnlyOwnWriteReports`): a policy-only contributor asking how a write
+// they made indexed. Anything else they ask, the report on the whole realm or
+// on another user's write, is refused as the ACL refuses them. Their report
+// keeps only the findings, and the indexed URLs, on paths their policy lets
+// them read; it counts the findings it leaves out (`WriteReport.withheld`).
+//
 // The stored error documents keep their stacks here. Whether a caller is shown
 // them is the HTTP adapter's disclosure rule (`Disclosure.withholdStacks`).
 
+import {
+  checkCapabilities,
+  type CapabilityCaller,
+} from '../../card-operations/capabilities.ts';
+import type { CapabilityCheck } from '../../card-operations/capability-wire.ts';
+import { scopeCallerFor } from '../../card-operations/dispatch.ts';
+import { searchPrincipal } from '../../card-operations/policy-query.ts';
 import type { SerializedError } from '../../error.ts';
 import { transientRenderRetriesExhausted } from '../../error.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
-import type { Clearance } from '../clearance.ts';
+import type { Clearance, CoarseVerdict } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
+import { reasonOfDeclined } from '../refusal.ts';
 import { invalidInput, workRefusal } from '../work-refusal.ts';
 import type { Refusal } from '../refusal-value.ts';
 import type {
@@ -100,6 +116,10 @@ export interface WriteReport {
   complete?: false;
   // The rejected job's message (`index-failed`).
   failure?: string;
+  // How many findings the report left out because they are on paths the
+  // caller's policy doesn't let them read. Present only for a caller the
+  // realm ACL refused, and only where it left one out.
+  withheld?: number;
 }
 
 // An index row the report reads: one that failed to index or carries a
@@ -148,12 +168,21 @@ export interface IndexingErrorsReport {
   };
 }
 
-// The report reads the index alone, which no policy grant opens, so the
-// realm ACL alone decides who may read it (`RouteOptions.aclOnly`).
+// The report on the whole realm reads the index alone, which no policy grant
+// opens, so the realm ACL alone decides who may read it. The report on one
+// write is also served to a caller the policy judges, where the write is
+// theirs, so the route consumes the ACL's outcome and refuses that caller the
+// rest itself (`RouteOptions.admitsOnlyOwnWriteReports`). It applies an
+// archived realm's seal itself, once it knows the write is the caller's, so a
+// caller it refuses is not told the realm is archived.
 export const INDEXING_ERRORS: RealmDescriptor = {
   name: 'indexing-errors.read',
   level: 'read',
-  posture: { aclOnly: true },
+  posture: {
+    consumesCoarseOutcome: true,
+    appliesArchivedSeal: true,
+    admitsOnlyOwnWriteReports: true,
+  },
 };
 
 // What the procedure reads of the realm.
@@ -164,6 +193,7 @@ type Reads = Pick<
   | 'writeIndexOutcome'
   | 'indexingErrorRows'
   | 'staleRenderingRows'
+  | 'capabilityCore'
 >;
 
 export const indexingErrors: RealmProcedure<
@@ -201,7 +231,13 @@ async function report(
   if (invalid) {
     return invalidInput(clearance, invalid);
   }
-  let { run } = clearance;
+  let { run, coarse } = clearance;
+  // A caller the realm ACL refused, whom the policy judges, is served only
+  // the report on a write of their own.
+  let declined = typeof coarse === 'object' ? coarse : undefined;
+  if (declined && touchedBy === undefined) {
+    return aclRefusal(clearance, declined);
+  }
   if (run && (await host.runHasStaged(run))) {
     return runStagedRefusal(clearance, url, 'indexing errors');
   }
@@ -209,7 +245,9 @@ async function report(
     return await writeReport(
       touchedBy,
       skipIndexWait ? 0 : (waitMs ?? DEFAULT_WRITE_WAIT_MS),
+      clearance,
       host,
+      declined,
     );
   }
   // A caller that pushes a fix and polls the report straight away sees the
@@ -249,13 +287,49 @@ function invalidWriteFilter(
   return undefined;
 }
 
-// The report on the one write `touchedBy` names.
+// The refusal the realm ACL gave the caller, which the route gives a caller
+// the policy judges for anything but the report on a write of their own.
+function aclRefusal(
+  clearance: Clearance,
+  declined: Exclude<CoarseVerdict, string>,
+): Refusal {
+  return {
+    refusal: true,
+    kind: declined.kind,
+    reason: reasonOfDeclined(declined.refusal),
+    requester: clearance.requester,
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
+    message: declined.refusal.message,
+  };
+}
+
+// The report on the one write `touchedBy` names. For a caller the realm ACL
+// refused (`declined`), the write must be theirs, and the report keeps only
+// what is on paths their policy lets them read.
 async function writeReport(
   touchedBy: string,
   waitMs: number,
+  clearance: Clearance,
   host: Reads,
-): Promise<IndexingErrorsReport> {
+  declined: Exclude<CoarseVerdict, string> | undefined,
+): Promise<IndexingErrorsReport | Refusal> {
   let outcome = await host.writeIndexOutcome(touchedBy, waitMs);
+  if (declined) {
+    // A write no index job carries has no writer to check, and its report
+    // says nothing but that.
+    if (
+      outcome.kind !== 'no-index-pass' &&
+      !outcome.writers.includes(clearance.effectiveUser ?? '')
+    ) {
+      return aclRefusal(clearance, declined);
+    }
+    let { seal } = clearance;
+    if (seal) {
+      return workRefusal(clearance, { code: 'archived' }, seal.message);
+    }
+  }
   if (outcome.kind !== 'indexed') {
     return {
       data: [],
@@ -272,23 +346,80 @@ async function writeReport(
     };
   }
   let data = await findings(host, outcome.urls);
+  // How the write went is decided on every finding, so a write whose only
+  // findings are withheld still reads as having them.
+  let writeOutcome: WriteOutcome =
+    data.length > 0 ? 'errors' : outcome.complete ? 'clean' : 'incomplete';
+  let indexedURLs = outcome.urls;
+  let withheld = 0;
+  if (declined) {
+    let readable = await readablePaths(
+      [...indexedURLs, ...data.map(findingURL)],
+      clearance,
+      declined,
+      host,
+    );
+    let shown = data.filter((finding) => readable.has(findingURL(finding)));
+    withheld = data.length - shown.length;
+    data = shown;
+    indexedURLs = indexedURLs.filter((url) => readable.has(url));
+  }
   return {
     data,
     meta: {
       transientRenderRetriesExhausted: retriesExhaustedCount(data),
       write: {
         touchedBy,
-        outcome:
-          data.length > 0
-            ? 'errors'
-            : outcome.complete
-              ? 'clean'
-              : 'incomplete',
-        indexedURLs: outcome.urls,
+        outcome: writeOutcome,
+        indexedURLs,
         ...(outcome.complete ? {} : { complete: false as const }),
+        ...(withheld > 0 ? { withheld } : {}),
       },
     },
   };
+}
+
+function findingURL(finding: IndexingFinding): string {
+  return finding.attributes.url as string;
+}
+
+// The URLs, of those given, whose path the caller's policy lets them read, as
+// the gate would decide it: a file's stored bytes through its `readSource`,
+// and for a card's document, the card through its `read` as well.
+async function readablePaths(
+  urls: string[],
+  clearance: Clearance,
+  declined: Exclude<CoarseVerdict, string>,
+  host: Reads,
+): Promise<Set<string>> {
+  let checks: CapabilityCheck[] = [];
+  let asked: string[] = [];
+  for (let url of new Set(urls)) {
+    checks.push({ target: url, operation: 'readSource' });
+    asked.push(url);
+    if (url.endsWith('.json')) {
+      checks.push({ target: url.slice(0, -'.json'.length), operation: 'read' });
+      asked.push(url);
+    }
+  }
+  if (checks.length === 0) {
+    return new Set();
+  }
+  let actor = clearance.effectiveUser ?? '';
+  let who: CapabilityCaller = {
+    caller: scopeCallerFor(actor),
+    searchPrincipal: searchPrincipal(
+      clearance.effectiveUser,
+      clearance.realmAuthority,
+    ),
+    coarseDeclined: declined.declined,
+  };
+  let { admitted } = await checkCapabilities(
+    host.capabilityCore(clearance.run),
+    checks,
+    who,
+  );
+  return new Set(asked.filter((_url, index) => admitted[index]));
 }
 
 // The findings on the realm's index rows and renderings, or only on those at
