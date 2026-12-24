@@ -756,6 +756,8 @@ test('with deep, a write whose indexing never started holds up no other write', 
 
 test("with deep, a renderer that couldn't finish is unavailable, not an error to fix", async () => {
   let crashed = `${NOTES}crashed.gts`;
+  let dropped = `${NOTES}dropped.gts`;
+  let droppedMessage = `unable to fetch ${dropped}: Failed to fetch`;
   let stale = `${NOTES}stale.gts`;
   let gateway = `${NOTES}gateway.gts`;
   let broken = `${NOTES}broken.gts`;
@@ -775,11 +777,16 @@ test("with deep, a renderer that couldn't finish is unavailable, not an error to
     realmWithModules(
       {
         w1: reportOn('clean', {
-          indexedURLs: [crashed, stale, gateway, broken],
+          indexedURLs: [crashed, dropped, stale, gateway, broken],
         }),
       },
       {
         [crashed]: failed(crashed, { message: 'gone', rendererCrashed: true }),
+        [dropped]: failed(dropped, {
+          message: droppedMessage,
+          status: 500,
+          gatewayFailure: true,
+        }),
         [stale]: failed(stale, {
           message: 'x',
           title: 'Stale module response',
@@ -801,10 +808,16 @@ test("with deep, a renderer that couldn't finish is unavailable, not an error to
   );
   assert.deepEqual(statuses, {
     [crashed]: 'unavailable',
+    [dropped]: 'unavailable',
     [stale]: 'unavailable',
     [gateway]: 'unavailable',
     [broken]: 'error',
   });
+  assert.equal(
+    result.deep?.modules.find(({ module }) => module === dropped)?.message,
+    droppedMessage,
+    'a failed fetch names the URL that failed',
+  );
   assert.equal(
     result.next,
     CHECK_NEXT.ok + DEEP_NEXT_ERRORS + DEEP_NEXT_UNAVAILABLE,

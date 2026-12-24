@@ -56,9 +56,9 @@ export interface CheckedWrite {
 // One module a deep check loaded, or didn't:
 // - `ok`: it evaluated.
 // - `error`: it threw while loading; `message` says what.
-// - `unavailable`: it couldn't be loaded this time (the renderer was busy,
-//   the connection's rate ran out, or the check's time did); `message` says
-//   why.
+// - `unavailable`: it couldn't be loaded this time (the renderer was busy, a
+//   fetch it needed failed, the connection's rate ran out, or the check's time
+//   did); `message` says why.
 export interface ModuleCheck {
   module: string;
   status: 'ok' | 'error' | 'unavailable';
@@ -354,9 +354,14 @@ async function loadModules<C extends McpCaller>(
       if (rendererFailed(error?.error)) {
         return { module, status: 'unavailable', message: RENDERER_FAILED };
       }
+      // A fetch that failed at the network layer is usually a dropped
+      // connection, but an import from a host that doesn't exist fails the
+      // same way every time. The error's own message names the URL, so the
+      // caller can tell.
+      let fetchFailed = error?.error?.gatewayFailure === true;
       return {
         module,
-        status: 'error',
+        status: fetchFailed ? 'unavailable' : 'error',
         message:
           typeof error?.error?.message === 'string'
             ? error.error.message
@@ -434,8 +439,8 @@ const OUT_OF_TIME = "It didn't load within the check's time.";
 
 const RENDERER_FAILED = "The renderer couldn't finish loading it this time.";
 
-// The fields of a module check's error that say whether the module failed or
-// the renderer did. The connector can't import the realm's types (ADR 057
+// The fields of a module check's error that say whether the module failed, or
+// the renderer or a fetch did. The connector can't import the realm's types (ADR 057
 // §1.1), so it reads them as data.
 interface ModuleError {
   message?: unknown;
@@ -443,6 +448,7 @@ interface ModuleError {
   status?: unknown;
   renderTimeout?: unknown;
   rendererCrashed?: unknown;
+  gatewayFailure?: unknown;
 }
 
 // Whether a module check's error is the renderer's rather than the module's:
