@@ -29,6 +29,8 @@ export type RealmRunnerMethodReach =
   | 'capture'
   // creates or deletes a workspace
   | 'workspace'
+  // mounts the run's workspace at a host URL, or unmounts it from one
+  | 'host-url'
   // starts a run of an automation, switches one on, or reads one's estimate
   // or a run's report, through the realm server's automation routes
   | 'automation'
@@ -72,6 +74,8 @@ export const METHOD_REACH: Record<
   'images.generate': 'image',
   'workspaces.create': 'workspace',
   'workspaces.delete': 'workspace',
+  'hostURLs.mount': 'host-url',
+  'hostURLs.unmount': 'host-url',
   'automations.estimate': 'automation',
   'automations.preview': 'automation',
   'automations.runNow': 'automation',
@@ -131,6 +135,8 @@ export const INTERACTIVE_METHODS: ReadonlySet<RealmRunnerCallMethod> =
     'images.generate',
     'workspaces.create',
     'workspaces.delete',
+    'hostURLs.mount',
+    'hostURLs.unmount',
     'automations.estimate',
     'automations.preview',
     'automations.runNow',
