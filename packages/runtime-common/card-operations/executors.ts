@@ -2670,10 +2670,15 @@ function droppedFields(sent?: CardResource) {
   };
   return {
     add: (dropped: DroppedField) => {
+      let names = dropped.kind === 'attribute' ? attributes : relationships;
+      // The list is full and the change already says more were dropped, so
+      // nothing this field could add changes the answer.
+      if (truncated && names.size === MAX_NAMED_DROPPED_FIELDS) {
+        return;
+      }
       if (!wasSent(dropped)) {
         return;
       }
-      let names = dropped.kind === 'attribute' ? attributes : relationships;
       let name = dropped.path.join('.');
       if (names.has(name)) {
         return;
