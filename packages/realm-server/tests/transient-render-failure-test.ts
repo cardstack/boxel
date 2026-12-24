@@ -4,6 +4,7 @@ import { basename } from 'path';
 
 import {
   CardError,
+  FINISHED_JOB_RETENTION_MS,
   PRERENDER_HTML_VISIT_FAILURE_RETRY_CAP,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
@@ -395,6 +396,29 @@ module(basename(import.meta.filename), function (hooks) {
       (await fixture.htmlRow('n2')).diagnostics?.transientRenderFailureRenders,
       1,
       'the row records only its own failed render',
+    );
+  });
+
+  test('retries that died stay spent once the queue has deleted their jobs', async function (assert) {
+    await fixture.htmlPass(timesOut('n2'));
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await fixture.repairDied('n2', 0);
+    }
+    assert.deepEqual(
+      await fixture.transientSweepFinds(),
+      [],
+      'the failure and the dead repairs spend the retries',
+    );
+
+    // A month on, the job-queue cleanup has deleted the repairs, the only
+    // record that they ran.
+    await fixture.adapter.execute(
+      `DELETE FROM jobs WHERE job_type = 'prerender_html'`,
+    );
+    assert.deepEqual(
+      await fixture.transientSweepFinds(FINISHED_JOB_RETENTION_MS + 60_000),
+      [],
+      'the row is not retried again',
     );
   });
 

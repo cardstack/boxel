@@ -3,7 +3,11 @@ import type { Task } from './index.ts';
 import type { DBAdapter } from '../db.ts';
 import { jobIdentity } from '../index.ts';
 import { param, query } from '../expression.ts';
-import { joinAnyJobOfSameType, registerQueueJobDefinition } from '../queue.ts';
+import {
+  FINISHED_JOB_RETENTION_DAYS,
+  joinAnyJobOfSameType,
+  registerQueueJobDefinition,
+} from '../queue.ts';
 
 // The cron enqueues this job with no arguments; it cleans the whole queue.
 type JobQueueCleanupArgs = JSONTypes.Object;
@@ -16,11 +20,6 @@ export interface JobQueueCleanupResult extends JSONTypes.Object {
 }
 
 export { jobQueueCleanup };
-
-// How long a finished job stays in the queue's tables. Dashboards read the
-// queue over windows of hours or days, and the code reads only unfinished or
-// recent jobs, so a month leaves room to investigate an incident after it.
-export const FINISHED_JOB_RETENTION_DAYS = 30;
 
 const BATCH_SIZE = 500;
 // Stops a run well inside its job's timeout. The first run on a queue that
@@ -35,9 +34,10 @@ registerQueueJobDefinition({
 });
 
 // Deletes jobs that finished more than `retentionDays` ago, with their
-// reservations, their progress row (its foreign key cascades) and any index
-// staging rows they left behind, which no pass can commit once their job has
-// finished.
+// reservations and their progress row (its foreign key cascades). Also deletes
+// the index staging rows every such job left behind, kept or not: no pass can
+// commit a finished job's staging, and the janitor clears it only when the
+// realm commits again, which a realm that never built an index doesn't.
 //
 // `jobs` has no index on its timestamps, so this walks the primary key from
 // the oldest row in batches and stops at the first batch with no row created
@@ -45,8 +45,11 @@ registerQueueJobDefinition({
 // with `created_at`. A job still unfulfilled is skipped and left for a later
 // run.
 //
-// Keeps every `from-scratch-index` job of a realm that has never built an
-// index: `unbuiltIndexFailure` reads the newest one to say why.
+// Keeps the newest `from-scratch-index` job of a realm that still exists
+// (it has a `realm_registry` row) and has never built an index:
+// `unbuiltIndexFailure` reads it to say why. A deleted realm's jobs go like
+// any other. The checks run in order, so the newest-job scan, which no index
+// serves, runs only for an unbuilt realm's jobs.
 export async function deleteFinishedJobs(
   dbAdapter: DBAdapter,
   {
@@ -74,23 +77,37 @@ export async function deleteFinishedJobs(
       `ORDER BY id LIMIT`,
       param(batchSize),
       `),
-       doomed AS (
-         SELECT j.id, j.args->>'realmURL' AS realm_url
+       finished AS (
+         SELECT j.id, j.job_type, j.args->>'realmURL' AS realm_url
            FROM jobs j JOIN batch b ON b.id = j.id, cutoff
           WHERE j.status <> 'unfulfilled'
             AND j.finished_at < cutoff.at
-            AND (j.job_type <> 'from-scratch-index' OR EXISTS (
+       ),
+       doomed AS (
+         SELECT f.id FROM finished f
+          WHERE CASE
+            WHEN f.job_type <> 'from-scratch-index' THEN true
+            WHEN EXISTS (
               SELECT 1 FROM realm_generations g
-               WHERE g.realm_url = j.args->>'realmURL'
-                 AND g.current_generation > 0))
+               WHERE g.realm_url = f.realm_url AND g.current_generation > 0)
+              THEN true
+            WHEN NOT EXISTS (
+              SELECT 1 FROM realm_registry r WHERE r.url = f.realm_url)
+              THEN true
+            ELSE EXISTS (
+              SELECT 1 FROM jobs k
+               WHERE k.job_type = 'from-scratch-index'
+                 AND k.args->>'realmURL' = f.realm_url
+                 AND k.id > f.id)
+          END
        ),
        index_staging AS (
-         DELETE FROM boxel_index_pending p USING doomed d
-          WHERE p.realm_url = d.realm_url AND p.job_id = d.id
+         DELETE FROM boxel_index_pending p USING finished f
+          WHERE p.realm_url = f.realm_url AND p.job_id = f.id
        ),
        html_staging AS (
-         DELETE FROM prerendered_html_pending p USING doomed d
-          WHERE p.realm_url = d.realm_url AND p.job_id = d.id
+         DELETE FROM prerendered_html_pending p USING finished f
+          WHERE p.realm_url = f.realm_url AND p.job_id = f.id
        ),
        reservations AS (
          DELETE FROM job_reservations r USING doomed d WHERE r.job_id = d.id

@@ -281,11 +281,11 @@ export function setupTransientRenderFixture(
     await closeTestPgAdapter(adapter);
   });
 
-  async function age(ageMs: number | undefined) {
+  // Without an age, a day: past every backoff, and well inside the window
+  // the queue keeps finished jobs for, past which a row's retries are spent.
+  async function age(ageMs = 24 * 60 * 60 * 1000) {
     await adapter.execute(
-      ageMs === undefined
-        ? `UPDATE prerendered_html SET rendered_at = 0`
-        : `UPDATE prerendered_html SET rendered_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - ${ageMs}`,
+      `UPDATE prerendered_html SET rendered_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - ${ageMs}`,
     );
   }
 

@@ -410,10 +410,13 @@ module(basename(import.meta.filename), function (hooks) {
     return cards.map((c) => String(c.id));
   }
 
-  // The URLs the reconcile sweep would re-index, every index row aged past
-  // its backoff. `includeLegacy` is the hourly sweep's.
+  // The URLs the reconcile sweep would re-index, every index row aged a day,
+  // past its backoff but inside the window the queue keeps finished jobs for.
+  // `includeLegacy` is the hourly sweep's.
   async function retriesDue(opts: { includeLegacy?: boolean } = {}) {
-    await adapter.execute(`UPDATE boxel_index SET indexed_at = 0`);
+    await adapter.execute(
+      `UPDATE boxel_index SET indexed_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - 86400000`,
+    );
     return (
       (await findTransientIndexRetryRows(adapter, opts)).get(testRealm) ?? []
     );

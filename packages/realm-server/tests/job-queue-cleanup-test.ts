@@ -51,7 +51,7 @@ module(basename(import.meta.filename), function (hooks) {
     return row.id;
   }
 
-  async function addAttempt(jobId: number): Promise<void> {
+  async function addAttempt(jobId: number, realmURL = REALM): Promise<void> {
     await dbAdapter.execute(
       `INSERT INTO job_reservations (job_id, worker_id, locked_until, completed_at)
          VALUES ($1, 'worker', now(), now())`,
@@ -67,7 +67,7 @@ module(basename(import.meta.filename), function (hooks) {
         `INSERT INTO ${table}
            (url, file_alias, type, generation, realm_url, job_id, staging_id)
          VALUES ($1, $1, 'instance', 1, $2, $3, $4)`,
-        { bind: [`${REALM}card`, REALM, jobId, `job:${jobId}.1`] },
+        { bind: [`${realmURL}card`, realmURL, jobId, `job:${jobId}.1`] },
       );
     }
   }
@@ -113,53 +113,86 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('keeps the from-scratch jobs of a realm that has never built an index', async function (assert) {
+  test('keeps only the newest from-scratch job of a live realm that has never built an index', async function (assert) {
     let built = 'http://test-realm/built/';
     let unbuilt = 'http://test-realm/unbuilt/';
     let neverStarted = 'http://test-realm/never-started/';
+    let deleted = 'http://test-realm/deleted/';
     await dbAdapter.execute(
       `INSERT INTO realm_generations (realm_url, current_generation)
          VALUES ($1, 3), ($2, 0)`,
       { bind: [built, unbuilt] },
     );
-    let fromScratch = (realmURL: string) =>
+    for (let url of [built, unbuilt, neverStarted]) {
+      await dbAdapter.execute(
+        `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+           VALUES ($1, 'source', $1, 'owner')`,
+        { bind: [url] },
+      );
+    }
+    let old = (realmURL: string, jobType = 'from-scratch-index') =>
       insertJob({
-        jobType: 'from-scratch-index',
+        jobType,
         status: 'rejected',
         created: OLD,
         finished: OLD,
         realmURL,
       });
-    await fromScratch(built);
-    let unbuiltJob = await fromScratch(unbuilt);
-    let neverStartedJob = await fromScratch(neverStarted);
+    await old(built);
+    await old(unbuilt);
+    await old(unbuilt, 'incremental-index');
+    let unbuiltNewest = await old(unbuilt);
+    await addAttempt(unbuiltNewest, unbuilt);
+    let neverStartedJob = await old(neverStarted);
+    await old(deleted);
 
     let result = await deleteFinishedJobs(dbAdapter);
 
-    assert.strictEqual(result.jobsDeleted, 1);
+    assert.strictEqual(result.jobsDeleted, 4);
     assert.deepEqual(await remaining('jobs', 'id'), [
-      unbuiltJob,
+      unbuiltNewest,
       neverStartedJob,
     ]);
+    assert.deepEqual(
+      await remaining('job_reservations', 'job_id'),
+      [unbuiltNewest],
+      'a kept job keeps its attempts',
+    );
+    assert.deepEqual(
+      await remaining('boxel_index_pending', 'job_id'),
+      [],
+      'but not its staging, which nothing can commit',
+    );
   });
 
-  test('walks the queue in batches and stops at jobs created after the cutoff', async function (assert) {
+  test('walks the queue in batches, past old jobs it keeps, and stops at jobs created after the cutoff', async function (assert) {
     let ids: number[] = [];
-    // Oldest first, as the queue's ids grow: an unfinished job among old
-    // finished ones doesn't stop the walk.
-    ids.push(await insertJob({ created: OLD + 5 * DAY, finished: OLD }));
+    // Oldest first, as the queue's ids grow. A whole batch of old jobs that
+    // are still queued deletes nothing but doesn't stop the walk.
+    ids.push(
+      await insertJob({ status: 'unfulfilled', created: OLD + 5 * DAY }),
+    );
     ids.push(
       await insertJob({ status: 'unfulfilled', created: OLD + 4 * DAY }),
     );
     ids.push(await insertJob({ created: OLD + 3 * DAY, finished: OLD }));
     ids.push(await insertJob({ created: OLD + 2 * DAY, finished: OLD }));
-    ids.push(await insertJob({ created: OLD + DAY, finished: OLD }));
     ids.push(await insertJob({ created: RECENT, finished: RECENT }));
+    ids.push(await insertJob({ created: RECENT, finished: RECENT }));
+    // Out of order, after a batch created inside the window: the walk has
+    // stopped before it.
+    ids.push(await insertJob({ created: OLD + DAY, finished: OLD }));
 
     let result = await deleteFinishedJobs(dbAdapter, { batchSize: 2 });
 
-    assert.deepEqual(result, { jobsDeleted: 4, reachedCutoff: true });
-    assert.deepEqual(await remaining('jobs', 'id'), [ids[1], ids[5]]);
+    assert.deepEqual(result, { jobsDeleted: 2, reachedCutoff: true });
+    assert.deepEqual(await remaining('jobs', 'id'), [
+      ids[0],
+      ids[1],
+      ids[4],
+      ids[5],
+      ids[6],
+    ]);
   });
 
   test('stops at its time budget and leaves the rest for the next run', async function (assert) {

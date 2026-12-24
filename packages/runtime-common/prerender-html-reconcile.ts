@@ -19,6 +19,7 @@ import {
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   transientRenderErrorSQL,
 } from './error.ts';
+import { FINISHED_JOB_RETENTION_MS } from './queue.ts';
 
 // The catch-up sweep's read side. It reconciles two independently-advancing
 // channels — the search-doc index (`boxel_index`) and the prerendered HTML
@@ -213,11 +214,18 @@ export async function unwrittenTransientAttempts(
 // `alias` is the row, joined with `unwrittenAttemptsJoin`, and `attemptedAt`
 // its column holding when the last attempt was written (epoch ms). Its failed
 // attempts are its run plus the retries that died, and the backoff runs from
-// the later of its last write and the last of those. Postgres only.
+// the later of its last write and the last of those. The retries that died
+// are counted from finished jobs, which the queue keeps for
+// `FINISHED_JOB_RETENTION_MS`, so a row last written longer ago than that is
+// past its retries: its whole run falls due within the longest backoff, 20
+// minutes, and counting it again once those jobs are gone would restart it.
+// Postgres only.
 function transientRetryDueSQL(alias: string, attemptedAt: string): string {
   let attempts = `(${transientRunSQL(alias)} + COALESCE(unwritten.attempts, 0))`;
   let lastAttempt = `GREATEST(${alias}.${attemptedAt}, COALESCE(unwritten.last_finished_at, 0))`;
   return `(${transientRenderFailureStampedSQL(alias)}
+           AND ${alias}.${attemptedAt}
+             > (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - ${FINISHED_JOB_RETENTION_MS}
            AND ${attempts} <= ${TRANSIENT_RENDER_FAILURE_RETRY_CAP}
            AND ${lastAttempt}
              < (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint
@@ -457,7 +465,9 @@ export async function findTransientRetryPrerenderedHtmlRows(
 // row: a transient render error stored as the row's error without the
 // writer's verdict. The re-index either succeeds or writes the verdict, and
 // one that dies is not repeated (no finished incremental pass may have taken
-// the URL since the row was written), so a row is re-driven at most once.
+// the URL since the row was written), so a row is re-driven at most once
+// while the queue keeps that pass: once per `FINISHED_JOB_RETENTION_MS` for a
+// row whose re-drive keeps dying.
 // That arm reads the errored rows, and jobs by creation time, which the
 // every-minute sweep leaves alone. Postgres only.
 export async function findTransientIndexRetryRows(
