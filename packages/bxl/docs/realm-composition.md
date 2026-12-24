@@ -6,7 +6,7 @@ holds raw inputs, threads relevant pieces into one or more `FieldDef`s via
 their own dashboards from the values they receive.
 
 This page is the canonical reference for that pattern. For when to
-pick `jq` vs `fx` vs plain string, see
+pick the `bxl` tag, `fx` or `jq`, see
 [`syntax-modes.md`](./syntax-modes.md).
 
 ## The pattern
@@ -19,7 +19,7 @@ instance:
 
 ```ts
 @field profit = contains(FlightProfitField, {
-  computeVia: expression(
+  computeVia: bxl(
     fx`{
       passengers: Passengers,
       seats: Aircraft.Seats,
@@ -68,7 +68,7 @@ materializing the previous one's output:
 
 ```ts
 @field development = contains(DevelopmentField, {
-  computeVia: expression(
+  computeVia: bxl(
     fx`{
       reportedLoss: ClaimsExperience.ReportedLoss,
       selectedLdf: SelectedLdf,
@@ -80,9 +80,9 @@ materializing the previous one's output:
 });
 
 @field reinsurance = contains(ReinsuranceField, {
-  computeVia: expression(
+  computeVia: bxl(
     fx`{
-      grossUltimateLoss: Development.GrossUltimateLoss,   // ← from development
+      grossUltimateLoss: Development.GrossUltimateLoss,   # ← from development
       quotaShareCededPct: QuotaShareCededPct,
       xolRetention: XolRetention,
       xolLimit: XolLimit,
@@ -93,10 +93,10 @@ materializing the previous one's output:
 });
 
 @field profit = contains(PolicyProfitField, {
-  computeVia: expression(
+  computeVia: bxl(
     fx`{
       earnedPremium: EarnedPremium,
-      netUltimateLoss: Reinsurance.NetUltimateLoss,        // ← from reinsurance
+      netUltimateLoss: Reinsurance.NetUltimateLoss,        # ← from reinsurance
       totalExpense: Expenses.TotalExpense,
       catLoad: CatLoadUsd,
       capitalCharge: CapitalCharge,

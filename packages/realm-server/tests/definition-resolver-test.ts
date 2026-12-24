@@ -847,8 +847,8 @@ export function withTax(amount: number) { return amount + rate(amount); }`,
       });
       assert.deepEqual(computedOf(line, 'total'), {
         mode: 'jq',
-        source: 'withTax(js_mul(.price; .count))',
-        with: { helper_rate: 'helper_rate', withTax: 'withTax' },
+        source: 'helper_withTax(js_mul(.price; .count))',
+        with: { helper_rate: 'helper_rate', helper_withTax: 'helper_withTax' },
         reads: ['count', 'price'],
       });
       assert.deepEqual(
@@ -860,12 +860,12 @@ export function withTax(amount: number) { return amount + rate(amount); }`,
         [
           ['helper_rate', { module: `${REALM}rate`, name: 'helper_rate' }, []],
           [
-            'withTax',
-            { module: `${REALM}money`, name: 'withTax' },
+            'helper_withTax',
+            { module: `${REALM}money`, name: 'helper_withTax' },
             ['helper_rate'],
           ],
         ] as any,
-        'BXL has a RATE of its own, so the translator renames that helper',
+        'each helper has the name the codemod exports it under',
       );
       let translation = await new HelperTranslator(async (specifier) =>
         readModule(
@@ -879,12 +879,12 @@ export function withTax(amount: number) { return amount + rate(amount); }`,
       assert.deepEqual(
         [
           computedOf(line, 'total')!.source,
-          line.helpers.withTax.source,
+          line.helpers.helper_withTax.source,
           line.helpers.helper_rate.source,
         ],
         [
           translation.formula.source,
-          translation.helpers.withTax.source,
+          translation.helpers.helper_withTax.source,
           translation.helpers.helper_rate.source,
         ],
         'the source is what the translator gives the codemod',
