@@ -126,7 +126,10 @@ const REJECTED = {
 };
 
 // A card whose one computed field is `formula`.
-function computed(formula, { bxlImport = '{ bxl, fx, jq }', before = '' } = {}) {
+function computed(
+  formula,
+  { bxlImport = '{ bxl, fx, jq }', before = '' } = {},
+) {
   return `
 import { CardDef, contains, field } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
@@ -150,6 +153,7 @@ const FIXED = [
     to: 'bxl`"Costs \\(.price)"`',
   },
   { from: String.raw`bxl('Price *\n  2')`, to: 'bxl`Price *\n  2`' },
+  { from: String.raw`bxl('"\uD83D\uDE00\t"')`, to: 'bxl`"\u{1F600}\t"`' },
   { from: String.raw`bxl('"it\'s"')`, to: 'bxl`"it\'s"`' },
   {
     from: `bxl('Price * 2', { as: undefined })`,
@@ -204,8 +208,14 @@ const NOT_FIXED = [
   { from: `bxl('"\${Price}"')` },
   { from: String.raw`bxl('Price \\')` },
   { from: String.raw`bxl('Price\r\n* 2')` },
+  { from: String.raw`bxl('"\0"')` },
+  { from: String.raw`bxl('"\uD83D"')` },
   // The fix would drop the comment.
   { from: `bxl(/* doubled */ 'Price * 2')` },
+  {
+    from: `ns /* doubled */ .expr('Price * 2', { memoize: false })`,
+    bxlImport: '* as ns',
+  },
   { from: `bxl(formula)`, before: `const formula = 'Price * 2';` },
   { from: `bxl()` },
   // The name `bxl` is taken.
@@ -440,7 +450,10 @@ test('a key is checked against an imported helper when its name was looked up', 
     }`;
   let lint = () => lintAt('browser-fallback', source);
   expect(lint()).toEqual([]);
-  let messages = plugin.utils.withHelperNames({ './money netOf': 'netOf' }, lint);
+  let messages = plugin.utils.withHelperNames(
+    { './money netOf': 'netOf' },
+    lint,
+  );
   expect(messages.map(({ messageId, line }) => [messageId, line])).toEqual([
     ['with-key-mismatch', positionAt(source, source.indexOf('@field a')).line],
     ['with-key-mismatch', positionAt(source, source.indexOf('@field b')).line],

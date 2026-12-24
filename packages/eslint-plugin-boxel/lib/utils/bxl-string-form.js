@@ -52,6 +52,9 @@ function fixBxlStringForm(fixer, sourceCode, node, imports) {
 
   const fixes = [];
   if (ALIASES.includes(exportOf(callee))) {
+    if (sourceCode.getCommentsInside(callee).length > 0) {
+      return null;
+    }
     const bxl = nameFor('bxl');
     if (!bxl) {
       return null;
@@ -148,9 +151,11 @@ function isTagged(node, exportOf) {
 
 // Whether a template literal can hold the text with nothing added to it. An
 // escape would stay in the formula, a carriage return would become a line
-// feed, and a backslash at the end would escape the closing backtick.
+// feed, and a backslash at the end would escape the closing backtick. Another
+// control character would be invisible in the source, and a file can't hold
+// half of a surrogate pair.
 function fitsTemplate(text) {
-  return !/[`\r]|\$\{/.test(text) && /(?<!\\)\\*$/.exec(text)[0].length % 2 === 0;
+  return !/[`\p{Cs}]|\$\{|[^\P{Cc}\n\t]/u.test(text) && /(?<!\\)\\*$/.exec(text)[0].length % 2 === 0;
 }
 
 // How `node` can refer to an export of `@cardstack/bxl`: by the import the
