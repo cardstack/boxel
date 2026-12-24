@@ -138,22 +138,28 @@ module(basename(import.meta.filename), function (hooks) {
     await index(card, person());
     await index(otherCard, person());
     // A new modification time says nothing about what the card indexes as.
-    let comparison = await compareAfter(() =>
-      index(card, person({ lastModified: 2 })),
-    );
+    let comparison = await compareAfter(async () => {
+      await index(card, person({ lastModified: 2 }));
+      await index(otherCard, person());
+    });
     assert.true(isUnchanged(comparison));
     assert.strictEqual(comparison.compared, 2);
-    assert.strictEqual(comparison.reindexed, 1);
+    assert.strictEqual(comparison.reindexed, 2);
     assert.strictEqual(comparison.same, 2);
+    assert.false(describeComparison(comparison).includes('Not re-indexed'));
   });
 
-  test('a comparison shows nothing until a card is re-indexed', async function (assert) {
+  test('a card that was not re-indexed keeps the rows from being unchanged', async function (assert) {
     await index(card, person());
-    let comparison = await compareAfter(async () => {});
-    assert.strictEqual(comparison.same, 1);
+    await index(otherCard, person());
+    let comparison = await compareAfter(() => index(card, person()));
+    assert.strictEqual(comparison.same, 2);
+    assert.strictEqual(comparison.reindexed, 1);
     assert.false(isUnchanged(comparison));
     assert.true(
-      describeComparison(comparison).includes('No card has been re-indexed'),
+      describeComparison(comparison).includes(
+        'Not re-indexed since the recording: 1.',
+      ),
     );
   });
 
