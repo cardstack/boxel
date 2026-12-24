@@ -4821,6 +4821,18 @@ for (const unstored of [null, {}, { prices: null }]) {
     { receipts: [null, { prices: [{ amount: '5' }] }] },
   );
 }
+// Reordering a list that isn't stored has nothing to move, so it stores nothing.
+for (const [unstored, list] of [
+  [{}, '.prices'],
+  [{ prices: null }, '.prices'],
+  [{}, '.receipt.prices'],
+  [{ receipt: null }, '.receipt.prices'],
+] as const) {
+  deepStrictEqual(
+    basketAfter(unstored, `reorder_by(${list};.amount;[]);`),
+    unstored,
+  );
+}
 throws(
   () => basketAfter({ prices: 'none' }, 'append(.prices;{"amount":"5"});'),
   (error: unknown) =>

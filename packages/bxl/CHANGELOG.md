@@ -227,7 +227,8 @@ versions may change syntax behavior until `1.0.0`.
   no value or `null` for, along with any compound field around it that isn't
   stored either. They used to fail with `card-source-collection-shape`,
   though the program reads such a list as empty and `+=` could already write
-  to it.
+  to it. `reorder_by` with an empty order leaves such a list as it is, where
+  it used to fail the same way.
 
 - A `def`'s filter parameter shadows a builtin of the same name in its body,
   as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where
