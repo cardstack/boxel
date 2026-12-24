@@ -50,6 +50,7 @@ import {
 import { setupMockMatrix } from '../../../helpers/mock-matrix';
 import { renderComponent } from '../../../helpers/render-component';
 import { setupRenderingTest } from '../../../helpers/setup';
+import { getTestRealmRegistry } from '../../../helpers/test-realm-registry';
 
 import type { FileDef } from '@cardstack/base/file-api';
 
@@ -310,6 +311,42 @@ Instructions live in the markdown body.
     });
   });
 
+  // Seeds a room with these skills enabled, whether or not they exist, and
+  // enters it.
+  async function openRoomWithSkills(skillIds: string[]) {
+    let roomId = mockMatrixUtils.createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'room with seeded skills',
+    });
+    mockMatrixUtils.setRoomState(roomId, APP_BOXEL_ROOM_SKILLS_EVENT_TYPE, {
+      enabledSkillCards: skillIds.map((sourceUrl) => ({
+        sourceUrl,
+        url: `mxc://mock-server/${sourceUrl}`,
+        name: sourceUrl.endsWith('.md') ? 'SKILL.md' : 'skill.json',
+        contentType: sourceUrl.endsWith('.md')
+          ? 'text/markdown'
+          : 'application/vnd.card+json',
+      })),
+      disabledSkillCards: [],
+      toolDefinitionFileDefs: [],
+    });
+
+    operatorModeStateService.restore({
+      stacks: [[]],
+      aiAssistantOpen: true,
+    });
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await waitFor('[data-test-room-settled]');
+    // Opening the panel starts a fresh session; enter the seeded room the way
+    // a user does when picking it from past sessions.
+    getService('ai-assistant-panel-service').enterRoom(roomId);
+    await waitFor(`[data-test-room="${roomId}"][data-test-room-settled]`);
+  }
+
   async function renderAiAssistantPanel(id?: string) {
     operatorModeStateService.restore({
       stacks: id ? [[{ id, format: 'isolated' }]] : [[]],
@@ -345,46 +382,102 @@ Instructions live in the markdown body.
     // after the room was created. The room must still open, and the skill
     // menu shows the dead reference so the user can turn it off.
     let missingSkillId = `${testRealmURL}Skill/deleted-skill`;
-    let roomId = mockMatrixUtils.createAndJoinRoom({
-      sender: '@testuser:localhost',
-      name: 'room with a deleted skill',
-    });
-    mockMatrixUtils.setRoomState(roomId, APP_BOXEL_ROOM_SKILLS_EVENT_TYPE, {
-      enabledSkillCards: [
-        {
-          sourceUrl: missingSkillId,
-          url: 'mxc://mock-server/deleted-skill',
-          name: 'deleted-skill.json',
-          contentType: 'application/vnd.card+json',
-        },
-      ],
-      disabledSkillCards: [],
-      toolDefinitionFileDefs: [],
-    });
-
-    operatorModeStateService.restore({
-      stacks: [[]],
-      aiAssistantOpen: true,
-    });
-    await renderComponent(
-      class TestDriver extends GlimmerComponent {
-        <template><OperatorMode @onClose={{noop}} /></template>
-      },
-    );
-    await waitFor('[data-test-room-settled]');
-    // Opening the panel starts a fresh session; enter the seeded room the way
-    // a user does when picking it from past sessions.
-    getService('ai-assistant-panel-service').enterRoom(roomId);
-    await waitFor(`[data-test-room="${roomId}"][data-test-room-settled]`);
+    let missingSkillFileId = `${testRealmURL}skills/trip-planner/SKILL.md`;
+    let otherMissingSkillFileId = `${testRealmURL}skills/menu-writer/SKILL.md`;
+    await openRoomWithSkills([
+      missingSkillId,
+      missingSkillFileId,
+      otherMissingSkillFileId,
+    ]);
 
     await click('[data-test-skill-menu]');
-    await waitFor(`[data-test-skill-unavailable="${missingSkillId}"]`);
-    assert
-      .dom(`[data-test-skill-unavailable="${missingSkillId}"]`)
-      .containsText('Skill unavailable');
-    assert
-      .dom(`[data-test-skill-toggle="${missingSkillId}-on"]`)
-      .exists('the dead reference can still be toggled off');
+    for (let [id, name] of [
+      [missingSkillId, 'deleted skill (unavailable)'],
+      [missingSkillFileId, 'trip planner (unavailable)'],
+      [otherMissingSkillFileId, 'menu writer (unavailable)'],
+    ]) {
+      await waitFor(`[data-test-skill-unavailable="${id}"]`);
+      assert.dom(`[data-test-skill-unavailable="${id}"]`).hasText(name);
+      assert
+        .dom(`[data-test-skill-toggle="${id}-on"]`)
+        .hasText(name, 'the switch names the skill it turns off');
+    }
+  });
+
+  test('unavailable skills of the same name are told apart by realm, or by path', async function (assert) {
+    let inTestRealm = `${testRealmURL}skills/trip-planner/SKILL.md`;
+    let inBaseRealm = '@cardstack/base/skills/trip-planner/SKILL.md';
+    let current = `${testRealmURL}skills/menu-writer/SKILL.md`;
+    let archived = `${testRealmURL}archive/menu-writer/SKILL.md`;
+    let unique = `${testRealmURL}Skill/packing-list`;
+    await openRoomWithSkills([
+      inTestRealm,
+      inBaseRealm,
+      current,
+      archived,
+      unique,
+    ]);
+
+    await click('[data-test-skill-menu]');
+    for (let [id, name] of [
+      [inTestRealm, `trip planner in ${realmName} (unavailable)`],
+      [inBaseRealm, 'trip planner in Base Workspace (unavailable)'],
+      [current, 'menu writer in test/skills/menu-writer (unavailable)'],
+      [archived, 'menu writer in test/archive/menu-writer (unavailable)'],
+      [unique, 'packing list (unavailable)'],
+    ]) {
+      let row = `[data-test-skill-unavailable="${id}"]`;
+      // a realm's name loads after its row first renders
+      await waitUntil(
+        () =>
+          document
+            .querySelector(row)
+            ?.textContent?.replace(/\s+/g, ' ')
+            .trim() === name,
+        { timeout: 5000, timeoutMessage: `no row reads "${name}"` },
+      );
+      assert.dom(row).hasText(name);
+      assert.dom(`[data-test-skill-toggle="${id}-on"]`).hasText(name);
+    }
+  });
+
+  test('a loaded skill whose title says nothing is named by its frontmatter or its id', async function (assert) {
+    let { realm } = getTestRealmRegistry().get(testRealmURL)!;
+    let markdown = (name: string, body: string) =>
+      `---\n${name}boxel:\n  kind: skill\n---\n${body}\n`;
+    let skillCard = (cardTitle: string) =>
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { cardTitle, instructions: 'Test' },
+          meta: { adoptsFrom: skillCardRef },
+        },
+      });
+    let skills: [path: string, content: string, name: string][] = [
+      ['skills/a/SKILL.md', markdown('name: Tax Helper\n', 'Hi'), 'Tax Helper'],
+      ['skills/menu-writer/SKILL.md', markdown('', 'Hi'), 'menu writer'],
+      [
+        'skills/b/SKILL.md',
+        markdown('name: b\n', '# Trip Planner'),
+        'Trip Planner',
+      ],
+      ['Skill/packing-list.json', skillCard(' '), 'packing list'],
+      ['Skill/tour-guide.json', skillCard('Untitled Skill'), 'tour guide'],
+    ];
+    for (let [path, content] of skills) {
+      await realm.write(path, content);
+    }
+    let idOf = (path: string) =>
+      `${testRealmURL}${path.replace(/\.json$/, '')}`;
+    await openRoomWithSkills(skills.map(([path]) => idOf(path)));
+
+    await click('[data-test-skill-menu]');
+    for (let [path, , name] of skills) {
+      let id = idOf(path);
+      await waitFor(`[data-test-attached-card="${id}"]`);
+      assert.dom(`[data-test-attached-card="${id}"]`).hasText(name);
+      assert.dom(`[data-test-skill-toggle="${id}-on"]`).hasText(name);
+    }
   });
 
   test('same skill card added twice with no changes results in no-op', async function (assert) {

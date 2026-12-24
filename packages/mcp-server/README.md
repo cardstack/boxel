@@ -165,6 +165,18 @@ contentVersion }]`), in one `/_operations` batch made through
   `stale`. A link is set with `{ links: { self } }` and cleared with `null`.
   A call that names one card twice is refused. It saves through the write core
   and answers each card's new `contentVersion` in `saved`.
+- `boxel_delete` (`boxel:write`): removes one card or file (`workspace`,
+  `path`, `etag`) through the write core, sending the version as `ifMatch`,
+  which the realm refuses a stale removal by. It reads the card at the path
+  once: an `etag` that is the card's own (`boxel_read_card`'s) removes it with
+  `deleteCard` (sent as the realm gave it, quotes included), a card's
+  `contentVersion` removes its `.json` with `deleteFile`, and any other
+  version (`fetch`'s `metadata.etag`) removes the file at the path with
+  `deleteFile`. Both carry out the `delete` a card's type declares, which may
+  keep the card. A read refused `unavailable` is answered as it is. A text
+  file `fetch` cut has no `etag`, so it can't be removed here. A retry whose first attempt landed is
+  refused `version-conflict` or `not-found`, so it is safe. An `etag` of `*`
+  is refused, since the realm reads it as "whatever is there".
 
 ## Writes
 
@@ -172,8 +184,9 @@ Every tool that writes goes through the write core (`saveThenCheck`,
 `src/write-core.ts`, ADR 070). The tool names the workspace, the files and
 their sizes, and a `save(writeId, urls)` that makes its one `RealmAccess`
 call. The core mints the writeId the call sends as its client request id,
-refuses a path outside the workspace (or starting with `_`, or inside
-`.history/` or `.git/`) and a file over the realm's size limit
+refuses a path outside the workspace (or starting with `_`, inside
+`.history/` or `.git/` anywhere in its URL, or one the realm reads as a
+folder) and a file over the realm's size limit
 (`Limits.writeBytes`) before anything is sent, then checks the write within
 5 seconds for card data and 20 for source files, and answers
 `{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
