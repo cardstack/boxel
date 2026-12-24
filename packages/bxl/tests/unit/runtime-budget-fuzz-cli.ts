@@ -213,6 +213,9 @@ function attackCases(): Case[] {
       '[range(0;100000)] as $a | [range(0;100000) | js_includes($a; -1)] | length',
     ],
     ['text spread into characters', 'js_spread("x" * 10000000) | length'],
+    ['Bessel J of a huge order', 'jn(1e15; 5)'],
+    ['Bessel J of a huge order below its argument', 'jn(-1e15; 2e15)'],
+    ['Bessel Y of a huge order', 'yn(1e15; 5e7)'],
     ['format that grows text', '.big * 30 | @base64'],
     ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
     [
