@@ -5,7 +5,7 @@ import * as bxlModule from '@cardstack/bxl';
 import 'decorator-transforms/globals';
 import { Loader, VirtualNetwork } from '@cardstack/runtime-common';
 import {
-  convertModule,
+  convertModules,
   type LeftField,
 } from '@cardstack/runtime-common/codemod/convert-module';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
@@ -22,21 +22,31 @@ async function moduleOf(source: string, url = MODULE_URL) {
   return { ir: await parseModuleIR(url, source), source };
 }
 
-// `others` are the realm's other modules, by specifier.
-async function convert(source: string, others: Record<string, string> = {}) {
+type Modules = Record<string, string>;
+
+// Reads modules given by URL, or by specifier from the card's module.
+async function translatorOver(others: Modules) {
   let modules = new Map<string, ModuleSource>();
   for (let [specifier, other] of Object.entries(others)) {
     let url = new URL(specifier, MODULE_URL).href;
     modules.set(url, await moduleOf(other, url));
   }
-  return await convertModule(
-    await moduleOf(source),
-    new HelperTranslator(async (specifier, from) =>
-      specifier.startsWith('.')
-        ? modules.get(new URL(specifier, from).href)
-        : undefined,
-    ),
+  return new HelperTranslator(async (specifier, from) =>
+    /^(\.|https:)/.test(specifier)
+      ? modules.get(new URL(specifier, from).href)
+      : undefined,
   );
+}
+
+const realmOf = (url: string) => new URL('.', url).href;
+
+async function convert(source: string, others: Modules = {}) {
+  let [{ source: output, converted, left }, ...rest] = await convertModules(
+    [await moduleOf(source)],
+    await translatorOver({ [MODULE_URL]: source, ...others }),
+    realmOf,
+  );
+  return { source: output, converted, left, others: rest };
 }
 
 // Why each field is still JavaScript, with the text each reason points at.
@@ -48,8 +58,8 @@ function whyLeft(left: LeftField[], source: string) {
       ? field.reasons.map(
           ({ code, span }) => `${code}: ${source.slice(span.start, span.end)}`,
         )
-      : field.why === 'calls-helpers'
-        ? field.helpers
+      : 'modules' in field
+        ? field.modules
         : []),
   ]);
 }
@@ -57,7 +67,7 @@ function whyLeft(left: LeftField[], source: string) {
 // The computed fields of a module's `Sample` class, read from `card`. The
 // module is compiled and loaded as the browser does it, over a card API that
 // only keeps each field's `computeVia`.
-async function valuesOf(source: string, card: object) {
+async function valuesOf(source: string, card: object, others: Modules = {}) {
   let computes: Record<string, () => unknown> = {};
   let contains = (_type: unknown, options?: { computeVia?: () => unknown }) =>
     options;
@@ -87,15 +97,21 @@ async function valuesOf(source: string, card: object) {
   network.shimModule('@ember/template-factory', {
     createTemplateFactory: () => {},
   });
-  let compiled = await transpileJS(source, '/card.gts');
+  let compiled = new Map<string, string>();
+  for (let [specifier, module] of Object.entries({
+    [MODULE_URL]: source,
+    ...others,
+  })) {
+    let url = new URL(specifier, MODULE_URL).href;
+    compiled.set(url, await transpileJS(module, '/module.gts'));
+  }
   let loader = new Loader(
     async (request) => {
       let url = request instanceof Request ? request.url : String(request);
       // Everything else the fixtures import only has to exist.
-      return new Response(
-        url === MODULE_URL ? compiled : 'export const tones = [];',
-        { headers: { 'content-type': 'text/javascript' } },
-      );
+      return new Response(compiled.get(url) ?? 'export const tones = [];', {
+        headers: { 'content-type': 'text/javascript' },
+      });
     },
     network.resolveImport,
     { virtualNetwork: network },
@@ -258,24 +274,23 @@ module(basename(import.meta.filename), function () {
       source,
       converted: [],
       left: [],
+      others: [],
     });
   });
 
   test('converts the fields it can and says why it left the others', async function (assert) {
     let source = cardWith(
-      "import { slug, shout } from './text';",
+      "import { slug } from './text';",
       JS,
       `export class Other extends CardDef {
   @field b = contains(StringField, { computeVia() { return this.x.trim() + Date.now(); } });
   @field c = contains(StringField, { computeVia() { return this.n * 2; } });
-  @field d = contains(StringField, { computeVia: function () { return shout(this.x); } });
   @field e = contains(StringField, { computeVia: function () { return slug(this.x); } });
   @field f = contains(StringField, { computeVia: slug });
 }
 `,
     );
-    let text = `export const shout = (s) => s + '!';
-export const slug = (s) => s.trim();`;
+    let text = `export const slug = (s) => s.trim();`;
     let result = await convert(source, { './text': text });
     assert.strictEqual(
       result.source,
@@ -305,7 +320,6 @@ export const slug = (s) => s.trim();`;
           'method-call: this.x.trim()',
           'reads-clock: Date.now()',
         ],
-        ['Other.d', 'calls-helpers', 'shout'],
         ['Other.f', 'rejected', 'not-a-function: slug'],
       ],
     );
@@ -357,9 +371,9 @@ export const slug = (s) => s.trim();`;
       from: "import type { BxlHelper } from '@cardstack/bxl';",
       to: "import type { BxlHelper } from '@cardstack/bxl';\nimport { bxl, jq } from '@cardstack/bxl';",
     },
-    "doesn't extend an import whose names all go": {
+    'replaces the names of an import when they all go': {
       from: "import { type BxlHelper } from '@cardstack/bxl';\nimport './setup';",
-      to: "import './setup';\nimport { bxl, jq } from '@cardstack/bxl';",
+      to: "import { bxl, jq } from '@cardstack/bxl';\nimport './setup';",
       body: 'computeVia() { return this.n as BxlHelper; }',
     },
     "writes a new import as the module's others are, past a comment": {
@@ -502,16 +516,20 @@ export const slug = (s) => s.trim();`;
       ['.n` + `', ['read-back-failed', 'module-unchanged']],
       ['.n`', ['read-back-failed', 'read-back-failed']],
     ] as const) {
-      let result = await convertModule(await moduleOf(source), {
-        translateComputeVia: async (body) => ({
-          status: 'translated',
-          formula: {
-            mode: 'jq',
-            source: body.includes('this.n') ? formula : '.m',
-          },
-          helpers: {},
-        }),
+      let translator = await translatorOver({});
+      translator.translateComputeVia = async (body) => ({
+        status: 'translated',
+        formula: {
+          mode: 'jq',
+          source: body.includes('this.n') ? formula : '.m',
+        },
+        helpers: {},
       });
+      let [result] = await convertModules(
+        [await moduleOf(source)],
+        translator,
+        realmOf,
+      );
       assert.strictEqual(result.source, source);
       assert.deepEqual(result.converted, []);
       assert.deepEqual(
@@ -530,6 +548,494 @@ export const slug = (s) => s.trim();`;
       source,
       converted: [],
       left: [],
+      others: [],
     });
+  });
+
+  // Converts a card and the modules its helpers are in, checks what every
+  // module becomes, and that the card still computes what it did.
+  async function convertsHelpers(
+    assert: Assert,
+    {
+      card,
+      others = {},
+      to,
+      othersTo = {},
+      inputs,
+    }: {
+      card: string;
+      others?: Modules;
+      to: string;
+      othersTo?: Modules;
+      inputs: object[];
+    },
+  ) {
+    let result = await convert(card, others);
+    assert.deepEqual(result.left, []);
+    assert.strictEqual(result.source, to);
+    assert.deepEqual(
+      Object.fromEntries(
+        result.others.map(({ moduleURL, source }) => [moduleURL, source]),
+      ),
+      Object.fromEntries(
+        Object.entries(othersTo).map(([specifier, source]) => [
+          new URL(specifier, MODULE_URL).href,
+          source,
+        ]),
+      ),
+    );
+    let after = { ...others, ...othersTo };
+    for (let input of inputs) {
+      let expected = await valuesOf(card, input, others);
+      assert.true(Object.keys(expected).length > 0);
+      assert.deepEqual(
+        await valuesOf(result.source, input, after),
+        expected,
+        JSON.stringify(input),
+      );
+    }
+    let again = await convert(result.source, after);
+    assert.strictEqual(again.source, result.source, 'a second run: the card');
+    assert.deepEqual(again.others, [], 'a second run: the other modules');
+    return result;
+  }
+
+  const HEAD = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+`;
+  const BXL = "import { bxl, jq } from '@cardstack/bxl';\n";
+  const TWICE = 'jq`def helper_twice($n): js_mul($n; 2);`;';
+
+  test('adds a helper beside a function above the card, and above the card for one below it', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}
+// Doubles.
+export function twice(n: number) {
+  return n * 2;
+}
+export const next = (n: number) => n + 1; // one more
+
+// The card.
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+  @field b = contains(StringField, { computeVia() { return next(this.n) + third(this.n); } });
+}
+
+export const third = (n: number) => n / 3;
+`,
+      to: `${HEAD}${BXL}
+// Doubles.
+export function twice(n: number) {
+  return n * 2;
+}
+
+export const helper_twice = ${TWICE}
+export const next = (n: number) => n + 1; // one more
+export const helper_next = jq\`def helper_next($n): js_add($n; 1);\`;
+
+export const helper_third = jq\`def helper_third($n): js_div($n; 3);\`;
+
+// The card.
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_twice })(jq\`helper_twice(.n)\`) });
+  @field b = contains(StringField, { computeVia: bxl.with({ helper_next, helper_third })(jq\`js_add(helper_next(.n); helper_third(.n))\`) });
+}
+
+export const third = (n: number) => n / 3;
+`,
+      inputs: [{ n: 6 }, { n: '3' }],
+    });
+  });
+
+  test('replaces a function that only what it converts used', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}import type { Line } from './line';
+
+// The count of a line.
+const count = (line: Line) => /* whole */ line.count;
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return price(this.line); } });
+}
+
+// What a line costs.
+function price(line: Line) {
+  // Before tax.
+  return line.each * count(line);
+} // in cents
+
+export class Other extends CardDef {}
+
+const shown = (n: number) => n;
+function last(line: Line) { return shown(line.count); }
+export class Third extends CardDef {
+  @field b = contains(StringField, { computeVia() { return last(this.line) + tail(1); } });
+  static isolated = <template>{{shown 1}}</template>;
+}
+
+const tail = (n: number) => n;
+`,
+      to: `${HEAD}${BXL}
+// The count of a line.
+/* whole */
+export const helper_count = jq\`def helper_count($line): $line.count;\`;
+
+// What a line costs.
+// Before tax.
+export const helper_price = jq\`def helper_price($line): js_mul($line.each; helper_count($line));\`; // in cents
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_price, helper_count })(jq\`helper_price(.line)\`) });
+}
+
+export class Other extends CardDef {}
+
+const shown = (n: number) => n;
+export const helper_shown = jq\`def helper_shown($n): $n;\`;
+export const helper_last = jq\`def helper_last($line): helper_shown($line.count);\`;
+export const helper_tail = jq\`def helper_tail($n): $n;\`;
+
+export class Third extends CardDef {
+  @field b = contains(StringField, { computeVia: bxl.with({ helper_last, helper_shown, helper_tail })(jq\`js_add(helper_last(.line); helper_tail(1))\`) });
+  static isolated = <template>{{shown 1}}</template>;
+}
+`,
+      inputs: [{ line: { each: 4, count: 3 } }],
+    });
+  });
+
+  test('keeps a function that a body left as JavaScript calls', async function (assert) {
+    let source = `${HEAD}const twice = (n) => n * 2;
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+  @field b = contains(StringField, { computeVia() { return twice(Date.now()); } });
+}
+`;
+    let result = await convert(source);
+    assert.strictEqual(
+      result.source,
+      source
+        .replace(HEAD, HEAD + BXL)
+        .replace('n * 2;\n', `n * 2;\nexport const helper_twice = ${TWICE}\n`)
+        .replace(
+          'computeVia() { return twice(this.n); }',
+          'computeVia: bxl.with({ helper_twice })(jq`helper_twice(.n)`)',
+        ),
+    );
+    assert.deepEqual(whyLeft(result.left, source), [
+      ['Sample.b', 'rejected', 'reads-clock: Date.now()'],
+    ]);
+  });
+
+  test('exports a helper from the module that declares it, and imports it from there', async function (assert) {
+    let result = await convertsHelpers(assert, {
+      card: `${HEAD}import { net as netOf, untaxed } from './lib/index';
+import * as text from './text';
+import half from './half';
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return netOf(this.n); } });
+  @field b = contains(StringField, { computeVia() { return text.shout(half(this.n)); } });
+  untaxed = untaxed;
+}
+`,
+      others: {
+        './lib/index':
+          "export { net } from '../money';\nexport const untaxed = true;\n",
+        './money': `import { jq as raw } from '@cardstack/bxl';
+import { cents } from './lib/cents';
+import { type Rate } from './rate';
+
+export const twice = raw\`def twice(n): n * 2;\`;
+const TAX = 5;
+export function net(n: number, rate?: Rate) { return cents(n) - 5; }`,
+        './lib/cents': `// @ts-nocheck
+
+/** To cents. */
+export const cents = (n) => n * 100;
+`,
+        './text': "export const shout = (s) => s + '!';\n",
+        './half': 'export default (n) => n / 2;\n',
+      },
+      to: `${HEAD}import { untaxed } from './lib/index';
+import * as text from './text';
+import { helper_default } from './half';
+import { bxl, jq } from '@cardstack/bxl';
+import { helper_net } from './money';
+import { helper_cents } from './lib/cents';
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_net, helper_cents })(jq\`helper_net(.n; null)\`) });
+  @field b = contains(StringField, { computeVia: bxl.with({ helper_default, helper_shout: text.helper_shout })(jq\`helper_shout(helper_default(.n))\`) });
+  untaxed = untaxed;
+}
+`,
+      othersTo: {
+        './money': `import { jq as raw } from '@cardstack/bxl';
+import { cents } from './lib/cents';
+import { type Rate } from './rate';
+
+export const twice = raw\`def twice(n): n * 2;\`;
+const TAX = 5;
+export function net(n: number, rate?: Rate) { return cents(n) - 5; }
+export const helper_net = raw\`def helper_net($n; $rate): js_sub(helper_cents($n); 5);\`;`,
+        './lib/cents': `// @ts-nocheck
+
+import { jq } from '@cardstack/bxl';
+
+/** To cents. */
+export const cents = (n) => n * 100;
+export const helper_cents = jq\`def helper_cents($n): js_mul($n; 100);\`;
+`,
+        './text': `import { jq } from '@cardstack/bxl';
+
+export const shout = (s) => s + '!';
+export const helper_shout = jq\`def helper_shout($s): js_add($s; "!");\`;
+`,
+        './half': `import { jq } from '@cardstack/bxl';
+
+export default (n) => n / 2;
+export const helper_default = jq\`def helper_default($n): js_div($n; 2);\`;
+`,
+      },
+      inputs: [{ n: 4 }],
+    });
+    assert.deepEqual(
+      result.converted.map(({ field, helpers }) => [field, helpers]),
+      [
+        ['a', ['helper_net', 'helper_cents']],
+        ['b', ['helper_default', 'helper_shout']],
+      ],
+    );
+  });
+
+  test('says which realm each module is in and which must be written first', async function (assert) {
+    let card = `${HEAD}import { twice } from 'https://other.example/math/twice';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+}
+`;
+    let others = {
+      'https://other.example/math/twice':
+        "import { double } from '../double';\nexport const twice = (n) => double(n);\n",
+      'https://other.example/double': 'export const double = (n) => n * 2;\n',
+    };
+    let first = await convertModules(
+      [await moduleOf(card)],
+      await translatorOver(others),
+      realmOf,
+    );
+    assert.deepEqual(
+      first.map(({ moduleURL, realm, helpers, needs }) => ({
+        moduleURL,
+        realm,
+        helpers,
+        needs,
+      })),
+      [
+        {
+          moduleURL: MODULE_URL,
+          realm: REALM,
+          helpers: [],
+          needs: Object.keys(others),
+        },
+        {
+          moduleURL: 'https://other.example/math/twice',
+          realm: 'https://other.example/math/',
+          helpers: ['helper_twice'],
+          needs: [],
+        },
+        {
+          moduleURL: 'https://other.example/double',
+          realm: 'https://other.example/',
+          helpers: ['helper_double'],
+          needs: [],
+        },
+      ],
+    );
+    let written = Object.fromEntries(
+      first.slice(1).map(({ moduleURL, source }) => [moduleURL, source]),
+    );
+    let [second, ...rest] = await convertModules(
+      [await moduleOf(card)],
+      await translatorOver(written),
+      realmOf,
+    );
+    assert.strictEqual(second.source, first[0].source);
+    assert.true(
+      second.source.includes(
+        "import { helper_double } from 'https://other.example/double';",
+      ),
+    );
+    assert.deepEqual([second.needs, rest], [[], []]);
+    assert.deepEqual(
+      await valuesOf(second.source, { n: 3 }, written),
+      await valuesOf(card, { n: 3 }, others),
+    );
+  });
+
+  test('passes a helper through a binding of another name when its own is taken', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}import { fmt as other } from './text';
+import * as math from './math';
+const fmt = (s) => s + 1;
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return fmt(this.n); } });
+  @field b = contains(StringField, { computeVia() { return other(this.n); } });
+  @field c = contains(StringField, { computeVia() { return math.twice(this.n); } });
+  shown = math;
+}
+`,
+      others: {
+        './text': "import './setup';\nexport const fmt = (s) => s + 2;\n",
+        './math': "import './setup';\nexport const twice = (n) => n * 2;\n",
+      },
+      to: `${HEAD}import { helper_fmt as helper_fmt2 } from './text';
+import * as math from './math';
+${BXL}export const helper_fmt = jq\`def helper_fmt($s): js_add($s; 1);\`;
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_fmt })(jq\`helper_fmt(.n)\`) });
+  @field b = contains(StringField, { computeVia: bxl.with({ helper_fmt: helper_fmt2 })(jq\`helper_fmt(.n)\`) });
+  @field c = contains(StringField, { computeVia: bxl.with({ helper_twice: math.helper_twice })(jq\`helper_twice(.n)\`) });
+  shown = math;
+}
+`,
+      othersTo: {
+        './text': `import './setup';
+import { jq } from '@cardstack/bxl';
+export const fmt = (s) => s + 2;
+export const helper_fmt = jq\`def helper_fmt($s): js_add($s; 2);\`;
+`,
+        './math': `import './setup';
+import { jq } from '@cardstack/bxl';
+export const twice = (n) => n * 2;
+export const helper_twice = ${TWICE}
+`,
+      },
+      inputs: [{ n: 4 }],
+    });
+  });
+
+  test('moves a helper that is there already above a card that now needs it', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}${BXL}
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+}
+
+const twice = (n) => n * 2;
+export const helper_twice = ${TWICE}
+
+export class Other extends CardDef {
+  @field b = contains(StringField, { computeVia: bxl.with({ helper_twice })(jq\`helper_twice(.n)\`) });
+}
+`,
+      to: `${HEAD}${BXL}
+export const helper_twice = ${TWICE}
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_twice })(jq\`helper_twice(.n)\`) });
+}
+
+export class Other extends CardDef {
+  @field b = contains(StringField, { computeVia: bxl.with({ helper_twice })(jq\`helper_twice(.n)\`) });
+}
+`,
+      inputs: [{ n: 4 }],
+    });
+  });
+
+  test("leaves every caller of a helper it can't translate as it is", async function (assert) {
+    let source = `${HEAD}import { when } from './time';
+const label = (n) => when(n) + '!';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return label(this.n); } });
+  @field b = contains(StringField, { computeVia() { return when(this.n); } });
+}
+`;
+    let time = 'export const when = (n) => n + Date.now();\n';
+    let result = await convert(source, { './time': time });
+    assert.strictEqual(result.source, source);
+    assert.deepEqual(result.others, []);
+    assert.deepEqual(
+      result.left.map((left) => [
+        left.field,
+        left.why === 'rejected' &&
+          left.reasons.map(({ code, at }) => [code, at?.name]),
+      ]),
+      [
+        ['a', [['reads-clock', 'when']]],
+        ['b', [['reads-clock', 'when']]],
+      ],
+    );
+  });
+
+  test("leaves a field whose helper's module imports the card's back", async function (assert) {
+    let source = `${HEAD}import { label } from './label';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return label(this.n); } });
+  @field b = contains(StringField, { computeVia() { return this.n; } });
+}
+`;
+    for (let [label, isCycle] of [
+      [
+        "import { Sample } from './card.gts';\nexport const type = () => Sample;",
+        true,
+      ],
+      ["import './index';", true],
+      ["import type { Sample } from './card.gts';", false],
+      [
+        "import { Sample } from './card.gts';\nexport type Mine = Sample;",
+        false,
+      ],
+    ] as const) {
+      let result = await convert(source, {
+        './label': `${label}\nexport const label = (n) => n + '!';\n`,
+        './index': "export { Sample } from './card.gts';",
+      });
+      assert.deepEqual(
+        whyLeft(result.left, source),
+        isCycle ? [['Sample.a', 'import-cycle', `${REALM}label`]] : [],
+        label,
+      );
+      assert.strictEqual(result.converted.length, isCycle ? 1 : 2, label);
+    }
+  });
+
+  test("leaves the callers of a helper that doesn't read back", async function (assert) {
+    let card = `${HEAD}import { twice } from './math';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+  @field b = contains(StringField, { computeVia() { return this.n; } });
+}
+`;
+    let math = 'export const twice = (n) => n * 2;\n';
+    let translator = await translatorOver({ './math': math });
+    let translate = translator.translateComputeVia.bind(translator);
+    translator.translateComputeVia = async (...args) => {
+      let result = await translate(...args);
+      if (result.status === 'translated') {
+        for (let helper of Object.values(result.helpers)) {
+          helper.source += '` + `';
+        }
+      }
+      return result;
+    };
+    let results = await convertModules(
+      [await moduleOf(card), await moduleOf(math, `${REALM}math`)],
+      translator,
+      realmOf,
+    );
+    assert.strictEqual(results[1].source, math);
+    assert.deepEqual(results[1].helpers, []);
+    assert.deepEqual(whyLeft(results[0].left, card), [
+      ['Sample.a', 'helpers-unwritten', `${REALM}math`],
+    ]);
+    assert.strictEqual(
+      results[0].source,
+      card
+        .replace("'./math';\n", `'./math';\n${BXL}`)
+        .replace('computeVia() { return this.n; }', 'computeVia: bxl(jq`.n`)'),
+    );
   });
 });

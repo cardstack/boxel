@@ -1083,10 +1083,16 @@ async function runInModule(
   input: Record<string, unknown>,
 ) {
   let urlOf = (name: string, extra = ''): string => {
-    let js = stripTypeScriptTypes(modules[name] + extra).replace(
-      /from '\.\/(\w+)'/g,
-      (_, imported) => `from "${urlOf(imported)}"`,
-    );
+    let js = stripTypeScriptTypes(modules[name] + extra)
+      .replace(
+        /from '\.\/(\w+)'/g,
+        (_, imported) => `from "${urlOf(imported)}"`,
+      )
+      // The JavaScript never reads a BXL literal beside it.
+      .replace(
+        "from '@cardstack/bxl'",
+        'from "data:text/javascript,export const jq = String.raw;"',
+      );
     return `data:text/javascript,${encodeURIComponent(js)}`;
   };
   let loaded = await import(
@@ -1152,11 +1158,11 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     source: `function (this: Invoice) {
       return netOf(this.subtotal, this.discountPercent);
     }`,
-    bxl: 'netOf(.subtotal; .discountPercent)',
+    bxl: 'helper_netOf(.subtotal; .discountPercent)',
     helpers: {
-      netOf: {
+      helper_netOf: {
         from: 'card netOf',
-        bxl: 'def netOf($amount; $pct): js_sub($amount; js_div(js_mul($amount; $pct); 100));',
+        bxl: 'def helper_netOf($amount; $pct): js_sub($amount; js_div(js_mul($amount; $pct); 100));',
       },
     },
     inputs: [
@@ -1172,11 +1178,11 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
         'export const netOf = (amount: number, pct: number) => amount - pct;',
     },
     source: 'function () { return net(this.a, 3); }',
-    bxl: 'netOf(.a; 3)',
+    bxl: 'helper_netOf(.a; 3)',
     helpers: {
-      netOf: {
+      helper_netOf: {
         from: 'money netOf',
-        bxl: 'def netOf($amount; $pct): js_sub($amount; $pct);',
+        bxl: 'def helper_netOf($amount; $pct): js_sub($amount; $pct);',
       },
     },
     inputs: [{ a: 10 }, { a: null }],
@@ -1193,20 +1199,20 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       size: 'export function isLarge(n: number): boolean { return n > 9; }',
     },
     source: 'function () { return tag(this.name, this.n); }',
-    bxl: 'tag(.name; .n)',
+    bxl: 'helper_tag(.name; .n)',
     helpers: {
-      tag: {
+      helper_tag: {
         from: 'text tag',
-        bxl: 'def tag($name; $n): if js_truthy(isLarge($n)) then wrap($name) else $name end;',
-        calls: ['isLarge', 'wrap'],
+        bxl: 'def helper_tag($name; $n): if js_truthy(helper_isLarge($n)) then helper_wrap($name) else $name end;',
+        calls: ['helper_isLarge', 'helper_wrap'],
       },
-      isLarge: {
+      helper_isLarge: {
         from: 'size isLarge',
-        bxl: 'def isLarge($n): js_lt(9; $n);',
+        bxl: 'def helper_isLarge($n): js_lt(9; $n);',
       },
-      wrap: {
+      helper_wrap: {
         from: 'text wrap',
-        bxl: 'def wrap($s): "[\\(js_string($s))]";',
+        bxl: 'def helper_wrap($s): "[\\(js_string($s))]";',
       },
     },
     inputs: [
@@ -1223,14 +1229,20 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       half: 'export default (n) => n / 2;',
     },
     source: 'function () { return math.twice(half(math.part(this.n))); }',
-    bxl: 'twice(helper_default(third(.n)))',
+    bxl: 'helper_twice(helper_default(helper_third(.n)))',
     helpers: {
-      twice: { from: 'math twice', bxl: 'def twice($n): js_mul($n; 2);' },
+      helper_twice: {
+        from: 'math twice',
+        bxl: 'def helper_twice($n): js_mul($n; 2);',
+      },
       helper_default: {
         from: 'half default',
         bxl: 'def helper_default($n): js_div($n; 2);',
       },
-      third: { from: 'math third', bxl: 'def third($n): js_div($n; 3);' },
+      helper_third: {
+        from: 'math third',
+        bxl: 'def helper_third($n): js_div($n; 3);',
+      },
     },
     inputs: [{ n: 9 }],
   },
@@ -1241,15 +1253,15 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     },
     source:
       "function () { return pad(this.s) + pad(this.s, undefined, '!') + pad(this.s, this.l ?? '(') + pick('none') + pick(1, 2, 3); }",
-    bxl: 'js_add(js_add(js_add(js_add(pad(.s; "<"; ">"); pad(.s; "<"; "!")); pad(.s; if .l == null then "(" else .l end; ">")); pick("none"; null)); pick(1; 2))',
+    bxl: 'js_add(js_add(js_add(js_add(helper_pad(.s; "<"; ">"); helper_pad(.s; "<"; "!")); helper_pad(.s; if .l == null then "(" else .l end; ">")); helper_pick("none"; null)); helper_pick(1; 2))',
     helpers: {
-      pad: {
+      helper_pad: {
         from: 'card pad',
-        bxl: 'def pad($s; $left; $right): js_add(js_add($left; $s); $right);',
+        bxl: 'def helper_pad($s; $left; $right): js_add(js_add($left; $s); $right);',
       },
-      pick: {
+      helper_pick: {
         from: 'card pick',
-        bxl: 'def pick($a; $b): if $b == null then $a else $b end;',
+        bxl: 'def helper_pick($a; $b): if $b == null then $a else $b end;',
       },
     },
     inputs: [
@@ -1263,13 +1275,13 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
         function unit() { return 'km'; }`,
     },
     source: 'function () { return place(this.address) + unit(); }',
-    bxl: 'js_add(place(.address); unit)',
+    bxl: 'js_add(helper_place(.address); helper_unit)',
     helpers: {
-      place: {
+      helper_place: {
         from: 'card place',
-        bxl: `def place($value): $value.city as $city | $value.country as $c | js_add(js_add($city; ", "); $c);`,
+        bxl: `def helper_place($value): $value.city as $city | $value.country as $c | js_add(js_add($city; ", "); $c);`,
       },
-      unit: { from: 'card unit', bxl: 'def unit: "km";' },
+      helper_unit: { from: 'card unit', bxl: 'def helper_unit: "km";' },
     },
     inputs: [{ address: { city: 'Example City', country: 'EX' } }],
   },
@@ -1312,13 +1324,16 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       text: 'function fmt(s) { return s + 1; } const other = (s) => s + 2; export { fmt as a, other as fmt };',
     },
     source: 'function () { return a(this.s) + fmt(this.s); }',
-    bxl: 'js_add(helper_fmt(.s); other(.s))',
+    bxl: 'js_add(helper_fmt(.s); helper_other(.s))',
     helpers: {
       helper_fmt: {
         from: 'text fmt',
         bxl: 'def helper_fmt($s): js_add($s; 1);',
       },
-      other: { from: 'text other', bxl: 'def other($s): js_add($s; 2);' },
+      helper_other: {
+        from: 'text other',
+        bxl: 'def helper_other($s): js_add($s; 2);',
+      },
     },
     inputs: [{ s: 'x' }],
   },
@@ -1331,20 +1346,23 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     },
     source:
       "function () { return this.ts.filter(isOpen).map(numbered).join('|') + this.ts.reduce(plus, this.start) + this.ts.reduce((s, t) => s + total(this.ts, this.start), 0); }",
-    bxl: 'js_add(js_add(if .ts == null then null else js_join([([.ts[] as $t | if js_truthy(isOpen($t)) then $t else empty end] | to_entries[]) as {key: $i, value: $t_2} | numbered($t_2; $i)]; "|") end; if .ts == null then null else reduce .ts[] as $t_3 (.start; . as $sum | plus($sum; $t_3)) end); if .ts == null then null else (. as $card | reduce .ts[] as $t_4 (0; . as $s | js_add($s; total($card.ts; $card.start)))) end)',
+    bxl: 'js_add(js_add(if .ts == null then null else js_join([([.ts[] as $t | if js_truthy(helper_isOpen($t)) then $t else empty end] | to_entries[]) as {key: $i, value: $t_2} | helper_numbered($t_2; $i)]; "|") end; if .ts == null then null else reduce .ts[] as $t_3 (.start; . as $sum | helper_plus($sum; $t_3)) end); if .ts == null then null else (. as $card | reduce .ts[] as $t_4 (0; . as $s | js_add($s; helper_total($card.ts; $card.start)))) end)',
     helpers: {
-      isOpen: { from: 'card isOpen', bxl: 'def isOpen($t): $t.open;' },
-      numbered: {
+      helper_isOpen: {
+        from: 'card isOpen',
+        bxl: 'def helper_isOpen($t): $t.open;',
+      },
+      helper_numbered: {
         from: 'card numbered',
-        bxl: 'def numbered($t; $i): js_add($i; $t.name);',
+        bxl: 'def helper_numbered($t; $i): js_add($i; $t.name);',
       },
-      plus: {
+      helper_plus: {
         from: 'card plus',
-        bxl: 'def plus($sum; $t): js_add($sum; $t.n);',
+        bxl: 'def helper_plus($sum; $t): js_add($sum; $t.n);',
       },
-      total: {
+      helper_total: {
         from: 'card total',
-        bxl: 'def total($list; $k): if $list == null then null else reduce $list[] as $t (0; . as $sum | js_add($sum; js_mul($t.n; $k))) end;',
+        bxl: 'def helper_total($list; $k): if $list == null then null else reduce $list[] as $t (0; . as $sum | js_add($sum; js_mul($t.n; $k))) end;',
       },
     },
     inputs: [
@@ -1377,35 +1395,48 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     },
     inputs: [{ n: 3 }],
   },
-  'a helper that a new export would let hide a re-exported one': {
+  'helpers the module holds as BXL already, one of them out of date': {
     modules: {
-      card: "import { twice } from './text'; import { fmt } from './text';",
-      text: "export * from './other'; const fmt = (s) => s + 1; export const twice = (s) => fmt(fmt(s));",
-      other: 'export const fmt = (s) => s + 2;',
+      card: "import { total } from './money';",
+      money: `import { jq } from '@cardstack/bxl';
+        const cents = (n) => n * 100;
+        const net = (n, pct) => cents(n) - pct;
+        const total = (n) => net(n, 5);
+        const helper_cents = jq\`def helper_cents($n): js_mul($n; 100);\`;
+        const helper_net = jq\`def helper_net($n; $pct): js_sub($n; $pct);\`;
+        const helper_total = 1;
+        export { total, helper_cents, helper_net };`,
     },
-    source: 'function () { return twice(this.s) + fmt(this.s); }',
-    bxl: 'js_add(twice(.s); fmt(.s))',
+    source: 'function () { return total(this.n); }',
+    bxl: 'helper_total_2(.n)',
     helpers: {
-      twice: {
-        from: 'text twice',
-        bxl: 'def twice($s): helper_fmt(helper_fmt($s));',
-        calls: ['helper_fmt'],
+      helper_total_2: {
+        from: 'money total',
+        bxl: 'def helper_total_2($n): helper_net_2($n; 5);',
+        calls: ['helper_net_2'],
       },
-      helper_fmt: {
-        from: 'text fmt',
-        bxl: 'def helper_fmt($s): js_add($s; 1);',
+      helper_net_2: {
+        from: 'money net',
+        bxl: 'def helper_net_2($n; $pct): js_sub(helper_cents($n); $pct);',
+        calls: ['helper_cents'],
       },
-      fmt: { from: 'other fmt', bxl: 'def fmt($s): js_add($s; 2);' },
+      helper_cents: {
+        from: 'money cents',
+        bxl: 'def helper_cents($n): js_mul($n; 100);',
+      },
     },
-    inputs: [{ s: 'x' }],
+    inputs: [{ n: 3 }],
   },
   'values that are never null, given to a parameter with a default': {
     modules: { card: 'const plus = (n, m = 1) => n + m;' },
     source:
       'function () { return [plus(1, Number(this.a)), plus(1, this.a * 2), this.xs.map((x, i) => plus(x, i))]; }',
-    bxl: '[plus(1; js_number(.a)), plus(1; js_mul(.a; 2)), if .xs == null then null else [(.xs | to_entries[]) as {key: $i, value: $x} | plus($x; $i)] end]',
+    bxl: '[helper_plus(1; js_number(.a)), helper_plus(1; js_mul(.a; 2)), if .xs == null then null else [(.xs | to_entries[]) as {key: $i, value: $x} | helper_plus($x; $i)] end]',
     helpers: {
-      plus: { from: 'card plus', bxl: 'def plus($n; $m): js_add($n; $m);' },
+      helper_plus: {
+        from: 'card plus',
+        bxl: 'def helper_plus($n; $m): js_add($n; $m);',
+      },
     },
     inputs: [
       { a: '4', xs: [5, 6] },
@@ -1416,9 +1447,12 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     modules: { card: 'const plus = (n, m = 1) => n + m;' },
     source:
       'function () { const two = 2; return [plus(this.a, 2), plus(this.a, -2), plus(this.a, this.b ?? 2), plus(this.a, this.a > 2 ? 3 : 4), plus(this.a, two)]; }',
-    bxl: '2 as $two | [plus(.a; 2), plus(.a; -2), plus(.a; if .b == null then 2 else .b end), plus(.a; if js_lt(2; .a) then 3 else 4 end), plus(.a; $two)]',
+    bxl: '2 as $two | [helper_plus(.a; 2), helper_plus(.a; -2), helper_plus(.a; if .b == null then 2 else .b end), helper_plus(.a; if js_lt(2; .a) then 3 else 4 end), helper_plus(.a; $two)]',
     helpers: {
-      plus: { from: 'card plus', bxl: 'def plus($n; $m): js_add($n; $m);' },
+      helper_plus: {
+        from: 'card plus',
+        bxl: 'def helper_plus($n; $m): js_add($n; $m);',
+      },
     },
     inputs: [
       { a: 5, b: 0 },
@@ -1433,8 +1467,10 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
     },
     source:
       'function () { outer(1); console.log(outer(2)); return first(this.n, outer(3)); }',
-    bxl: 'first(.n)',
-    helpers: { first: { from: 'card first', bxl: 'def first($n): $n;' } },
+    bxl: 'helper_first(.n)',
+    helpers: {
+      helper_first: { from: 'card first', bxl: 'def helper_first($n): $n;' },
+    },
     inputs: [{ n: 4 }],
   },
   'a this annotation, which is not a parameter': {
@@ -1442,9 +1478,12 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       card: 'function minus(this: void, a: number, b = 2) { return a - b; }',
     },
     source: 'function () { return minus(this.n); }',
-    bxl: 'minus(.n; 2)',
+    bxl: 'helper_minus(.n; 2)',
     helpers: {
-      minus: { from: 'card minus', bxl: 'def minus($a; $b): js_sub($a; $b);' },
+      helper_minus: {
+        from: 'card minus',
+        bxl: 'def helper_minus($a; $b): js_sub($a; $b);',
+      },
     },
     inputs: [{ n: 9 }],
   },
@@ -1675,8 +1714,7 @@ tests[
 };
 
 tests['names a helper so that a formula can call it'] = async (assert) => {
-  // `bxl.with` refuses these or a formula would run a builtin in their place,
-  // except `constructor`, which only a plain object holds already.
+  // `bxl.with` refuses these or a formula would run a builtin in their place.
   for (let [name, params] of [
     ['startsWith', 'n'],
     ['LET', 'n'],
@@ -1687,7 +1725,6 @@ tests['names a helper so that a formula can call it'] = async (assert) => {
     ['nan', ''],
     ['infinite', ''],
     ['to_entries', ''],
-    ['constructor', 'n'],
   ]) {
     let modules = { card: `const ${name} = (${params}) => 'own';` };
     let source = `function () { return ${name}(${params && '1'}); }`;
@@ -1698,7 +1735,7 @@ tests['names a helper so that a formula can call it'] = async (assert) => {
     }
     assert.deepEqual(
       Object.values(result.helpers).map(({ defined }) => defined.name),
-      [name === 'constructor' ? name : `helper_${name}`],
+      [`helper_${name}`],
       name,
     );
     assert.strictEqual(runWithHelpers(result, {}), 'own', name);
@@ -1721,7 +1758,7 @@ tests['two export * of one name give the last'] = async (assert) => {
   assert.deepEqual(
     result.status === 'translated' &&
       Object.values(result.helpers).map(({ defined }) => defined),
-    [{ module: `${REALM}b`, name: 'fmt' }],
+    [{ module: `${REALM}b`, name: 'helper_fmt' }],
   );
 };
 

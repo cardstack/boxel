@@ -152,11 +152,11 @@ function blankTemplates(source: string, templates: Templates): string {
 }
 
 // The program of a module that parses, with its scope tracked. Every offset in
-// it is an offset into the authored source, and `js` is what Babel parsed: the
-// source with each template written over.
+// it is an offset into the authored source. `templates` is the text of its
+// templates, which the program doesn't hold.
 export async function parseProgram(
   source: string,
-): Promise<{ program: NodePath<t.Program>; js: string }> {
+): Promise<{ program: NodePath<t.Program>; templates: string }> {
   let js = source;
   if (source.includes('<template')) {
     await loadContentTag();
@@ -165,7 +165,19 @@ export async function parseProgram(
   let program = programPath(
     babelParse(js, { ...getBabelOptions(), tokens: false }),
   );
-  return { program, js };
+  // `js` is the source with only its templates written over.
+  let templates = Array.from({ length: source.length }, (_, i) =>
+    source[i] === js[i] ? ' ' : source[i],
+  ).join('');
+  return { program, templates };
+}
+
+// Whether a module's templates hold a name. The word counts anywhere in them,
+// text included, so a yes can be wrong and a no can't.
+export function isInTemplates(name: string, templates: string): boolean {
+  return new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`).test(
+    templates,
+  );
 }
 
 // The parse error a syntax error from Babel or content-tag gives, or undefined
