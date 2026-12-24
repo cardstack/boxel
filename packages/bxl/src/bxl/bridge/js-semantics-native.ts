@@ -3,9 +3,10 @@
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and
  * `js_eq`, `js_index` for a computed key, `js_length` for `.length`,
- * `js_spread` for a spread, the list methods `js_join`, `js_flat` and
- * `js_sort`, `js_slice`, `js_includes`, `js_index_of` and the string methods,
- * the number tests and formats, and `js_date` with the date methods.
+ * `js_spread` for a spread or a `for…of`, the list methods `js_join`,
+ * `js_flat` and `js_sort`, `js_slice`, `js_includes`, `js_index_of` and the
+ * string methods, the number tests and formats, and `js_date` with the date
+ * methods.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
@@ -66,8 +67,10 @@
  *   element and the separator converted as `js_string` does and `null`
  *   elements as empty strings. A `v` that isn't an array has no `join` in
  *   JavaScript, so it throws.
- * - `js_spread(v)`: `[...v]`. An array gives its elements and a string its
- *   code points. Anything else, `null` included, can't be spread, so it throws.
+ * - `js_spread(v)`: `[...v]`, the list a `for (const item of v)` goes through.
+ *   An array gives its elements and a string its code points. Anything else,
+ *   `null` included, can't be spread, so it throws, where jq's `v[]` would go
+ *   through an object's values.
  * - `js_flat(v; depth)`: `v.flat(depth)` on an array.
  * - `js_sort(v)`: `v.sort()` on a copy of an array, which compares elements as
  *   `js_string` converts them, by UTF-16 code unit. A `null` element sorts as

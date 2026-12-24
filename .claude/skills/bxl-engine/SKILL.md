@@ -899,6 +899,10 @@ to call them.
   equal, and on two objects, which JavaScript compares by identity and `js_eq`
   refuses. The translator uses it only where neither side can be an object,
   and `==` where one side is a literal.
+- `js_spread` gives the list a `for…of` goes through. jq's `v[]` fails on a
+  string and goes through an object's values, where JavaScript goes through a
+  string's characters and refuses an object. It charges the allocation limit
+  before it splits text, since a list of characters is many times its size.
 - `js_number` is `Number()`, which converts a bigint, while the `Math`
   builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
   does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
