@@ -187,8 +187,8 @@ function recalculateIntersectingHandles({
 }) {
   intersectingHandles.splice(0);
 
-  let targetElement: HTMLElement | null = null;
-  if (target instanceof HTMLElement) {
+  let targetElement: Element | null = null;
+  if (target instanceof Element) {
     targetElement = target;
   }
 

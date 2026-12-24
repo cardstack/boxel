@@ -267,9 +267,11 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
 
       async function renderCoverScene({
         overflow = 'auto',
+        hasModalIcon = false,
         hasPopup = false,
         modalInset,
       }: {
+        hasModalIcon?: boolean;
         hasPopup?: boolean;
         modalInset?: string;
         overflow?: string;
@@ -311,7 +313,13 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
                 </ResizablePanel>
               </ResizablePanelGroup>
               {{#if modalInset}}
-                <div style={{modalStyle}} data-test-modal></div>
+                <div style={{modalStyle}} data-test-modal>
+                  {{#if hasModalIcon}}
+                    <svg width='100%' height='100%'>
+                      <path d='M0 0H300V300H0z' data-test-modal-icon />
+                    </svg>
+                  {{/if}}
+                </div>
               {{/if}}
             </div>
           </template>,
@@ -1073,6 +1081,15 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         let moved = await dragBesideHandle({
           side: 0,
           pressOn: '[data-test-modal]',
+        });
+        assert.strictEqual(moved, 0);
+      });
+
+      test<MyTestContext>(`a press on an svg icon in a modal over the handle doesn't resize, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        await renderCoverScene({ modalInset: '0', hasModalIcon: true });
+        let moved = await dragBesideHandle({
+          side: 0,
+          pressOn: '[data-test-modal-icon]',
         });
         assert.strictEqual(moved, 0);
       });
