@@ -3072,5 +3072,73 @@ module('Acceptance | code submode tests', function (_hooks) {
         )
         .hasText('Employee card def');
     });
+
+    test("Edit Template selects the card's class in a .ts module whose saved cursor is in another declaration", async function (assert) {
+      await realm.write(
+        'vehicles.ts',
+        `import { CardDef } from '@cardstack/base/card-api';
+
+export class Car extends CardDef {
+  static displayName = 'Car';
+}
+
+export class Truck extends CardDef {
+  static displayName = 'Truck';
+}
+`,
+      );
+      await realm.write(
+        'Car/one.json',
+        JSON.stringify({
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: { module: `${testRealmURL}vehicles`, name: 'Car' },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      let lineInTruck = 8;
+      setRecentFiles([
+        [
+          testRealmURL,
+          'vehicles.ts',
+          { line: lineInTruck, column: 5 },
+          Date.now(),
+        ],
+      ]);
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Car/one.json`,
+      });
+
+      await waitFor('[data-test-card-resource-loaded]');
+      await click('[data-test-edit-template-button]');
+      await waitFor(
+        '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+      );
+      await settled();
+
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(`${testRealmURL}vehicles.ts`);
+      assert.notStrictEqual(
+        getService('recent-files-service').findRecentFileByURL(
+          `${testRealmURL}vehicles.ts`,
+        )?.cursorPosition?.line,
+        lineInTruck,
+        'the saved cursor is not kept',
+      );
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Car',
+      );
+      assert
+        .dom(
+          '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+        )
+        .hasText('Car card def');
+    });
   });
 });
