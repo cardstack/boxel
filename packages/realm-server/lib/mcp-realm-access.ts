@@ -1935,13 +1935,11 @@ async function sourceFileOf(
       if (opened.body === undefined) {
         throw new Error(`bug: a source read of ${url} for /mcp read no bytes`);
       }
-      // The read stops at the end of its range, so a page never costs more
-      // than the file up to it.
-      let { bytes, truncated } = await bytesOf(
-        opened.body,
-        range.offset + range.maxBytes,
-      );
+      // The read stops at the end of its range and drops what it streams
+      // before the range, so a page holds no more than itself in memory.
+      let { bytes, from, truncated } = await bytesOf(opened.body, range);
       return sourceFileFrom(url, source.contentType, bytes, range, {
+        from,
         more: truncated,
         version: source.version ?? undefined,
         size: opened.size ?? source.size ?? undefined,
@@ -1953,7 +1951,8 @@ async function sourceFileOf(
 // A file's bytes as the contract carries them: the part `range` names, as
 // text where it decodes as UTF-8 and as base64 where it doesn't, `truncated`
 // where the file goes on past it. `content` is the file's start, all of it
-// unless `more` says the file goes on past it (`bytesOf`). The read carries
+// unless `more` says the file goes on past it (`bytesOf`), and from the byte
+// `from` where `bytesOf` dropped the bytes before the range. The read carries
 // the whole file's version: the one the realm recorded, else the hash of the
 // whole file where `content` is all of it.
 function sourceFileFrom(
@@ -1962,6 +1961,7 @@ function sourceFileFrom(
   content: string | Uint8Array,
   { offset, maxBytes }: Pick<ReadRange, 'offset' | 'maxBytes'>,
   opts: {
+    from?: number;
     more?: boolean;
     version?: string;
     size?: number;
@@ -1969,23 +1969,24 @@ function sourceFileFrom(
   } = {},
 ): SourceFile | RealmRefusal {
   let bytes = typeof content === 'string' ? Buffer.from(content) : content;
+  let from = opts.from ?? 0;
   let more = opts.more ?? false;
   // Content handed over whole is as long as it is; a stream `bytesOf` cut
   // short is as long as the realm says, where it knows.
-  let size = opts.size ?? (more ? undefined : bytes.byteLength);
+  let size = opts.size ?? (more ? undefined : from + bytes.byteLength);
   let version = opts.unversioned
     ? undefined
-    : (opts.version ?? (more ? undefined : computeContentHash(bytes)));
-  let end = offset + maxBytes;
+    : (opts.version ??
+      (more || from > 0 ? undefined : computeContentHash(bytes)));
+  let end = offset + maxBytes - from;
   let truncated = more || bytes.byteLength > end;
-  let part = bytes.subarray(Math.min(offset, bytes.byteLength), end);
+  let part = bytes.subarray(Math.min(offset - from, bytes.byteLength), end);
   let file: Omit<SourceFile, 'content'> = {
     url,
     contentType,
     ...(version !== undefined ? { version } : {}),
-    ...(truncated
-      ? { truncated: true as const, ...(size !== undefined ? { size } : {}) }
-      : {}),
+    ...(truncated ? { truncated: true as const } : {}),
+    ...((truncated || offset > 0) && size !== undefined ? { size } : {}),
   };
   if (typeof content === 'string' && offset === 0 && !truncated) {
     return { ...file, content };
@@ -2010,7 +2011,7 @@ function sourceFileFrom(
     return {
       refused: 'invalid-input',
       message: `offset ${offset} is inside a character of ${url}`,
-      next: "Start at 0 or at the `nextOffset` the file's last page gave.",
+      next: 'The file may have changed since its last page: read it again from 0.',
     };
   }
   return { ...file, content: text };
@@ -2048,12 +2049,17 @@ function wholeCharacters(bytes: Uint8Array): Uint8Array {
 }
 
 // A file's content, whatever form the realm's file adapter produced it in, up
-// to `maxBytes`: a stream is read only until it has given more than that, so
-// a long file is never read whole, and `truncated` says there was more.
+// to the end of `range`: a stream is read only until it has given more than
+// that, so a long file is never read whole, and `truncated` says there was
+// more. The chunks a stream gives before `range` starts are dropped, so the
+// bytes held are the range and at most one chunk before it; `from` is where
+// in the file the bytes start.
 async function bytesOf(
   body: OperationSourceBody,
-  maxBytes: number | undefined,
-): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  { offset, maxBytes }: ReadRange,
+): Promise<{ bytes: Uint8Array; from: number; truncated: boolean }> {
+  let end = offset + maxBytes;
+  let from = 0;
   let whole =
     typeof body === 'string'
       ? Buffer.from(body)
@@ -2065,15 +2071,19 @@ async function bytesOf(
     let read = 0;
     for await (let chunk of body as AsyncIterable<Uint8Array | string>) {
       let bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-      chunks.push(bytes);
       read += bytes.byteLength;
-      if (maxBytes !== undefined && read > maxBytes) {
+      if (read <= offset) {
+        from = read;
+        continue;
+      }
+      chunks.push(bytes);
+      if (read > end) {
         break;
       }
     }
     whole = Buffer.concat(chunks);
   }
-  return maxBytes !== undefined && whole.byteLength > maxBytes
-    ? { bytes: whole.subarray(0, maxBytes), truncated: true }
-    : { bytes: whole, truncated: false };
+  return from + whole.byteLength > end
+    ? { bytes: whole.subarray(0, end - from), from, truncated: true }
+    : { bytes: whole, from, truncated: false };
 }

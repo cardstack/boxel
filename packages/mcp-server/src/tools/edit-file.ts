@@ -254,7 +254,7 @@ async function readWhole<C extends McpCaller>(
   if (read.truncated) {
     return {
       refused: 'invalid-input',
-      message: `${path} is longer than the workspace's limit of ${maxBytes} bytes for a file, so it can't be edited here.`,
+      message: `${path} is longer than this tool can read whole to edit, so it can't be edited here.`,
       next: 'Edit it in the Boxel app.',
     };
   }

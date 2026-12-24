@@ -611,7 +611,7 @@ test('a file far longer than a result holds is edited whole, past the end of the
   );
 });
 
-test("a file longer than the workspace's limit for a file is refused, and nothing is written", async () => {
+test('a file longer than the tool can read whole is refused, and nothing is written', async () => {
   let huge = 'a'.repeat(DEFAULT_LIMITS.writeBytes.file + 1);
   let notes = workspace({ 'huge.md': huge });
   let { answer } = await edit(
@@ -623,10 +623,7 @@ test("a file longer than the workspace's limit for a file is refused, and nothin
     notes.realmAccess,
   );
   assert.equal(answer.refused, 'invalid-input');
-  assert.match(
-    answer.message,
-    new RegExp(`limit of ${DEFAULT_LIMITS.writeBytes.file} bytes`),
-  );
+  assert.match(answer.message, /longer than this tool can read whole/);
   assert.equal(notes.writes.length, 0);
 });
 

@@ -241,12 +241,14 @@ export interface ReadFileInput {
 //
 // A read from `offset` that stops short of the file's end is `truncated`:
 // `content` holds `maxBytes` bytes from `offset`, cut back to a whole
-// character at its end where they are text, and `size` is the file's full
-// length where the realm knows it. An `offset` inside a character of a text
-// file is refused as `invalid-input`. `version` is always the whole file's,
-// never the part read: an edit names it and changes the whole file by exact
-// text, and a write of the part read alone is no edit any tool makes. A read
-// that stops short carries it only where the realm recorded one.
+// character at its end where they are text. A read that stops short or starts
+// past 0 gives `size`, the file's full length, where the realm knows it. An
+// `offset` inside a character of a text file is refused as `invalid-input`.
+// `version` is always the whole file's, never the part read: an edit names it
+// and changes the whole file by exact text, and a write of the part read
+// alone is no edit any tool makes. A read that stops short or starts past 0
+// may carry none: the realm gives the version it recorded, and hashes the
+// file itself only where it held all of it.
 export interface SourceFile {
   url: string;
   content: string;

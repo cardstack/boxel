@@ -99,7 +99,6 @@ import {
   type OAuthResource,
 } from '../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../lib/oauth-provider/resource.ts';
-import { sizeLimitsFromEnv } from '../lib/size-limits.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 import {
   admitSearch,
@@ -1471,22 +1470,85 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
 
-    // The write limit, held to what a content hash covers whole.
-    let limit = Math.min(
-      sizeLimitsFromEnv().file,
-      CONTENT_HASH_WHOLE_LIMIT_BYTES,
-    );
-    writeFileSync(join(readRealmPath, 'huge.txt'), 'b'.repeat(limit + 10));
-    let huge = await access.readFile(
-      { url: `${READ_REALM}huge.txt`, maxBytes: limit * 2 },
+    // Pages past the start, which the realm reads without holding the bytes
+    // before them, carry the file's length and no version but the whole
+    // file's.
+    let middle = await access.readFile({ url, offset: ceiling }, reader);
+    let half = Math.floor(ceiling / 2);
+    let last = await access.readFile(
+      { url, offset: ceiling * 3 + half },
       reader,
     );
-    removeSync(join(readRealmPath, 'huge.txt'));
-    if (isRealmRefusal(huge)) {
-      throw new Error(`refused: ${huge.message}`);
+    if (isRealmRefusal(middle) || isRealmRefusal(last)) {
+      throw new Error(`refused: ${JSON.stringify([middle, last])}`);
     }
-    assert.strictEqual(huge.content.length, limit, 'cut at the write limit');
-    assert.true(huge.truncated);
+    assert.strictEqual(middle.content.length, ceiling);
+    assert.true(middle.truncated);
+    assert.strictEqual(middle.size, content.length);
+    assert.strictEqual(last.content.length, ceiling - half, 'the rest of it');
+    assert.strictEqual(last.truncated, undefined);
+    assert.strictEqual(last.size, content.length);
+    for (let page of [middle, last]) {
+      if (page.version !== undefined) {
+        assert.strictEqual(page.version, whole.version);
+      }
+    }
+  });
+
+  // A workspace that holds files past what a content hash covers whole still
+  // has its reads held to the hash's limit, so an edit's version check covers
+  // all of the file it edits.
+  test('a read that asks for more is held to what a content hash covers, under a larger file limit', async function (assert) {
+    let before = process.env.FILE_SIZE_LIMIT_BYTES;
+    process.env.FILE_SIZE_LIMIT_BYTES = String(
+      CONTENT_HASH_WHOLE_LIMIT_BYTES * 2,
+    );
+    try {
+      let access = inProcessRealmAccess(mcpHost(db, readRealm));
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      writeFileSync(
+        join(readRealmPath, 'huge.txt'),
+        'b'.repeat(CONTENT_HASH_WHOLE_LIMIT_BYTES + 10),
+      );
+      let huge = await access.readFile(
+        {
+          url: `${READ_REALM}huge.txt`,
+          maxBytes: CONTENT_HASH_WHOLE_LIMIT_BYTES * 2,
+        },
+        reader,
+      );
+      if (isRealmRefusal(huge)) {
+        throw new Error(`refused: ${huge.message}`);
+      }
+      assert.strictEqual(
+        huge.content.length,
+        CONTENT_HASH_WHOLE_LIMIT_BYTES,
+        "cut at the hash's limit, not the file limit",
+      );
+      assert.true(huge.truncated);
+
+      // Its end, read past every chunk the file streams before it.
+      let end = await access.readFile(
+        {
+          url: `${READ_REALM}huge.txt`,
+          offset: CONTENT_HASH_WHOLE_LIMIT_BYTES,
+        },
+        reader,
+      );
+      if (isRealmRefusal(end)) {
+        throw new Error(`refused: ${end.message}`);
+      }
+      assert.strictEqual(end.content, 'b'.repeat(10));
+      assert.strictEqual(end.truncated, undefined);
+      assert.strictEqual(end.size, CONTENT_HASH_WHOLE_LIMIT_BYTES + 10);
+    } finally {
+      removeSync(join(readRealmPath, 'huge.txt'));
+      if (before === undefined) {
+        delete process.env.FILE_SIZE_LIMIT_BYTES;
+      } else {
+        process.env.FILE_SIZE_LIMIT_BYTES = before;
+      }
+    }
   });
 
   test('a read from inside a character of a text file is refused, and from its start is read', async function (assert) {

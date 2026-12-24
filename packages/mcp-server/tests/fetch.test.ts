@@ -30,7 +30,12 @@ export class Person extends CardDef {
 }
 `;
 
-function fileMeta(url: string, name: string, contentType: string): CardRead {
+function fileMeta(
+  url: string,
+  name: string,
+  contentType: string,
+  contentSize = 2048,
+): CardRead {
   return {
     document: {
       data: {
@@ -39,7 +44,7 @@ function fileMeta(url: string, name: string, contentType: string): CardRead {
         attributes: {
           name,
           contentType,
-          contentSize: 2048,
+          contentSize,
           contentHash: `hash-of-${name}`,
         },
         meta: { realmURL: REALM },
@@ -224,7 +229,7 @@ test('an image cut at the size limit takes its etag from its metadata', async ()
           size: 90_000,
         },
       },
-      { [IMAGE]: fileMeta(IMAGE, 'photo.png', 'image/png') },
+      { [IMAGE]: fileMeta(IMAGE, 'photo.png', 'image/png', 90_000) },
     ),
   );
   let { metadata } = result.structuredContent as {
@@ -403,8 +408,9 @@ test('a read the realm already cut is marked truncated, though it fits, and read
   assert.equal(report.truncated, true);
 });
 
-test("a cut page of a file the realm recorded no version for takes the hash its metadata records, and a whole read doesn't ask", async () => {
+test("a page of a file the realm recorded no version for takes the hash its metadata records, and a whole read doesn't ask", async () => {
   let seen = seeing();
+  let meta = fileMeta(MODULE, 'person.gts', 'text/x-glimmer', 90_000);
   let realmAccess = answering(
     {
       [MODULE]: {
@@ -415,7 +421,7 @@ test("a cut page of a file the realm recorded no version for takes the hash its 
         size: 90_000,
       },
     },
-    { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
+    { [MODULE]: meta },
     seen,
   );
   let result = await call({ id: MODULE, offset: 40_000 }, realmAccess);
@@ -424,6 +430,51 @@ test("a cut page of a file the realm recorded no version for takes the hash its 
   };
   assert.equal(metadata.etag, 'hash-of-person.gts');
   assert.deepEqual(seen.cardReads, [MODULE]);
+
+  // The last page is not cut, but holds only part of the file all the same.
+  let last = await call(
+    { id: MODULE, offset: 80_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'the end',
+          contentType: 'text/x-glimmer',
+          size: 90_000,
+        },
+      },
+      { [MODULE]: meta },
+    ),
+  );
+  assert.equal(
+    (last.structuredContent as { metadata: Record<string, unknown> }).metadata
+      .etag,
+    'hash-of-person.gts',
+  );
+
+  // Metadata indexed from a file of another length hashed what the file was.
+  let stale = await call(
+    { id: MODULE, offset: 40_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'export',
+          contentType: 'text/x-glimmer',
+          truncated: true,
+          size: 90_000,
+        },
+      },
+      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
+    ),
+  );
+  assert.equal(
+    'etag' in
+      (stale.structuredContent as { metadata: Record<string, unknown> })
+        .metadata,
+    false,
+    'no etag from a stale hash',
+  );
 
   let whole = seeing();
   await call(

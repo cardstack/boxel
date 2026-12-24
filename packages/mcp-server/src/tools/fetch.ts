@@ -37,6 +37,7 @@ export const fetchTool: McpTool = {
       "- `text` is the file's text. A binary file, such as an image, has no text, only `metadata`.",
       '- `metadata.etag` is the version of the whole file, which a write to the file sends back, also when the text is only part of it.',
       "- `metadata.truncated` is true when the text was cut to fit the result's size limit. Read on from `metadata.nextOffset`: call again with it as `offset`.",
+      "- If a page's `metadata.etag` differs from the page before's, the file changed between them: read it again from `offset` 0.",
       '- `url` opens the file in the Boxel app.',
       '- For a card as the workspace indexed it, with its computed fields, its error and what you may do to it, use `boxel_read_card`.',
     ].join('\n'),
@@ -113,8 +114,8 @@ async function fetchFile<C extends McpCaller>(
   // `version-conflict`.
   let etag =
     file.version ??
-    (file.truncated
-      ? await contentHashOf(url, caller, realmAccess)
+    (file.truncated || offset > 0
+      ? await contentHashOf(url, file.size, caller, realmAccess)
       : undefined);
   if (file.encoding === 'base64') {
     // A result carries no bytes of a binary file.
@@ -148,9 +149,13 @@ async function fetchFile<C extends McpCaller>(
   );
 }
 
-// The content hash a file's metadata records, where the realm answers one.
+// The content hash a file's metadata records, where the realm answers one
+// and it was taken of a file as long as the one read (`size`, where the read
+// knows it). A file replaced on disk can keep metadata indexed from what it
+// was before, and a hash of that is no version of the file now.
 async function contentHashOf<C extends McpCaller>(
   url: string,
+  size: number | undefined,
   caller: C,
   realmAccess: ToolContext<C>['realmAccess'],
 ): Promise<string | undefined> {
@@ -159,7 +164,15 @@ async function contentHashOf<C extends McpCaller>(
     return undefined;
   }
   let data = read.document.data;
-  let hash =
-    data && !Array.isArray(data) ? data.attributes?.contentHash : undefined;
+  let attributes = data && !Array.isArray(data) ? data.attributes : undefined;
+  let hash = attributes?.contentHash;
+  let indexedSize = attributes?.contentSize;
+  if (
+    size !== undefined &&
+    typeof indexedSize === 'number' &&
+    indexedSize !== size
+  ) {
+    return undefined;
+  }
   return typeof hash === 'string' ? hash : undefined;
 }
