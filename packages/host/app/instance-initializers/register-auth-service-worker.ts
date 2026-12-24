@@ -1,8 +1,10 @@
 import type ApplicationInstance from '@ember/application/instance';
 
+import { isVisitorPreview } from '../lib/visitor-preview';
 import {
   isServiceWorkerSupported,
   registerAuthServiceWorker,
+  stopWorkerAuthorizingThisTab,
 } from '../utils/auth-service-worker-registration';
 
 import type MatrixService from '../services/matrix-service';
@@ -27,6 +29,16 @@ export function initialize(appInstance: ApplicationInstance): void {
     return;
   }
   registerAuthServiceWorker({ matrixService, realmService });
+  // The worker holds the author's sessions, which a visitor preview frame's
+  // requests must go without. The frame comes under the worker either now or
+  // when the worker first takes control.
+  if (isVisitorPreview()) {
+    stopWorkerAuthorizingThisTab();
+    navigator.serviceWorker.addEventListener(
+      'controllerchange',
+      stopWorkerAuthorizingThisTab,
+    );
+  }
 }
 
 export default {

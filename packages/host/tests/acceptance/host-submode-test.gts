@@ -26,6 +26,7 @@ import {
 
 import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import ENV from '@cardstack/host/config/environment';
+import { VISITOR_PREVIEW_FRAME_NAME } from '@cardstack/host/lib/visitor-preview';
 import type RealmService from '@cardstack/host/services/realm';
 
 import {
@@ -795,6 +796,59 @@ module('Acceptance | host submode', function (hooks) {
         'going back to fill keeps the frame too',
       );
       assert.strictEqual(frame.style.width, '');
+    });
+
+    test('previewing as a visitor draws the page in a frame that holds no session', async function (assert) {
+      await visitOperatorMode({
+        submode: 'host',
+        trail: [`${testRealmURL}Person/1.json`],
+      });
+      let authorFrame = find('[data-test-device-preview-frame]');
+      assert
+        .dom('[data-test-device-preview-frame]')
+        .doesNotHaveAttribute('name', "the author's frame is unnamed");
+
+      await click(
+        '[data-test-preview-viewer] [data-test-pretui-segmented-option="visitor"]',
+      );
+      assert.notStrictEqual(
+        find('[data-test-device-preview-frame]'),
+        authorFrame,
+        'a frame keeps the session it booted with, so a visitor gets a new one',
+      );
+      assert
+        .dom(
+          '[data-test-device-preview="fill"] [data-test-device-preview-frame]',
+        )
+        .hasAttribute('name', VISITOR_PREVIEW_FRAME_NAME);
+      assert.strictEqual(
+        frameURL().pathname,
+        new URL(`${testRealmURL}Person/1`).pathname,
+        'on the same card',
+      );
+      assert
+        .dom('[data-test-device-preview-caption]')
+        .hasText('Full width · as a visitor who isn’t signed in');
+
+      let visitorFrame = find('[data-test-device-preview-frame]');
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="phone"]',
+      );
+      assert.strictEqual(
+        find('[data-test-device-preview-frame]'),
+        visitorFrame,
+        'a change of size keeps the visitor frame',
+      );
+      assert
+        .dom('[data-test-device-preview-frame]')
+        .hasAttribute('name', VISITOR_PREVIEW_FRAME_NAME);
+
+      await click(
+        '[data-test-preview-viewer] [data-test-pretui-segmented-option="author"]',
+      );
+      assert
+        .dom('[data-test-device-preview-frame]')
+        .doesNotHaveAttribute('name', "the author's frame is unnamed");
     });
 
     test('a card opened in the preview becomes the trail without loading the page again', async function (assert) {

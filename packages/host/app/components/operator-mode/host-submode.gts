@@ -42,6 +42,7 @@ import {
 import { loadHostURLs } from '@cardstack/host/resources/host-urls';
 
 import type HostModeService from '@cardstack/host/services/host-mode-service';
+import type HostURLService from '@cardstack/host/services/host-url-service';
 import type MessageService from '@cardstack/host/services/message-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
@@ -72,23 +73,60 @@ const PREVIEW_SIZES = [
   { value: 'desktop', label: DEVICES.desktop.label, icon: DeviceDesktop },
 ];
 
+// Whose view the preview shows: the author's own, or a visitor's who isn't
+// signed in.
+type Viewer = 'author' | 'visitor';
+
+const VIEWERS = [
+  { value: 'author', label: 'You' },
+  { value: 'visitor', label: 'Visitor' },
+];
+
 export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
   @service declare private realm: RealmService;
   @service declare private hostModeService: HostModeService;
   @service declare private toolService: ToolService;
+  @service declare private hostUrlService: HostURLService;
   @service declare private messageService: MessageService;
 
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
   @tracked private previewSize: PreviewSize = 'fill';
+  @tracked private viewer: Viewer = 'author';
+  // Counts the changes to who may read the realm, which send no event.
+  @tracked private accessChanges = 0;
   // Counts the realm's index passes since host submode opened.
   @tracked private realmChanges = 0;
 
   private setPreviewSize = (size: string) => {
     this.previewSize = size as PreviewSize;
   };
+
+  private setViewer = (viewer: string) => {
+    this.viewer = viewer as Viewer;
+  };
+
+  private get previewsAsVisitor() {
+    return this.viewer === 'visitor';
+  }
+
+  // Changes whenever what a visitor may see could have changed in a way the
+  // realm sends no event for: its host URLs, or the Host URLs dialog
+  // closing, which covers a change to who may read the realm. An index pass
+  // (a policy or realm.json edit is in force only once the realm has indexed
+  // it) draws every frame again through `realmChanges`.
+  private get visitorAccessKey() {
+    let hostURLs = this.realmURL
+      ? this.hostUrlService
+          .hostURLsFor(this.realmURL)
+          .map(({ url }) => url)
+          .sort()
+          .join(' ')
+      : '';
+    return `${this.accessChanges} ${hostURLs}`;
+  }
 
   // The page in the frame doesn't start the Matrix client, so it hears none
   // of the realm's events and would keep showing a card as it was when the
@@ -129,6 +167,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @action
   closePublishRealmModal() {
     this.hostModeService.publishDialogRealm = undefined;
+    this.accessChanges++;
   }
 
   get isPublishRealmModalOpen() {
@@ -444,8 +483,16 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @value={{this.previewSize}}
           @onValueChange={{this.setPreviewSize}}
           @display='icon'
-          class='preview-size'
+          class='preview-size icons'
           data-test-preview-size
+        />
+        <SegmentedControl
+          @label='Preview as'
+          @options={{VIEWERS}}
+          @value={{this.viewer}}
+          @onValueChange={{this.setViewer}}
+          class='preview-size'
+          data-test-preview-viewer
         />
         {{#if this.showsOpenSiteButton}}
           <div
@@ -489,6 +536,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
           @stack={{this.operatorModeStateService.hostModeStack}}
           @device={{this.previewSize}}
+          @visitor={{this.previewsAsVisitor}}
+          @visitorAccessKey={{this.visitorAccessKey}}
           @reloadKey={{this.realmChanges}}
           {{this.watchRealm this.realmURL}}
           @onNavigate={{this.followPreview}}
@@ -611,10 +660,13 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         /* As tall as the bar's buttons. */
         --pretui-seg-h: 2.5rem;
         --pretui-seg-px: var(--boxel-sp-xs);
-        /* The icons are 1em of the label size: near the 22px icons of the
-           bar's buttons. */
-        --boxel-ui-label-font-size: 1.125rem;
+        --boxel-ui-label-font-size: var(--boxel-font-size-sm);
         flex: none;
+      }
+      /* The icons are 1em of the label size: near the 22px icons of the
+         bar's buttons. */
+      .preview-size.icons {
+        --boxel-ui-label-font-size: 1.125rem;
       }
 
       .open-site-button {

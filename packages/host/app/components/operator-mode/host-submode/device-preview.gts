@@ -9,6 +9,8 @@ import { Button } from '@cardstack/pretui/components/button';
 import { LoadingOverlay } from '@cardstack/pretui/components/loading-overlay';
 import { modifier } from 'ember-modifier';
 
+import { VISITOR_PREVIEW_FRAME_NAME } from '@cardstack/host/lib/visitor-preview';
+
 import {
   HOST_MODE_TRAIL_MESSAGE,
   type HostModeTrailMessage,
@@ -59,6 +61,11 @@ interface Signature {
     // Called with the cards the page in the frame has open, when a person
     // opens or closes one there.
     onNavigate: (primaryCardId: string | null, stack: string[]) => void;
+    // Shows the page as a visitor who isn't signed in sees it.
+    visitor?: boolean;
+    // Changes when what a visitor may see could have changed, which draws
+    // the visitor's frame again.
+    visitorAccessKey?: string;
     // Offered when there is no card to preview.
     openInteractSubmode: () => void;
   };
@@ -83,7 +90,8 @@ const FORWARDED_EVENTS = ['pointerdown', 'mousedown', 'click'] as const;
 // device's true width, so its media queries and container queries both read
 // that width, and the frame is scaled down to fit the pane, as Chrome's
 // device toolbar does. One frame serves every size, so a change of size keeps
-// the page where it was.
+// the page where it was. A visitor's frame is named so that the app inside
+// holds no session (`isVisitorPreview`).
 export default class DevicePreview extends Component<Signature> {
   @service declare private network: NetworkService;
 
@@ -102,9 +110,14 @@ export default class DevicePreview extends Component<Signature> {
     | { frameKey: string; src: string; frameSrc: string }
     | undefined;
 
-  // Each frame is drawn under its own key.
+  // Each frame is drawn under its own key. A frame keeps the session it
+  // booted with, so a change of viewer draws a new one, and so does a change
+  // to what a visitor may see that the realm sends no event for.
   private get frameKey() {
-    return `${this.attempt} ${this.args.reloadKey ?? 0}`;
+    let viewer = this.args.visitor
+      ? `visitor ${this.args.visitorAccessKey ?? ''}`
+      : 'author';
+    return `${this.attempt} ${this.args.reloadKey ?? 0} ${viewer}`;
   }
 
   private get frameKeys() {
@@ -117,6 +130,10 @@ export default class DevicePreview extends Component<Signature> {
 
   private get isLoading() {
     return this.readyKey !== this.loadKey && !this.didFail;
+  }
+
+  private get frameName() {
+    return this.args.visitor ? VISITOR_PREVIEW_FRAME_NAME : undefined;
   }
 
   private get didFail() {
@@ -308,13 +325,23 @@ export default class DevicePreview extends Component<Signature> {
     );
   }
 
-  // Fill has no caption: the page fills the pane as host mode always has.
+  // Fill has no caption of its own: the page fills the pane as host mode
+  // always has.
   private get caption() {
-    if (!this.size) {
-      return undefined;
+    let parts = this.size
+      ? [
+          this.size.label,
+          `${this.size.width} × ${this.size.height}`,
+          `${Math.round(this.scale * 100)}%`,
+        ]
+      : [];
+    if (this.args.visitor) {
+      if (!this.size) {
+        parts.push(this.label);
+      }
+      parts.push('as a visitor who isn’t signed in');
     }
-    let { label, width, height } = this.size;
-    return `${label} · ${width} × ${height} · ${Math.round(this.scale * 100)}%`;
+    return parts.length ? parts.join(' · ') : undefined;
   }
 
   <template>
@@ -337,6 +364,7 @@ export default class DevicePreview extends Component<Signature> {
           {{#each this.frameKeys key='@identity'}}
             <iframe
               src={{this.frameSrc}}
+              name={{this.frameName}}
               title='The page at {{this.label}}'
               style={{this.frameStyle}}
               {{this.watchReady this.loadKey}}
