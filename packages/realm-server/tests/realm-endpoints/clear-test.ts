@@ -1,6 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import { md5 } from 'super-fast-md5';
 import {
@@ -3254,10 +3254,21 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
           };
-          for (let [removal, call, name] of removals) {
+          for (let [removal, call, name, holds] of removals) {
             let at = `${kind} | ${label} | ${removal}`;
             let httpDir = `removal-${removed++}`;
             let mcpDir = `removal-${removed++}`;
+            // The directories are written above in this same order; a case
+            // whose file is missing would answer as a path holding nothing
+            // through both transports and pass without testing anything.
+            if (holds) {
+              for (let dir of [httpDir, mcpDir]) {
+                assert.true(
+                  existsSync(join(target.dir!, dir, holds)),
+                  `${at}: ${dir} holds ${holds}`,
+                );
+              }
+            }
             let response = await target.handle(
               new Request(`${target.url}${httpDir}/${name}`, {
                 method: 'DELETE',
