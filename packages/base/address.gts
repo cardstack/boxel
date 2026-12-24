@@ -40,13 +40,16 @@ class Atom extends Component<typeof AddressField> {
     return (
       [this.args.model?.city, this.args.model?.country?.code]
         .filter(Boolean)
-        .join(', ') || ''
+        .join(', ') ||
+      this.args.model?.fullAddress ||
+      ''
     );
   }
   <template>
     <EntityDisplay @title={{this.label}}>
       <:visual>
-        <MapPinIcon />
+        {{! decorative: the title beside it names the address }}
+        <MapPinIcon aria-hidden='true' />
       </:visual>
     </EntityDisplay>
   </template>
@@ -182,6 +185,8 @@ class Edit extends Component<typeof AddressField> {
         /* the app's full control size, as the country picker has */
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
+        /* the default field edit template's gap between parts */
+        --pretui-fieldset-gap: var(--boxel-sp-lg);
       }
       .part {
         justify-self: stretch;

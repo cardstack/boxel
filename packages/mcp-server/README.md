@@ -270,6 +270,47 @@ argument is recorded only as a hash. The record holds no other argument and no
 part of the result, and a reported writeId or refusal code is kept only when it
 is shaped like an id: the record is logged as it is. ADR 054 has the rules.
 
+A write records what became of it as `write` (`McpWriteReport`), set by the
+write core (`write-core.ts`), so every write tool records it alike:
+
+- `files`: how many files it sent; for a batch of cards, how many entries.
+- `saved`: `saved`, `refused`, or `unknown` when the save threw or ran past
+  the call's time limit. A refusal's code is the record's `refusal`, so a
+  version conflict is `refusal: 'version-conflict'`.
+- `checkBudgetMs` and `indexWaitMs`: how long the check was given, and how
+  long it waited for the write's indexing.
+- `checks`, and its `cause` when it is `pending` for another reason than
+  the budget: `not-started` when no indexing started, `check-failed` when the
+  check itself failed or was refused.
+- `budgetRanOut`: a write checked is still `pending` because the budget ended
+  first.
+
+`boxel_check` records the same check fields, so its records show how a write
+left `pending` ended. A record holds only whole numbers, known codes and flags
+in `write`; the handler drops anything else.
+
+A call to a tool not marked read-only also records `inputHash`: the hash its
+arguments get from the `hashInput` the handler is mounted with, written as JSON
+with keys sorted. The realm server keys it with its secret seed, over the
+grant, the tool and the arguments (`mcpInputHasher`), so the same input on one
+connection has one hash whichever replica answered, and no reader of the logs
+can test a guess at the content against it.
+
+The handler is stateless, so no record says that a call repeated another. A
+reader works out the signals the connector's spec asks for from the records,
+taking a connection's session to be its grant's calls with no gap over 30
+minutes:
+
+- An input sent twice within an hour: two records with one `grant` and one
+  `inputHash`, an hour apart or less. This says whether models repeat writes
+  that the realm's refusals don't catch, and so whether request keys are
+  needed.
+- Runs of single-entry `boxel_update_cards` calls in a session: consecutive
+  records of that tool with `write.files: 1`, a sign the skills aren't
+  reaching the model.
+- The bytes `fetch` returned in a session: its records' `resultBytes`,
+  summed.
+
 The caller passed to the handler goes to `toolCall` unchanged, so whoever
 mounts the handler can name the caller there. The realm server writes each
 record as a `tool-call` line on its `boxel:mcp` log channel, naming the client

@@ -39,7 +39,8 @@
 // (`pauseForUnreadableRealm`). Archiving the automation's realm pauses it
 // too, as archiving or deleting a realm its runs read does
 // (`pauseReadersOfRealm`), and so does a streak of its own runs failing
-// (`pauseAfterRepeatedFailures`). Each ends only through a resume, which makes
+// (`pauseAfterRepeatedFailures`) or its runs creating too many files
+// (`pauseForTooManyFiles`). Each ends only through a resume, which makes
 // its caller the payer, takes a new snapshot and starts the failure streak
 // afresh.
 //
@@ -75,6 +76,12 @@ import {
   type AutomationProblem,
   type AutomationTriggerDeclaration,
 } from './automation-declaration.ts';
+import {
+  AUTOMATION_FILE_LIMIT,
+  AUTOMATION_FOLDER_FILE_LIMIT,
+  hasTooManyAutomationFiles,
+  type AutomationFileLimits,
+} from './automation-files.ts';
 import type { AdmissionRefusal } from './automation-admission.ts';
 import {
   KEY_APPROVAL_REFUSAL_REASONS,
@@ -173,6 +180,8 @@ export type AutomationState =
 // - `realm-archived`: its realm was archived.
 // - `repeated-failures`: its own runs failed `AUTOMATION_FAILURES_BEFORE_PAUSE`
 //   times in a row (see `pauseAfterRepeatedFailures`).
+// - `too-many-files`: the files its runs created passed a limit (see
+//   `pauseForTooManyFiles`).
 // - `invalid-declaration`: a run came due while its card didn't read as a
 //   declaration, such as a cron trigger that fires more often than the
 //   minimum allows (see `pauseForInvalidDeclaration`). The row's
@@ -193,6 +202,7 @@ export type AutomationPauseReason =
   | 'read-realm-deleted'
   | 'realm-archived'
   | 'repeated-failures'
+  | 'too-many-files'
   | 'invalid-declaration';
 
 // How many of an automation's own runs fail in a row before it pauses itself
@@ -1285,6 +1295,36 @@ export async function pauseAfterRepeatedFailures(
       ),
       paused: true,
     };
+  });
+}
+
+// Pauses the automation with `too-many-files` when the files its runs created
+// that still exist have passed one of `limits`, as
+// `pauseAfterRepeatedFailures` pauses it for its failures: only an active
+// automation, or one waiting for credits, pauses, and `reporters` hear of it.
+// A resume doesn't ask for files to be deleted first. An automation resumed
+// with too many runs once more, and that run pauses it again.
+// Returns whether this call paused it.
+export async function pauseForTooManyFiles(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  limits: AutomationFileLimits = {
+    folder: AUTOMATION_FOLDER_FILE_LIMIT,
+    total: AUTOMATION_FILE_LIMIT,
+  },
+  reporters: AutomationReporters = {},
+): Promise<boolean> {
+  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
+    let row = await selectAutomation(txQuery, automationId, { lock: true });
+    let state = row && automationFromRow(row).state;
+    if (
+      (state !== 'active' && state !== 'waiting-for-credits') ||
+      !(await hasTooManyAutomationFiles(txQuery, automationId, limits))
+    ) {
+      return false;
+    }
+    await pause(txQuery, changes, automationId, 'too-many-files');
+    return true;
   });
 }
 
