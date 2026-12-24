@@ -257,6 +257,10 @@ matter:
   a list by identity, which BXL doesn't keep, so `js_includes` refuses a card,
   a date or another list when the list holds any. The translator can't tell
   what a value is, so it translates the body and the evaluation fails.
+- **`includes` with an empty field is an error when the list holds `null`.**
+  JavaScript finds a stored `null` there and not an omitted field's
+  `undefined`, and BXL holds both as `null`. `this.tags.includes(this.tag)`
+  translates, and `js_includes` refuses that one case.
 - **`sort` treats an `undefined` element as `null`.** JavaScript puts one last
   without comparing it, whether or not there is a comparator. BXL sorts it as
   the text "null", or gives it to the comparator. A missing key is `null` too,
@@ -267,7 +271,9 @@ matter:
   `a.s.trim()` with a number in `s`, fails the sort in BXL even then.
 - **`localeCompare` compares as `en-US` does,** wherever it runs. JavaScript
   uses the browser's own language.
-- **`indexOf` with an object is an error,** for the reason `includes` is.
+- **`indexOf` on a list is an error in the same two cases as `includes`:**
+  looking for an object where the list holds one, and for an empty field where
+  it holds `null`.
 - **A string method on another kind of value is an error,** as it is in
   JavaScript: `this.count.trim()` with a number in `count`.
 - **A value of the wrong kind can convert differently.** Reading `.name` from

@@ -75,7 +75,9 @@
  *   `js_index_of(v; search; from)`, whose last argument may be left out: the
  *   methods strings and arrays both have, by the kind of `v`. JavaScript looks
  *   for an object in an array by identity, which BXL doesn't keep, so the last
- *   two refuse to look for one in an array that holds any.
+ *   two refuse to look for one in an array that holds any. They also refuse to
+ *   look for `null` in an array that holds one, since the `null` may stand for
+ *   an omitted field, whose `undefined` JavaScript wouldn't find there.
  * - `js_trim(v)`, `js_upper(v)`, `js_lower(v)`, `js_substring(v; start; end)`,
  *   `js_split(v; separator; limit)`, `js_starts_with(v; search; position)`,
  *   `js_ends_with(v; search; end)`, `js_pad_start(v; length; fill)` and
@@ -344,6 +346,12 @@ function searchable(value: unknown, array: unknown[]): unknown {
     throw new JqEvaluateError(
       'JavaScript looks for an object in an array by identity, which BXL ' +
         "doesn't keep",
+    );
+  }
+  if (value === null && array.includes(null)) {
+    throw new JqEvaluateError(
+      'JavaScript tells `undefined` from `null` in an array, which BXL ' +
+        "doesn't",
     );
   }
   return value;
