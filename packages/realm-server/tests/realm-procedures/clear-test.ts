@@ -1032,6 +1032,46 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
+    test('a route that asks for administrators at read or write holds an OAuth caller to that level, and admits only administrators', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write'] });
+      let shared = await realm({ users: ['read', 'write'], [user]: ['read'] });
+      await getOrCreateUser(db, user);
+      let posture = {
+        asAdministrator: true as const,
+        messages: {
+          forbidden: (caller: string) =>
+            `${caller} does not have enough permission to manage the host URLs of this realm`,
+        },
+      };
+      let read = descriptor('read', 'realm', posture);
+      let write = descriptor('write', 'realm', posture);
+
+      // `administer` refuses every OAuth caller; these don't.
+      await cleared_(oauth(user, ['boxel:read'], 'read'), read, own);
+      await cleared_(oauth(user, ['boxel:write'], 'write'), write, own);
+      let reader = await refused(
+        oauth(user, ['boxel:read'], 'read'),
+        write,
+        own,
+      );
+      assert.deepEqual(reader.reason, {
+        code: 'ceiling-exceeded',
+        scope: ['boxel:read', 'boxel:write'],
+      });
+
+      // Writing through the realm's `users` row doesn't administer it.
+      for (let d of [read, write]) {
+        let refusal = await refused(session(user), d, shared);
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'forbidden' });
+        assert.strictEqual(
+          refusal.message,
+          `${user} does not have enough permission to manage the host URLs of this realm`,
+        );
+      }
+    });
+
     test('a bot administers only a realm in its own namespace', async function (assert) {
       let bot = '@aibot:localhost';
       let own = await realm(
