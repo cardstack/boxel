@@ -8,6 +8,7 @@ import {
   click,
   render,
   triggerEvent,
+  triggerKeyEvent,
 } from '@ember/test-helpers';
 
 import { tracked } from '@glimmer/tracking';
@@ -4653,6 +4654,92 @@ module('Integration | card-basics', function (hooks) {
         .containsText('Lakeside', 'and shows its computed value');
     });
 
+    test('the address edit form spaces its parts as the default field edit template does', async function (assert) {
+      class Pair extends FieldDef {
+        @field first = contains(StringField);
+        @field second = contains(StringField);
+      }
+      class Person extends CardDef {
+        @field home = contains(AddressField);
+        @field pair = contains(Pair);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      await renderCard(loader, new Person(), 'edit');
+
+      let spaceBetween = (field: string, a: string, b: string) => {
+        let rect = (part: string) =>
+          document
+            .querySelector(
+              `[data-test-field="${field}"] [data-test-field="${part}"]`,
+            )!
+            .getBoundingClientRect();
+        return rect(b).top - rect(a).bottom;
+      };
+      let defaultGap = spaceBetween('pair', 'first', 'second');
+      assert.true(defaultGap > 0, 'the default template spaces its parts');
+      assert.strictEqual(
+        spaceBetween('home', 'addressLine1', 'addressLine2'),
+        defaultGap,
+        'the address form spaces its parts the same way',
+      );
+    });
+
+    test('the address atom hides its pin icon from assistive tech', async function (assert) {
+      class Person extends CardDef {
+        @field home = contains(AddressField);
+        static isolated = class Isolated extends Component<typeof this> {
+          <template>
+            <div data-test-address-atom><@fields.home @format='atom' /></div>
+          </template>
+        };
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      await renderCard(
+        loader,
+        new Person({ home: new AddressField({ city: 'Sampletown' }) }),
+        'isolated',
+      );
+      assert.dom('[data-test-address-atom]').containsText('Sampletown');
+      assert
+        .dom('[data-test-address-atom] svg')
+        .hasAttribute('aria-hidden', 'true');
+    });
+
+    test('the address atom falls back to the full address when it has no city or country', async function (assert) {
+      class Person extends CardDef {
+        @field street = contains(AddressField);
+        @field town = contains(AddressField);
+        static isolated = class Isolated extends Component<typeof this> {
+          <template>
+            <div data-test-street-atom><@fields.street @format='atom' /></div>
+            <div data-test-town-atom><@fields.town @format='atom' /></div>
+          </template>
+        };
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      await renderCard(
+        loader,
+        new Person({
+          street: new AddressField({
+            addressLine1: '1 Sample Street',
+            postalCode: '12345',
+          }),
+          town: new AddressField({
+            addressLine1: '1 Sample Street',
+            city: 'Sampletown',
+            country: new CountryField({ name: 'Japan', code: 'JP' }),
+          }),
+        }),
+        'isolated',
+      );
+      assert
+        .dom('[data-test-street-atom]')
+        .hasText('1 Sample Street, 12345', 'shows the full address');
+      assert
+        .dom('[data-test-town-atom]')
+        .hasText('Sampletown, JP', 'keeps the city and country code');
+    });
+
     test('the amount field reports an amount out of range and keeps its last good value', async function (assert) {
       class Product extends CardDef {
         @field price = contains(AmountWithCurrency);
@@ -4968,30 +5055,66 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      const date = '2024-11-18';
-      const appt = `2024-12-01T13:00`;
+      const dateEditor = '[data-test-date-field-editor]';
+      const datetimeEditor = '[data-test-datetime-field-editor]';
+      const timeSegments = () =>
+        Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[data-test-datetime-field-time] [data-segment]',
+          ),
+        );
       await renderCard(loader, new Person(), 'edit');
 
-      assert.dom('[data-test-date-field-editor]').hasNoValue();
+      assert.dom(dateEditor).hasNoValue();
       assert.dom('[data-test-date-output]').hasText('[no date]');
-      assert.dom('[data-test-datetime-field-editor]').hasNoValue();
+      assert.dom(datetimeEditor).hasNoValue();
       assert.dom('[data-test-datetime-output]').hasText('[no date-time]');
 
-      await fillIn('[data-test-date-field-editor]', date);
-      assert.dom('[data-test-date-field-editor]').hasValue(date);
+      await fillIn(dateEditor, '2024-11-18');
+      assert.dom(dateEditor).hasValue('2024-11-18');
       assert.dom('[data-test-date-output]').hasText('Nov 18, 2024');
 
-      await fillIn('[data-test-datetime-field-editor]', appt);
-      assert.dom('[data-test-datetime-field-editor]').hasValue(appt);
-      assert.dom('[data-test-datetime-output]').hasText('Dec 1, 2024, 1:00 PM');
+      await fillIn(datetimeEditor, '2024-12-01');
+      assert
+        .dom('[data-test-datetime-output]')
+        .hasText('Dec 1, 2024, 12:00 AM', 'a date with no time is midnight');
 
-      await fillIn('[data-test-date-field-editor]', '');
-      assert.dom('[data-test-date-field-editor]').hasNoValue();
+      await click(timeSegments()[0]!);
+      for (let key of ['0', '1', '0', '0', 'P']) {
+        await triggerKeyEvent(
+          document.activeElement as HTMLElement,
+          'keydown',
+          key,
+        );
+      }
+      assert
+        .dom('[data-test-datetime-output]')
+        .hasText('Dec 1, 2024, 1:00 PM', 'a typed time keeps the date');
+
+      await triggerKeyEvent(timeSegments()[0]!, 'keydown', 'Backspace');
+      await fillIn(datetimeEditor, '2024-12-03');
+      assert
+        .dom('[data-test-datetime-output]')
+        .hasText(
+          'Dec 3, 2024, 1:00 PM',
+          'a new date keeps the stored time after a retype is left',
+        );
+
+      await fillIn(dateEditor, '');
+      assert.dom(dateEditor).hasNoValue();
       assert.dom('[data-test-date-output]').hasText('[no date]');
 
-      await fillIn('[data-test-datetime-field-editor]', '');
-      assert.dom('[data-test-datetime-field-editor]').hasNoValue();
+      await fillIn(datetimeEditor, '');
+      assert.dom(datetimeEditor).hasNoValue();
       assert.dom('[data-test-datetime-output]').hasText('[no date-time]');
+
+      await fillIn(datetimeEditor, '2024-12-05');
+      assert
+        .dom('[data-test-datetime-output]')
+        .hasText(
+          'Dec 5, 2024, 1:00 PM',
+          'a date entered after clearing keeps the time',
+        );
 
       class DatesCard extends CardDef {
         @field date = contains(DateField);
@@ -5054,6 +5177,16 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom('[data-test-output="dates"]')
         .hasText('2022-05-12 2022-05-11 2021-05-13');
+      let firstDateInput = document.querySelector<HTMLInputElement>(
+        '[data-test-contains-many="dates"] [data-test-item="0"] input',
+      )!;
+      assert.strictEqual(
+        document
+          .querySelector(`label[for="${firstDateInput.id}"]`)
+          ?.textContent?.trim(),
+        'Date',
+        'a list item is named by its type, not its index',
+      );
 
       await click('[data-test-contains-many="dates"] [data-test-add-new]');
       await fillIn(
@@ -5083,23 +5216,35 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom('[data-test-contains-many="appointments"] [data-test-item]')
         .exists({ count: 2 });
-      assert.strictEqual(
-        getDateFromInput(
-          '[data-test-contains-many="appointments"] [data-test-item="0"] input',
-        )?.getTime(),
-        parseISO('2022-05-13T13:00').getTime(),
-      );
+      const firstAppointment =
+        '[data-test-contains-many="appointments"] [data-test-item="0"]';
+      assert
+        .dom(`${firstAppointment} [data-test-datetime-field-editor]`)
+        .hasValue('2022-05-13');
+      const firstAppointmentTime = () =>
+        Array.from(
+          document.querySelectorAll(
+            `${firstAppointment} [data-test-datetime-field-time] [data-segment]`,
+          ),
+          (segment) => segment.textContent?.trim(),
+        );
+      assert.deepEqual(firstAppointmentTime(), ['01', '00', 'PM']);
       assert
         .dom('[data-test-output="appointments"]')
         .hasText('2022-05-13 2021-05-30');
 
       await fillIn(
-        '[data-test-contains-many="appointments"] [data-test-item="0"] input',
-        '2022-05-01T11:01',
+        `${firstAppointment} [data-test-datetime-field-editor]`,
+        '2022-05-01',
       );
       assert
         .dom('[data-test-output="appointments"]')
         .hasText('2022-05-01 2021-05-30');
+      assert.deepEqual(
+        firstAppointmentTime(),
+        ['01', '00', 'PM'],
+        'a new date keeps the time',
+      );
     });
 
     test('nested linksToMany field items in a compound field render in atom layout', async function (assert) {
@@ -5444,14 +5589,6 @@ async function testString(label: string) {
       </template>
     };
   };
-}
-
-function getDateFromInput(selector: string): Date | undefined {
-  let input = document.querySelector(selector) as HTMLInputElement | undefined;
-  if (input?.value) {
-    return parseISO(input.value);
-  }
-  return undefined;
 }
 
 function base64ToBlob(base64: string, mimeType: string) {

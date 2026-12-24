@@ -246,6 +246,7 @@ export async function answerAutomationList({
     automationCreditsSinceFor(querier, ids, utcMonthStart(now)),
     automationNotices(dbAdapter, [...rows.values()], {
       viewer,
+      virtualNetwork,
       credentialNotices,
     }),
     readOpenAIBatchCounts(querier, ids),

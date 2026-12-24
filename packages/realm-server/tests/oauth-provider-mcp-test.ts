@@ -71,6 +71,7 @@ import { CREATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-c
 import { CREATE_WORKSPACE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-workspace';
 import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-file';
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
+import { INVOKE_OPERATION_TOOL_NAME } from '@cardstack/mcp-server/src/tools/invoke-operation';
 import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
@@ -411,6 +412,7 @@ module(basename(import.meta.filename), function (hooks) {
           ...SERVER_WRITE_TOOLS,
           UPLOAD_FILE_TOOL_NAME,
           EDIT_FILE_TOOL_NAME,
+          INVOKE_OPERATION_TOOL_NAME,
           UPDATE_CARDS_TOOL_NAME,
           'test_write',
           'test_echo',
@@ -581,9 +583,22 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
     assert.strictEqual(typeof events[0]?.resultBytes, 'number', 'a size');
+    // A tool that may write has its input as a keyed hash; a call refused
+    // for its scopes ran nothing, and has none.
+    assert.ok(
+      /^[0-9a-f]{16}$/.test(String(events[0]?.inputHash)),
+      'an input hash',
+    );
+    assert.strictEqual(events[1]?.inputHash, undefined, 'no input hash');
     assert.deepEqual(
       events.map(
-        ({ latencyMs: _l, resultBytes: _r, message: _m, ...rest }) => rest,
+        ({
+          latencyMs: _l,
+          resultBytes: _r,
+          message: _m,
+          inputHash: _h,
+          ...rest
+        }) => rest,
       ),
       [
         {

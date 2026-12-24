@@ -3,9 +3,11 @@ const { module, test } = QUnit;
 
 import { basename } from 'path';
 import {
+  CardError,
   fromScratchIndex,
   incrementalIndex,
   IndexWriter,
+  jobIdentity,
   logger,
   presentsAsRenderSession,
   RENDER_SESSION_RENEWAL_MS,
@@ -14,10 +16,13 @@ import {
   VirtualNetwork,
   type DefinitionLookup,
   type Prerenderer,
+  type PrerenderVisitArgs,
   type QueuePublisher,
   type Reader,
   type RenderVisitResponse,
+  type SerializedError,
 } from '@cardstack/runtime-common';
+import { serializableError } from '@cardstack/runtime-common/error';
 import type { TaskArgs } from '@cardstack/runtime-common/tasks/index';
 import { prerenderHtml } from '@cardstack/runtime-common/tasks/prerender-html';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -61,14 +66,18 @@ module(basename(import.meta.filename), function (hooks) {
     let realm = 'http://realm-server.example/user/realm/';
     let createPrerenderAuth = buildCreatePrerenderAuth(secretSeed);
     let mints = 0;
-    let sessions = renewedRenderSessions(() => {
-      mints++;
-      return createPrerenderAuth(
-        userId,
-        { [realm]: ['read'] },
-        { realmAuthority: true },
-      );
-    });
+    let { auth: sessions } = renewedRenderSessions(
+      () => {
+        mints++;
+        return createPrerenderAuth(
+          userId,
+          { [realm]: ['read'] },
+          { realmAuthority: true },
+        );
+      },
+      {} as Prerenderer,
+      () => {},
+    );
     let start = realNow();
     let first = '';
     let leastSecondsLeft = Infinity;
@@ -94,6 +103,71 @@ module(basename(import.meta.filename), function (hooks) {
       mints <= hours * 12 + 1,
       `sessions are reused between renewals (${mints} mints)`,
     );
+  });
+
+  module('render sessions a visit was refused for', function () {
+    let failure = (error: Partial<SerializedError>) => ({
+      type: 'instance-error',
+      error: { status: 401, message: 'refused', ...error },
+    });
+    let refused = failure({ sessionExpired: true });
+
+    // The sessions of the visit after one that answered `response`.
+    async function sessionsAfter(response: Record<string, unknown>) {
+      let mints = 0;
+      let { auth, prerenderer } = renewedRenderSessions(
+        () => `sessions-${++mints}`,
+        {
+          prerenderVisit: async () => response,
+        } as unknown as Prerenderer,
+        () => {},
+      );
+      await prerenderer.prerenderVisit({ auth: auth() } as PrerenderVisitArgs);
+      return auth();
+    }
+
+    test('are replaced whichever part of the visit was refused', async function (assert) {
+      for (let response of [
+        { card: { error: refused } },
+        { fileExtract: { error: refused } },
+        { fileRender: { error: refused } },
+        { pageUnusableError: refused },
+      ]) {
+        assert.strictEqual(
+          await sessionsAfter(response),
+          'sessions-2',
+          Object.keys(response)[0],
+        );
+      }
+    });
+
+    test('are kept when the visit failed for another reason', async function (assert) {
+      assert.strictEqual(
+        await sessionsAfter({
+          card: { error: failure({}) },
+          fileExtract: { error: failure({ renderTimeout: true }) },
+        }),
+        'sessions-1',
+      );
+    });
+
+    test('are replaced once when visits that shared them are all refused', async function (assert) {
+      let mints = 0;
+      let refusals = 0;
+      let { auth, prerenderer } = renewedRenderSessions(
+        () => `sessions-${++mints}`,
+        {
+          prerenderVisit: async () => ({ card: { error: refused } }),
+        } as unknown as Prerenderer,
+        () => refusals++,
+      );
+      let shared = { auth: auth() } as PrerenderVisitArgs;
+      await prerenderer.prerenderVisit(shared);
+      assert.strictEqual(auth(), 'sessions-2');
+      await prerenderer.prerenderVisit(shared);
+      assert.strictEqual(auth(), 'sessions-2');
+      assert.strictEqual(refusals, 1, 'and reported once');
+    });
   });
 
   test('a given realm server URL is used for every realm', function (assert) {
@@ -264,8 +338,11 @@ module(basename(import.meta.filename), function (hooks) {
       await closeTestPgAdapter(adapter);
     });
 
-    // The sessions each visit of a job got, when every visit takes as long as
-    // a set of sessions is used for. A job starts at most one visit ahead.
+    // The sessions each visit of a job got, when every visit takes `visitMs`
+    // and answers `error`, if given, how many times the job released its hold
+    // on the prerender server, and how many warnings it logged, naming itself
+    // and the realm, that its sessions were refused. A job starts at most one
+    // visit ahead.
     async function sessionsOfEachVisit(
       runJob: (
         args: TaskArgs,
@@ -282,9 +359,15 @@ module(basename(import.meta.filename), function (hooks) {
           };
         },
       ) => Promise<unknown>,
-    ): Promise<string[]> {
+      { visitMs, error }: { visitMs: number; error?: SerializedError },
+    ): Promise<{ used: string[]; releases: number; refusalsLogged: number }> {
       let mints = 0;
+      let releases = 0;
       let used: string[] = [];
+      let warnings: string[] = [];
+      let log = Object.assign(Object.create(logger('prerender-auth-test')), {
+        warn: (message: string) => warnings.push(message),
+      }) as TaskArgs['log'];
       let elapsed = 0;
       Date.now = () => realNow() + elapsed;
       let reader: Reader = {
@@ -307,7 +390,21 @@ module(basename(import.meta.filename), function (hooks) {
         prerenderer: {
           async prerenderVisit({ auth }: { auth: string }) {
             used.push(auth);
-            elapsed += RENDER_SESSION_RENEWAL_MS;
+            elapsed += visitMs;
+            if (error) {
+              let failed = {
+                id: 'failed',
+                nonce: 'nonce',
+                status: 'error',
+                searchDoc: null,
+                deps: [],
+                error: { type: 'file-error', error },
+              };
+              return {
+                fileExtract: failed,
+                fileRender: failed,
+              } as unknown as RenderVisitResponse;
+            }
             return {
               fileExtract: {
                 id: 'extract',
@@ -320,11 +417,13 @@ module(basename(import.meta.filename), function (hooks) {
               },
             } as unknown as RenderVisitResponse;
           },
-          async releaseBatch() {},
+          async releaseBatch() {
+            releases++;
+          },
         } as unknown as Prerenderer,
         definitionLookup: {} as DefinitionLookup,
         virtualNetwork: new VirtualNetwork(),
-        log: logger('prerender-auth-test'),
+        log,
         matrixURL: 'http://localhost:8008',
         matrixServerName: 'localhost',
         skipPrerenderHtmlRealms: [testRealm],
@@ -336,71 +435,108 @@ module(basename(import.meta.filename), function (hooks) {
         createPrerenderAuth: () => `sessions-${++mints}`,
         reportStatus: () => {},
       };
+      let jobInfo = {
+        jobId: jobId++,
+        reservationId: 1,
+        priority: 0,
+        queueWaitMs: null,
+        concurrencyGroup: null,
+        laneFamily: null,
+      };
       await runJob(args, {
         realmURL: testRealm,
         realmUsername: 'test_realm',
-        jobInfo: {
-          jobId: jobId++,
-          reservationId: 1,
-          priority: 0,
-          queueWaitMs: null,
-          concurrencyGroup: null,
-          laneFamily: null,
-        },
+        jobInfo,
       });
-      return used;
+      let refusalsLogged = warnings.filter((message) =>
+        message.startsWith(
+          `${jobIdentity(jobInfo)} render sessions for ${testRealm} were refused`,
+        ),
+      ).length;
+      return { used, releases, refusalsLogged };
     }
 
-    test('a from-scratch index renews its render sessions between visits', async function (assert) {
-      assert.deepEqual(
-        await sessionsOfEachVisit((args, shared) =>
-          fromScratchIndex(args)({ ...shared, clearLastModified: false }),
-        ),
-        ['sessions-1', 'sessions-2'],
-      );
-    });
+    const jobs: Record<string, Parameters<typeof sessionsOfEachVisit>[0]> = {
+      'a from-scratch index': (args, shared) =>
+        fromScratchIndex(args)({ ...shared, clearLastModified: false }),
+      'an incremental index': (args, shared) =>
+        incrementalIndex(args)({
+          ...shared,
+          changes,
+          dependents: [],
+          ignoreData: {},
+          coalescedCallers: [],
+          deferPrerenderHtml: false,
+          carriedPrerenderHtmlChanges: [],
+          readsOwnWrite: false,
+          announcesOwnWrite: false,
+          receivedHandOff: false,
+          realmEvents: false,
+          runIndexing: null,
+        }),
+      'an HTML render job': (args, shared) =>
+        prerenderHtml(args)({
+          ...shared,
+          changes,
+          spawningIndexPasses: [],
+          generation: 0,
+          loaderEpoch: 'epoch',
+          spawningJobId: null,
+          coalescedPublishes: null,
+          preWarm: false,
+          announce: false,
+          runIndexing: null,
+        }),
+    };
 
-    test('an incremental index renews its render sessions between visits', async function (assert) {
-      assert.deepEqual(
-        await sessionsOfEachVisit((args, shared) =>
-          incrementalIndex(args)({
-            ...shared,
-            changes,
-            dependents: [],
-            ignoreData: {},
-            coalescedCallers: [],
-            deferPrerenderHtml: false,
-            carriedPrerenderHtmlChanges: [],
-            readsOwnWrite: false,
-            announcesOwnWrite: false,
-            receivedHandOff: false,
-            realmEvents: false,
-            runIndexing: null,
+    for (let [job, runJob] of Object.entries(jobs)) {
+      test(`${job} renews its render sessions between visits`, async function (assert) {
+        assert.deepEqual(
+          await sessionsOfEachVisit(runJob, {
+            visitMs: RENDER_SESSION_RENEWAL_MS,
           }),
-        ),
-        ['sessions-1', 'sessions-2'],
-      );
-    });
+          {
+            used: ['sessions-1', 'sessions-2'],
+            releases: 1,
+            refusalsLogged: 0,
+          },
+        );
+      });
 
-    test('an HTML render job renews its render sessions between visits', async function (assert) {
-      assert.deepEqual(
-        await sessionsOfEachVisit((args, shared) =>
-          prerenderHtml(args)({
-            ...shared,
-            changes,
-            spawningIndexPasses: [],
-            generation: 0,
-            loaderEpoch: 'epoch',
-            spawningJobId: null,
-            coalescedPublishes: null,
-            preWarm: false,
-            announce: false,
-            runIndexing: null,
-          }),
-        ),
-        ['sessions-1', 'sessions-2'],
-      );
-    });
+      test(`${job} renews its render sessions as soon as a visit is refused for them`, async function (assert) {
+        let refusal = serializableError(
+          await CardError.fromFetchResponse(
+            files[0],
+            new Response('Session revoked', { status: 401 }),
+          ),
+        );
+        assert.deepEqual(
+          await sessionsOfEachVisit(runJob, { visitMs: 0, error: refusal }),
+          {
+            used: ['sessions-1', 'sessions-2'],
+            releases: 1,
+            refusalsLogged: 2,
+          },
+        );
+      });
+
+      test(`${job} keeps its render sessions when a visit fails for another reason`, async function (assert) {
+        let refusal = serializableError(
+          await CardError.fromFetchResponse(
+            files[0],
+            new Response('Token invalid', { status: 401 }),
+          ),
+        );
+        assert.deepEqual(
+          await sessionsOfEachVisit(runJob, { visitMs: 0, error: refusal }),
+          {
+            used: ['sessions-1', 'sessions-1'],
+            releases: 1,
+            refusalsLogged: 0,
+          },
+        );
+      });
+    }
   });
 
   module('the actor a render runs as', function () {

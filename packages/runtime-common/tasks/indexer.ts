@@ -858,10 +858,16 @@ const runFromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       permissions,
       realmURL,
     );
-    let auth = renewedRenderSessions(() =>
-      createPrerenderAuth(userId, prerenderPermissions, {
-        realmAuthority: true,
-      }),
+    let renderSessions = renewedRenderSessions(
+      () =>
+        createPrerenderAuth(userId, prerenderPermissions, {
+          realmAuthority: true,
+        }),
+      prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
     );
 
     let _fetch = await getAuthedFetch(args);
@@ -935,9 +941,9 @@ const runFromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
         realmUsername,
         fromScratchAnnounces(args),
       ),
-      auth,
+      auth: renderSessions.auth,
       fetch: _fetch,
-      prerenderer,
+      prerenderer: renderSessions.prerenderer,
       createIndexVisitProducer,
       realmOwnerUserId: userId,
     });
@@ -1082,10 +1088,16 @@ const incrementalIndex: Task<
       permissions,
       realmURL,
     );
-    let auth = renewedRenderSessions(() =>
-      createPrerenderAuth(userId, prerenderPermissions, {
-        realmAuthority: true,
-      }),
+    let renderSessions = renewedRenderSessions(
+      () =>
+        createPrerenderAuth(userId, prerenderPermissions, {
+          realmAuthority: true,
+        }),
+      meter?.prerenderer ?? prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
     );
 
     let deferPrerenderHtml = args.deferPrerenderHtml === true;
@@ -1215,9 +1227,9 @@ const incrementalIndex: Task<
         realmUsername,
         args.realmEvents !== false,
       ),
-      auth,
+      auth: renderSessions.auth,
       fetch: _fetch,
-      prerenderer: meter?.prerenderer ?? prerenderer,
+      prerenderer: renderSessions.prerenderer,
       createIndexVisitProducer,
       ...(meter ? { aroundPeerRevisit: meter.excluding } : {}),
       ignoreData: args.ignoreData,

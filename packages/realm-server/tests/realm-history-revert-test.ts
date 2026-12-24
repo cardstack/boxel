@@ -18,8 +18,20 @@ import { Heartbeat } from '@cardstack/realm-historian/src/health';
 import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
 import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
 import { sweepKind } from '@cardstack/realm-historian/src/sweeper';
+import { v4 as uuidv4 } from 'uuid';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
 import {
   createJWT,
+  realmConfigCardJSON,
   setupPermissionedRealmCached,
   testRealmURLFor,
   waitUntil,
@@ -643,5 +655,73 @@ module(basename(import.meta.filename), function (hooks) {
       );
     assert.strictEqual(batched.status, 400, 'a revert is sent on its own');
     assert.strictEqual(await onDisk('docs/a.txt'), 'second\n');
+  });
+
+  test("an app connected with OAuth may not revert the realm's policy settings, as it may not update them", async function (assert) {
+    startHistorian();
+    let open = realmConfigCardJSON({ config: { mode: 'open' } });
+    let closed = realmConfigCardJSON({ config: { mode: 'closed' } });
+    await writeRecorded([['realm.json', open]]);
+    let target = await latest('/');
+    await writeRecorded([['realm.json', closed]]);
+    let revert = {
+      op: 'invoke',
+      'boxel:name': 'revertHistory',
+      href: `${realmURL.href}realm.json`,
+      data: { revision: target.id, force: true },
+    };
+
+    // The revert as `/mcp` sends it for a token of the same writer.
+    let server = new URL('/', realmURL).href;
+    let mcp = buildRegistry(server).find(
+      (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+    ) as OAuthResource;
+    let scopes = ['boxel:read', 'boxel:write'];
+    let oauthCaller = {
+      user: writer,
+      userId: uuidv4(),
+      grantId: uuidv4(),
+      clientId: 'test-client',
+      scopes,
+      grantCreatedAt: 1_700_000_000,
+    };
+    let access = inProcessRealmAccess(
+      inProcessHostFor(dbAdapter, server, async (url) =>
+        String(url).startsWith(testRealm.url) ? testRealm : undefined,
+      ),
+    );
+    let refused = await access.runOperations(
+      {
+        realm: realmURL.href,
+        mode: 'write',
+        writeId: uuidv4(),
+        body: { 'boxel:operations': [revert] },
+      },
+      {
+        scopes,
+        oauthCaller,
+        requester: requesterFromOAuthCaller(oauthCaller, mcp),
+      },
+    );
+    assert.true(isRealmRefusal(refused), JSON.stringify(refused));
+    if (isRealmRefusal(refused)) {
+      assert.strictEqual(refused.refused, 'forbidden');
+      assert.true(
+        refused.message.includes('connected with OAuth'),
+        refused.message,
+      );
+    }
+    let mode = async () =>
+      JSON.parse((await onDisk('realm.json')) ?? '{}').data?.attributes?.config
+        ?.mode;
+    assert.strictEqual(await mode(), 'closed', 'nothing reverted');
+
+    let reverted = await history('revertHistory', revert.href, revert.data);
+    assert.strictEqual(
+      reverted.kind,
+      'reverted',
+      'the same revert in a session of its own is made',
+    );
+    assert.strictEqual(await mode(), 'open');
   });
 });
