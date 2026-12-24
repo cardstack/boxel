@@ -50,17 +50,33 @@ const compiler = {
   },
 };
 
-// The version of what `transpileJS` makes from a given source. Compiled modules
-// are cached, and served with validators, by their source alone, so a change
-// that makes the same source compile differently must bump this, or output
-// from before the change outlives it. Version 2 tags exported classes with
-// their identity; version 3 tags the definitions a module marks with
-// `markDefinition`, in place of the results of a fixed list of factories;
-// version 4 keys the tag by `Symbol.for('cardstack-ident')`.
+// The version of what the realm stores and serves with a compiled module.
+// Compiled modules are cached, and served with validators, by their source
+// alone, so a change that makes the same source give a different result must
+// bump this, or results from before the change outlive it. Version 2 tags
+// exported classes with their identity; version 3 tags the definitions a
+// module marks with `markDefinition`, in place of the results of a fixed list
+// of factories; version 4 keys the tag by `Symbol.for('cardstack-ident')`.
 //
-// This covers the code in this package. A change to an installed package that
-// `transpileJS` runs is covered by `TRANSPILER_PACKAGES` below instead.
+// The realm server names the code `transpileJS` runs in the module validator
+// (see `TRANSPILER_SOURCE_FILES` and `TRANSPILER_PACKAGES` below), so a change
+// to that code needs no bump. A bump is still needed for a change to what the
+// realm builds around the compiled text: the headers and dependency keys it
+// stores with it (see `Realm#compileModule`). The realm server keeps
+// `module_transpile_cache` across a full reindex, so a missed bump is not
+// cleared by one.
 export const TRANSPILE_VERSION = 4;
+
+// The files in this package whose code decides what `transpileJS` makes from a
+// given source: this file and every file it loads, directly or not. The realm
+// server hashes their contents into its transpiler identity, as it does the
+// packages below. A realm-server test checks that the list is complete.
+export const TRANSPILER_SOURCE_FILES = [
+  'content-tag-loader.ts',
+  'export-identity-plugin.ts',
+  'loader-plugin.ts',
+  'transpile.ts',
+] as const;
 
 // The installed packages whose code decides what `transpileJS` makes from a
 // given source. The realm server derives a transpiler identity from what is
@@ -81,10 +97,49 @@ export const TRANSPILER_PACKAGES = [
   'super-fast-md5',
 ] as const;
 
-// `identity.moduleIdentifier` names the module in its canonical form: the
-// canonical name of the realm that serves it, followed by its path. When
-// given, every exported class is tagged with it (see
-// export-identity-plugin.ts).
+// A compiled module: its code, and the specifier of every `import` and
+// `export … from` declaration in it.
+export interface CompiledModule {
+  code: string;
+  importSpecifiers: string[];
+}
+
+// Compiles a module's source. The realm server supplies one that runs
+// `transpileModule` on a worker thread; everywhere else calls it directly.
+// A compiler that queues compiles calls `hooks.onStart` when this one leaves
+// the queue and starts; one that doesn't queue may not call it.
+export type ModuleCompiler = (
+  content: string,
+  debugFilename: string,
+  identity?: { moduleIdentifier: string },
+  hooks?: { onStart?: () => void },
+) => Promise<CompiledModule>;
+
+// Records the specifiers of the compiled module's declarations, read off the
+// finished AST so they match the generated code without parsing it again. It
+// is the last plugin, and `post` runs after every plugin's traversal and
+// earlier plugins' `post`, so imports the other plugins removed (type-only
+// ones) or added (the template compiler's) are already settled. Declarations
+// sit only at the top level of a module. `import()` is not one: the loader
+// plugin rewrites every call into `import.meta.loader.import(…)`.
+function importSpecifiersPlugin(specifiers: string[]) {
+  return () => ({
+    post(file: babel.BabelFile) {
+      for (let node of file.ast.program.body) {
+        if (
+          (node.type === 'ImportDeclaration' ||
+            node.type === 'ExportAllDeclaration' ||
+            node.type === 'ExportNamedDeclaration') &&
+          node.source
+        ) {
+          specifiers.push(node.source.value);
+        }
+      }
+    },
+  });
+}
+
+// The compiled code alone.
 export async function transpileJS(
   content: string,
   debugFilename: string,
@@ -92,10 +147,22 @@ export async function transpileJS(
     moduleIdentifier: string;
   },
 ): Promise<string> {
+  return (await transpileModule(content, debugFilename, identity)).code;
+}
+
+// `identity.moduleIdentifier` names the module in its canonical form: the
+// canonical name of the realm that serves it, followed by its path. When
+// given, every exported class is tagged with it (see
+// export-identity-plugin.ts).
+export async function transpileModule(
+  content: string,
+  debugFilename: string,
+  identity?: { moduleIdentifier: string },
+): Promise<CompiledModule> {
   const contentIsAllWhitespace = content.match(/^\s*$/);
 
   if (contentIsAllWhitespace) {
-    return '';
+    return { code: '', importSpecifiers: [] };
   }
 
   await loadContentTag();
@@ -117,6 +184,7 @@ export async function transpileJS(
     transforms: [scopedCSSTransform],
   };
 
+  let importSpecifiers: string[] = [];
   const transformed = await babel.transformAsync(content, {
     filename: debugFilename,
     compact: false, // this helps for readability when debugging
@@ -134,6 +202,7 @@ export async function transpileJS(
             ],
           ]
         : []),
+      importSpecifiersPlugin(importSpecifiers),
     ],
     highlightCode: false, // Do not output ANSI color codes in error messages so that the client can display them plainly
   });
@@ -142,5 +211,5 @@ export async function transpileJS(
     throw new Error('bug: should never get here');
   }
 
-  return src;
+  return { code: src, importSpecifiers };
 }

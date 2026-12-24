@@ -63,16 +63,14 @@ test.describe('The secure origin’s pages', () => {
       'Create a new Boxel account',
     );
 
-    // Focus starts in the first field; Sign In waits for both.
+    // Focus starts in the first field.
     await expect(username).toBeFocused();
     let submit = secure.locator('[data-test-secure-password-submit]');
-    await expect(submit).toBeDisabled();
+    await expect(submit).toBeEnabled();
     await secure.keyboard.type(user.username);
-    await expect(submit).toBeDisabled();
     await secure.keyboard.press('Tab');
     await expect(password).toBeFocused();
     await secure.keyboard.type('not-the-password');
-    await expect(submit).toBeEnabled();
     await secure.keyboard.press('Tab');
     await expect(
       secure.locator('[data-test-secure-forgot-password]'),
@@ -116,16 +114,16 @@ test.describe('The secure origin’s pages', () => {
     // A field's error, under its input, or under the username's input group.
     let error = (field: string) =>
       secure.locator(
-        `${field} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`,
+        `${field} :is([data-test-pretui-text-control-error], [data-test-boxel-input-group-error-message])`,
       );
 
-    // The name field's error shows when it is left for another field.
+    // A field's error shows when it is left for another field.
     await secure.getByLabel('Your Name').focus();
     await secure.getByLabel('Email').focus();
     await expect(error('[data-test-secure-field="name"]')).toHaveText(
       'Your name is missing',
     );
-    await secure.getByLabel('Email').blur();
+    await secure.getByLabel('Username').focus();
     await expect(error('[data-test-secure-field="email"]')).toHaveText(
       'Email address is missing',
     );
@@ -135,21 +133,23 @@ test.describe('The secure origin’s pages', () => {
       [taken.username, 'Username is already taken'],
     ]) {
       await secure.getByLabel('Username').fill(value);
-      await secure.getByLabel('Username').blur();
+      await secure.getByLabel('Password', { exact: true }).focus();
       await expect(error(usernameField)).toHaveText(message);
     }
     await secure.getByLabel('Password', { exact: true }).fill('short');
-    await secure.getByLabel('Password', { exact: true }).blur();
+    await secure.getByLabel('Confirm Password').focus();
     await expect(error('[data-test-secure-field="password"]')).toHaveText(
       'Password must be at least 8 characters long',
     );
     await secure.getByLabel('Password', { exact: true }).fill('longenough1');
     await secure.getByLabel('Confirm Password').fill('different1');
-    await secure.getByLabel('Confirm Password').blur();
+    await secure.getByLabel('Password', { exact: true }).focus();
     await expect(
       error('[data-test-secure-field="confirm-password"]'),
     ).toHaveText('Passwords do not match');
-    await expect(secure.locator('[data-test-register-btn]')).toBeDisabled();
+    // Create Account moves to the first field that is wrong.
+    await secure.locator('[data-test-register-btn]').click();
+    await expect(secure.getByLabel('Your Name')).toBeFocused();
 
     // An email address another account holds is refused.
     let heldEmail = `${taken.username}@example.com`;
@@ -191,7 +191,7 @@ test.describe('The secure origin’s pages', () => {
     await secure.getByLabel('Email Address').fill('nobody@example.com');
     await secure.locator('[data-test-reset-your-password-btn]').click();
     await expect(
-      secure.locator('[data-test-boxel-input-error-message]'),
+      secure.locator('[data-test-pretui-text-control-error]'),
     ).toHaveText('No account with the given email address exists');
 
     await secure.getByLabel('Email Address').fill(email);
@@ -218,10 +218,9 @@ test.describe('The secure origin’s pages', () => {
       .getByLabel('Enter New Password', { exact: true })
       .fill('short');
     await confirm.getByLabel('Re-Enter New Password').fill('short');
-    await confirm.getByLabel('Re-Enter New Password').blur();
     await expect(
-      confirm.locator('[data-test-reset-password-btn]'),
-    ).toBeDisabled();
+      confirm.getByText('Password must be at least 8 characters long'),
+    ).toBeVisible();
     await confirm
       .getByLabel('Enter New Password', { exact: true })
       .fill(newPassword);

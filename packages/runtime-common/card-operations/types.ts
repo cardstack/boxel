@@ -1866,7 +1866,7 @@ export type OperationErrorCode =
   // caller's request is wrong and repeating it unchanged is the remedy.
   //
   // Internal taxonomy on the card verbs. Those refusals reach a client as a
-  // status and a sentence — `#cardWriteRefusal` carries the status and the
+  // status and a sentence — `#cardWriteRefusalValue` carries the status and the
   // detail, not this — so a caller there tells this from any other 5xx by
   // what the detail says. It is on the wire only where an operation result
   // carries its own error, which is the envelope.
@@ -2056,6 +2056,12 @@ export class OperationFailure extends Error {
     super(`${error.code}: ${error.detail}`);
     this.name = 'OperationFailure';
     this.error = error;
+  }
+
+  // The same failure answering `error`, such as with the batch entry it
+  // came from added. A subclass keeps what it carries beyond the error.
+  withError(error: OperationError): OperationFailure {
+    return new OperationFailure(error);
   }
 }
 

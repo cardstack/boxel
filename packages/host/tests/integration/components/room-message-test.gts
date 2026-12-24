@@ -738,6 +738,44 @@ module('Integration | Component | RoomMessage', function (hooks) {
     });
   }
 
+  test('a failed run-realm-code call leaves out what its report says for the model', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Running a script.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'ask';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    let shown =
+      'stop here. Files already saved by this run: http://test-realm/test/a.gts';
+    scenario.message.tools = [
+      new MessageTool(
+        scenario.message,
+        {
+          id: 'failed-call',
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code: `throw new Error('stop here');` } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'invalid',
+        undefined,
+        this.owner,
+        `${shown} Lint reported on the card definition syntax of http://test-realm/test/a.gts, which didn't stop the save: line 3 the form is not supported Research calls this run made: Exa searched for cats`,
+      ),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    assert
+      .dom('[data-test-tool-call-id="failed-call"] [data-test-alert-message]')
+      .hasText(shown);
+  });
+
   // A run-realm-code call that switches the automation at
   // automations/sale-end on, with the card in a workspace the reader writes.
   // The realm server answers the estimate once `estimate` settles, saying

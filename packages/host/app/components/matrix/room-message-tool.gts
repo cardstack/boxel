@@ -290,6 +290,12 @@ const PLAN_LINE = new RegExp('^Plan · ');
 const STEP_LINE = new RegExp('^Step (\\d+) of \\d+');
 // the model a search ran through is the runner's business, not the reader's
 const THROUGH_MODEL = new RegExp(' through [\\w./:-]+(?=:|$)');
+// Where a failed run's report turns to what only the model needs, through its
+// end (`failureReport` in run-realm-code.ts).
+const MODEL_ONLY_REPORT = new RegExp(
+  ' (?:Lint reported on the card definition syntax of|Research calls this run made:) .*$',
+  's',
+);
 // The calls a run cut short reports it made: "… Research calls this run
 // made: Step 1 of 5 · Searching Manhattan; Exa searched for …"
 const REPORTED_CALLS = new RegExp('Research calls this run made: (.*)$', 's');
@@ -3023,9 +3029,10 @@ export default class RoomMessageTool extends Component<Signature> {
       return message;
     }
     if (!this.isStopped) {
-      // the list of research calls already made is for the model's retry,
-      // not the reader: the row's lines already show each one
-      return message.replace(/ Research calls this run made: .*$/s, '');
+      // what lint said about the saved files and the list of research calls
+      // already made are for the model, not the reader: the row's lines
+      // already show each call
+      return message.replace(MODEL_ONLY_REPORT, '');
     }
     let saved = message.match(/Files already saved by this run: [^.]*/)?.[0];
     return saved

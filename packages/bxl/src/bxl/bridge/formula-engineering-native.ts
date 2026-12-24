@@ -54,12 +54,26 @@ import { EXCEL_ERROR, throwExcelError } from '../../formulajs/errors.ts';
 import { parseExcelNumber } from '../../formulajs/common.ts';
 import type { BareNativeFilter } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
 import { wrapBareNativeFilters } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
+import {
+  chargeAllocation,
+  sizeOfString,
+} from '../../jqtools/evaluate/runtimeState.ts';
+
+// A places or minimum-length argument pads the result with that many zeros,
+// so it is charged before the padded string is built.
+function chargePadding(length: unknown): void {
+  const count = Number(length);
+  if (Number.isFinite(count) && count > 0) {
+    chargeAllocation(sizeOfString(Math.floor(count)));
+  }
+}
 
 const bareNativeFilters: Record<string, BareNativeFilter> = {
   *'BASE/2'(_input, number, radix) {
     yield excelBase(number, radix);
   },
   *'BASE/3'(_input, number, radix, minLength) {
+    chargePadding(minLength);
     yield excelBase(number, radix, minLength);
   },
   *'BIN2DEC/1'(_input, number) {
@@ -69,12 +83,14 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield excelBin2Hex(number);
   },
   *'BIN2HEX/2'(_input, number, places) {
+    chargePadding(places);
     yield excelBin2Hex(number, places);
   },
   *'BIN2OCT/1'(_input, number) {
     yield excelBin2Oct(number);
   },
   *'BIN2OCT/2'(_input, number, places) {
+    chargePadding(places);
     yield excelBin2Oct(number, places);
   },
   *'BITAND/2'(_input, left, right) {
@@ -115,18 +131,21 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield excelDec2Bin(number);
   },
   *'DEC2BIN/2'(_input, number, places) {
+    chargePadding(places);
     yield excelDec2Bin(number, places);
   },
   *'DEC2HEX/1'(_input, number) {
     yield excelDec2Hex(number);
   },
   *'DEC2HEX/2'(_input, number, places) {
+    chargePadding(places);
     yield excelDec2Hex(number, places);
   },
   *'DEC2OCT/1'(_input, number) {
     yield excelDec2Oct(number);
   },
   *'DEC2OCT/2'(_input, number, places) {
+    chargePadding(places);
     yield excelDec2Oct(number, places);
   },
   *'DECIMAL/2'(_input, text, radix) {
@@ -154,6 +173,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield excelHex2Bin(number);
   },
   *'HEX2BIN/2'(_input, number, places) {
+    chargePadding(places);
     yield excelHex2Bin(number, places);
   },
   *'HEX2DEC/1'(_input, number) {
@@ -163,6 +183,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield excelHex2Oct(number);
   },
   *'HEX2OCT/2'(_input, number, places) {
+    chargePadding(places);
     yield excelHex2Oct(number, places);
   },
   *'IMABS/1'(_input, value) {
@@ -253,6 +274,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield excelOct2Bin(number);
   },
   *'OCT2BIN/2'(_input, number, places) {
+    chargePadding(places);
     yield excelOct2Bin(number, places);
   },
   *'OCT2DEC/1'(_input, number) {
@@ -262,6 +284,7 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield excelOct2Hex(number);
   },
   *'OCT2HEX/2'(_input, number, places) {
+    chargePadding(places);
     yield excelOct2Hex(number, places);
   },
 };

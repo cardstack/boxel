@@ -71,6 +71,8 @@ import { UNCOUNTED_DEF } from './filters/lib/parseBuiltinJqFilters.ts';
 import type { ResolvedBuiltinRegistry } from './filters/registry.ts';
 import { resolveCoreRegistry } from './filters/registry.ts';
 import {
+  chargeCreated,
+  chargeStringScan,
   checkRuntimeBudget,
   enterCall,
   exitCall,
@@ -80,6 +82,10 @@ import {
 interface Var<T = any> {
   scope: Environment | null;
   value: T;
+}
+
+function* chargeEach<T>(values: Iterable<T>): IterableIterator<T> {
+  for (const value of values) yield chargeCreated(value);
 }
 
 function cannotIterateError(value: any) {
@@ -336,6 +342,7 @@ class Environment {
       const closureFilter = nativeFilter as unknown as ClosureNativeFilter;
       for (const nativeItem of closureFilter(item, ...args)) {
         checkRuntimeBudget();
+        chargeCreated(nativeItem.value);
         yield nativeItem;
       }
       return;
@@ -348,8 +355,10 @@ class Environment {
     }
 
     if (arity === 0) {
+      chargeStringScan(item.value);
       for (const nativeItem of nativeFilter(item)) {
         checkRuntimeBudget();
+        chargeCreated(nativeItem.value);
         yield nativeItem;
       }
       return;
@@ -361,8 +370,11 @@ class Environment {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
       for (const a0 of arg0) {
         checkRuntimeBudget();
+        chargeStringScan(item.value);
+        chargeStringScan(a0.value);
         for (const nativeItem of nativeFilter(item, a0)) {
           checkRuntimeBudget();
+          chargeCreated(nativeItem.value);
           yield nativeItem;
         }
       }
@@ -375,8 +387,12 @@ class Environment {
       for (const a0 of arg0) {
         for (const a1 of arg1) {
           checkRuntimeBudget();
+          chargeStringScan(item.value);
+          chargeStringScan(a0.value);
+          chargeStringScan(a1.value);
           for (const nativeItem of nativeFilter(item, a0, a1)) {
             checkRuntimeBudget();
+            chargeCreated(nativeItem.value);
             yield nativeItem;
           }
         }
@@ -391,8 +407,11 @@ class Environment {
     }
     for (const combination of generateCombinations(argSets)) {
       checkRuntimeBudget();
+      chargeStringScan(item.value);
+      for (const arg of combination) chargeStringScan(arg.value);
       for (const nativeItem of nativeFilter(item, ...combination)) {
         checkRuntimeBudget();
+        chargeCreated(nativeItem.value);
         yield nativeItem;
       }
     }
@@ -405,9 +424,10 @@ class Environment {
     item: Item,
   ): ItemIterator {
     if (arity === 0) {
+      chargeStringScan(item.value);
       for (const value of bareFilter(item.value)) {
         checkRuntimeBudget();
-        yield createItem(value);
+        yield createItem(chargeCreated(value));
       }
       return;
     }
@@ -418,9 +438,11 @@ class Environment {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
       for (const a0 of arg0) {
         checkRuntimeBudget();
+        chargeStringScan(item.value);
+        chargeStringScan(a0.value);
         for (const value of bareFilter(item.value, a0.value)) {
           checkRuntimeBudget();
-          yield createItem(value);
+          yield createItem(chargeCreated(value));
         }
       }
       return;
@@ -432,9 +454,12 @@ class Environment {
       for (const a0 of arg0) {
         for (const a1 of arg1) {
           checkRuntimeBudget();
+          chargeStringScan(item.value);
+          chargeStringScan(a0.value);
+          chargeStringScan(a1.value);
           for (const value of bareFilter(item.value, a0.value, a1.value)) {
             checkRuntimeBudget();
-            yield createItem(value);
+            yield createItem(chargeCreated(value));
           }
         }
       }
@@ -448,12 +473,14 @@ class Environment {
     }
     for (const combination of generateCombinations(argSets)) {
       checkRuntimeBudget();
+      chargeStringScan(item.value);
+      for (const arg of combination) chargeStringScan(arg.value);
       for (const value of bareFilter(
         item.value,
         ...combination.map((arg) => arg.value),
       )) {
         checkRuntimeBudget();
-        yield createItem(value);
+        yield createItem(chargeCreated(value));
       }
     }
   }
@@ -612,7 +639,7 @@ class Environment {
               .reverse();
             for (const combination of generateCombinations(parts)) {
               checkRuntimeBudget();
-              yield createItem(combination.reverse().join(''));
+              yield createItem(chargeCreated(combination.reverse().join('')));
             }
           } else {
             yield createItem(ast.value);
@@ -630,7 +657,7 @@ class Environment {
       case 'format':
         for (const item of input) {
           checkRuntimeBudget();
-          yield createItem(applyFormat(ast, item.value));
+          yield createItem(chargeCreated(applyFormat(ast, item.value)));
         }
         break;
       case 'filter':
@@ -958,7 +985,9 @@ class Environment {
           checkRuntimeBudget();
           if (ast.expr) {
             yield createItem(
-              collectValues(this.evaluate(ast.expr, single(item))),
+              chargeCreated(
+                collectValues(this.evaluate(ast.expr, single(item))),
+              ),
             );
           } else {
             yield createItem([]);
@@ -969,17 +998,19 @@ class Environment {
         for (const item of input) {
           checkRuntimeBudget();
           yield* generateItems(
-            generateObjects(
-              ast.entries.map(({ key, value }) => {
-                return [
-                  typeof key === 'string'
-                    ? [key]
-                    : collectValues(this.evaluate(key, single(item))),
-                  value === undefined
-                    ? [access(item.value, key)]
-                    : collectValues(this.evaluate(value, single(item))),
-                ];
-              }),
+            chargeEach(
+              generateObjects(
+                ast.entries.map(({ key, value }) => {
+                  return [
+                    typeof key === 'string'
+                      ? [key]
+                      : collectValues(this.evaluate(key, single(item))),
+                    value === undefined
+                      ? [access(item.value, key)]
+                      : collectValues(this.evaluate(value, single(item))),
+                  ];
+                }),
+              ),
             ),
           );
         }

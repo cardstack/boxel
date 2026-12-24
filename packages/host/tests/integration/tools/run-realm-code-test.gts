@@ -8,6 +8,7 @@ import {
   CATALOG_REALM_PREFIX,
   SupportedMimeType,
   type LintArgs,
+  type LintResult,
   type Realm,
 } from '@cardstack/runtime-common';
 import {
@@ -723,6 +724,140 @@ return await realm.capture('seen.json');`,
       'the file was not written',
     );
     adapter.lintStub = passThrough;
+  });
+
+  test('a definition outside the supported syntax is saved and reported, while another lint error stops the save', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let command = new RunRealmCodeTool(toolService.toolContext);
+    let syntaxMessage = 'is not supported (js-compute: the link)';
+    let run = (code: string) =>
+      command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code,
+      });
+    let read = (path: string) =>
+      cardService.getSource(new URL(`${testRealmURL}${path}`));
+    // This lint reports each `rejected` or `rejected-<n>` in a module, by
+    // name, as a definition outside the supported syntax, and each `missing` as an undefined name.
+    let severity: 1 | 2 = 1;
+    let passThrough = adapter.lintStub;
+    adapter.lintStub = async ({ source }: LintArgs): Promise<LintResult> => ({
+      output: source,
+      fixed: false,
+      messages: [
+        ...[...source.matchAll(/rejected(?:-\d+)?/g)].map((match) => ({
+          ruleId: '@cardstack/boxel/definition-syntax',
+          message: `${match[0]} ${syntaxMessage}`,
+          severity,
+          line: source.slice(0, match.index).split('\n').length,
+          column: 1,
+        })),
+        ...[...source.matchAll(/missing/g)].map(() => ({
+          ruleId: 'no-undef',
+          message: 'the name is not defined',
+          severity: 2 as const,
+          line: 1,
+          column: 1,
+        })),
+      ],
+    });
+
+    try {
+      let result = await run(
+        `await realm.fs.writeText('syntax.gts', "export const a = 'rejected';\\n");`,
+      );
+      assert.strictEqual(result.files[0]?.status, 'saved');
+      assert.true(
+        result.files[0]?.detail?.includes(syntaxMessage),
+        'the result carries a warning',
+      );
+
+      severity = 2;
+      result = await run(
+        `await realm.fs.replace('syntax.gts', 'const a', 'const b');`,
+      );
+      assert.strictEqual(result.files[0]?.status, 'saved');
+      assert.true(
+        result.files[0]?.detail?.includes(syntaxMessage),
+        'the result carries an error, which did not stop the save',
+      );
+      assert.strictEqual(
+        (await read('syntax.gts')).content,
+        "export const b = 'rejected';\n",
+      );
+
+      let many = [
+        '// rejected',
+        '// allowed',
+        '// rejected',
+        ...Array.from({ length: 11 }, (_, i) => `// rejected-${i + 1}`),
+        '',
+      ].join('\n');
+      result = await run(
+        `await realm.fs.writeText('many.gts', ${JSON.stringify(many)});`,
+      );
+      let detail = result.files[0]?.detail ?? '';
+      assert.true(
+        detail.includes(`: lines 1, 3 rejected ${syntaxMessage}`),
+        'a message reported twice is named once, with both lines',
+      );
+      assert.strictEqual(
+        detail.split(syntaxMessage).length - 1,
+        10,
+        'ten distinct messages are named',
+      );
+      assert.true(
+        detail.endsWith('; and 2 more messages'),
+        'the rest are counted',
+      );
+
+      result =
+        await run(`await realm.fs.writeText('fixed.gts', '// rejected\\n');
+await realm.fs.replace('fixed.gts', 'rejected', 'allowed');
+await realm.fs.writeText('replaced.gts', '// rejected\\n');
+await realm.fs.delete('replaced.gts');
+await realm.fs.copy('pet.gts', 'replaced.gts');`);
+      assert.deepEqual(
+        result.files.map((file) => [
+          file.fileUrl,
+          file.status,
+          file.detail?.includes(syntaxMessage),
+        ]),
+        [
+          [`${testRealmURL}fixed.gts`, 'saved', false],
+          [`${testRealmURL}replaced.gts`, 'saved', false],
+        ],
+        'only what lint said about the text each file now holds is reported',
+      );
+
+      await assert.rejects(
+        run(`await realm.fs.writeText('partial.gts', '// rejected\\n');
+throw new Error('stop here');`),
+        (error: Error) =>
+          error.message.includes(`${testRealmURL}partial.gts`) &&
+          error.message.includes(syntaxMessage),
+        'a failed run reports on the files it had saved',
+      );
+
+      await assert.rejects(
+        run(
+          `await realm.fs.writeText('refused.gts', '// rejected missing\\n');`,
+        ),
+        (error: Error) =>
+          error.message.includes('no-undef') &&
+          !error.message.includes(syntaxMessage),
+        'the refusal names only the error that stopped the save',
+      );
+      assert.strictEqual(
+        (await read('refused.gts')).status,
+        404,
+        'nothing was saved',
+      );
+    } finally {
+      adapter.lintStub = passThrough;
+    }
   });
 
   test('opens the card the script returns to show', async function (assert) {

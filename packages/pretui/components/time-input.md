@@ -48,4 +48,6 @@ The segment sizing and gaps come from the shared `--pretui-otp-size` and `--pret
 
 Sharing those tokens with **OtpInput** is deliberate: both are segmented character entry, and a theme that tightens one should tighten the other — a time field and a code field that disagree on slot rhythm look like two different products on the same form.
 
+The field face reads Input's sizing knobs, `--pretui-field-h` for its height (after `--pretui-row-h`, the height a LayoutControl's `@controlHeight` sets) and `--pretui-field-font-size` for its type size, so a form that sets them once sizes its time inputs with its other fields. The AM/PM segment is set a little smaller than the digits, in proportion to them.
+
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

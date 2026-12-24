@@ -7,19 +7,26 @@ export const TRANSLATOR_REASONS = {
   'parse-error': 'The source is not a function expression that parses.',
   'not-a-function':
     'The computeVia value is not a function, arrow function or method.',
-  'async-or-generator': 'The function is async or a generator.',
+  'async-or-generator':
+    'The function, or a callback in it, is async or a generator.',
   'has-parameters':
     'The function declares parameters; a computeVia receives none.',
   'this-escape':
-    'The body uses `this` other than to read a field: alone, passed along, or through a builtin such as `this.constructor`.',
+    'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
     'A property is read with a computed key other than a string or a non-negative integer literal.',
   'builtin-property':
-    'A JavaScript builtin property such as `length` is read from a value.',
+    'A JavaScript builtin property such as `constructor` is read from a value.',
   'method-call':
-    'A method is called on a value, such as `toFixed`, `trim` or `map`.',
+    'A method the translator does not map is called on a value, such as `toFixed` or `find`.',
   'helper-call':
-    'A function the author wrote is called: a module or imported function, or a method of the card or another class.',
+    'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
+  'recursive-helper': 'A helper calls itself, directly or through others.',
+  'helper-name-conflict':
+    'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
+  'nullable-argument':
+    'A parameter with a default, of a helper or of a method such as `slice`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+  'parameter-default': 'The default of a helper parameter is not a literal.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
@@ -27,8 +34,7 @@ export const TRANSLATOR_REASONS = {
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
-  'template-literal': 'A template literal interpolates values.',
-  'array-literal': 'The body builds an array.',
+  'array-literal': 'An array literal has a spread or a hole.',
   'object-literal': 'The body builds an object.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
@@ -37,19 +43,25 @@ export const TRANSLATOR_REASONS = {
   'equality-without-literal':
     '`===`, `!==` or a `switch` case compares two values neither of which is a literal.',
   'strict-nullish-equality':
-    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
+    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
   'new-expression': 'The body constructs an object with `new`.',
   callback:
-    'The body defines a function, such as a callback or a nested helper.',
+    'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
+  'callback-reference':
+    '`map`, `filter` or `reduce` is passed a function that is neither written inline nor a helper the translator can read.',
+  'reduce-without-initial-value':
+    '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
+  'nullable-separator':
+    "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
     "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
   'try-catch': 'The body uses `try`.',
   throw: 'The body throws.',
   destructuring:
-    'A destructuring pattern uses defaults, rest, nesting or computed keys.',
+    'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a list pattern or rest, or a callback parameter has a default.',
   'unsupported-statement':
     'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
   'unsupported-expression':
