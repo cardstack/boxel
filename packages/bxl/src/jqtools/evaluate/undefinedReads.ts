@@ -84,6 +84,33 @@ export class UndefinedReads {
     }
   }
 
+  /** Records what `+` made: for two lists, a list of the elements of both. */
+  joined(left: unknown, right: unknown, value: unknown): void {
+    if (
+      !Array.isArray(left) ||
+      !Array.isArray(right) ||
+      !Array.isArray(value) ||
+      value.length !== left.length + right.length
+    ) {
+      return;
+    }
+    this.built(
+      value,
+      value.map((element, i): [number, Item] => [
+        i,
+        {
+          value: element,
+          path: [],
+          fromUndefined:
+            element == null &&
+            (i < left.length
+              ? this.isUndefined(left, i)
+              : this.isUndefined(right, i - left.length)),
+        },
+      ]),
+    );
+  }
+
   /** The result of a builtin, given the arguments it was called with. */
   called(name: string, args: Item[], value: any): Item {
     if (!name.startsWith('js_')) {

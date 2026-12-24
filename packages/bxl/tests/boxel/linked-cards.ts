@@ -1115,6 +1115,43 @@ await check(
   },
 );
 
+await check(
+  'an undefined is followed through a pattern and a list that grows',
+  async () => {
+    const sources = {
+      pattern: '{a: .on, b: js_null} as {a: $x, b: $y} | $x',
+      ownInPattern: '{a: .on, b: js_null} as {a: $x, b: $y} | $y',
+      shorthand: '{x: .on} as {$x} | $x',
+      items: '[js_null, .on] as [$x, $y] | $y',
+      ownItem: '[js_null, .on] as [$x, $y] | $x',
+      grown: '([1] + [.on]) | .[1]',
+      grownBefore: '([.on] + [js_null]) | .[0]',
+      ownGrown: '([.on] + [js_null]) | .[1]',
+      grownByEach: '[([1], [js_null]) + [.on] | .[1]] | .[0]',
+      reduced:
+        'reduce [1, 2][] as $n ({a: true, b: 0}; . as {a: $x, b: $y} | {a: null, b: $n}) | .a',
+    };
+    const type: LinkedCardType = {
+      fields: Object.fromEntries([
+        ['on', { type: 'contains' as const }],
+        ...Object.entries(sources).map(
+          ([name, source]) =>
+            [name, { ...translated(source), emptyValue: false }] as const,
+        ),
+      ]),
+    };
+    const p = createLinkedEvaluationPass(noCards);
+    const card = { id: 'o/1', type, fields: {} };
+    for (const name of Object.keys(sources)) {
+      strictEqual(
+        (await p.evaluateField(card, name)).value,
+        name.startsWith('own') ? null : false,
+        name,
+      );
+    }
+  },
+);
+
 // ------------------------------------------ Tainted fields
 
 await check(

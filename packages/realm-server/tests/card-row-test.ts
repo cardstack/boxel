@@ -256,6 +256,83 @@ export class Nulls extends CardDef {
     computeVia: function (this: Nulls) { if (this.on) { return this.price; } },
   });
 }
+// Bodies whose loops carry an undefined, or a null of their own. A field that
+// has an empty value takes it for the first and keeps the second.
+class Mark extends FieldDef {
+  @field size = contains(NumberField);
+}
+export class Loops extends CardDef {
+  @field marks = containsMany(Mark);
+  @field unassigned = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      let found: any;
+      for (const mark of this.marks) { if (mark.size > 100) { found = true; } }
+      return found;
+    },
+  });
+  @field ownFound = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      let found: any = null;
+      for (const mark of this.marks) { if (mark.size > 100) { found = true; } }
+      return found;
+    },
+  });
+  @field lastOfTwo = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      let last: any = null;
+      let count = 0;
+      for (const mark of this.marks) { last = mark.size; count += 1; }
+      return count > 5 ? true : last;
+    },
+  });
+  @field ownOfTwo = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      let last: any = true;
+      let count = 0;
+      for (const mark of this.marks) { last = null; count += 1; }
+      return count > 5 ? true : last;
+    },
+  });
+  @field pushed = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      const sizes: any[] = [];
+      for (const mark of this.marks) { sizes.push(mark.size); }
+      return sizes[1] as any;
+    },
+  });
+  @field ownPushed = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      const sizes: any[] = [];
+      for (const mark of this.marks) { sizes.push(mark.size ? null : null); }
+      return sizes[1] as any;
+    },
+  });
+  @field spread = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      const sizes: any[] = [];
+      for (const mark of this.marks) { sizes.push(mark.size); }
+      let last: any = null;
+      for (const size of [...sizes]) { last = size; }
+      return last;
+    },
+  });
+  @field each = contains(BooleanField, {
+    computeVia: function (this: Loops) {
+      let last: any = null;
+      this.marks.map((mark) => mark.size).forEach((size, index) => {
+        if (index > 0) { last = size; }
+      });
+      return last;
+    },
+  });
+  @field sum = contains(NumberField, {
+    computeVia: function (this: Loops) {
+      let sum = 0;
+      for (const mark of this.marks) { sum += mark.size; }
+      return sum;
+    },
+  });
+}
 // Values made with { as }, and ones JavaScript builds.
 export class Built extends CardDef {
   @field on = contains(BooleanField);
@@ -552,6 +629,9 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
   }),
   'computeds/nulls.json': card('../computeds', 'Nulls', {
     price: { amount: 1 },
+  }),
+  'computeds/loops.json': card('../computeds', 'Loops', {
+    marks: [{ size: 1 }, {}],
   }),
   'computeds/type-names.json': card('../computeds', 'TypeNames'),
   'computeds/on.json': card('../computeds', 'Nulls', {
@@ -1040,6 +1120,26 @@ export class List extends CardDef {
     assert.false('orNull' in attributes);
     assert.deepEqual(attributes.orNothing, { amount: null, currency: null });
     assert.strictEqual(attributes.orNulls, null);
+  });
+
+  test('tells an undefined from a null of the JavaScript through loops', async function (assert) {
+    let { attributes, undefinedReads } = await cellsOf('computeds/loops.json');
+    for (let name of ['unassigned', 'lastOfTwo', 'pushed', 'spread', 'each']) {
+      assert.false(attributes[name], name);
+      assert.notStrictEqual(attributes[name], null, name);
+    }
+    for (let name of ['ownFound', 'ownOfTwo', 'ownPushed']) {
+      assert.strictEqual(attributes[name], null, name);
+    }
+    assert.deepEqual(undefinedReads, [
+      'each',
+      'lastOfTwo',
+      'ownFound',
+      'pushed',
+      'spread',
+      'sum',
+      'unassigned',
+    ]);
   });
 
   // The codemod's helper has `null` where the evaluator's has `js_null`.

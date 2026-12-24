@@ -612,9 +612,13 @@ class Environment {
             checkRuntimeBudget();
             const right = this.evaluateSingle(ast.right, item);
             const left = this.evaluateSingle(ast.left, item);
-            yield createItem(
-              applyNormalBinaryOperator(ast.operator, left.value, right.value),
+            const value = applyNormalBinaryOperator(
+              ast.operator,
+              left.value,
+              right.value,
             );
+            this.undefinedReads?.joined(left.value, right.value, value);
+            yield createItem(value);
           }
           break;
         }
@@ -628,7 +632,12 @@ class Environment {
           } else if (
             isBinaryOperatorType(ast.operator, BinaryOperatorType.normal)
           ) {
-            yield* evaluateNormalBinaryOperator(ast.operator, left, right);
+            yield* evaluateNormalBinaryOperator(
+              ast.operator,
+              left,
+              right,
+              this.undefinedReads,
+            );
           } else if (
             isBinaryOperatorType(ast.operator, BinaryOperatorType.boolean)
           ) {
@@ -858,21 +867,18 @@ class Environment {
             for (let i = 0; i < ast.destructuring.length; i++) {
               const destructuring = ast.destructuring[i];
               try {
-                for (const vars of this.destructureValue(
-                  val.value,
-                  destructuring,
-                )) {
+                for (const vars of this.destructure(val, destructuring)) {
                   checkRuntimeBudget();
                   const scope = this.extend();
                   for (const varName of allVarNames) {
                     scope.setVar(varName, null);
                   }
-                  for (const [varName, varValue] of Object.entries(vars)) {
+                  for (const [varName, held] of Object.entries(vars)) {
                     scope.setVar(
                       varName,
-                      varValue,
+                      held.value,
                       scope,
-                      destructuring.type === 'var' && val.fromUndefined,
+                      held.fromUndefined,
                     );
                   }
                   yield* scope.evaluate(ast.next, single(item));
@@ -1147,13 +1153,15 @@ class Environment {
     }
   }
 
-  *destructureValue(
-    val: any,
+  *destructure(
+    item: Item,
     destructuring: DestructuringAst,
-  ): IterableIterator<Record<string, any>> {
+  ): IterableIterator<Record<string, Item>> {
+    const val = item.value;
+    const held = (key: any) => this.heldItem(val, item.path, key, val[key]);
     switch (destructuring.type) {
       case 'var':
-        yield { [destructuring.name]: val };
+        yield { [destructuring.name]: item };
         break;
       case 'arrayDestructuring': {
         if (typeOf(val) !== 'array') {
@@ -1162,9 +1170,7 @@ class Environment {
           );
         }
         const results = destructuring.destructuring.map((_item, i) =>
-          Array.from(
-            this.destructureValue(val[i], destructuring.destructuring[i]),
-          ),
+          Array.from(this.destructure(held(i), destructuring.destructuring[i])),
         );
         for (const combination of generateCombinations(results)) {
           yield Object.assign({}, ...combination);
@@ -1182,7 +1188,7 @@ class Environment {
           if (entry.destructuring) {
             if (typeof entry.key === 'string') {
               return Array.from(
-                this.destructureValue(val[entry.key], entry.destructuring),
+                this.destructure(held(entry.key), entry.destructuring),
               );
             } else {
               const keys = collectValues(
@@ -1190,9 +1196,7 @@ class Environment {
               );
               return keys
                 .map((key) =>
-                  Array.from(
-                    this.destructureValue(val[key], entry.destructuring),
-                  ),
+                  Array.from(this.destructure(held(key), entry.destructuring)),
                 )
                 .flat();
             }
@@ -1200,9 +1204,8 @@ class Environment {
             const varName = entry.key.name;
             // Remove the initial $ sign to get the key
             const key = entry.key.name.substring(1);
-            const varValue = val[key];
 
-            return [{ [varName]: varValue }];
+            return [{ [varName]: held(key) }];
           }
         });
 
