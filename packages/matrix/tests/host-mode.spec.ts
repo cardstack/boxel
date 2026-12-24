@@ -683,6 +683,7 @@ test.describe('Host submode preview', () => {
           static isolated = class Isolated extends Component<typeof this> {
             <template>
               <p data-test-preview-page>The preview page</p>
+              <a href='another-page' data-test-preview-link>Another page</a>
             </template>
           };
         }
@@ -777,5 +778,14 @@ test.describe('Host submode preview', () => {
       timeout: 60_000,
     });
     await expect(frameElement).toHaveAttribute('name', 'boxel-visitor-preview');
+
+    // A link on the page opens the site's next page in the frame, still in
+    // host mode, and the author's trail follows it.
+    await frame.locator('[data-test-preview-link]').click();
+    await expect
+      .poll(() => page.frame({ name: 'boxel-visitor-preview' })?.url())
+      .toContain('/another-page?hostModeOrigin=');
+    await expect(frame.locator('[data-test-preview-page]')).toBeVisible();
+    await expect(page).toHaveURL(/another-page/);
   });
 });

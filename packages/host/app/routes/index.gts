@@ -179,15 +179,20 @@ export default class Card extends Route {
           );
           throw new HostRouteResolutionError();
         }
-        if (dynamic?.kind === 'card') {
-          return this.store.get(dynamic.cardHref);
-        }
       }
       let cardUrl =
-        routed?.id ??
-        `${this.hostModeService.hostModeOrigin}/${normalizedPath}`;
-
-      return await this.store.get(cardUrl);
+        dynamic?.kind === 'card'
+          ? dynamic.cardHref
+          : (routed?.id ??
+            `${this.hostModeService.hostModeOrigin}/${normalizedPath}`);
+      let card = await this.store.get(cardUrl);
+      // A page that simulates host mode knows its site by the realm of the
+      // card it shows, which its links are followed within. A visitor who
+      // isn't signed in knows no realm until it is looked up.
+      if (this.hostModeService.simulatingHostMode) {
+        await this.realm.findRealmURLOf(cardUrl);
+      }
+      return card;
     }
 
     let { operatorModeState, cardPath } = params;
