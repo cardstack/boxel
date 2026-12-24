@@ -16,7 +16,7 @@
     "longDescription": "Teaches the model which of Boxel's connector tools does what, how the realm.* script calls the other Boxel skills show become tool calls, and what to do after a write. Add the connector itself by its URL. Install the boxel-skills plugin alongside it for card authoring, theming and catalog listings.",
     "developerName": "Cardstack",
     "category": "Developer Tools",
-    "capabilities": ["Interactive", "Read"],
+    "capabilities": ["Interactive", "Read", "Write"],
     "defaultPrompt": [
       "What Boxel workspaces do I have?",
       "Find the cards in my Boxel workspace that match what I describe"

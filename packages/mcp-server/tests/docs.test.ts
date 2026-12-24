@@ -472,6 +472,29 @@ test('the boxel-mcp skill names only tools the server serves', () => {
   }
 });
 
+// `pnpm build:plugin` writes the map; this fails when a tool lacks what the
+// map needs, or the map wasn't regenerated after a tool or runner call was added.
+test('the runner map covers every tool and every runner call it replaces', () => {
+  let map = readFileSync(
+    join(OWN_SKILLS_DIR, 'boxel-mcp/references/runner-map.md'),
+    'utf8',
+  );
+  for (let tool of MCP_TOOLS) {
+    let name = tool.definition.name;
+    assert.ok(tool.differs, `${name} has a \`differs\``);
+    assert.ok(map.includes(`| \`${name}\``), `the map names ${name}`);
+    for (let call of tool.replaces ?? []) {
+      assert.match(
+        map,
+        new RegExp(
+          `\\| \`realm\\.${call.replace('.', '\\.')}\`\\s*\\| \`${name}\``,
+        ),
+        `the map has realm.${call} → ${name}`,
+      );
+    }
+  }
+});
+
 test('every tool that writes points to topic boxel-mcp', () => {
   for (let tool of MCP_TOOLS) {
     if (tool.definition.annotations?.readOnlyHint !== true) {

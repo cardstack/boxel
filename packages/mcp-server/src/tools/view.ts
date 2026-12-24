@@ -59,7 +59,8 @@ export const viewTool: McpTool = {
   replaces: ['capture'],
   differs:
     'Draws one card or file in the `isolated`, `embedded` or `fitted` format and answers the picture itself. ' +
-    `\`viewport\` sets the window (${VIEW_DEFAULT_VIEWPORT.width}x${VIEW_DEFAULT_VIEWPORT.height} by default). ` +
+    `\`viewport\` sets the window (${VIEW_DEFAULT_VIEWPORT.width}x${VIEW_DEFAULT_VIEWPORT.height} by default), or for \`fitted\` the box (${VIEW_DEFAULT_FITTED_BOX.width}x${VIEW_DEFAULT_FITTED_BOX.height} by default). ` +
+    "`realm.capture`'s `fullPage` and `target` options have no equivalent here. " +
     "There is no limit of 3 a run, but each view takes from the connection's capture rate limit.",
   definition: {
     name: VIEW_TOOL_NAME,

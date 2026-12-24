@@ -58,7 +58,7 @@ function runnerMap(tools: readonly McpTool[]): string {
     '',
     '# Runner calls and the connector tools that replace them',
     '',
-    'The other Boxel skills show work as `realm.*` calls in a `run-realm-code` script, which only the Boxel app runs. Through the connector, call the tool beside the runner call instead. A runner call missing here has no connector tool yet.',
+    'The other Boxel skills show work as `realm.*` calls in a `run-realm-code` script, which only the Boxel app runs. Through the connector, call the tool beside the runner call instead. For a runner call missing here, see "Runner calls with no tool" in SKILL.md.',
     '',
     '| Runner call | Connector tool | How it differs |',
     '| --- | --- | --- |',
@@ -103,7 +103,7 @@ function codexManifest(): Record<string, unknown> {
         'authoring, theming and catalog listings.',
       developerName: 'Cardstack',
       category: 'Developer Tools',
-      capabilities: ['Interactive', 'Read'],
+      capabilities: ['Interactive', 'Read', 'Write'],
       defaultPrompt: [
         'What Boxel workspaces do I have?',
         'Find the cards in my Boxel workspace that match what I describe',

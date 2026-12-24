@@ -49,6 +49,13 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 | Return a value to see it                           | Each tool call answers its own result; nothing carries over between calls but what you pass in.                                                                                                                        |
 | Work in the one workspace the app hands the script | Name the workspace or the URL in each call. `boxel_list_workspaces` lists the ones you can open, and whether you may write there.                                                                                      |
 
+### Runner calls with no tool
+
+- `realm.fs.copy`: for a text file, `fetch` it, then write it with `boxel_create_files`, unless the read was `truncated`.
+- `realm.operations.invokeBatchOperation`: nothing runs several operations all or nothing. `boxel_invoke_operation` runs one at a time; plain field changes to many cards can go in one `boxel_update_cards` call.
+- `realm.index.*`: no tool reindexes. Tell the user when a card needs indexing again.
+- `realm.ui.*`, `room.*` and `realm.ask`: these act on the Boxel app. Skip them, or ask the user in the chat.
+
 ## Writing
 
 - A write is saved when its call returns, and answers `saved` apart from `checks`, how indexing went. Never send a saved write again.
@@ -57,7 +64,7 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 - Create cards of types that exist with `boxel_create_cards`, all in one call. Use `boxel_create_files` for `.gts` and other files, or when a new card type and its cards must be saved together.
 - Read `boxel_card_schema` for a card's type first and send only the fields it lists: an attribute the type doesn't declare is dropped without an error.
 - Create every new file of a change in one `boxel_create_files` call, put every change to one file in one `boxel_edit_file` call, and update many cards in one `boxel_update_cards` call. The skills show scripts that loop over writes; here, batch them.
-- A `.gts` change reindexes every card of that type, so its check takes longer, and errors can appear on cards you didn't touch.
+- A `.gts` change reindexes everything that depends on it: cards of that type, types that extend or use it, and their cards. Its check takes longer, and errors can appear on cards you didn't touch.
 - On `version-conflict`, re-read the cards in `stale`, reconcile your change with what they hold now, and send it again with their new `contentVersion`.
 - `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing; files `boxel_create_files` autofix changed come back in `fixed` as saved, so edit from that text.
 - A card `.json` is stored as the realm formats it, not as you sent it. Read it back before editing it.
