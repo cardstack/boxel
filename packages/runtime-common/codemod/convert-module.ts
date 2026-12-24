@@ -43,6 +43,9 @@ export type LeftField = ComputedFieldAt &
     // it, but `bxl.with` takes a BXL one while the class is being defined,
     // which can be before its module has run.
     | { why: 'import-cycle'; modules: string[] }
+    // The formula needs helpers added to these modules, which are in realms
+    // that can't be written.
+    | { why: 'realm-not-writable'; modules: string[] }
     // The rewritten module doesn't hold the formula the translator gave, or a
     // helper it adds.
     | { why: 'read-back-failed' }
@@ -75,8 +78,11 @@ export interface ModuleConversion {
 // express as a BXL formula, and each JavaScript helper those formulas need as
 // an exported BXL helper beside it. Gives a conversion for each module passed
 // in, then one for each other module that needs a helper added, which can be
-// in another realm. A module that `translator` can't look up is never one of
-// them: a body that calls a function there stays JavaScript.
+// in another realm that `canWrite` holds for.
+//
+// `translator` has to look up every module it can read, whether or not its
+// realm can be written. An import cycle through one it can't look up goes
+// unseen, and the converted card may then fail to load.
 //
 // It changes nothing else but the imports that needs, and a JavaScript helper
 // that only what it replaced used, which goes unless the module exports it. A
@@ -95,8 +101,10 @@ export async function convertModules(
     'translateComputeVia' | 'moduleAt' | 'specifierOf' | 'loads'
   >,
   realmOf: (moduleURL: string) => string,
+  canWrite: (realm: string) => boolean,
 ): Promise<ModuleConversion[]> {
   let sources = new Map(modules.map((module) => [module.ir.moduleURL, module]));
+  let given = new Set(sources.keys());
   let left = new Map<string, LeftField[]>();
   let leave = (url: string, field: LeftField) =>
     left.set(url, [...(left.get(url) ?? []), field]);
@@ -119,6 +127,18 @@ export async function convertModules(
       }
       let helpers = Object.values(result.helpers);
       let others = modulesOf(helpers).filter((other) => other !== url);
+      let formula = result.formula.source;
+      let field = { module: url, at, formula, helpers };
+      let unwritable = others.filter(
+        (other) =>
+          !given.has(other) &&
+          !canWrite(realmOf(other)) &&
+          missingHelpers(translator.moduleAt(other).ir, [field]).length > 0,
+      );
+      if (unwritable.length > 0) {
+        leave(url, { ...at, why: 'realm-not-writable', modules: unwritable });
+        continue;
+      }
       let cyclic: string[] = [];
       for (let other of others) {
         if (await translator.loads(other, url)) {
@@ -134,8 +154,7 @@ export async function convertModules(
           sources.set(other, translator.moduleAt(other));
         }
       }
-      let formula = result.formula.source;
-      translated.push({ module: url, at, formula, helpers });
+      translated.push(field);
     }
   }
 
@@ -181,7 +200,6 @@ export async function convertModules(
     }
   }
   let written = translated.filter(isWritten);
-  let given = new Set(modules.map(({ ir }) => ir.moduleURL));
   return [...sources]
     .filter(([url]) => given.has(url) || rewritten.has(url))
     .map(([url, { ir, source }]) => {
@@ -320,7 +338,18 @@ async function rewrite(
   let bodies = converted.map(({ at }) => at.span);
   let uses = new NameUses(program, templates);
   let statements = program.node.body;
-  let replaced = replacedFunctions(ir, statements, uses, bodies);
+  let translated = new Set(helpers.map((helper) => helper.function));
+  let replaced = replacedFunctions(
+    ir,
+    statements,
+    uses,
+    bodies,
+    // With no helper to take them, its comments would be lost.
+    (name, statement) =>
+      translated.has(name) ||
+      commentsIn(source, comments, statementLines(source, comments, statement))
+        .length === 0,
+  );
   let gone = [...bodies, ...[...replaced.values()].map(spanOf)];
   let declarations = statements.filter(
     (statement) => statement.type === 'ImportDeclaration',
@@ -447,18 +476,21 @@ const BLANK_LAST_LINES = /(\r?\n)(?:[ \t]*\r?\n)+$/;
 // The functions at the top level of the module that go with the bodies being
 // replaced, by name: each one that a body calls, directly or through another,
 // and that nothing left in the module uses. An exported one always stays,
-// since no module can tell who imports it.
+// since no module can tell who imports it, and so does one that `canGo` is
+// false for.
 function replacedFunctions(
   ir: ModuleIR,
   statements: t.Statement[],
   uses: NameUses,
   bodies: Span[],
+  canGo: (name: string, statement: t.Statement) => boolean,
 ): Map<string, t.Statement> {
   let candidates = new Map<string, t.Statement>();
   for (let statement of statements) {
     let name = functionDeclaredBy(statement);
     if (
       name !== undefined &&
+      canGo(name, statement) &&
       !ir.exports.some((entry) => 'local' in entry && entry.local === name)
     ) {
       candidates.set(name, statement);
@@ -561,7 +593,7 @@ function helperEdits({
   );
   let gone = new Set(replaced.keys());
   let edits: Edit[] = [];
-  let moves: { statement: t.Statement; text: string[]; above: t.Statement }[] =
+  let moves: { statement: t.Statement; text: string; above: t.Statement }[] =
     [];
   let places = [...all.values()].map((helper) => {
     let { name } = helper.defined;
@@ -574,22 +606,27 @@ function helperEdits({
     let above = user && user.start! < from.start! ? user : undefined;
     if (!isAdded.has(name)) {
       if (above) {
-        let { start, end } = spanOf(from);
-        moves.push({
-          statement: from,
-          text: [source.slice(start, end)],
-          above,
-        });
+        let start = lineStartAbove(source, comments, from);
+        let end = pastTrailingComment(source, from.end!);
+        moves.push({ statement: from, text: source.slice(start, end), above });
       }
       continue;
     }
     let literal = `export const ${name} = ${jq}\`${helper.source}\`;`;
     if (gone.delete(helper.function)) {
-      let text = [...commentsIn(source, comments, spanOf(from)), literal];
+      let start = lineStartAbove(source, comments, from);
+      let end = pastTrailingComment(source, from.end!);
+      let text =
+        withoutDirectives(source, comments, { start, end: from.start! }) +
+        [...commentsIn(source, comments, spanOf(from)), literal].join(newline) +
+        withoutDirectives(source, comments, {
+          start: from.end!,
+          end,
+        }).trimEnd();
       if (above) {
         moves.push({ statement: from, text, above });
       } else {
-        edits.push({ span: spanOf(from), text: text.join(newline) });
+        edits.push({ span: { start, end }, text });
       }
     } else if (above) {
       let at = lineStartAbove(source, comments, above);
@@ -609,36 +646,31 @@ function helperEdits({
   // A function that goes with no helper in its place was called only where
   // JavaScript ignores the result.
   for (let name of gone) {
-    edits.push({ span: statementLines(replaced.get(name)!), text: '' });
+    let span = statementLines(source, comments, replaced.get(name)!);
+    edits.push({ span, text: '' });
   }
   for (let { statement, text, above } of moves) {
-    let { start, end } = statementLines(statement);
     let at = lineStartAbove(source, comments, above);
-    // With the comments above it and the one after it on its line.
-    let lead = source.slice(start, statement.start!);
-    let trail = source.slice(
-      statement.end!,
-      pastTrailingComment(source, statement.end!),
-    );
     edits.push(
-      { span: { start, end }, text: '' },
-      {
-        span: { start: at, end: at },
-        text: lead + text.join(newline) + trail + newline + newline,
-      },
+      { span: statementLines(source, comments, statement), text: '' },
+      { span: { start: at, end: at }, text: text + newline + newline },
     );
   }
   return edits;
+}
 
-  // A statement with its comments, its line break and the blank lines after.
-  function statementLines(statement: t.Statement): Span {
-    let end = pastTrailingComment(source, statement.end!);
-    let blank = /^(?:[ \t]*\r?\n)+/.exec(source.slice(end));
-    return {
-      start: lineStartAbove(source, comments, statement),
-      end: end + (blank?.[0].length ?? 0),
-    };
-  }
+// A statement with its comments, its line break and the blank lines after.
+function statementLines(
+  source: string,
+  comments: t.Comment[],
+  statement: t.Statement,
+): Span {
+  let end = pastTrailingComment(source, statement.end!);
+  let blank = /^(?:[ \t]*\r?\n)+/.exec(source.slice(end));
+  return {
+    start: lineStartAbove(source, comments, statement),
+    end: end + (blank?.[0].length ?? 0),
+  };
 }
 
 // Where the lines of a statement start, with the comments right above it. A
@@ -739,6 +771,26 @@ function commentsIn(
     .map(({ start, end }) => source.slice(start!, end!));
 }
 
+// The text of a span, less the comments in it that are directives to a tool.
+function withoutDirectives(
+  source: string,
+  comments: t.Comment[],
+  { start: from, end: to }: Span,
+): string {
+  let directives = comments.filter(
+    ({ start, end, value }) =>
+      from <= start! && end! <= to && TOOL_DIRECTIVE.test(value),
+  );
+  return applyEdits(
+    source.slice(from, to),
+    directives.map((comment) => {
+      let span = { start: comment.start!, end: comment.end! };
+      let { start, end } = wholeLines(source, span);
+      return { span: { start: start - from, end: end - from }, text: '' };
+    }),
+  );
+}
+
 // Puts `call` in place of a body, after the comments the body holds: on the
 // same line when each is a block on one line, and otherwise on lines of their
 // own.
@@ -772,40 +824,56 @@ function replaceBody(
   };
 }
 
-// Where a module uses each name, by spelling alone and types included, so a
-// name that is shadowed somewhere counts as used there. An import is not a use.
+// Where a module uses each name, types included. An import is not a use.
 class NameUses {
+  // By spelling alone.
   #offsets = new Map<string, number[]>();
+  // The ones in types, whose references the scope doesn't track.
+  #inTypes = new Map<string, number[]>();
+  #bindings: NodePath<t.Program>['scope']['bindings'];
   #templates: string;
 
   constructor(program: NodePath<t.Program>, templates: string) {
+    this.#bindings = program.scope.bindings;
     program.traverse({
       ImportDeclaration(path) {
         path.skip();
       },
-      Identifier: ({ node, key, parent }) => {
+      Identifier: (path) => {
+        let { node, key, parent } = path;
         let isPropertyName =
           (key === 'property' || key === 'key') &&
           !(parent as { computed?: boolean }).computed;
         if (isPropertyName || key === 'exported') {
           return;
         }
-        let offsets = this.#offsets.get(node.name) ?? [];
-        offsets.push(node.start!);
-        this.#offsets.set(node.name, offsets);
+        let isInType = path.findParent(
+          (parent) =>
+            parent.isTSType() || parent.isTSExpressionWithTypeArguments(),
+        );
+        for (let found of [
+          this.#offsets,
+          ...(isInType ? [this.#inTypes] : []),
+        ]) {
+          found.set(node.name, [...(found.get(node.name) ?? []), node.start!]);
+        }
       },
     });
     this.#templates = templates;
   }
 
+  // Whether the span uses what the module declares or imports by the name. A
+  // variable of its own by that name is something else.
   isUsedIn(name: string, { start, end }: Span): boolean {
-    return (this.#offsets.get(name) ?? []).some(
-      (offset) => start <= offset && offset < end,
-    );
+    let references = this.#bindings[name]?.referencePaths ?? [];
+    return [
+      ...references.map(({ node }) => node.start!),
+      ...(this.#inTypes.get(name) ?? []),
+    ].some((offset) => start <= offset && offset < end);
   }
 
-  // Whether anything outside the spans uses the name. A template counts when
-  // the word is anywhere in it, text included.
+  // Whether anything outside the spans may use the name. One that is shadowed
+  // there counts, and so does the word anywhere in a template, text included.
   isUsed(name: string, outside: Span[]): boolean {
     return (
       (this.#offsets.get(name) ?? []).some(
@@ -816,7 +884,10 @@ class NameUses {
   }
 
   isUsedOnlyIn(name: string, spans: Span[]): boolean {
-    return this.#offsets.has(name) && !this.isUsed(name, spans);
+    return (
+      spans.some((span) => this.isUsedIn(name, span)) &&
+      !this.isUsed(name, spans)
+    );
   }
 }
 

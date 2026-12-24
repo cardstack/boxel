@@ -114,8 +114,8 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
   that BXL doesn't take in a name becomes `_`. The function keeps its name,
   because templates, other code and other realms may still call it. The prefix
   also keeps the helper clear of every jq keyword and BXL builtin. When the
-  module already has something else by that name, the helper is
-  `helper_<name>_2`, and so on.
+  module already has something else by that name, a class expression's own name
+  included, the helper is `helper_<name>_2`, and so on.
 - **A BXL helper the module already exports under that name is used,** when it
   is exactly what the function translates to. A realm converted earlier
   therefore serves the realms that import it. One that differs, such as a

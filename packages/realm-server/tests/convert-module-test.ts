@@ -32,19 +32,21 @@ async function translatorOver(others: Modules) {
     modules.set(url, await moduleOf(other, url));
   }
   return new HelperTranslator(async (specifier, from) =>
-    /^(\.|https:)/.test(specifier)
+    /^([./]|https:)/.test(specifier)
       ? modules.get(new URL(specifier, from).href)
       : undefined,
   );
 }
 
 const realmOf = (url: string) => new URL('.', url).href;
+const canWrite = () => true;
 
 async function convert(source: string, others: Modules = {}) {
   let [{ source: output, converted, left }, ...rest] = await convertModules(
     [await moduleOf(source)],
     await translatorOver({ [MODULE_URL]: source, ...others }),
     realmOf,
+    canWrite,
   );
   return { source: output, converted, left, others: rest };
 }
@@ -529,6 +531,7 @@ module(basename(import.meta.filename), function () {
         [await moduleOf(source)],
         translator,
         realmOf,
+        canWrite,
       );
       assert.strictEqual(result.source, source);
       assert.deepEqual(result.converted, []);
@@ -824,6 +827,7 @@ export class Sample extends CardDef {
       [await moduleOf(card)],
       await translatorOver(others),
       realmOf,
+      canWrite,
     );
     assert.deepEqual(
       first.map(({ moduleURL, realm, helpers, needs }) => ({
@@ -860,6 +864,7 @@ export class Sample extends CardDef {
       [await moduleOf(card)],
       await translatorOver(written),
       realmOf,
+      canWrite,
     );
     assert.strictEqual(second.source, first[0].source);
     assert.true(
@@ -1002,6 +1007,167 @@ export class Sample extends CardDef {
     }
   });
 
+  test("doesn't count a module's type-only exports as loading the card's", async function (assert) {
+    let source = `${HEAD}import { label } from './label';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return label(this.n); } });
+}
+`;
+    for (let line of [
+      "export { type Sample } from './card.gts';",
+      "import { Sample } from './card.gts';\nexport type { Sample };",
+      "import { Sample } from './card.gts';\nexport { type Sample };",
+    ]) {
+      let { left } = await convert(source, {
+        './label': `${line}\nexport const label = (n) => n + '!';\n`,
+      });
+      assert.deepEqual(left, [], line);
+    }
+  });
+
+  test("leaves a field that needs a helper added to a realm it can't write", async function (assert) {
+    let source = `${HEAD}import { twice } from 'https://other.example/math';
+import { half } from './half';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+  @field b = contains(StringField, { computeVia() { return half(this.n); } });
+}
+`;
+    let math = 'https://other.example/math';
+    let twice = 'export const twice = (n) => n * 2;\n';
+    // The other realm's module loads the card's through one of its own.
+    let half = `import { Theme } from 'https://other.example/theme';
+export const theme = () => Theme;
+export const half = (n) => n / 2;
+`;
+    let theme = `import { Sample } from '${MODULE_URL}';
+export const Theme = () => Sample;
+`;
+    let leftWith = async (mathSource: string) => {
+      let [{ left }] = await convertModules(
+        [await moduleOf(source)],
+        await translatorOver({
+          [MODULE_URL]: source,
+          [math]: mathSource,
+          './half': half,
+          'https://other.example/theme': theme,
+        }),
+        realmOf,
+        (realm) => realm === REALM,
+      );
+      return whyLeft(left, source);
+    };
+    let cycle = ['Sample.b', 'import-cycle', `${REALM}half`];
+    assert.deepEqual(await leftWith(twice), [
+      ['Sample.a', 'realm-not-writable', math],
+      cycle,
+    ]);
+    assert.deepEqual(
+      await leftWith(`${BXL}${twice}export const helper_twice = ${TWICE}\n`),
+      [cycle],
+      'a helper that is there already is used',
+    );
+  });
+
+  test("passes a helper that the card's own class name doesn't hide", async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}export const twice = (n) => n * 2;
+export const Sample = class helper_twice extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+};
+`,
+      to: `${HEAD}${BXL}export const twice = (n) => n * 2;
+export const helper_twice_2 = jq\`def helper_twice_2($n): js_mul($n; 2);\`;
+export const Sample = class helper_twice extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_twice_2 })(jq\`helper_twice_2(.n)\`) });
+};
+`,
+      inputs: [{ n: 4 }],
+    });
+  });
+
+  test('removes a directive with the function it is about, and nothing that only shares a name', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}import { rate } from './rate';
+
+// Kept for later.
+function total(n) { return n; }
+
+// Doubles.
+// @ts-expect-error untyped
+const twice = (n) => n * 2; // eslint-disable-line
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { const { total, rate } = this; return twice(total) + rate + half(total); } });
+}
+
+// eslint-disable-next-line
+const half = (n) => n / 2;
+`,
+      others: { './rate': 'export const rate = 1;\n' },
+      to: `${HEAD}import { rate } from './rate';
+${BXL}
+// Kept for later.
+function total(n) { return n; }
+
+// Doubles.
+export const helper_twice = ${TWICE}
+
+export const helper_half = jq\`def helper_half($n): js_div($n; 2);\`;
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_twice, helper_half })(jq\`.total as $total | .rate as $rate | js_add(js_add(helper_twice($total); $rate); helper_half($total))\`) });
+}
+`,
+      inputs: [{ total: 4, rate: 3 }],
+    });
+  });
+
+  test('keeps a function with comments when its helper is there already', async function (assert) {
+    let doc = '// Rounds as the tax office does.\n';
+    let twice = 'const twice = (n) => n * 2;\n';
+    let rest = `export const helper_twice = ${TWICE}
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+}
+`;
+    for (let [before, after] of [
+      [doc + twice, doc + twice],
+      [twice, ''],
+    ]) {
+      await convertsHelpers(assert, {
+        card: HEAD + BXL + before + rest,
+        to: (HEAD + BXL + after + rest).replace(
+          'computeVia() { return twice(this.n); }',
+          'computeVia: bxl.with({ helper_twice })(jq`helper_twice(.n)`)',
+        ),
+        inputs: [{ n: 4 }],
+      });
+    }
+  });
+
+  test('imports a helper by the URL of a module that a re-export names by path', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}import { twice } from 'https://other.example/r/m';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return twice(this.n); } });
+}
+`,
+      others: {
+        'https://other.example/r/m': "export { twice } from '/lib/y';\n",
+        'https://other.example/lib/y': `${BXL}export const twice = (n) => n * 2;
+export const helper_twice = ${TWICE}
+`,
+      },
+      to: `${HEAD}${BXL}import { helper_twice } from 'https://other.example/lib/y';
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_twice })(jq\`helper_twice(.n)\`) });
+}
+`,
+      inputs: [{ n: 4 }],
+    });
+  });
+
   test("leaves the callers of a helper that doesn't read back", async function (assert) {
     let card = `${HEAD}import { twice } from './math';
 export class Sample extends CardDef {
@@ -1025,6 +1191,7 @@ export class Sample extends CardDef {
       [await moduleOf(card), await moduleOf(math, `${REALM}math`)],
       translator,
       realmOf,
+      canWrite,
     );
     assert.strictEqual(results[1].source, math);
     assert.deepEqual(results[1].helpers, []);

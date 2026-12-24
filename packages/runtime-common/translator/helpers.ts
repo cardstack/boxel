@@ -395,11 +395,11 @@ interface HelperModule extends ModuleSource {
 // The specifier, for a module that imports another by `path`, of what that
 // other module imports by `specifier`.
 function joinSpecifiers(path: string, specifier: string): string {
+  if (/^[./]/.test(specifier) && URL.canParse(path)) {
+    return new URL(specifier, path).href;
+  }
   if (!specifier.startsWith('.')) {
     return specifier;
-  }
-  if (URL.canParse(path)) {
-    return new URL(specifier, path).href;
   }
   let joined = path.split('/').slice(0, -1);
   for (let segment of specifier.split('/')) {
@@ -496,11 +496,24 @@ async function readHelperModule({
       )
       .map(({ exported, source }) => [exported, source]),
   );
+  // Inside `class a extends b { … }`, `a` is the class whatever the module
+  // declares, so a helper by that name is out of reach there.
+  let classNames = new Set<string>();
+  program.traverse({
+    ClassExpression({ node }) {
+      if (node.id) {
+        classNames.add(node.id.name);
+      }
+    },
+  });
   let taken = new Set([
     ...Object.keys(bindings),
     ...ir.exports.map(({ exported }) => exported),
+    ...classNames,
   ]);
-  let unclaimed = new Set(written.keys());
+  let unclaimed = new Set(
+    [...written.keys()].filter((name) => !classNames.has(name)),
+  );
   let nextName = (local: string): string => {
     let name = helperName(local);
     for (let n = 2; taken.has(name) && !unclaimed.has(name); n++) {
@@ -527,7 +540,8 @@ async function readHelperModule({
 }
 
 // The specifiers of the modules that a compiled module loads. The compiler
-// drops an import whose names are only types, whether or not it says `type`.
+// drops an import whose names are only types, whether or not it says `type`,
+// and an `export … from` whose names all say it.
 function loadsOf(program: NodePath<t.Program>, templates: string): Set<string> {
   let isValue = (local: string) =>
     isInTemplates(local, templates) ||
@@ -538,7 +552,10 @@ function loadsOf(program: NodePath<t.Program>, templates: string): Set<string> {
             parent.isTSType() ||
             parent.isTSExpressionWithTypeArguments() ||
             parent.isTSInterfaceDeclaration() ||
-            parent.isTSTypeAliasDeclaration(),
+            parent.isTSTypeAliasDeclaration() ||
+            ((parent.isExportNamedDeclaration() ||
+              parent.isExportSpecifier()) &&
+              parent.node.exportKind === 'type'),
         ),
     );
   return new Set(
@@ -554,7 +571,13 @@ function loadsOf(program: NodePath<t.Program>, templates: string): Set<string> {
         statement.type === 'ExportNamedDeclaration' ||
         statement.type === 'ExportAllDeclaration'
       ) {
-        isLoaded = statement.exportKind !== 'type';
+        let specifiers = 'specifiers' in statement ? statement.specifiers : [];
+        isLoaded =
+          statement.exportKind !== 'type' &&
+          (specifiers.length === 0 ||
+            specifiers.some(
+              (s) => !(s.type === 'ExportSpecifier' && s.exportKind === 'type'),
+            ));
       }
       return isLoaded && 'source' in statement && statement.source
         ? [statement.source.value]

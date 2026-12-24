@@ -1108,14 +1108,22 @@ it writes is what the shadow measured. It reads and writes no files.
   class is being defined, so a helper below the card would fail to load.
 - **The JavaScript function stays** unless the module doesn't export it and
   nothing but converted code uses it; then the helper takes its place, comments
-  included. An exported function always stays, because no module can tell which
-  realms import it.
+  included, except a directive to a tool. One whose helper the module has
+  already goes too, unless it has comments, which would be lost. An exported
+  function always stays, because no module can tell which realms import it.
+- **Two modules can export the same helper name,** when each has a function of
+  that name. The codemod imports a helper from the module that declares it, so
+  nothing it writes breaks. A barrel that has `export *` from both does get a
+  type error, TS2308, though it still loads. Rename one of the functions before
+  converting, or name the barrel's exports.
 - **A helper's module can be another module, or in another realm.** The result
   has a conversion for every module passed in and for every other module that
   needs a helper added. `realm` is what the caller's `realmOf` gave, and
-  `needs` lists the modules to write before this one. A caller that can't write
-  a realm leaves its modules out of the translator's lookup, and the bodies
-  that call them stay JavaScript.
+  `needs` lists the modules to write before this one. A realm that the caller's
+  `canWrite` is false for gets no helpers, though those it has already are used.
+  The translator's lookup still has to give that realm's modules, as it does
+  every module it can read: an import cycle through a module it can't give goes
+  unseen, and the converted card may then fail to load.
 - **It imports a helper from the module that declares it,** never through a
   re-export, since `export { fmt } from './text'` doesn't pass `helper_fmt` on.
   The specifier joins the ones the author wrote along the way.
@@ -1132,8 +1140,10 @@ it writes is what the shadow measured. It reads and writes no files.
   convert. It doesn't run a formatter.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
-  `import-cycle`; `read-back-failed`; `module-unchanged`; or
-  `helpers-unwritten`, for a field whose helper's module failed its read-back.
+  `realm-not-writable`, for a field that needs a helper added to a realm
+  `canWrite` is false for; `import-cycle`; `read-back-failed`;
+  `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
+  failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
   back,** directly or through others. A JavaScript helper is only called later,
   so the cycle did no harm, but when the helper's module loads first the card's
@@ -1144,9 +1154,11 @@ it writes is what the shadow measured. It reads and writes no files.
   isn't, it returns the authored source: that field is `read-back-failed` and
   the others it would have converted are `module-unchanged`. A
   `read-back-failed` is a bug in the codemod or the parser, never in the card.
-- **A second run changes nothing,** since a converted field is no longer a
-  `js-compute` marker. A `HelperTranslator` keeps the modules it reads, so use
-  a new one after writing a module.
+- **A second run converts nothing more,** since a converted field is no longer
+  a `js-compute` marker. The exception is an `import-cycle` field: a conversion
+  can remove the import that made the cycle, and the next run then converts it.
+  A `HelperTranslator` keeps the modules it reads, so use a new one after
+  writing a module.
 
 Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
 them compiles and loads a module before and after conversion, as the browser
