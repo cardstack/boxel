@@ -23,6 +23,7 @@ import {
   type ResolvedField,
   type Target,
 } from './class-graph.ts';
+import { holdsOneDef } from './definition-markers.ts';
 import { contains, isDefinition, isUnread } from './reasons.ts';
 import type {
   ComputedField,
@@ -248,7 +249,9 @@ export class FormulaResolver {
       if (helper.exported !== helper.defName) {
         misnamed = true;
         reasons.push({
-          code: 'helper-name-mismatch',
+          code: holdsOneDef(helper)
+            ? 'helper-name-mismatch'
+            : 'helper-not-one-def',
           ir: declaring,
           span: helper.span,
         });

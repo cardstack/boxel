@@ -6,6 +6,8 @@ scope:
   - packages/runtime-common/definition-resolver/**
   - packages/runtime-common/translator/reasons.ts
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
+  - packages/eslint-plugin-boxel/lib/utils/bxl-string-form.js
+  - packages/eslint-plugin-boxel/lib/utils/helper-names.js
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts

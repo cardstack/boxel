@@ -25,7 +25,12 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `unknown-serializer`, `bxl-syntax`, `with-key-mismatch`, `unknown-helper`, `recursive-helper` or the codes that start with `helper-` or `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `bxl-syntax`, `unknown-helper`, `recursive-helper`, `helper-not-one-def`, `helper-shadows-builtin` or the codes that start with `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+
+Two codes depend on where lint runs or on what it can fix:
+
+- `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
+- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
 
 ## How to read an entry
 
@@ -547,7 +552,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
+**Fix:** from stage 2 on, `run-realm-code` and `boxel file lint --fix` fix most of these when they save, and so does **Format with Boxel** in code mode. By hand, change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
 
 ### `bxl-interpolation`
 
