@@ -444,6 +444,67 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a definition holds its formulas and the helpers they reach, whose module is a dep', async function (assert) {
+    let sources: Record<string, string> = {
+      [`${clinic}money.gts`]: `
+        import { fx, jq } from "@cardstack/bxl";
+        export const half = jq\`def half(x): x / 2;\`;
+        export const netOf = fx\`def netOf(amount; pct): amount - half(amount * pct / 100);\`;
+      `,
+      [`${clinic}invoice.gts`]: `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import NumberField from "@cardstack/base/number";
+        import { bxl } from "@cardstack/bxl";
+        import { half, netOf } from "./money";
+        export class Invoice extends CardDef {
+          @field subtotal = contains(NumberField);
+          @field net = contains(NumberField, {
+            computeVia: bxl.with({ half, netOf })\`netOf(Subtotal; 10)\`,
+          });
+        }
+      `,
+    };
+    onFetch = async (url) =>
+      sources[url]
+        ? new Response(sources[url], {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let built = await nodeDefinitions.build([`${clinic}invoice.gts`]);
+    assert.strictEqual(built.errors, 0, 'no errors');
+    assert.strictEqual(built.failed, 0, 'no failures');
+
+    let row = await nodeRow(`${clinic}invoice.gts`);
+    let invoice = definitionIn(row, 'Invoice')!
+      .definition as ResolvedDefinition;
+    assert.deepEqual(invoice.translation, { status: 'authored' });
+    let { computed } = invoice.fieldDefs[invoice.fields.net];
+    assert.deepEqual(computed, {
+      mode: 'tag',
+      source: 'netOf(Subtotal; 10)',
+      with: { half: 'half', netOf: 'netOf' },
+      reads: ['subtotal'],
+    });
+    assert.deepEqual(invoice.helpers, {
+      half: {
+        defined: { module: rri(`${clinic}money`), name: 'half' },
+        mode: 'jq',
+        source: 'def half(x): x / 2;',
+        calls: [],
+      },
+      netOf: {
+        defined: { module: rri(`${clinic}money`), name: 'netOf' },
+        mode: 'fx',
+        source: 'def netOf(amount; pct): amount - half(amount * pct / 100);',
+        calls: ['half'],
+      },
+    });
+    assert.true(
+      row!.deps.includes(`${clinic}money`),
+      'the module that declares the helpers is a dep',
+    );
+  });
+
   test('a module that does not exist stores nothing', async function (assert) {
     let built = await nodeDefinitions.build([`${clinic}nowhere.gts`]);
     assert.deepEqual(built, { entries: 0, errors: 0, failed: 0 });
