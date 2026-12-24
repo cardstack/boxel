@@ -64,10 +64,14 @@ const deserializedData = initSharedState(
   'deserializedData',
   () => new WeakMap<BaseDef, Map<string, any>>(),
 );
-// Cache for resolved field configurations per instance/field
+// Cache for resolved field configurations per instance/field. Keyed by the field
+// itself, not its name: the fields inside a card's contained fields resolve
+// against that same card, and may share a name with one of its own fields. The
+// inner map is weak because `getField` builds a new `Field` on every lookup of a
+// polymorphic field.
 const fieldConfigurationCache = initSharedState(
   'fieldConfigurationCache',
-  () => new WeakMap<BaseDef, Map<string, FieldConfiguration | undefined>>(),
+  () => new WeakMap<BaseDef, WeakMap<Field, FieldConfiguration | undefined>>(),
 );
 const fieldDescriptions = initSharedState(
   'fieldDescriptions',
@@ -384,10 +388,10 @@ export function resolveFieldConfiguration(
 
   let cacheForInstance = fieldConfigurationCache.get(instance);
   if (!cacheForInstance) {
-    cacheForInstance = new Map();
+    cacheForInstance = new WeakMap();
     fieldConfigurationCache.set(instance, cacheForInstance);
   }
-  let cached = cacheForInstance.get(field.name);
+  let cached = cacheForInstance.get(field);
   if (cached !== undefined) {
     return cached;
   }
@@ -419,7 +423,7 @@ export function resolveFieldConfiguration(
     fromFieldUsage,
   );
   // Cache result for this tick; will be invalidated on notifyCardTracking
-  cacheForInstance.set(field.name, merged);
+  cacheForInstance.set(field, merged);
   return merged;
 }
 
