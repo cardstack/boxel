@@ -42,12 +42,15 @@ class QuarterFieldEdit extends Component<typeof QuarterField> {
     return String(this.year);
   }
 
+  // A stored year outside the listed years is still offered, so it shows.
   get yearOptions(): SelectOption[] {
     const currentYear = nowDate().getFullYear();
-    return Array.from({ length: 10 }, (_, i) => {
-      let year = String(currentYear - 4 + i);
-      return { value: year, label: year };
-    });
+    let years = Array.from({ length: 10 }, (_, i) => currentYear - 4 + i);
+    if (!years.includes(this.year)) {
+      years.push(this.year);
+      years.sort((a, b) => a - b);
+    }
+    return years.map((year) => ({ value: String(year), label: String(year) }));
   }
 
   @action
