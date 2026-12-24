@@ -112,7 +112,7 @@ their defaults:
 - **Charge before allocating.** A builtin whose output can dwarf its inputs
   (`*` on strings, `split`, `explode`, `REPT`, `ROMAN`, the padded radix
   conversions, writes past an array's end, `js_join`, `js_split`,
-  `js_pad_start`, `js_replace`) calls
+  `js_spread`, `js_flat`, `js_pad_start`, `js_replace`) calls
   `chargeAllocation` with the output's size before it builds it. Charging
   after would let one call allocate gigabytes and crash the process before
   the check runs. `chargeCreated` checks values the evaluator produced, by
@@ -838,14 +838,17 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
 `js_le/2`, `js_eq/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
-`js_min/2`, `js_index/2`, `js_join/2`, `js_length/1`, and the methods in its
+`js_min/2`, `js_index/2`, `js_join/2`, `js_length/1`, `js_spread/1`,
+`js_flat/2`, `js_sort/1,3`, and the methods in its
 `METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
-`js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_starts_with/2,3`,
-`js_ends_with/2,3`, `js_pad_start/2,3` and `js_replace/3`. They reproduce JavaScript's
+`js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_index_of/2,3`,
+`js_starts_with/2,3`, `js_ends_with/2,3`, `js_pad_start/2,3` and
+`js_replace/3`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
 and `min`, `v[n]` on a string, array or object, an array's
-`join(separator)`, `.length`, and the string methods they are named for,
+`join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
+and the string methods they are named for,
 coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
@@ -884,14 +887,23 @@ to call them.
   `null`: `js_slice(v; 0; null)` is empty, as `v.slice(0, null)` is. So the
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
-- **`js_slice` and `js_includes` take a string or an array,** because the
-  translator doesn't know a value's type. `js_includes` refuses to look for an
-  object in an array that holds one, which JavaScript does by identity.
+- **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
+  because the translator doesn't know a value's type. `js_includes` and
+  `js_index_of` refuse to look for an object in an array that holds one, which
+  JavaScript does by identity.
   `js_length` of an object is its own `length` field.
+- **`js_sort(list; keys; order)` takes a comparator apart.** `keys` holds a
+  list of keys for each element, and `order` says how each key compares,
+  written as the comparator would be over `a` and `b`, such as
+  `"b - a || a.localeCompare(b)"`. Only the orders in `KEY_ORDERS` exist; the
+  string is a name, never evaluated. `localeCompare` uses a pinned `en-US` collator, so a
+  sort gives the same order in the indexer and every browser, and it charges
+  work for each comparison, since collation is far slower than `<`.
 - **A builtin that reads less than all of an argument has a case in
   `analysis/reads.ts`.** Any other is taken to read its arguments whole, and a
   list of cards read whole taints the field when their type has a query field.
-  `js_length`, `js_slice` and `js_includes` have one.
+  `js_length`, `js_slice`, `js_includes`, `js_index_of`, `js_spread`,
+  `js_flat` and `js_sort` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
   `String()` or `join` on them, so the Date refusal reaches a Date nested in
   an array. `String([date])` would quietly give the host-zone string, and a coverage
@@ -984,6 +996,9 @@ it writes is what the shadow measured. It reads and writes no files.
   included, except a directive to a tool. One whose helper the module has
   already goes too, unless it has comments, which would be lost. An exported
   function always stays, because no module can tell which realms import it.
+- **A `sort` comparator gets no helper,** because the formula holds the keys it
+  compares. Helpers that a key calls are exported as any other is, and the
+  comparator itself goes or stays by the rule above.
 - **A function that stays and its helper are two copies.** A comment above the
   helper names the function and says to change both together. Fields already
   converted don't follow a later edit to the function alone, and the next run

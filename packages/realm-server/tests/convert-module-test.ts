@@ -713,6 +713,46 @@ export class Third extends CardDef {
     });
   });
 
+  test('writes no helper for a comparator, only for what its keys call', async function (assert) {
+    let sorts = `export const rankOf = (p) => p.rank ?? 9;
+export const byRank = (a, b) => rankOf(a) - rankOf(b);
+`;
+    let source = cardWith(
+      `import { byRank } from './sorts';
+const byName = (a, b) => a.name.localeCompare(b.name);
+`,
+      'computeVia() { return [...this.items].sort(byRank)[0].name + [...this.items].sort(byName)[0].name; }',
+    );
+    let result = await convert(source, { './sorts': sorts });
+    assert.deepEqual(result.left, []);
+    assert.strictEqual(
+      result.source,
+      cardWith(
+        `import { helper_rankOf } from './sorts';
+import { bxl, jq } from '@cardstack/bxl';`,
+        `computeVia: bxl.with({ helper_rankOf })(jq\`${result.converted[0].formula}\`)`,
+      ),
+    );
+    let [other] = result.others;
+    assert.strictEqual(
+      other.source,
+      `import { jq } from '@cardstack/bxl';
+
+${sorts.replace(
+  '\n',
+  `
+// The BXL form of rankOf, for computed fields. Change both together.
+export const helper_rankOf = jq\`def helper_rankOf($p): if $p.rank == null then 9 else $p.rank end;\`;
+`,
+)}`,
+    );
+    let card = { items: [{ name: 'b', rank: 1 }, { name: 'a' }] };
+    assert.deepEqual(
+      await valuesOf(result.source, card, { './sorts': other.source }),
+      await valuesOf(source, card, { './sorts': sorts }),
+    );
+  });
+
   test('keeps a function that a body left as JavaScript calls', async function (assert) {
     let source = `${HEAD}const twice = (n) => n * 2;
 export class Sample extends CardDef {

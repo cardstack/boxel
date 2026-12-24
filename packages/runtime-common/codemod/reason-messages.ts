@@ -144,7 +144,7 @@ const TRANSLATOR_MESSAGES: Record<
   'reads-random':
     'This code reads a random value, so the field would change each time its card is indexed. Set a stored field when the card is created, and read that.',
   'array-literal':
-    "This code builds a list in a way the codemod can't translate, such as with a spread or a gap. Build the list in a BXL formula: `[.first, .rest[]]`.",
+    'This code builds a list with a gap in it, as in `[a, , b]`. Build the list in a BXL formula, with `null` in place of the gap: `[.first, null, .last]`.',
   'object-literal':
     'This code builds an object. If the field holds a compound value, write ``bxl(jq`{ low: .a, high: .b }`, { as: RangeField })``, where `as` names its class.',
   'regex-literal':
@@ -165,12 +165,14 @@ const TRANSLATOR_MESSAGES: Record<
     "This code defines a function inside the computed field. Write the function's steps in the formula, or make it a BXL helper.",
   'callback-reference':
     "This code passes a list method a function the codemod can't read. Write out what the function does in a BXL formula, as in ``bxl(jq`[.lines[] | select(.done)]`)``.",
+  comparator:
+    "This code sorts a list with a comparator the codemod can't translate. Sort it in a BXL formula with `sort_by`, as in ``bxl(jq`.lines | sort_by(.price)`)``, and add `| reverse` to put the largest first.",
   'reduce-without-initial-value':
     'This code calls `reduce` with no starting value, which fails on an empty list. Pass one, as in `reduce((sum, n) => sum + n, 0)`.',
   'nullable-separator':
     "This code joins a list with a separator that may be empty. JavaScript joins with a comma when it is undefined, and with the text `null` when it is null. If the code can treat the two alike, give it a fallback, as in `join(separator ?? ',')`.",
   mutation:
-    "This code changes a variable, a property or a list in a way the codemod can't translate. A formula can't change a value: build the new one with `map` or `reduce`.",
+    "This code changes a variable, a property or a list in a way the codemod can't translate. A formula can't change a value: build the new one with `map`, `reduce` or `sort_by`.",
   loop: "This code has a loop the codemod can't translate. Go over the list in a BXL formula with `map`, `select` or `reduce`.",
   'try-catch':
     "This code uses `try` in a way the codemod can't translate. In a formula, put `?` after the part that can fail, and give a default with `//`, as in `(.raw | tonumber?) // 0`.",

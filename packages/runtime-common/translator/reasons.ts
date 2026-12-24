@@ -18,7 +18,7 @@ export const TRANSLATOR_REASONS = {
   'builtin-property':
     'A JavaScript builtin property such as `constructor` is read from a value.',
   'method-call':
-    'A method the translator does not map is called on a value, such as `toFixed` or `find`.',
+    'A method the translator does not map is called on a value, such as `toFixed` or `findIndex`.',
   'helper-call':
     'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
   'recursive-helper': 'A helper calls itself, directly or through others.',
@@ -38,7 +38,7 @@ export const TRANSLATOR_REASONS = {
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
-  'array-literal': 'An array literal has a spread or a hole.',
+  'array-literal': 'An array literal has a hole.',
   'object-literal': 'The body builds an object.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
@@ -47,20 +47,22 @@ export const TRANSLATOR_REASONS = {
   'equality-without-literal':
     '`===`, `!==` or a `switch` case compares two non-literals, either of which may be an object, which JavaScript compares by identity.',
   'strict-nullish-equality':
-    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
+    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` or `indexOf` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
   'new-expression': 'The body constructs an object with `new`.',
   callback:
-    'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
+    'The body defines a function other than an inline callback of a list method the translator maps, such as a nested helper.',
   'callback-reference':
-    '`map`, `filter` or `reduce` is passed a function that is neither written inline nor a helper the translator can read.',
+    'A list method such as `map` or `find` is passed a function that is neither written inline nor a helper the translator can read.',
+  comparator:
+    '`sort` is given a comparator other than a plain comparison of the same thing from each element: `a.n - b.n`, `a.name.localeCompare(b.name)`, or `<` and `>` giving a negative number, a positive one and `0`, joined with `||`.',
   'reduce-without-initial-value':
     '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
   'nullable-separator':
     "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
-    "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
+    "The body assigns to a variable or property, increments or decrements, deletes, declares a `var` inside a block, which assigns to the function's `var` of that name, or sorts in place a list it didn't just build; `[...list].sort()` translates.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
   'try-catch':
     'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',

@@ -250,6 +250,8 @@ export class HelperTranslator {
         return helper;
       },
       binds: (name) => module.bindings.has(name),
+      enclosing: (helper) =>
+        this.#enclosing(this.#modules.get(helper.module)!, missing),
     };
   }
 

@@ -662,7 +662,8 @@ function helperEdits({
     }
   }
   // A function that goes with no helper in its place was called only where
-  // JavaScript ignores the result.
+  // JavaScript ignores the result, or is a comparator whose keys the formula
+  // holds.
   for (let name of gone) {
     let span = statementLines(source, comments, replaced.get(name)!);
     edits.push({ span, text: '' });
