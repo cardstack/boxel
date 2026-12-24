@@ -23,7 +23,10 @@ const DEFINITION_CODES = {
   codeRef: 'code-ref',
   displayName: 'display-name',
   operations: 'operations',
-} as const satisfies Partial<Record<keyof Definition, string>>;
+} as const satisfies Record<
+  Exclude<keyof Definition, 'fields' | 'fieldDefs'>,
+  string
+>;
 
 const FIELD_CODES = {
   type: 'field-kind',

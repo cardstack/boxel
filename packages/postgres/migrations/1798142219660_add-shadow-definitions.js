@@ -16,8 +16,9 @@ exports.shorthands = undefined;
 //   with the translated fields or the reasons it is rejected. Null when the
 //   Node builder has no such definition.
 // - `indexer_version` is the Node indexer's build hash, and `node_built_at`
-//   the `created_at` of the `modules` entry it built. A verdict is known to be
-//   current while that entry is still in `modules`.
+//   the `created_at` of the `modules` entry it built. While that entry
+//   is still in `modules`, no module it reaches in its own realm has changed.
+//   An edit in another realm drops nothing, so it can outdate a verdict.
 //
 // Times are epoch milliseconds.
 exports.up = (pgm) => {

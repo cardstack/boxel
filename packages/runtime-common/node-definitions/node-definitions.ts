@@ -11,6 +11,7 @@ import {
   param,
   query,
   RealmPaths,
+  rri,
   trimExecutableExtension,
   visibilityOf,
   type CacheScope,
@@ -501,7 +502,7 @@ export class NodeDefinitions {
   // leaving out the base realm, whose modules change only with a deploy.
   async reachesOtherRealm({ realmURL, entry }: ModuleEntry): Promise<boolean> {
     for (let dep of entry.deps) {
-      if (dep.startsWith(baseRealm.url)) {
+      if (baseRealm.inRealm(rri(dep))) {
         continue;
       }
       let owner = await this.#modules.owningRealm(dep);

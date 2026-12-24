@@ -1271,9 +1271,57 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a tab drops the modules it holds before it rebuilds one that reaches another realm', async function (assert) {
+    test('a build that fails leaves readers the entry one of them stored meanwhile', async function (assert) {
+      let stored = await tabRow(`${clinic}visit.gts`);
+      await deleteTabRow(`${clinic}visit.gts`);
+      onRendered = async (url, response) => {
+        // As a reader in another process stores it.
+        await dbAdapter.execute(
+          `INSERT INTO modules
+            (url, cache_scope, auth_user_id, resolved_realm_url, definitions, deps,
+             diagnostics, created_at, file_alias, builder, indexer_version)
+           SELECT
+             url, cache_scope, auth_user_id, resolved_realm_url, definitions, deps,
+             diagnostics, created_at, file_alias, builder, indexer_version
+           FROM jsonb_populate_record(NULL::modules, $1::jsonb)`,
+          { bind: [JSON.stringify(stored)] },
+        );
+        return failToEvaluate(url, response);
+      };
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+
+      assert.strictEqual(rendered.length, 1, 'the tab was asked');
+      assert.deepEqual(await tabRow(`${clinic}visit.gts`), stored);
+      assert.strictEqual(
+        (await verdicts(clinic))[0].verdict,
+        'match',
+        'the check uses it too',
+      );
+    });
+
+    test('a tab drops the modules it holds only to confirm a difference that another realm can explain', async function (assert) {
       await makeTabRowDiffer(`${clinic}patient.gts`);
-      await makeTabRowDiffer(`${clinic}visit.gts`);
+      await runShadowJob(true, clinic, `${clinic}patient.gts`);
+      assert.deepEqual(
+        rendered.map(({ renderOptions }) => renderOptions?.clearCache),
+        [undefined],
+        'an entry that was only out of date',
+      );
+
+      rendered = [];
+      await dbAdapter.execute(`DELETE FROM modules WHERE builder = 'node'`);
+      for (let name of ['patient', 'visit']) {
+        await makeTabRowDiffer(`${clinic}${name}.gts`);
+      }
+      onRendered = (_url, response) => {
+        let changed = structuredClone(response);
+        for (let definition of Object.values(changed.definitions)) {
+          if (definition.type === 'definition') {
+            definition.definition.displayName = 'Different';
+          }
+        }
+        return changed;
+      };
       await runShadowJob(true, clinic, `${clinic}patient.gts`);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.deepEqual(
@@ -1282,6 +1330,7 @@ module(basename(import.meta.filename), function (hooks) {
           clearCache: renderOptions?.clearCache,
         })),
         [
+          { url: `${clinic}patient.gts`, clearCache: undefined },
           { url: `${clinic}patient.gts`, clearCache: true },
           { url: `${clinic}visit.gts`, clearCache: undefined },
         ],

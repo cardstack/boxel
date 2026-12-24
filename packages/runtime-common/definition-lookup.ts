@@ -520,7 +520,8 @@ export interface PopulateDefinitionCacheEntryArgs {
   // for a speculative populate, whose errors no reader asked for. `finished`
   // stores only an error a build ran to the end to find. One that didn't
   // finish, such as a render timeout, says nothing about the module, and a
-  // reader whose own build could finish would be answered with it.
+  // reader whose own build could finish would be answered with it. Nor does it
+  // store an error over an entry that has none, which readers can use.
   persistErrors?: boolean | 'finished';
   // Builds the module again when its entry was created before this time.
   notBefore?: number;
@@ -1184,6 +1185,19 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         return current && (current.createdAt ?? 0) >= notBefore
           ? current
           : undefined;
+      }
+      if (response.status === 'error' && skipErrorPersist === 'unfinished') {
+        // This build can have waited long enough for a reader's to store an
+        // entry meanwhile.
+        let current = await this.readFromDatabaseCache(
+          candidateURL,
+          cacheScope,
+          cacheUserId,
+          resolvedRealmURL,
+        );
+        if (current && !current.error) {
+          return (current.createdAt ?? 0) >= notBefore ? current : undefined;
+        }
       }
       return await this.persistDefinitionCacheEntry(
         candidateURL,

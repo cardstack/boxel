@@ -39,8 +39,8 @@ export interface DefinitionParityChecked {
 // is passed over. A difference is recorded only between entries built by this
 // run, except that the Node builder still can't build a module.
 //
-// `beforeEach` is called ahead of each module and ends the run by answering
-// false.
+// `beforeEach` is called ahead of each module, and of each build that confirms
+// a difference, and ends the run by answering false.
 export async function checkDefinitionParity(
   moduleURLs: string[],
   {
@@ -80,8 +80,6 @@ export async function checkDefinitionParity(
         continue;
       }
       let tab = await tabEntryOf(moduleURL, {
-        // Stored for its readers, who would have run the same build.
-        persistErrors: 'finished',
         // A module that neither side can build has nothing to compare, so its
         // error isn't worth another render.
         acceptExpiredErrors: Boolean(node.entry.error),
@@ -91,11 +89,8 @@ export async function checkDefinitionParity(
         continue;
       }
       let checks = compareDefinitions(tab.entry, node.entry);
-      if (
-        checks.some(({ differences }) => differences.length > 0) &&
-        !isRecordedNodeError(checks, recorded)
-      ) {
-        let rebuilt = await rebuild(moduleURL, tab);
+      if (differ(checks) && !isRecordedNodeError(checks, recorded)) {
+        let rebuilt = await rebuild(moduleURL);
         if (!rebuilt) {
           checked.unchecked++;
           continue;
@@ -118,6 +113,7 @@ export async function checkDefinitionParity(
     return await nodeDefinitions.entryOf(moduleURL, {
       lookup: tabLookup,
       priority: shadowIndexPriority,
+      persistErrors: 'finished',
       ...options,
     });
   }
@@ -129,39 +125,52 @@ export async function checkDefinitionParity(
   // The tab's render can wait a long time behind others, so the Node side is
   // built before it and after it. When those two agree, no edit that matters
   // here landed in between, and the tab read the same source as they did.
-  // Undefined when they don't, or when a build left no entry.
-  async function rebuild(moduleURL: string, cachedTab: ModuleEntry) {
-    let startedAt = Date.now();
+  //
+  // A tab learns of edits to the module's own realm only, so when a module
+  // that reaches another realm still differs, a tab builds it once more after
+  // dropping the modules it holds. That slows the tab's next render, so it
+  // isn't done sooner.
+  //
+  // Undefined when the two Node builds don't agree, when a build left no
+  // entry, or when the run ends.
+  async function rebuild(moduleURL: string) {
     let before = await nodeDefinitions.entryOf(moduleURL, {
-      notBefore: startedAt,
+      notBefore: Date.now(),
     });
-    if (!before) {
-      return undefined;
+    for (let reloadModules of [false, true]) {
+      if (!before || (beforeEach && !beforeEach())) {
+        return undefined;
+      }
+      let tab = await tabEntryOf(moduleURL, {
+        notBefore: Date.now(),
+        reloadModules,
+      });
+      let node =
+        tab &&
+        (await nodeDefinitions.entryOf(moduleURL, { notBefore: Date.now() }));
+      if (
+        !tab ||
+        !node ||
+        differ(compareDefinitions(before.entry, node.entry))
+      ) {
+        return undefined;
+      }
+      let checks = compareDefinitions(tab.entry, node.entry);
+      if (
+        reloadModules ||
+        !differ(checks) ||
+        !(await nodeDefinitions.reachesOtherRealm(node))
+      ) {
+        return { identity: identityOf(node, indexerVersion), checks };
+      }
+      before = node;
     }
-    let tab = await tabEntryOf(moduleURL, {
-      notBefore: startedAt,
-      // An error would take the place of an entry that readers can use.
-      persistErrors: cachedTab.entry.error ? 'finished' : false,
-      // A tab learns of edits to the module's own realm only.
-      reloadModules: await nodeDefinitions.reachesOtherRealm(before),
-    });
-    let node =
-      tab &&
-      (await nodeDefinitions.entryOf(moduleURL, { notBefore: Date.now() }));
-    if (
-      !tab ||
-      !node ||
-      compareDefinitions(before.entry, node.entry).some(
-        ({ differences }) => differences.length > 0,
-      )
-    ) {
-      return undefined;
-    }
-    return {
-      identity: identityOf(node, indexerVersion),
-      checks: compareDefinitions(tab.entry, node.entry),
-    };
+    return undefined;
   }
+}
+
+function differ(checks: DefinitionCheck[]): boolean {
+  return checks.some(({ differences }) => differences.length > 0);
 }
 
 // Deletes the verdicts on modules a realm no longer has.
