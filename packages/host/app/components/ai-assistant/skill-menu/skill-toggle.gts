@@ -23,7 +23,10 @@ import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import consumeContext from '@cardstack/host/helpers/consume-context';
-import { isMarkdownSkillId } from '@cardstack/host/lib/skill-tools';
+import {
+  isMarkdownSkillId,
+  skillNameFromId,
+} from '@cardstack/host/lib/skill-tools';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
@@ -74,23 +77,23 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
 
   // Title for either skill source: `cardTitle` for a Skill card; for a skill
   // markdown file, the title indexed from its first heading, falling back to
-  // the frontmatter name slug only when the file has no heading.
+  // the frontmatter name slug only when the file has no heading. A skill with no
+  // title, or one that never loaded, is named by its id.
   private get displayTitle(): string {
-    let card = this.card as {
-      cardTitle?: string;
-      title?: string;
-      name?: string;
-      frontmatter?: { name?: string };
-    };
-    if (!card) {
-      return 'Untitled Skill';
-    }
+    let card = this.card as
+      | {
+          cardTitle?: string;
+          title?: string;
+          name?: string;
+          frontmatter?: { name?: string };
+        }
+      | undefined;
     return (
-      card.cardTitle ??
-      card.title ??
-      card.frontmatter?.name ??
-      card.name ??
-      'Untitled Skill'
+      card?.cardTitle ??
+      card?.title ??
+      card?.frontmatter?.name ??
+      card?.name ??
+      skillNameFromId(this.args.cardId)
     );
   }
 
@@ -155,7 +158,8 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
           <:default>
             <div class='pill-content'>
               <div class='card-content' title={{@cardId}}>
-                Skill unavailable
+                <span class='unavailable-name'>{{this.displayTitle}}</span>
+                <span class='unavailable-note'>(unavailable)</span>
               </div>
             </div>
           </:default>
@@ -164,7 +168,7 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
           class='toggle'
           @checked={{Boolean @isEnabled}}
           @onCheckedChange={{@onToggle}}
-          @label='Skill unavailable'
+          @label='{{this.displayTitle}} (unavailable)'
           data-test-skill-toggle='{{@cardId}}-{{if @isEnabled "on" "off"}}'
         />
       </div>
@@ -243,9 +247,11 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         overflow: hidden;
       }
       .skill-toggle--unavailable {
-        grid-template-columns: 1fr;
+        /* no realm icon in this row: the pill takes that column too */
+        grid-column: 1 / 3;
+        grid-template-columns: minmax(0, 1fr);
         border-style: dashed;
-        color: var(--boxel-450);
+        color: var(--boxel-500);
         font-style: italic;
       }
       .is-autoattached {
@@ -258,6 +264,19 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      /* only the name truncates, so "(unavailable)" always shows */
+      .skill-toggle--unavailable .card-content {
+        display: flex;
+        gap: 0.5ch;
+      }
+      .unavailable-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .unavailable-note {
+        flex: none;
       }
       .toggle {
         margin-left: var(--boxel-sp-xxxs);

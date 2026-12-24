@@ -345,6 +345,8 @@ Instructions live in the markdown body.
     // after the room was created. The room must still open, and the skill
     // menu shows the dead reference so the user can turn it off.
     let missingSkillId = `${testRealmURL}Skill/deleted-skill`;
+    let missingSkillFileId = `${testRealmURL}skills/trip-planner/SKILL.md`;
+    let otherMissingSkillFileId = `${testRealmURL}skills/menu-writer/SKILL.md`;
     let roomId = mockMatrixUtils.createAndJoinRoom({
       sender: '@testuser:localhost',
       name: 'room with a deleted skill',
@@ -357,6 +359,12 @@ Instructions live in the markdown body.
           name: 'deleted-skill.json',
           contentType: 'application/vnd.card+json',
         },
+        ...[missingSkillFileId, otherMissingSkillFileId].map((sourceUrl) => ({
+          sourceUrl,
+          url: `mxc://mock-server/${sourceUrl}`,
+          name: 'SKILL.md',
+          contentType: 'text/markdown',
+        })),
       ],
       disabledSkillCards: [],
       toolDefinitionFileDefs: [],
@@ -378,13 +386,17 @@ Instructions live in the markdown body.
     await waitFor(`[data-test-room="${roomId}"][data-test-room-settled]`);
 
     await click('[data-test-skill-menu]');
-    await waitFor(`[data-test-skill-unavailable="${missingSkillId}"]`);
-    assert
-      .dom(`[data-test-skill-unavailable="${missingSkillId}"]`)
-      .containsText('Skill unavailable');
-    assert
-      .dom(`[data-test-skill-toggle="${missingSkillId}-on"]`)
-      .exists('the dead reference can still be toggled off');
+    for (let [id, name] of [
+      [missingSkillId, 'deleted skill (unavailable)'],
+      [missingSkillFileId, 'trip planner (unavailable)'],
+      [otherMissingSkillFileId, 'menu writer (unavailable)'],
+    ]) {
+      await waitFor(`[data-test-skill-unavailable="${id}"]`);
+      assert.dom(`[data-test-skill-unavailable="${id}"]`).hasText(name);
+      assert
+        .dom(`[data-test-skill-toggle="${id}-on"]`)
+        .hasText(name, 'the switch names the skill it turns off');
+    }
   });
 
   test('same skill card added twice with no changes results in no-op', async function (assert) {

@@ -1,4 +1,8 @@
-import { isCardInstance, isMarkdownFile } from '@cardstack/runtime-common';
+import {
+  decodedLastSegmentOfIdentifier,
+  isCardInstance,
+  isMarkdownFile,
+} from '@cardstack/runtime-common';
 import {
   isToolResultEventType,
   isToolResultWithOutputContent,
@@ -74,6 +78,18 @@ export function getSkillSourceTools(
 // cards. Skill-flavored spelling of the shared markdown-file predicate.
 export function isMarkdownSkillId(id: string): boolean {
   return isMarkdownFile(id);
+}
+
+// A skill's id as its name, for when its title isn't loaded:
+// …/skills/boxel-showcase-director/SKILL.md → "showcase director"
+export function skillNameFromId(id: string): string {
+  let segment = decodedLastSegmentOfIdentifier(
+    id.replace(/\/(SKILL\.(md|markdown)|index)?$/i, ''),
+  );
+  return (segment || id)
+    .replace(/\.(md|markdown|json)$/i, '')
+    .replace(/^boxel-/, '')
+    .replace(/[-_]+/g, ' ');
 }
 
 // Loads a skill by id, dispatching markdown files to the `file-meta` read type
