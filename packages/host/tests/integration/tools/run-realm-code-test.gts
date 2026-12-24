@@ -731,6 +731,29 @@ return await realm.capture('seen.json');`,
     adapter.lintStub = passThrough;
   });
 
+  test('a module is linted under its path in the realm', async function (assert) {
+    let toolService = getService('tool-service');
+    let filenames: string[] = [];
+    let passThrough = adapter.lintStub;
+    adapter.lintStub = async ({
+      source,
+      filename,
+    }: LintArgs): Promise<LintResult> => {
+      filenames.push(filename!);
+      return { output: source, fixed: false, messages: [] };
+    };
+    try {
+      await new RunRealmCodeTool(toolService.toolContext).execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.fs.writeText('orders/my order.gts', 'export const a = 1;\\n');`,
+      });
+    } finally {
+      adapter.lintStub = passThrough;
+    }
+    assert.deepEqual(filenames, ['orders/my order.gts']);
+  });
+
   test('a definition outside the supported syntax is saved and reported, while another lint error stops the save', async function (assert) {
     let toolService = getService('tool-service');
     let cardService = getService('card-service');

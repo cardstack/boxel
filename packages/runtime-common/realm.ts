@@ -12527,16 +12527,16 @@ export class Realm {
   // identified. Another realm takes that user on this realm's word, so the
   // user has to be one this realm vouches for beyond itself: a token the
   // public path took unchecked counts only once `#sessionPrincipal` passes it,
-  // and a delegated session, bound to this realm, reads other realms as no
-  // one. A realm-internal dispatch is the realm's own read, which reads as its
-  // owner.
+  // and a delegated session or a connect session (ADR 052 §1.3), each bound to
+  // this realm, reads other realms as no one. A realm-internal dispatch is the
+  // realm's own read, which reads as its owner.
   async #crossRealmReaderOf(
     requestContext: RequestContext,
   ): Promise<CrossRealmReader | undefined> {
     if (requestContext.realmInternal) {
       return undefined;
     }
-    if (requestContext.delegatedSession) {
+    if (requestContext.delegatedSession || requestContext.connectSession) {
       return { anonymous: true };
     }
     let user = requestContext.unvouchedSession
@@ -27501,7 +27501,11 @@ export class Realm {
   // Lints a module's source as the realm's lint job does. ESLint does not run
   // well in a browser, so a test adapter can stand in for the job
   // (`RealmAdapter.lintStub`).
-  async #lint({ source, filename }: Required<LintArgs>): Promise<LintResult> {
+  async #lint({
+    source,
+    filename,
+    readAs,
+  }: Parameters<RealmProcedureHost['lint']>[0]): Promise<LintResult> {
     if (this.#adapter.lintStub) {
       return await this.#adapter.lintStub({ source, filename });
     }
@@ -27510,7 +27514,13 @@ export class Realm {
       concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
       timeout: 30,
       priority: userInitiatedPriority,
-      args: { source, filename } satisfies LintArgs,
+      args: {
+        source,
+        filename,
+        ...(readAs === undefined
+          ? {}
+          : { imports: { realmURL: this.url, readAs } }),
+      } satisfies LintArgs,
     });
     return await job.done;
   }
