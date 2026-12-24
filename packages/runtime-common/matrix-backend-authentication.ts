@@ -33,6 +33,65 @@ export class SessionUserNotFoundError extends Error {
   }
 }
 
+// What a session request's body asks for: the Matrix OpenID token, the
+// homeserver that issued it (undefined for the paired homeserver), and
+// whether the caller asked for an extended lifetime.
+export interface SessionRequest {
+  openIdToken: string;
+  matrixServerName: string | undefined;
+  extendedLifetime: boolean;
+}
+
+// A session request's body, read: what it asks for, or the 400 message for a
+// body that asks for nothing a session can be minted from. The message is
+// itself JSON, `{"errors":[…]}`, which is how both servers' session routes
+// word it.
+export function parseSessionRequest(
+  body: string,
+): SessionRequest | { malformed: string } {
+  let malformed = (error: string) => ({
+    malformed: JSON.stringify({ errors: [error] }),
+  });
+  let json;
+  try {
+    json = JSON.parse(body);
+  } catch (e) {
+    return malformed(`Request body is not valid JSON`);
+  }
+  let { access_token, matrix_server_name, lifetime } = json as {
+    access_token?: string;
+    matrix_server_name?: unknown;
+    lifetime?: string;
+  };
+  if (!access_token) {
+    return malformed(`Request body missing 'access_token' property`);
+  }
+  if (lifetime != null && lifetime !== 'extended') {
+    return malformed(
+      `'lifetime' must be omitted or "extended" (got "${lifetime}")`,
+    );
+  }
+  // The homeserver that issued the token, as a Matrix OpenID token response
+  // names it. A client that sends none is a user of the paired homeserver.
+  if (
+    matrix_server_name != null &&
+    (typeof matrix_server_name !== 'string' ||
+      !isMatrixServerName(matrix_server_name))
+  ) {
+    return malformed(`'matrix_server_name' must be a Matrix server name`);
+  }
+  return {
+    openIdToken: access_token,
+    matrixServerName: matrix_server_name ?? undefined,
+    extendedLifetime: lifetime === 'extended',
+  };
+}
+
+// The 400 message for an OpenID token its homeserver doesn't vouch for.
+export const UNVERIFIED_OPENID_TOKEN = JSON.stringify({
+  errors: [`Unable to verify OpenID token`],
+});
+
 export class MatrixBackendAuthentication {
   private matrixClient: MatrixClient;
   private utils: Utils;
@@ -45,54 +104,15 @@ export class MatrixBackendAuthentication {
     if (!(await this.matrixClient.isTokenValid())) {
       await this.matrixClient.login();
     }
-    let body = await request.text();
-    let json;
-    try {
-      json = JSON.parse(body);
-    } catch (e) {
-      return this.utils.badRequest(
-        JSON.stringify({ errors: [`Request body is not valid JSON`] }),
-      );
-    }
-    let { access_token, matrix_server_name, lifetime } = json as {
-      access_token?: string;
-      matrix_server_name?: unknown;
-      lifetime?: string;
-    };
-    if (!access_token) {
-      return this.utils.badRequest(
-        JSON.stringify({
-          errors: [`Request body missing 'access_token' property`],
-        }),
-      );
-    }
-    if (lifetime != null && lifetime !== 'extended') {
-      return this.utils.badRequest(
-        JSON.stringify({
-          errors: [
-            `'lifetime' must be omitted or "extended" (got "${lifetime}")`,
-          ],
-        }),
-      );
-    }
-    // The homeserver that issued the token, as a Matrix OpenID token response
-    // names it. A client that sends none is a user of the paired homeserver.
-    if (
-      matrix_server_name != null &&
-      (typeof matrix_server_name !== 'string' ||
-        !isMatrixServerName(matrix_server_name))
-    ) {
-      return this.utils.badRequest(
-        JSON.stringify({
-          errors: [`'matrix_server_name' must be a Matrix server name`],
-        }),
-      );
+    let parsed = parseSessionRequest(await request.text());
+    if ('malformed' in parsed) {
+      return this.utils.badRequest(parsed.malformed);
     }
     return await this.verifyToken(
-      access_token,
-      matrix_server_name ?? this.matrixClient.serverName,
+      parsed.openIdToken,
+      parsed.matrixServerName ?? this.matrixClient.serverName,
       {
-        extendedLifetime: lifetime === 'extended',
+        extendedLifetime: parsed.extendedLifetime,
       },
     );
   }
@@ -109,11 +129,7 @@ export class MatrixBackendAuthentication {
       matrixServerName,
     );
     if (!user) {
-      return this.utils.badRequest(
-        JSON.stringify({
-          errors: [`Unable to verify OpenID token`],
-        }),
-      );
+      return this.utils.badRequest(UNVERIFIED_OPENID_TOKEN);
     }
     let roomId;
     // Only create a session room if the user is different from the backend user

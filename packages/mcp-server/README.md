@@ -88,8 +88,10 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   answers its `check` as `boxel_check` does beside the card.
 - `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
   search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
-  A card's URL reads its `.json` file. The text is cut to the size limit; a
-  binary file is answered with its metadata alone. It reads as a script's
+  A card's URL reads its `.json` file. The text is cut to the size limit, and
+  a cut page gives `metadata.nextOffset`, the byte the next page starts at,
+  which a call passes back as `offset`; every page's `metadata.etag` is the
+  whole file's version. A binary file is answered with its metadata alone. It reads as a script's
   `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
@@ -140,8 +142,8 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
 - `boxel_edit_file` (`boxel:write`): exact-text edits to one file
   (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
   order, all or none, each `oldText` matching exactly once. It reads the file
-  whole (so a file longer than a read takes, `readBytesWithin`, is refused)
-  and refuses it as `version-conflict` when its version isn't `etag`. A module
+  whole, up to the workspace's size limit for a file, since it never answers
+  the file's text (a longer file is refused), and refuses it as `version-conflict` when its version isn't `etag`. A module
   (`.gts`, `.ts`, `.js`, `.gjs`) is linted with autofix first
   (`src/lint-step.ts`), within 20 seconds: errors autofix can't fix refuse
   the write as `lint-errors`, a lint that doesn't answer as
@@ -360,10 +362,13 @@ makes to 5 at once, then 1 a minute, since each one mounts a realm and
 indexes it, and the connection can't delete it; the realm server's
 `createWorkspace` procedure names it.
 
-A `readFile` through the realm server takes at most
-`readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
-60,000), whether its `maxBytes` is left out or set higher, so a binary file's
-base64 still fits the result. A file longer than that is answered `truncated: true`.
+A `readFile` through the realm server that leaves `maxBytes` out takes at
+most `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
+60,000), so a binary file's base64 still fits the result. One that sets it
+takes up to the realm's size limit for a file (`FILE_SIZE_LIMIT_BYTES`, 5 MB by
+default), as `boxel_edit_file` reads, and no more. A read from `offset` that
+stops short of the file's end is answered `truncated: true`, and every read
+carries the whole file's version where the realm knows it.
 
 ## Conventions
 

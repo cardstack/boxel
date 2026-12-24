@@ -320,6 +320,18 @@ export const slug = (s) => s.notAMethod();`;
     );
   });
 
+  test('writes the constants a body reads into the formula, and removes their import', async function (assert) {
+    let body = "computeVia() { return (LABELS[this.k] ?? '') + MARK; }";
+    let after = "const MARK = '`${a}\\\\';";
+    let { source, left } = await convert(
+      cardWith("import { LABELS } from './labels';", body, after),
+      { './labels': "export const LABELS = { a: 'A' };" },
+    );
+    assert.deepEqual(left, []);
+    assert.notOk(source.includes('./labels'), source);
+    assert.deepEqual(await valuesOf(source, { k: 'a' }), { a: 'A`${a}\\' });
+  });
+
   // The imports before and after, and the formula's bindings when they aren't
   // `bxl` and `jq`.
   let imports: Record<

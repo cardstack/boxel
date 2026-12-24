@@ -846,7 +846,7 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_replace/3`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, an array's
+and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
 and the string methods they are named for,
 coercions included, for the translator that turns

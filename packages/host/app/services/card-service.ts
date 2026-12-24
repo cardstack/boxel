@@ -31,6 +31,8 @@ import {
 import LimitedSet from '../lib/limited-set';
 import { unavailableReadRetryDelayMs } from '../lib/retry-after';
 
+import { SourceChangedError } from './open-file-saves';
+
 import type EnvironmentService from './environment-service';
 import type LoaderService from './loader-service';
 import type MessageService from './message-service';
@@ -64,6 +66,9 @@ export type SaveType =
 export interface SaveSourceOptions {
   resetLoader?: boolean;
   clientRequestId?: string;
+  // The version the file must still hold. The realm refuses the save when it
+  // holds another, and `saveSource` throws a `SourceChangedError`.
+  ifMatch?: string;
 }
 
 type CardServiceRequestInit = RequestInit & { clientRequestId?: string };
@@ -417,10 +422,16 @@ export default class CardService extends Service {
         headers: {
           Accept: 'application/vnd.card+source',
           'X-Boxel-Client-Request-Id': clientRequestId,
+          ...(options?.ifMatch ? { 'If-Match': options.ifMatch } : {}),
         },
         body: content,
       });
 
+      if (response.status === 412) {
+        throw new SourceChangedError(
+          this.network.virtualNetwork.unresolveURL(url.href),
+        );
+      }
       if (!response.ok) {
         let errorMessage = `Could not write file ${url}, status ${
           response.status
@@ -442,6 +453,9 @@ export default class CardService extends Service {
 
       return response;
     } catch (e: any) {
+      if (e instanceof SourceChangedError) {
+        throw e;
+      }
       let error = formattedError(undefined, e)?.errors?.[0];
       if (error) {
         throw error;
