@@ -266,7 +266,7 @@ module(basename(import.meta.filename), function () {
       "import { slug, shout } from './text';",
       JS,
       `export class Other extends CardDef {
-  @field b = contains(StringField, { computeVia() { return this.x.trim() + Date.now(); } });
+  @field b = contains(StringField, { computeVia() { return this.x.normalize() + Date.now(); } });
   @field c = contains(StringField, { computeVia() { return this.n * 2; } });
   @field d = contains(StringField, { computeVia: function () { return shout(this.x); } });
   @field e = contains(StringField, { computeVia: function () { return slug(this.x); } });
@@ -275,7 +275,7 @@ module(basename(import.meta.filename), function () {
 `,
     );
     let text = `export const shout = (s) => s + '!';
-export const slug = (s) => s.trim();`;
+export const slug = (s) => s.normalize();`;
     let result = await convert(source, { './text': text });
     assert.strictEqual(
       result.source,
@@ -302,7 +302,7 @@ export const slug = (s) => s.trim();`;
         [
           'Other.b',
           'rejected',
-          'method-call: this.x.trim()',
+          'method-call: this.x.normalize()',
           'reads-clock: Date.now()',
         ],
         ['Other.d', 'calls-helpers', 'shout'],
@@ -315,7 +315,7 @@ export const slug = (s) => s.trim();`;
         text.slice(span.start, span.end),
         at?.name,
       ]),
-      [['method-call', 's.trim()', 'slug']],
+      [['method-call', 's.normalize()', 'slug']],
       "a helper's reason points into the helper's module",
     );
   });
