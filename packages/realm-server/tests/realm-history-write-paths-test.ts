@@ -46,7 +46,8 @@ const PACKAGES = [
 const SKIPPED = new Set(['node_modules', 'tests', 'dist', '.test-pg-cache']);
 
 // The calls the realm's write primitives make, by file, method and adapter
-// method. `#writeSplicedUnlocked` is reached only from the batch.
+// method, one entry per call, so a second call inside a primitive fails the
+// test too. `#writeSplicedUnlocked` is reached only from the batch.
 const PRIMITIVES = [
   'runtime-common/realm.ts #commitBatchUnlockedInner append',
   'runtime-common/realm.ts #commitBatchUnlockedInner commitStaged',
@@ -71,10 +72,10 @@ function* sources(directory: string): Generator<string> {
   }
 }
 
-// Each call of a mutating method on an adapter, as
+// Each call of a mutating method on an adapter, once per call, as
 // `<file> <enclosing method or function> <adapter method>`.
 function adapterMutations(packagesRoot: string): string[] {
-  let found = new Set<string>();
+  let found: string[] = [];
   for (let pkg of PACKAGES) {
     for (let file of sources(join(packagesRoot, pkg))) {
       let source = ts.createSourceFile(
@@ -97,14 +98,14 @@ function adapterMutations(packagesRoot: string): string[] {
           MUTATING.has(node.expression.name.text) &&
           /adapter/i.test(node.expression.expression.getText(source))
         ) {
-          found.add(`${name} ${enclosing} ${node.expression.name.text}`);
+          found.push(`${name} ${enclosing} ${node.expression.name.text}`);
         }
         ts.forEachChild(node, (child) => visit(child, enclosing));
       };
       visit(source, '(top level)');
     }
   }
-  return [...found].sort();
+  return found.sort();
 }
 
 module(basename(import.meta.filename), function () {
