@@ -201,7 +201,7 @@ module(basename(import.meta.filename), function () {
         // under 100 bytes for each of a file's few rows.
         let assertValuesOf = (measured: number, rows: number, what: string) => {
           let overhead = rows - measured;
-          assert.true(overhead >= 0, `${what}: no more than their rows`);
+          assert.true(overhead > 0, `${what}: less than their rows`);
           assert.true(overhead < 400, `${what}: all but ${overhead} bytes`);
         };
         let storage = await getAutomationStorage(dbAdapter, AUTOMATION);

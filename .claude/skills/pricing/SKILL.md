@@ -1074,9 +1074,10 @@ and `AUTOMATION_STORAGE_CHARGE_CRON_TZ` override the schedule. The job names
 the UTC day that just ended and runs at the system tier. A backlog only
 delays it, since the day is in its arguments. Its task
 (`packages/runtime-common/automation-storage-charge.ts`) handles every
-automation switched on before that day ended. The same job charges file traffic
-first (below), so a storage measurement that runs out the job's 30 minutes
-doesn't stop it.
+automation switched on before that day ended. It measures an automation's files
+1,000 at a time and reports progress after each page, so the job's 30-minute
+timeout bounds one page, not the whole measurement. The same job charges file
+traffic first (below), and measures storage even when that fails.
 
 **When the charge stops.** Only removing the automation, or deleting the
 files, stops the charge. A paused automation (for any pause reason), one
