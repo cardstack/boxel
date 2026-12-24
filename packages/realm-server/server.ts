@@ -1085,7 +1085,7 @@ export class RealmServer {
   }
 
   private buildApp() {
-    let { serveIndex, serveHostApp } = createServeIndex({
+    let { serveIndex, serveHostApp, hostAppShell } = createServeIndex({
       serverURL: this.serverURL,
       assetsURL: this.assetsURL,
       realms: this.realms,
@@ -1240,6 +1240,7 @@ export class RealmServer {
           accountSwitcherEnabled: this.accountSwitcherEnabled,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
+          hostAppShell,
           serveIndex,
           serveFromRealm,
           sendEvent,

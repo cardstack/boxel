@@ -52,7 +52,7 @@ import {
   configureResealPass,
   currentResealPass,
   resetResealPass,
-} from '../handlers/handle-data-keys.ts';
+} from '../realm-procedures/procedures/data-keys.ts';
 
 const TABLE = 'rotation_test_secrets';
 const SERVER_ORIGIN = 'http://127.0.0.1:4445';

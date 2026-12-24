@@ -14,6 +14,9 @@ import {
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import type { CreateRealmDeps } from './create-realm.ts';
+import type { AdmittedRequester } from '../realm-procedures/procedure.ts';
+import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import type { SecureOriginInfo } from '../realm-procedures/procedures/secure-origin-info.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import { mintHandoffToken } from '../lib/handoff-tokens.ts';
 import {
@@ -29,7 +32,6 @@ import {
   renewSecureSession,
   resumeDeviceSweeps,
   SecureSessionError,
-  secureSignInConfigured,
   signInWithGoogle,
   signInWithPassword,
   type AccountContact,
@@ -557,19 +559,18 @@ export function handleEndWindowSessions({
   });
 }
 
-// GET /_secure-origin: where this realm server's secure origin is, for a
-// client outside the browser that has to send the user there, as the CLI does
-// to sign in, the name of the Matrix server its accounts are on, which the
-// secure origin's account creation shows usernames with, and whether its
-// pages can sign a CLI profile in.
-export function handleSecureOriginInfo({
-  secureOriginURL,
-  matrixClient,
-  matrixAdminUsername,
-  matrixAdminPassword,
-}: CreateRoutesArgs): Handler {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    if (!secureOriginURL) {
+// `GET /_secure-origin`: the codec `serve` runs `readSecureOriginInfo` with,
+// for anyone (`identifiesAnyone`). A server without a secure origin answers
+// 404.
+export const secureOriginInfoCodec: ServeCodec<
+  Record<string, never>,
+  SecureOriginInfo,
+  AdmittedRequester<'user-or-anonymous'>
+> = {
+  target: callerTarget,
+  input: async () => ({}),
+  async encode(ctxt, info) {
+    if ('noSecureOrigin' in info) {
       await sendResponseForError(
         ctxt,
         404,
@@ -579,22 +580,7 @@ export function handleSecureOriginInfo({
       return;
     }
     await sendJSON(ctxt, 200, {
-      data: {
-        type: 'secure-origin',
-        attributes: {
-          url: secureOriginURL.href,
-          matrixServerName: matrixClient.serverName,
-          // Its `cli-auth` page signs a CLI profile in, handing the CLI a
-          // Matrix login token, whenever this server can sign anyone in
-          // there. A CLI that finds this false or missing signs in on the
-          // host app's own page instead.
-          cliAuth: secureSignInConfigured({
-            matrixURL: matrixClient.matrixURL,
-            matrixAdminUsername,
-            matrixAdminPassword,
-          }),
-        },
-      },
+      data: { type: 'secure-origin', attributes: info },
     });
-  };
-}
+  },
+};

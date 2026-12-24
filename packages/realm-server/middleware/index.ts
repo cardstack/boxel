@@ -1253,8 +1253,10 @@ export async function sendResponseForForbiddenRequest(
 }
 
 // Admits only an operator token for `scope`, signed with the realm secret
-// seed for this server's origin (see utils/operator-token.ts). The verified
-// claims are left on `ctxt.state.operatorToken` for the handler.
+// seed for this server's origin (see utils/operator-token.ts), and
+// identifies the caller as the operator it names, which the realm server's
+// Clear admits on a route for that scope. The verified claims are also left
+// on `ctxt.state.operatorToken` for a handler not served from a procedure.
 export function operatorAuthorization(
   secretSeed: string,
   scope: OperatorScope,
@@ -1271,12 +1273,19 @@ export function operatorAuthorization(
       return;
     }
     try {
-      ctxt.state.operatorToken = verifyOperatorToken(
+      let token = verifyOperatorToken(
         authorization,
         secretSeed,
         scope,
         audience,
       );
+      ctxt.state.operatorToken = token;
+      setRequester(ctxt, {
+        kind: 'service',
+        service: 'operator',
+        scope: token.operator,
+        issuedAt: token.iat,
+      });
     } catch (e) {
       if (e instanceof AuthenticationError) {
         await sendResponseForUnauthorizedRequest(ctxt, e.message);

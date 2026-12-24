@@ -17,6 +17,7 @@ import type {
   RealmPermissions,
   ReportRunChange,
 } from '@cardstack/runtime-common';
+import type { RateLimitStore } from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
 import type { FederatedRealms } from './federated-realms.ts';
@@ -57,6 +58,9 @@ export type RealmServerDeps = CreateRoutesArgs & {
     userId: string,
     permissions: RealmPermissions,
   ) => string;
+  // The counters the client telemetry route rate-limits beacons from nobody
+  // with (`procedures/client-telemetry.ts`).
+  telemetryRateLimitStore: RateLimitStore;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's
