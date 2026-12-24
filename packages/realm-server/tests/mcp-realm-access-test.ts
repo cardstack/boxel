@@ -1403,9 +1403,9 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // A binary file too large to read whole has no version from its read, so
-  // `fetch` takes its `etag` from the file's indexed metadata, which has to
-  // be the hash of its bytes, as a whole read's version is.
+  // A binary file too large to read whole carries, from its read or from its
+  // indexed metadata, the hash of all its bytes as its `etag`, as a whole
+  // read's version is.
   test('fetch gives a binary file too large to read whole the hash of its bytes as its etag', async function (assert) {
     let bytes = new Uint8Array(readBytesWithin(DEFAULT_LIMITS.resultBytes) * 2);
     for (let i = 0; i < bytes.length; i++) {
