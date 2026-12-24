@@ -149,6 +149,12 @@ export async function clear<C extends ServerCallers>(
     );
   }
 
+  if (posture.asAdministrator && target.kind !== 'realm') {
+    throw new Error(
+      `${descriptor.name} asks for administrators, which are judged only for a realm target`,
+    );
+  }
+
   if (admitsRuns(posture.callers)) {
     if (target.kind !== 'caller') {
       throw new Error(

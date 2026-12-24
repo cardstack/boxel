@@ -434,9 +434,22 @@ async function updateAttributes(
   };
 }
 
-async function jsonBody(
-  ctxt: Koa.Context,
-): Promise<{ json: Record<string, unknown> } | { refused: Refusal }> {
+type JSONBody = { json: Record<string, unknown> } | { refused: Refusal };
+
+// Each request's body, parsed once: a codec's `target` and `input` both read
+// it, and a request stream that wasn't cached as text can be read only once.
+const jsonBodies = new WeakMap<Koa.Context, Promise<JSONBody>>();
+
+function jsonBody(ctxt: Koa.Context): Promise<JSONBody> {
+  let body = jsonBodies.get(ctxt);
+  if (!body) {
+    body = parseJSONBody(ctxt);
+    jsonBodies.set(ctxt, body);
+  }
+  return body;
+}
+
+async function parseJSONBody(ctxt: Koa.Context): Promise<JSONBody> {
   let request = await fetchRequestFromContext(ctxt);
   try {
     let json = JSON.parse(await request.text());
