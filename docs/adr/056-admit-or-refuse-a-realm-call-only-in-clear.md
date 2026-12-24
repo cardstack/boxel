@@ -136,6 +136,8 @@ answer a call that presents none, or one that does not verify, as a session that
 is `signed-out`. Each MUST act only on the connection the session names. The
 exchange of a connect code (`POST <realm>_connect-session`) is no such
 exception: its code and nonce are the procedure's input, not a credential, so
+Clear admits it for any caller. The same holds for `POST <realm>_session`: the
+Matrix OpenID token it verifies is the procedure's input, not a credential, so
 Clear admits it for any caller.
 
 ### 1.4. The OAuth ceiling is Clear's
