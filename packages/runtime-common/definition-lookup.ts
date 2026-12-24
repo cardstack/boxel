@@ -564,6 +564,11 @@ export interface DefinitionLookup {
   lookupCachedDefinitionEntry(
     codeRef: ResolvedCodeRef,
   ): Promise<CachedDefinitionEntryResult>;
+  // A module's whole cache entry, every export it defines, read without
+  // rendering anything. Undefined when the cache doesn't hold the module yet.
+  lookupCachedModuleEntry(
+    moduleURL: string,
+  ): Promise<DefinitionCacheEntry | undefined>;
   invalidate(
     moduleURL: string,
     opts?: DefinitionDropOptions,
@@ -837,6 +842,37 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       }
     }
     return { status: 'not-cached' };
+  }
+
+  async lookupCachedModuleEntry(
+    moduleURL: string,
+    contextOpts?: LookupContext,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    let canonicalModuleURL = canonicalURL(
+      moduleURL,
+      undefined,
+      this.#virtualNetwork,
+    );
+    let context = await this.buildLookupContext(
+      canonicalModuleURL,
+      contextOpts,
+    );
+    if (!context) {
+      return undefined;
+    }
+    let { cacheUserId, cacheScope, resolvedRealmURL } = context;
+    for (let candidateURL of this.populationCandidates(canonicalModuleURL)) {
+      let cached = await this.readFromDatabaseCache(
+        candidateURL,
+        cacheScope,
+        cacheUserId,
+        resolvedRealmURL,
+      );
+      if (cached) {
+        return cached;
+      }
+    }
+    return undefined;
   }
 
   async getCachedDefinitions(
@@ -2763,6 +2799,14 @@ class RealmScopedDefinitionLookup implements DefinitionLookup {
     codeRef: ResolvedCodeRef,
   ): Promise<CachedDefinitionEntryResult> {
     return await this.#inner.lookupCachedDefinitionEntry(codeRef, {
+      requestingRealm: this.#realm,
+    });
+  }
+
+  async lookupCachedModuleEntry(
+    moduleURL: string,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    return await this.#inner.lookupCachedModuleEntry(moduleURL, {
       requestingRealm: this.#realm,
     });
   }
