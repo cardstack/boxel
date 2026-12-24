@@ -503,6 +503,33 @@ module('grouper', (hooks) => {
     });
   });
 
+  module('the system channel', () => {
+    let rewrite = { author: 'boxel-system', channel: 'system' } as const;
+
+    test('back-to-back platform rewrites are a group each', (assert) => {
+      let events = [event(0, rewrite), event(0.1, rewrite)];
+      for (let mode of ['live', 'backlog'] as const) {
+        assert.deepEqual(
+          runGrouper(events, mode),
+          [
+            { seqs: [1], reason: 'system' },
+            { seqs: [2], reason: 'system' },
+          ],
+          mode,
+        );
+      }
+    });
+
+    test('a platform rewrite in the middle of a burst of saves joins neither side', (assert) => {
+      let events = [event(0), event(0.5, rewrite), event(1), event(1.5)];
+      assert.deepEqual(runGrouper(events, 'live'), [
+        { seqs: [1], reason: 'author' },
+        { seqs: [2], reason: 'system' },
+        { seqs: [3, 4], reason: 'quiet-period' },
+      ]);
+    });
+  });
+
   module('push', () => {
     test('neither the quiet period nor the maximum age closes a push group', (assert) => {
       let events = range(0, 29).map((step) => pushEvent(step * 3, 'P'));
