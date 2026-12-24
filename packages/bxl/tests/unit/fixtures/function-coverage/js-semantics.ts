@@ -168,6 +168,72 @@ const methodArrays: unknown[] = [
   [5, '5', null, NaN, -0, true, 10n],
   [[1], { a: 1 }],
 ];
+// Lists to sort by what they hold: text that converts from other kinds, equal
+// elements, and strings whose order differs between code units and a locale.
+const sortLists: unknown[][] = [
+  ...(methodArrays as unknown[][]),
+  [10, 9, 1, 100, -1],
+  ['b', 'B', 'a', '\u00e9', 'f', '\u{1F600}', '\uffff', '', 'a'],
+  [true, null, 'n', 'o', { a: 1 }, [2, 1], [2, 0]],
+  [3n, 20n, 1n],
+  ['only'],
+];
+const rows = (keys: unknown[][]) => keys.map((key, id) => ({ id, key }));
+const sortRows: { id: number; key: unknown[] }[][] = [
+  rows([
+    [2, 'b'],
+    [1, 'b'],
+    [2, 'a'],
+    [null, 'c'],
+    ['1', 'B'],
+    ['x', 'a'],
+  ]),
+  rows([
+    ['10', 'e'],
+    ['9', '\u00e9'],
+    [NaN, 'f'],
+    [true, 'E'],
+    [[5], 'e'],
+  ]),
+  rows([
+    [1, 'z'],
+    [1, 'y'],
+    [1, 'z'],
+    [0, 'x'],
+  ]),
+  rows([
+    [2n, 'a'],
+    [1n, 'b'],
+  ]),
+  rows([
+    [2n, 'a'],
+    [1, 'b'],
+  ]),
+  rows([
+    [1, 'a'],
+    [2, 5],
+  ]),
+  rows([[1, null]]),
+  // Long enough that JavaScript's sort merges runs.
+  rows(
+    Array.from({ length: 100 }, (_, i) => [(i * 37) % 10, `k${(i * 7) % 3}`]),
+  ),
+  [],
+];
+const lessThan = (a: any, b: any) => (a < b ? -1 : a > b ? 1 : 0);
+const sortOrders: [string, (a: any[], b: any[]) => any][] = [
+  ['a - b || b - a', ([a, c], [b, d]) => a - b || d - c],
+  ['b - a || a < b', ([a, c], [b, d]) => b - a || lessThan(c, d)],
+  ['a < b || b < a', ([a, c], [b, d]) => lessThan(a, b) || lessThan(d, c)],
+  [
+    'a - b || a.localeCompare(b)',
+    ([a, c], [b, d]) => a - b || c.localeCompare(d, 'en-US'),
+  ],
+  [
+    'b - a || b.localeCompare(a)',
+    ([a, c], [b, d]) => b - a || d.localeCompare(c, 'en-US'),
+  ],
+];
 const positions: unknown[] = [0, 1, -2, 1.9, 99, NaN, Infinity, null, '1', []];
 const texts: unknown[] = ['', 'a', 'b', ',', 'null', '$&', '$$', 5, null, [5]];
 const stringMethods: {
@@ -193,6 +259,15 @@ const stringMethods: {
     args: [
       ['', 'a', 5, '5', NaN, 0, null, true, 10n],
       [0, 1, -1, null],
+    ],
+    onArrays: true,
+  },
+  {
+    name: 'js_index_of',
+    method: 'indexOf',
+    args: [
+      ['', 'a', 'b', 5, '5', NaN, 0, null, true, 10n],
+      [0, 1, -1, 99, null],
     ],
     onArrays: true,
   },
@@ -236,6 +311,17 @@ function javaScriptGives(operation: () => unknown): Expectation {
       throws: new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
     };
   }
+}
+
+/**
+ * `javaScriptGives` for a sort. A key that has no `localeCompare` is refused in
+ * BXL's words, since JavaScript names the variable it was called on.
+ */
+function sortGives(operation: () => unknown): Expectation {
+  const gives = javaScriptGives(operation);
+  return 'throws' in gives && /localeCompare/.test(String(gives.throws))
+    ? { throws: /localeCompare is called on a string/ }
+    : gives;
 }
 
 // A fixed instant, so the cases agree under every zone the runner sweeps.
@@ -445,6 +531,102 @@ export const jsSemanticsCases: CoverageCase[] = [
       }),
     ),
   ),
+  ...[...methodArrays, ...methodStrings].map(
+    (value): CoverageCase => ({
+      covers: 'js_spread/1',
+      source: 'js_spread(.value)',
+      input: { value },
+      expected: [...(value as any)],
+    }),
+  ),
+  ...[null, 5, true, { '0': 'a' }, date].map(
+    (value): CoverageCase => ({
+      covers: 'js_spread/1',
+      source: 'js_spread(.value)',
+      input: { value },
+      // JavaScript throws too: none of these can be spread.
+      throws: /js_spread takes a list or a string/,
+    }),
+  ),
+  ...[
+    [],
+    [1, [2, [3, [4, []]]], null, 'ab', { a: [1] }],
+    [[[[]]], [[null]]],
+  ].flatMap((value) =>
+    [0, 1, 1.9, 2, -1, Infinity, NaN, null, '2'].map(
+      (depth): CoverageCase => ({
+        covers: 'js_flat/2',
+        source: 'js_flat(.value; .depth)',
+        input: { value, depth },
+        ...javaScriptGives(() => (value as any[]).flat(depth as any)),
+      }),
+    ),
+  ),
+  ...sortLists.map(
+    (value): CoverageCase => ({
+      covers: 'js_sort/1',
+      source: 'js_sort(.value)',
+      input: { value },
+      expected: [...value].sort(),
+    }),
+  ),
+  ...sortOrders.flatMap(([order, compare]) =>
+    sortRows.map(
+      (value): CoverageCase => ({
+        covers: 'js_sort/3',
+        source: 'js_sort(.value; [.value[] as $row | $row.key]; .order)',
+        input: { value, order },
+        ...sortGives(() => [...value].sort((a, b) => compare(a.key, b.key))),
+      }),
+    ),
+  ),
+  {
+    covers: 'js_sort/3',
+    // A Date compares as its epoch milliseconds.
+    source: 'js_sort(.value; [.value[] | [.]]; "b - a")',
+    input: { value: [new Date(0), date] },
+    expected: [date, new Date(0)],
+  },
+  {
+    covers: 'js_sort/1',
+    // JavaScript compares dates as host-zone text.
+    source: 'js_sort(.value)',
+    input: { value: [date, date] },
+    throws: /host time zone/,
+  },
+  ...['a - c', '', 'constructor'].map(
+    (order): CoverageCase => ({
+      covers: 'js_sort/3',
+      source: 'js_sort([1, 2]; [[1], [2]]; .order)',
+      input: { order },
+      throws: /js_sort has no order/,
+    }),
+  ),
+  ...['[[1]]', '[1, 2]', '[[1, 1], [2, 2]]', '1'].map(
+    (keys): CoverageCase => ({
+      covers: 'js_sort/3',
+      source: `js_sort([1, 2]; ${keys}; "a - b")`,
+      input: {},
+      throws: /js_sort takes a list of keys for each element/,
+    }),
+  ),
+  ...(
+    [
+      ['js_flat/2', 'js_flat(.value; 1)'],
+      ['js_sort/1', 'js_sort(.value)'],
+      ['js_sort/3', 'js_sort(.value; []; "a - b")'],
+    ] as const
+  ).flatMap(([covers, source]): CoverageCase[] => [
+    // Optional chaining skips the method.
+    { covers, source, input: { value: null }, expected: null },
+    // None of these has the method to call in JavaScript.
+    ...['ab', 5, { a: 1 }].map((value) => ({
+      covers,
+      source,
+      input: { value },
+      throws: /takes an array/,
+    })),
+  ]),
   ...[null, 'ab', { '0': 'a' }].map(
     (value): CoverageCase => ({
       covers: 'js_join/2',
@@ -499,7 +681,7 @@ export const jsSemanticsCases: CoverageCase[] = [
                 input: { value, args: given },
                 // A `null` to look for may have been `undefined`, which
                 // JavaScript wouldn't find in a list that holds `null`.
-                ...(name === 'js_includes' &&
+                ...((name === 'js_includes' || name === 'js_index_of') &&
                 given[0] === null &&
                 Array.isArray(value) &&
                 value.includes(null)

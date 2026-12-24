@@ -126,6 +126,7 @@ export class HelperTranslator {
         // A helper that calls itself is a reason of its own.
         translating.has(helper) ? {} : translationOf(helper, missing).returned,
       binds: (name) => module.bindings.has(name),
+      enclosing: (helper) => findIn(this.#modules.get(helper.module)!, missing),
     });
     let translating = new Set<HelperFunction>();
     // The helpers that wait for an import, with what each waits for. They are
@@ -547,7 +548,10 @@ function defName(
 // The builtins without the `js_` prefix that a translation calls. A helper of
 // the same name would answer in their place.
 const TRANSLATION_BUILTINS = new Set([
+  'all',
+  'any',
   'empty',
+  'first',
   'infinite',
   'nan',
   'to_entries',

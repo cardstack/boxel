@@ -74,14 +74,17 @@ export function literalValue(node: t.Node): ConstantValue | undefined {
 
 // The array methods that change nothing and don't return the array itself,
 // with what their result can hold: the array's items in a new array, one item,
-// or neither. `reduce` is left out, since its accumulator can be an item.
+// the items' own items, or neither. `reduce` is left out, since its accumulator
+// can be an item.
 // `find` and the others in `CALLBACK_METHODS` call their argument with an item.
-const READING_METHODS: Record<string, 'items' | 'item' | 'neither'> = {
+const READING_METHODS: Record<string, 'items' | 'item' | 'flat' | 'neither'> = {
   at: 'item',
   every: 'neither',
   filter: 'items',
   find: 'item',
   findIndex: 'neither',
+  flat: 'flat',
+  flatMap: 'neither',
   forEach: 'neither',
   includes: 'neither',
   indexOf: 'neither',
@@ -96,6 +99,7 @@ const CALLBACK_METHODS = new Set([
   'filter',
   'find',
   'findIndex',
+  'flatMap',
   'forEach',
   'map',
   'some',
@@ -260,6 +264,14 @@ function isMethodOnlyRead(
       return isOnlyRead(call, values);
     case 'item':
       return isOnlyRead(call, items);
+    case 'flat':
+      return (
+        (call.node as t.CallExpression).arguments.length === 0 &&
+        isOnlyRead(
+          call,
+          values.map((value) => (value as ConstantValue[]).flat()),
+        )
+      );
     default:
       return true;
   }
