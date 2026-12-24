@@ -187,8 +187,10 @@ A JavaScript `computeVia` is outside the subset: the parser MUST mark it with
 resolver MUST translate it to BXL with the translator the codemod uses, and
 MUST NOT reject a definition for `js-compute` itself. When the function
 translates, the definition is built with the formula, which MUST pass the
-checks an authored one does (§1.8). When it doesn't, the definition is
-rejected with the translator's codes (§1.9).
+checks an authored one does (§1.8). Where the function read `undefined`, the
+formula reads `null`, and ADR 069 governs how its value may differ. When the
+function doesn't translate, the definition is rejected with the translator's
+codes (§1.9).
 
 ### 1.8. BXL formulas and helpers
 
