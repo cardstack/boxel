@@ -405,7 +405,7 @@ class MarkFieldEdit extends Component<typeof MarkField> {
           data-test-mark-select-image
           {{on 'click' this.uploadImage}}
         >
-          Select Image
+          Select image
         </Button>
       {{/if}}
     </div>
