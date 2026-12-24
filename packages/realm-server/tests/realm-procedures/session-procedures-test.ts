@@ -4,7 +4,9 @@ import { basename } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import jwt from 'jsonwebtoken';
 import {
+  diagnosticSessionSecret,
   getOrCreateUser,
+  insertPermissions,
   param,
   query,
   upsertSessionRoom,
@@ -23,8 +25,10 @@ import {
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
+  ServiceRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
+import type { Target } from '../../realm-procedures/clearance.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import { execute } from '../../realm-procedures/server.ts';
 import type { ServerProcedure } from '../../realm-procedures/procedure.ts';
@@ -44,6 +48,14 @@ import {
   createServerSessionDescriptor,
   type CreateServerSessionInput,
 } from '../../realm-procedures/procedures/create-server-session.ts';
+import {
+  mintDelegatedSession,
+  mintDelegatedSessionDescriptor,
+} from '../../realm-procedures/procedures/mint-delegated-session.ts';
+import {
+  mintDiagnosticSessions,
+  mintDiagnosticSessionsDescriptor,
+} from '../../realm-procedures/procedures/mint-diagnostic-sessions.ts';
 import {
   boxelApiResource,
   buildRegistry,
@@ -96,13 +108,14 @@ async function outcomeOf<I, O>(
   host: object,
   requester: Requester,
   input: I,
+  target: Target = { kind: 'caller' },
 ): Promise<O | Refusal> {
   let executed = await execute(
     host as any,
     procedure,
     {
       requester,
-      target: { kind: 'caller' },
+      target,
       input: async () => input,
       transport: 'http',
     },
@@ -560,6 +573,346 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         kind: 'bad-request',
         message: 'Unable to verify OpenID token',
       });
+    });
+  });
+
+  // The services the realm server admits on a call about itself, each only
+  // on the route that names it.
+  const AI_BOT: ServiceRequester = { kind: 'service', service: 'ai-bot' };
+  function operatorFor(scope: string): ServiceRequester {
+    return { kind: 'service', service: 'operator', scope, issuedAt: ISSUED_AT };
+  }
+  const ABOUT_THE_SERVER: Target = { kind: 'server' };
+
+  module('mintDelegatedSession', function () {
+    function host() {
+      return {
+        ...clearedDepsFor(db, SERVER),
+        matrixClient: { serverName: 'localhost' } as unknown as MatrixClient,
+        realmSecretSeed,
+      };
+    }
+
+    function inputOf(body: unknown) {
+      return { body: typeof body === 'string' ? body : JSON.stringify(body) };
+    }
+
+    test('the descriptor asks the ai-bot service, about the server', function (assert) {
+      assert.deepEqual(
+        { ...mintDelegatedSessionDescriptor },
+        {
+          name: 'mintDelegatedSession',
+          level: 'read',
+          target: 'server',
+          posture: { callers: 'service', service: { name: 'ai-bot' } },
+        },
+      );
+    });
+
+    test('mints a read-only delegated session for a user who may read the realm, and none for one who may not', async function (assert) {
+      let reader = newUser('reader');
+      let stranger = newUser('stranger');
+      let realm = 'http://127.0.0.1:4444/delegated/';
+      await insertPermissions(db, new URL(realm), { [reader]: ['read'] });
+
+      let minted = await outcomeOf(
+        mintDelegatedSession,
+        host(),
+        AI_BOT,
+        // The realm without its trailing slash names the same realm.
+        inputOf({ onBehalfOf: reader, realm: realm.slice(0, -1) }),
+        ABOUT_THE_SERVER,
+      );
+      if (isRefusal(minted) || minted.kind !== 'session') {
+        throw new Error(`expected a session, got ${JSON.stringify(minted)}`);
+      }
+      assert.strictEqual(minted.realm, realm);
+      let verified = jwt.verify(minted.token, realmSecretSeed) as Record<
+        string,
+        any
+      >;
+      assert.deepEqual(
+        {
+          user: verified.user,
+          realm: verified.realm,
+          permissions: verified.permissions,
+          delegated: verified.delegated,
+          lifetime: verified.exp - verified.iat,
+        },
+        {
+          user: reader,
+          realm,
+          permissions: ['read'],
+          delegated: true,
+          lifetime: 30 * 60,
+        },
+      );
+
+      assert.deepEqual(
+        await outcomeOf(
+          mintDelegatedSession,
+          host(),
+          AI_BOT,
+          inputOf({ onBehalfOf: stranger, realm }),
+          ABOUT_THE_SERVER,
+        ),
+        {
+          kind: 'no-read-access',
+          message: `User ${stranger} has no read access to ${realm}`,
+        },
+      );
+    });
+
+    test('a body that names no user or no realm mints nothing', async function (assert) {
+      let cases: [unknown, string][] = [
+        ['not json', 'Request body is not valid JSON'],
+        [
+          { realm: 'http://127.0.0.1:4444/r/' },
+          'Request body must include a non-empty "onBehalfOf" string',
+        ],
+        [
+          { onBehalfOf: '@a:localhost' },
+          'Request body must include a non-empty "realm" string',
+        ],
+        [
+          { onBehalfOf: '@a:localhost', realm: 'not a url' },
+          '"realm" is not a valid URL: not a url',
+        ],
+      ];
+      for (let [body, message] of cases) {
+        assert.deepEqual(
+          await outcomeOf(
+            mintDelegatedSession,
+            host(),
+            AI_BOT,
+            inputOf(body),
+            ABOUT_THE_SERVER,
+          ),
+          { kind: 'bad-request', message },
+          message,
+        );
+      }
+    });
+
+    test('refuses every caller but ai-bot: another service, an operator, a user', async function (assert) {
+      let reader = newUser('reader');
+      let realm = 'http://127.0.0.1:4444/delegated-refusals/';
+      await insertPermissions(db, new URL(realm), { [reader]: ['read'] });
+      for (let requester of [
+        { kind: 'service', service: 'worker' } as ServiceRequester,
+        operatorFor('diagnostic-render'),
+        sessionOf(reader),
+      ]) {
+        let outcome = await outcomeOf(
+          mintDelegatedSession,
+          host(),
+          requester,
+          inputOf({ onBehalfOf: reader, realm }),
+          ABOUT_THE_SERVER,
+        );
+        assert.true(
+          isRefusal(outcome),
+          `${JSON.stringify(requester)} is refused`,
+        );
+      }
+    });
+  });
+
+  module('mintDiagnosticSessions', function () {
+    const REALM = 'http://127.0.0.1:4444/diagnosed/';
+    const OTHER = 'http://127.0.0.1:4444/also-read/';
+    const PRIVATE = 'http://127.0.0.1:4444/someone-elses/';
+    const CARD = `${REALM}Pet/mango`;
+
+    // A mounted realm, of which the procedure reads only its URL and owner.
+    function host(owner: string) {
+      return {
+        ...clearedDepsFor(db, SERVER),
+        realmSecretSeed,
+        hostURL: new URL('http://127.0.0.1:4200'),
+        realms: [
+          { url: REALM, getRealmOwnerUserId: async () => owner },
+        ] as unknown as RealmServerDeps['realms'],
+        reconciler: {
+          mounted: new Map(),
+          knownByUrl: new Map(),
+          lookupOrMount: async () => undefined,
+        } as unknown as RealmServerDeps['reconciler'],
+      };
+    }
+
+    function inputOf(body: unknown) {
+      return { body: typeof body === 'string' ? body : JSON.stringify(body) };
+    }
+
+    test('the descriptor asks an operator whose token names diagnostic-render, about the server', function (assert) {
+      assert.deepEqual(
+        { ...mintDiagnosticSessionsDescriptor },
+        {
+          name: 'mintDiagnosticSessions',
+          level: 'read',
+          target: 'server',
+          posture: {
+            callers: 'service',
+            service: { name: 'operator', scope: 'diagnostic-render' },
+          },
+        },
+      );
+    });
+
+    test("mints a session for each realm the owner may read, as the owner, and only the card's realm when asked", async function (assert) {
+      let owner = newUser('owner');
+      await insertPermissions(db, new URL(OTHER), { [owner]: ['read'] });
+      await insertPermissions(db, new URL(PRIVATE), {
+        [newUser('someone-else')]: ['read'],
+      });
+      let minted = await outcomeOf(
+        mintDiagnosticSessions,
+        host(owner),
+        operatorFor('diagnostic-render'),
+        inputOf({ card: CARD, note: 'support ticket 1: card renders blank' }),
+        ABOUT_THE_SERVER,
+      );
+      if (isRefusal(minted) || minted.kind !== 'minted') {
+        throw new Error(`expected a mint, got ${JSON.stringify(minted)}`);
+      }
+      let { sessions } = minted;
+      assert.deepEqual(
+        {
+          card: sessions.card,
+          realm: sessions.realm,
+          user: sessions.user,
+          scope: sessions.scope,
+          hostURL: sessions.hostURL,
+        },
+        {
+          card: CARD,
+          realm: REALM,
+          user: owner,
+          scope: 'owner-read-set',
+          hostURL: 'http://127.0.0.1:4200/',
+        },
+      );
+      // Its own realm and the one the owner may read are in the read set
+      // (beside the realms anyone may read); a realm only someone else may
+      // read is not.
+      assert.true(sessions.realms.includes(REALM), 'its own realm');
+      assert.true(sessions.realms.includes(OTHER), 'a realm the owner reads');
+      assert.false(sessions.realms.includes(PRIVATE), "someone else's realm");
+      let byRealm = JSON.parse(sessions.session) as Record<string, string>;
+      assert.deepEqual(
+        Object.keys(byRealm).sort(),
+        [...sessions.realms].sort(),
+        'one session per realm in the read set',
+      );
+      let claims = jwt.verify(
+        byRealm[REALM],
+        diagnosticSessionSecret(realmSecretSeed),
+      ) as Record<string, any>;
+      assert.deepEqual(
+        {
+          user: claims.user,
+          permissions: claims.permissions,
+          realmAuthority: claims.realmAuthority,
+          id: claims.diagnostic.id,
+          note: claims.diagnostic.note,
+        },
+        {
+          user: owner,
+          permissions: ['read'],
+          realmAuthority: true,
+          id: sessions.id,
+          note: 'support ticket 1: card renders blank',
+        },
+      );
+
+      let realmOnly = await outcomeOf(
+        mintDiagnosticSessions,
+        host(owner),
+        operatorFor('diagnostic-render'),
+        inputOf({ card: CARD, note: 'just its realm', realmOnly: true }),
+        ABOUT_THE_SERVER,
+      );
+      if (isRefusal(realmOnly) || realmOnly.kind !== 'minted') {
+        throw new Error(`expected a mint, got ${JSON.stringify(realmOnly)}`);
+      }
+      assert.strictEqual(realmOnly.sessions.scope, 'realm');
+      assert.deepEqual(realmOnly.sessions.realms, [REALM]);
+    });
+
+    test('a body without a note, a card URL, or a card on this server mints nothing', async function (assert) {
+      let owner = newUser('owner');
+      let cases: [unknown, unknown][] = [
+        ['not json', { kind: 'bad-request', message: 'the body is not JSON' }],
+        [
+          [1],
+          { kind: 'bad-request', message: 'the body must be a JSON object' },
+        ],
+        [
+          { card: CARD, note: '  ' },
+          {
+            kind: 'bad-request',
+            message: 'a note saying who is asking and why is required',
+          },
+        ],
+        [
+          { card: CARD, note: 'x'.repeat(301) },
+          {
+            kind: 'bad-request',
+            message: 'the note is longer than 300 characters',
+          },
+        ],
+        [
+          { card: CARD, note: 'why', realmOnly: 'yes' },
+          { kind: 'bad-request', message: 'realmOnly must be a boolean' },
+        ],
+        [
+          { card: 'not a url', note: 'why' },
+          { kind: 'bad-request', message: 'card must be a URL' },
+        ],
+        [
+          { card: 'http://127.0.0.1:4444/elsewhere/card', note: 'why' },
+          {
+            kind: 'no-realm',
+            message:
+              'no realm on this server holds http://127.0.0.1:4444/elsewhere/card',
+          },
+        ],
+      ];
+      for (let [body, expected] of cases) {
+        assert.deepEqual(
+          await outcomeOf(
+            mintDiagnosticSessions,
+            host(owner),
+            operatorFor('diagnostic-render'),
+            inputOf(body),
+            ABOUT_THE_SERVER,
+          ),
+          expected,
+          JSON.stringify(body),
+        );
+      }
+    });
+
+    test('refuses every caller but an operator for diagnostic-render: another scope, ai-bot, a user', async function (assert) {
+      let owner = newUser('owner');
+      for (let requester of [
+        operatorFor('system-keys'),
+        AI_BOT,
+        sessionOf(owner),
+      ]) {
+        let outcome = await outcomeOf(
+          mintDiagnosticSessions,
+          host(owner),
+          requester,
+          inputOf({ card: CARD, note: 'why' }),
+          ABOUT_THE_SERVER,
+        );
+        assert.true(
+          isRefusal(outcome),
+          `${JSON.stringify(requester)} is refused`,
+        );
+      }
     });
   });
 });

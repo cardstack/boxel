@@ -57,8 +57,6 @@ export type HandlerCheck =
   | 'realm server secret seed'
   // The homeserver's shared secret for its Boxel modules (ADR 061 §1.4).
   | 'Synapse module secret'
-  // The ai-bot's HMAC over the request body.
-  | 'ai-bot delegation signature'
   // A worker's HMAC over the request body.
   | 'worker request signature'
   // An incoming webhook's signature, by the secret of the webhook it names.

@@ -53,7 +53,8 @@ import {
   handleSetPlatformSecret,
   handleShowPlatformSecret,
 } from './handlers/handle-platform-secrets.ts';
-import { handleDiagnosticRenderToken } from './handlers/handle-diagnostic-render-token.ts';
+import { diagnosticRenderTokenCodec } from './handlers/handle-diagnostic-render-token.ts';
+import { mintDiagnosticSessions } from './realm-procedures/procedures/mint-diagnostic-sessions.ts';
 import handleFetchCatalogRealmsRequest from './handlers/handle-fetch-catalog-realms.ts';
 import handlePrefixRealmsRequest from './handlers/handle-prefix-realms.ts';
 import handleFetchPublicRealmsRequest from './handlers/handle-fetch-public-realms.ts';
@@ -122,7 +123,9 @@ import { realmAuthCodec } from './handlers/handle-realm-auth.ts';
 import { mintRealmSessions } from './realm-procedures/procedures/mint-realm-sessions.ts';
 import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
-import handleDelegateSession from './handlers/handle-delegate-session.ts';
+import { delegateSessionCodec } from './handlers/handle-delegate-session.ts';
+import { mintDelegatedSession } from './realm-procedures/procedures/mint-delegated-session.ts';
+import { aiBotDelegationAuthorization } from './middleware/ai-bot-delegation.ts';
 import {
   connectCodeCodec,
   connectPreviewCodec,
@@ -1245,7 +1248,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       'diagnostic-render',
       args.serverURL,
     ),
-    handleDiagnosticRenderToken(args),
+    serve(mintDiagnosticSessions, server, diagnosticRenderTokenCodec),
   );
 
   // Grafana operator-action endpoints. All POST-only with
@@ -1314,11 +1317,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleRealmEventRooms(args),
   );
-  // Shared-secret authenticated (HMAC over body + timestamp); auth is handled
-  // inside the handler because the signature covers the request body.
+  // ai-bot signs the body and a timestamp; its Identify verifies the
+  // signature, and Clear admits only ai-bot here.
   router.post(
     '/_delegate-session',
-    checksItself('ai-bot delegation signature', handleDelegateSession(args)),
+    aiBotDelegationAuthorization(args.aiBotDelegationSecret),
+    serve(mintDelegatedSession, server, delegateSessionCodec),
   );
   // Handles a worker-originated request bridged in through the worker manager,
   // dispatched on its `type`. Shared-secret authenticated (HMAC over body +

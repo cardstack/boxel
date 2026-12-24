@@ -16,7 +16,7 @@ scope:
   - packages/realm-server/handlers/handle-create-session.ts
   - packages/realm-server/realm-procedures/procedures/mint-realm-sessions.ts
   - packages/realm-server/realm-procedures/procedures/create-server-session.ts
-  - packages/realm-server/handlers/handle-delegate-session.ts
+  - packages/realm-server/realm-procedures/procedures/mint-delegated-session.ts
   - packages/realm-server/handlers/handle-upsert-realm-user-permission.ts
   - packages/realm-server/handlers/handle-remove-realm-user-permission.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
