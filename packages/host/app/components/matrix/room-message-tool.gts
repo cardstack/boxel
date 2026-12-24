@@ -101,6 +101,7 @@ import type RealmServerService from '@cardstack/host/services/realm-server';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import { DENIED_BY_USER } from '@cardstack/host/services/tool-service';
+import { isHostURLCall } from '@cardstack/host/utils/host-urls';
 
 import CardRenderer from '../card-renderer';
 
@@ -296,6 +297,43 @@ const MODEL_ONLY_REPORT = new RegExp(
   ' (?:Lint reported on the card definition syntax of|Research calls this run made:) .*$',
   's',
 );
+// The parts of a run's failure report (`failureReport` in
+// `tools/run-realm-code.ts`) that a stopped run's row shows: what the run
+// changed before the stop, which stays changed. Each part runs to the start
+// of the next one, since a list of URLs holds dots.
+const STOPPED_RUN_CHANGES = [
+  'Files already saved by this run:',
+  'Workspaces already created by this run:',
+  'Automation actions this run already took:',
+  'Host URL changes this run already made:',
+  'Workspaces already deleted by this run:',
+];
+const REPORT_PART_STARTS = [
+  ...STOPPED_RUN_CHANGES,
+  'No file was saved.',
+  'Files this run created and already deleted:',
+  'Files that existed before this run and that it already deleted:',
+  'Index actions already started by this run:',
+  'Operations already run by this run:',
+  'The room changes it asked for',
+  'The UI actions it asked for',
+  'The card updates it asked for',
+  'Lint reported on the card definition syntax of',
+  'Research calls this run made:',
+];
+function stoppedRunChanges(message: string): string[] {
+  let next = REPORT_PART_STARTS.map(escapeRegExp).join('|');
+  return STOPPED_RUN_CHANGES.flatMap((label) => {
+    let part = message.match(
+      new RegExp(`${escapeRegExp(label)} .*?(?= (?:${next})|$)`, 's'),
+    )?.[0];
+    return part ? [part.trim()] : [];
+  });
+}
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // The calls a run cut short reports it made: "… Research calls this run
 // made: Step 1 of 5 · Searching Manhattan; Exa searched for …"
 const REPORTED_CALLS = new RegExp('Research calls this run made: (.*)$', 's');
@@ -328,7 +366,8 @@ function briefDetail(text: string): string {
   return briefActivity(text.replace(THROUGH_MODEL, ''));
 }
 // a realm call that can't be taken back: realm.fs.delete, realm.cards.remove
-const DESTRUCTIVE_CALL = new RegExp('\\.(delete|remove)', 'i');
+// An unmount takes a site down at once, and gives up its site name.
+const DESTRUCTIVE_CALL = new RegExp('\\.(delete|remove|unmount)', 'i');
 // the runner's tally of what a script read ("Read 2 files · 13 KB"): an
 // incidental of the call, said in its meta line, not as a step it took
 const READ_SIZE_LINE = new RegExp('^Read \\d+ files? · [\\d.]+ KB$');
@@ -1428,8 +1467,12 @@ export default class RoomMessageTool extends Component<Signature> {
     }
     if (named) {
       // A standing yes never covers a run that spends on an automation:
-      // each one is confirmed at its own gate.
-      if (!this.isDestructive && !spends) {
+      // each one is confirmed at its own gate. Nor one that mounts or
+      // unmounts a host URL, which changes what visitors can open at once.
+      let changesHostURLs = this.clickReasons.some((reason) =>
+        isHostURLCall(reason.call),
+      );
+      if (!this.isDestructive && !spends && !changesHostURLs) {
         actions.push({
           id: 'always',
           label: 'Always for this session',
@@ -3034,9 +3077,9 @@ export default class RoomMessageTool extends Component<Signature> {
       // already show each call
       return message.replace(MODEL_ONLY_REPORT, '');
     }
-    let saved = message.match(/Files already saved by this run: [^.]*/)?.[0];
-    return saved
-      ? `${STOPPED_BY_USER} · ${saved}`
+    let left = stoppedRunChanges(message);
+    return left.length > 0
+      ? [STOPPED_BY_USER, ...left].join(' · ')
       : `${STOPPED_BY_USER} · nothing was saved`;
   }
 

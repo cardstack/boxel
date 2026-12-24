@@ -3293,7 +3293,9 @@ await workspaces['del' + 'ete']('${oldWorkspace}');`;
 
   // Stands in for the realm server's host URL routes. Each claim, mount and
   // unmount is recorded in the order the run made it.
-  function stubHostURLs(options: { unmountRefusal?: string } = {}) {
+  function stubHostURLs(
+    options: { unmountRefusal?: string; mountFailure?: string } = {},
+  ) {
     let calls: string[] = [];
     let mounted: HostURL[] = [];
     let realmServer = getService('realm-server');
@@ -3318,6 +3320,9 @@ await workspaces['del' + 'ete']('${oldWorkspace}');`;
       return {};
     };
     realmServer.mountHostURL = async (realmURL: string, url: string) => {
+      if (options.mountFailure) {
+        throw new HostURLRequestError(500, options.mountFailure);
+      }
       calls.push(`mount ${realmURL} ${url}`);
       let hostURL: HostURL = {
         id: `host-url-${mounted.length + 1}`,
@@ -3426,6 +3431,28 @@ await realm.hostURLs.unmount('my-site.${ENV.publishedRealmBoxelSiteDomain}');`,
         calls.some((call) => call.startsWith('unmount')),
         'nothing is unmounted',
       );
+    });
+
+    test('a mount that fails after its site name was claimed says the name stays claimed', async function (assert) {
+      let calls = stubHostURLs({ mountFailure: 'The server failed.' });
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let hostname = `my-site.${ENV.publishedRealmBoxelSiteDomain}`;
+
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+        }),
+        (error: Error) =>
+          error.message.includes('The server failed.') &&
+          error.message.includes(
+            `The site name ${hostname} was claimed for this workspace before the mount, and it stays claimed`,
+          ),
+      );
+      assert.deepEqual(calls, [`claim ${hostname}`]);
     });
 
     test('a script that reaches realm.hostURLs.mount another way is refused', async function (assert) {

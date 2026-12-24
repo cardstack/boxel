@@ -9,6 +9,19 @@ import type RealmServerService from '../services/realm-server';
 // A URL's host and path, which name an address whatever its scheme. The host
 // builds `https://` URLs, and the realm server gives a host URL the scheme it
 // is served with.
+// The Realm Runner calls that mount and unmount a host URL. Each takes
+// effect for visitors at once, and an unmount of a site name gives the name
+// up, so the user approves every run that names one: no "Always for this
+// session" covers them.
+export const HOST_URL_CALLS = [
+  'realm.hostURLs.mount',
+  'realm.hostURLs.unmount',
+] as const;
+
+export function isHostURLCall(call: string): boolean {
+  return (HOST_URL_CALLS as readonly string[]).includes(call);
+}
+
 export function hostAndPath(url: string): string {
   let parsed = new URL(url);
   return `${parsed.host}${ensureTrailingSlash(parsed.pathname)}`;
@@ -42,7 +55,8 @@ type HostURLClient = Pick<
 //   name, it is claimed first, as the host URL manager does.
 // - 'custom-domain': `https://<name>/`.
 // A refusal from the realm server throws with the reason that the server
-// gives.
+// gives. When a site name was claimed and the mount then failed, the error
+// says so: the claim stays the realm's, so a retry can use it.
 export async function mountHostURLOfKind(
   realmServer: HostURLClient,
   realmURL: string,
@@ -51,8 +65,15 @@ export async function mountHostURLOfKind(
 ): Promise<HostURL> {
   assertHostModeV2();
   realmURL = ensureTrailingSlash(realmURL);
-  let url = await hostURLFor(realmServer, realmURL, kind, name);
-  return await realmServer.mountHostURL(realmURL, url);
+  let { url, claimed } = await hostURLFor(realmServer, realmURL, kind, name);
+  try {
+    return await realmServer.mountHostURL(realmURL, url);
+  } catch (error) {
+    if (claimed && error instanceof Error) {
+      error.message = `${error.message.trimEnd()} The site name ${claimed} was claimed for this workspace before the mount, and it stays claimed, so a retry can use it.`;
+    }
+    throw error;
+  }
 }
 
 // Unmounts a host URL of a realm, so the realm is no longer served at that
@@ -86,7 +107,7 @@ async function hostURLFor(
   realmURL: string,
   kind: string,
   name: string | undefined,
-): Promise<string> {
+): Promise<{ url: string; claimed?: string }> {
   switch (kind) {
     case 'boxel-space': {
       let { boxelSpaceURL } = await realmServer.listHostURLs(realmURL);
@@ -95,15 +116,18 @@ async function hostURLFor(
           `The realm ${realmURL} has no Boxel Space URL. The realm has no owner, or this deployment has no Boxel Space.`,
         );
       }
-      return boxelSpaceURL;
+      return { url: boxelSpaceURL };
     }
     case 'site-name': {
       let hostname = siteNameHostname(requireName(kind, name));
-      await ensureSiteNameClaim(realmServer, realmURL, hostname);
-      return `https://${hostname}/`;
+      let claimed = await ensureSiteNameClaim(realmServer, realmURL, hostname);
+      return {
+        url: `https://${hostname}/`,
+        ...(claimed ? { claimed: hostname } : {}),
+      };
     }
     case 'custom-domain':
-      return `https://${hostnameOf(requireName(kind, name))}/`;
+      return { url: `https://${hostnameOf(requireName(kind, name))}/` };
     default:
       throw new Error(
         `Unknown host URL kind '${kind}'. Use 'boxel-space', 'site-name' or 'custom-domain'.`,
@@ -112,7 +136,7 @@ async function hostURLFor(
 }
 
 // Claims the site name for the realm before the mount, when no one has
-// claimed it.
+// claimed it, and says whether it did.
 // - The home page check comes first. Only an administrator of the realm may
 //   ask it, so it refuses any other caller before a claim binds the name to
 //   the realm. The mount refuses a realm whose home page visitors who are
@@ -127,10 +151,10 @@ async function ensureSiteNameClaim(
   realmServer: HostURLClient,
   realmURL: string,
   hostname: string,
-) {
+): Promise<boolean> {
   let homePage = await realmServer.checkHomePage(realmURL);
   if (!homePage.anonymousCanView) {
-    return;
+    return false;
   }
   let availability = await realmServer.checkDomainAvailability(
     hostname.split('.')[0],
@@ -139,9 +163,10 @@ async function ensureSiteNameClaim(
     throw new Error(availability.error);
   }
   if (!availability.available) {
-    return;
+    return false;
   }
   await realmServer.claimBoxelDomain(realmURL, hostname);
+  return true;
 }
 
 function requireName(kind: string, name: string | undefined): string {

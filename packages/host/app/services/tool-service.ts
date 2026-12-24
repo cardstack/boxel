@@ -58,6 +58,7 @@ import {
   CHECK_CORRECTNESS_COMMAND_NAME,
   isAutoExecutableTool,
 } from '../lib/tool-auto-execute';
+import { isHostURLCall } from '../utils/host-urls';
 
 import type MessageTool from '../lib/matrix-classes/message-tool';
 import type { RealmFileEdit } from '../lib/realm-runner/edits';
@@ -498,13 +499,16 @@ export default class ToolService extends Service {
 
   // A call that starts an automation run or switches one on is never
   // allowed for the session: each one spends on a card the person confirms
-  // at that call's own gate.
+  // at that call's own gate. Nor is a host URL mount or unmount, which
+  // changes what visitors can open at once.
   allowAlways(roomId: string, calls: string[]) {
     this.alwaysAllowed.set(
       roomId,
       new Set([
         ...(this.alwaysAllowed.get(roomId) ?? []),
-        ...calls.filter((call) => !isAutomationStartCall(call)),
+        ...calls.filter(
+          (call) => !isAutomationStartCall(call) && !isHostURLCall(call),
+        ),
       ]),
     );
   }

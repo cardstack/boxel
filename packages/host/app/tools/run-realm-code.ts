@@ -755,7 +755,7 @@ const CLICK_REQUIRED_CALLS = {
   'realm.hostURLs.mount':
     'Mounts the workspace at a host URL. Anyone, also people who are not signed in, can then open its home page at that address.',
   'realm.hostURLs.unmount':
-    'Unmounts the workspace from a host URL. Visitors can no longer open it at that address.',
+    'Unmounts the workspace from a host URL. Visitors can no longer open it at that address. If it is a site name, the name is freed, and anyone can claim it.',
   'realm.fs.delete':
     "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
   'realm.images.generate': 'Generates images, which uses your credit.',
