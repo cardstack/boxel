@@ -1,6 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
 import type { Server as HttpServer } from 'node:http';
 import { join } from 'path';
 import { dirSync } from 'tmp';
@@ -1338,10 +1337,6 @@ export class Recording {
   constructor(fileName: string, realms: string[]) {
     this.#path = join(import.meta.dirname, fileName);
     this.#realms = new Set(realms);
-    // TEMPORARY: record realm-server.json on CI and print it.
-    if (fileName === 'realm-server.json') {
-      this.#recording = true;
-    }
     if (this.#recording || !existsSync(this.#path)) {
       return;
     }
@@ -1449,12 +1444,6 @@ export class Recording {
         2,
       )}\n`,
     );
-    if (this.#path.endsWith('realm-server.json')) {
-      // TEMPORARY: print the recording so it can be copied from the CI log.
-      console.log(
-        `REFUSAL-MATRIX-RECORDING-BEGIN ${gzipSync(readFileSync(this.#path)).toString('base64')} REFUSAL-MATRIX-RECORDING-END`,
-      );
-    }
     assert.true(true, `recorded ${this.#actualCells.length} cells`);
   }
 }
