@@ -375,6 +375,10 @@ test.describe('login_via_existing_session', () => {
     let accessTokenA = await page.evaluate(
       () => JSON.parse(localStorage.getItem('auth') ?? '{}').access_token,
     );
+    // Leave the app first: an app still booting A's session when it is revoked
+    // signs itself out and goes to the secure origin's sign-in, which can
+    // replace the ?loginToken page opened below.
+    await page.goto('about:blank');
     let revoke = await fetch(`${getSynapseURL()}/_matrix/client/v3/logout`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessTokenA}` },
@@ -393,25 +397,12 @@ test.describe('login_via_existing_session', () => {
     await page.locator('[data-test-confirm-sign-in-decline]').click();
 
     // The stored session can't boot, so the confirmation page gives way to
-    // signing in: the secure origin's sign-in, or the app's own sign-in page
-    // when the user was sent to the secure origin moments ago.
-    await expect
-      .poll(async () => {
-        let url = new URL(page.url());
-        if (
-          url.origin === new URL(secureOriginURL).origin &&
-          url.pathname.endsWith('/sign-in')
-        ) {
-          return 'signing in';
-        }
-        return (await page
-          .locator('[data-test-secure-sign-in-button]')
-          .isVisible()) &&
-          (await page.locator('[data-test-confirm-sign-in]').count()) === 0
-          ? 'signing in'
-          : 'stuck';
-      })
-      .toBe('signing in');
+    // signing in, which sends the user to the secure origin.
+    await page.waitForURL(
+      (url) =>
+        url.origin === new URL(secureOriginURL).origin &&
+        url.pathname.endsWith('/sign-in'),
+    );
   });
 
   // ADR 005 §1.7: the login CSRF this guards against. Anyone can mint a token
