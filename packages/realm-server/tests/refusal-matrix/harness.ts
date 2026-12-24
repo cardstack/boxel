@@ -1375,6 +1375,9 @@ export class Recording {
     }
     let expected = this.#expected[cell];
     if (!expected) {
+      console.log(
+        `REFUSAL-MATRIX-UNRECORDED ${JSON.stringify({ at, answer })}`,
+      );
       assert.ok(
         false,
         `${cell}: not in the recording (re-record with REFUSAL_MATRIX_RECORD=1)`,
