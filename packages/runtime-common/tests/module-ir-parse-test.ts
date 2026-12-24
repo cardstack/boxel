@@ -90,6 +90,15 @@ function moduleIR(
     contentHash: computeContentHash(source),
     imports: rest.imports ?? [],
     exports: rest.exports ?? [],
+    // What each import and re-export names, for a module with no template.
+    loads: rest.loads ?? [
+      ...new Set([
+        ...(rest.imports ?? []).map(({ specifier }) => specifier),
+        ...(rest.exports ?? []).flatMap((entry) =>
+          'from' in entry ? [entry.from.specifier] : [],
+        ),
+      ]),
+    ],
     classes: rest.classes ?? [],
     helpers: rest.helpers ?? [],
     icons: rest.icons ?? {},
@@ -290,6 +299,16 @@ const tests = Object.freeze({
           { local: 'netOf', specifier: './money', imported: 'netOf' },
         ],
         exports: [{ exported: 'Invoice', local: 'Invoice' }],
+        loads: [
+          CARD_API,
+          '@cardstack/base/number',
+          '@cardstack/bxl',
+          './customer',
+          './money',
+          '@ember/component',
+          '@ember/template-factory',
+          '@ember/component/template-only',
+        ],
         classes: [
           cls(
             {
