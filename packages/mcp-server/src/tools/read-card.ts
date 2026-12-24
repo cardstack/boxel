@@ -46,7 +46,7 @@ export const readCardTool: McpTool = {
       '- `can` lists what you may do to the card now (`update`, `delete`). It is advisory: each call is judged again when it is made.',
       '- A card that failed to index answers its `error` instead of its fields. Read its file with `fetch`, fix it, and read the card again.',
       '- A workspace may reshape what a read of its cards answers. Then `projected` is true, and `card` is the card as the workspace gave it, which may lack any of the members above.',
-      '- A card too large for a result is refused `result-too-large`. Read its `.json` file with `fetch`, which cuts it to fit.',
+      '- A card too large for a result is refused `result-too-large`, with its `contentVersion`. Read its `.json` file with `fetch`, a page at a time; to update it, send that `contentVersion`.',
       '- After writing the card, pass the writeId the write answered as `afterWrite`. The read waits up to 5 seconds for the write to index, and `check` says how it went, as `boxel_check` answers it.',
       "- For a file, or a card's `.json` file as it is saved, use `fetch`.",
     ].join('\n'),
@@ -222,9 +222,11 @@ async function checkOf<C extends McpCaller>(
 // findings would take it over keeps its result and leaves the findings to
 // `boxel_check`, which cuts them to fit, with `truncated` set on the check and
 // on the call's report. The card itself is never cut: one still too large is
-// refused `result-too-large` here, pointing at its file, which `fetch` cuts
-// to fit, since the handler's own refusal asks for a narrower query or fewer
-// fields, which this tool doesn't take. The limit is the connector's, so this
+// refused `result-too-large` here, pointing at its file, which `fetch` reads
+// in pages, since the handler's own refusal asks for a narrower query or fewer
+// fields, which this tool doesn't take. The refusal keeps the card's
+// `contentVersion`, so a model can still update a card it can't read whole. The
+// limit is the connector's, so this
 // is not a decision the realm makes (ADR 057 §1.2, §1.5).
 function boundedCardAnswer(
   value: Record<string, unknown> & { check?: AfterWriteCheck },
@@ -252,12 +254,14 @@ function boundedCardAnswer(
   }
   if (resultTextBytes(result) > resultBytes) {
     report.refused = 'result-too-large';
+    let { contentVersion } = value;
     return {
       isError: true,
       ...toolResult({
         refused: 'result-too-large',
         message: `The card was larger than the connector's limit of ${resultBytes} bytes.`,
-        next: `Read its file with \`fetch\` (id \`${value.id}.json\`), which cuts it to fit.`,
+        next: `Read its file with \`fetch\` (id \`${value.id}.json\`) a page at a time. To update it, send this \`contentVersion\`.`,
+        ...(contentVersion !== undefined ? { contentVersion } : {}),
       }),
     };
   }

@@ -17,6 +17,7 @@ import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { buildCreateOAuthTabAuth } from '../lib/oauth-tab-token.ts';
 import type { AutomationRun } from '@cardstack/runtime-common';
+import type { OAuthTabPurpose } from '@cardstack/runtime-common/oauth-tab-token';
 
 // A render hands its tab its sessions through localStorage, which belongs to
 // the tab's BrowserContext, and runs code its realm holds, which can leave a
@@ -54,7 +55,11 @@ const createOAuthTabAuth = buildCreateOAuthTabAuth(
   'page-pool-session-affinity-test-seed',
   { realmServerURL: 'http://localhost:4202' },
 );
-function oauthTabAuth(user: string, grantId = 'grant-1') {
+function oauthTabAuth(
+  user: string,
+  grantId = 'grant-1',
+  purpose: OAuthTabPurpose = 'run-command',
+) {
   return createOAuthTabAuth({
     userId: user,
     permissions: {
@@ -63,7 +68,7 @@ function oauthTabAuth(user: string, grantId = 'grant-1') {
     },
     grantId,
     scopes: ['boxel:read'],
-    purpose: 'run-command',
+    purpose,
     permissionCeiling: 'read',
   });
 }
@@ -452,6 +457,24 @@ module(basename(import.meta.filename), function (hooks) {
       () => user1Auth,
       "an OAuth app's render",
       () => oauthTabAuth(USER_1),
+    ],
+    [
+      "an OAuth app's module check",
+      () => oauthTabAuth(USER_1, 'grant-1', 'module-check'),
+      "the user's own module check",
+      () => user1Auth,
+    ],
+    [
+      "the user's own module check",
+      () => user1Auth,
+      "an OAuth app's module check",
+      () => oauthTabAuth(USER_1, 'grant-1', 'module-check'),
+    ],
+    [
+      "an OAuth app's module check",
+      () => oauthTabAuth(USER_1, 'grant-1', 'module-check'),
+      "another grant's module check",
+      () => oauthTabAuth(USER_1, 'grant-2', 'module-check'),
     ],
     [
       "another realm owner's index render",
