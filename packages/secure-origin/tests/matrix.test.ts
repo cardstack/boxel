@@ -33,6 +33,15 @@ test('a username is available only when the server says so', async () => {
   );
 });
 
+test('a username is checked in lowercase, as registration registers it', async () => {
+  matrix.on('register/available', () => ({ available: true }));
+  assert.equal(await isUsernameAvailable('NewUser'), true);
+  assert.equal(
+    matrix.requests('register/available')[0].search,
+    '?username=newuser',
+  );
+});
+
 test('a username check that fails for another reason is thrown', async () => {
   matrix.on('register/available', () => ({
     status: 429,

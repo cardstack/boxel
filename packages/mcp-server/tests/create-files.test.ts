@@ -40,12 +40,15 @@ async function create(
     lint = async (input: LintInput): Promise<Outcome<LintReport>> =>
       clean(input),
     atomicWrite,
+    readFile,
     limits = DEFAULT_LIMITS,
     workspace = NOTES,
     deadline = Infinity,
   }: {
     lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
     atomicWrite?: RealmAccess['atomicWrite'];
+    // What a read answers; by default, the file as it was sent.
+    readFile?: RealmAccess['readFile'];
     limits?: Limits;
     workspace?: unknown;
     deadline?: number;
@@ -53,6 +56,7 @@ async function create(
 ) {
   let linted: LintInput[] = [];
   let sent: AtomicWriteInput[] = [];
+  let read: string[] = [];
   let report: McpCallReport = {};
   let result = await createFilesTool.call(
     { workspace, files },
@@ -74,10 +78,31 @@ async function create(
                 })),
               };
         },
+        async readFile(input, caller) {
+          read.push(input.url);
+          if (readFile) {
+            return readFile(input, caller);
+          }
+          let content = sent
+            .flatMap(({ operations }) => operations)
+            .find(({ href }) => href === input.url)?.data?.attributes?.content;
+          return typeof content === 'string'
+            ? {
+                url: input.url,
+                content,
+                contentType: 'text/plain',
+                version: 'v1',
+              }
+            : { refused: 'not-found', message: `${input.url} not found` };
+        },
         async indexingErrors(input) {
           return {
             data: [],
-            meta: { write: { touchedBy: input.touchedBy, outcome: 'clean' } },
+            meta: {
+              writes: [input.touchedBy ?? []]
+                .flat()
+                .map((touchedBy) => ({ touchedBy, outcome: 'clean' })),
+            },
           };
         },
       }),
@@ -91,6 +116,7 @@ async function create(
     answer: result.structuredContent as Record<string, any>,
     linted,
     sent,
+    read,
     report,
   };
 }
@@ -168,8 +194,102 @@ test('saves what autofix left, and answers the files it changed as saved', async
     sent[0]!.operations.map(({ data }) => data?.attributes?.content),
     [fixedText, 'export const a = 1;\n'],
   );
-  assert.deepEqual(answer.fixed, [{ path: 'person.gts', content: fixedText }]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'person.gts', content: fixedText, etag: 'v1' },
+  ]);
   assert.equal(answer.checks, 'ok');
+});
+
+test('reads each .json and each file autofix changed back, and answers those stored with other text in fixed, with their versions', async () => {
+  let fixedText = `${PERSON_GTS.replace(/'/g, '"')}`;
+  let card = '{"data":{"attributes":{"name":"Ada"}}}';
+  let stored = `{\n  "data": {\n    "type": "card",\n    "attributes": {\n      "name": "Ada"\n    }\n  }\n}`;
+  let { answer, read } = await create(
+    [
+      { path: 'Person/ada.json', content: card },
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'data.json', content: '{"a":1}' },
+      { path: 'notes.md', content: '# Notes' },
+    ],
+    {
+      lint: async (input) =>
+        input.filename === 'person.gts'
+          ? { output: fixedText, fixed: true, messages: [] }
+          : clean(input),
+      readFile: async ({ url }) => ({
+        url,
+        content: url.endsWith('ada.json')
+          ? stored
+          : url.endsWith('.gts')
+            ? fixedText
+            : '{"a":1}',
+        contentType: 'application/json',
+        version: `version-of-${url.slice(NOTES.length)}`,
+      }),
+    },
+  );
+  assert.deepEqual(read, [
+    `${NOTES}Person/ada.json`,
+    `${NOTES}person.gts`,
+    `${NOTES}data.json`,
+  ]);
+  assert.deepEqual(answer.fixed, [
+    {
+      path: 'Person/ada.json',
+      content: stored,
+      etag: 'version-of-Person/ada.json',
+    },
+    { path: 'person.gts', content: fixedText, etag: 'version-of-person.gts' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a .json whose read back fails is answered in fixed by its path, and the write as saved', async () => {
+  let { answer } = await create(
+    [
+      { path: 'a.json', content: '{}' },
+      { path: 'b.json', content: '{}' },
+      { path: 'c.json', content: '{}' },
+    ],
+    {
+      readFile: async ({ url }) => {
+        if (url.endsWith('a.json')) {
+          return { refused: 'unavailable', message: 'down' };
+        }
+        if (url.endsWith('b.json')) {
+          throw new Error('boom');
+        }
+        return {
+          url,
+          content: '{}',
+          contentType: 'application/json',
+          truncated: true,
+        };
+      },
+    },
+  );
+  assert.deepEqual(answer.saved, [
+    { path: 'a.json' },
+    { path: 'b.json' },
+    { path: 'c.json' },
+  ]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'a.json' },
+    { path: 'b.json' },
+    { path: 'c.json' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a read back that never answers stops within the time the call has left', async () => {
+  let started = Date.now();
+  let { answer } = await create([{ path: 'a.json', content: '{}' }], {
+    readFile: () => new Promise(() => {}),
+    deadline: started + ANSWER_MARGIN_MS + 200,
+  });
+  assert.ok(Date.now() - started < ANSWER_MARGIN_MS, 'answered in time');
+  assert.deepEqual(answer.saved, [{ path: 'a.json' }]);
+  assert.deepEqual(answer.fixed, [{ path: 'a.json' }]);
 });
 
 test("an error autofix can't repair in one file refuses the whole call, and nothing is sent", async () => {
@@ -376,6 +496,34 @@ test("answers only the changed files' paths when their contents don't fit the si
   });
   assert.deepEqual(answer.saved, [{ path: 'big.ts' }]);
   assert.deepEqual(answer.fixed, [{ path: 'big.ts' }]);
+  assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
+});
+
+test('keeps the texts that fit the size limit, and lists the rest by path', async () => {
+  let files = Array.from({ length: 4 }, (_, i) => ({
+    path: `Card/${i}.json`,
+    content: '{}',
+  }));
+  let { answer } = await create(files, {
+    readFile: async ({ url }) => ({
+      url,
+      content: 'x'.repeat(700),
+      contentType: 'application/json',
+      version: 'v1',
+    }),
+    limits: { ...DEFAULT_LIMITS, resultBytes: 2_000 },
+  });
+  let shown = answer.fixed.filter((file: any) => 'content' in file);
+  assert.ok(shown.length > 0 && shown.length < 4, JSON.stringify(answer));
+  assert.deepEqual(
+    answer.fixed,
+    files.map(({ path }, i) =>
+      i < shown.length
+        ? { path, content: 'x'.repeat(700), etag: 'v1' }
+        : { path },
+    ),
+  );
+  assert.equal(answer.fixedCount, undefined);
   assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
 });
 

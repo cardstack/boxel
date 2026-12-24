@@ -60,7 +60,7 @@ export const editFileTool: McpTool = {
       '- Put every edit to one file in one call. The edits apply in order, each to the text the one before left, and all or none.',
       '- Each `oldText` must appear exactly once in the file: copy it from a fresh read, with enough lines around it to be unique.',
       '- An edit that leaves a `.json` file unparseable is refused `invalid-input`.',
-      "- `etag` is the file's version: `fetch`'s `metadata.etag`, or `saved[].etag` from this tool's last edit of the file, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
+      "- `etag` is the file's version: `fetch`'s `metadata.etag`, `saved[].etag` from this tool's last edit of the file, or `fixed[].etag` from `boxel_create_files`, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
       "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors`, each with its line's text (`source`) as autofix left it, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
       '- The answer says what was `saved`, with its new `etag`, apart from `checks`: how indexing went, including cards that use the file. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- Safe to retry: a retry after the edit was saved is refused `version-conflict`. Read the file before editing it again.',
@@ -85,7 +85,7 @@ export const editFileTool: McpTool = {
           type: 'string',
           minLength: 1,
           description:
-            "The file's version, as `fetch` gives it in `metadata.etag`.",
+            "The file's version, as `fetch` gives it in `metadata.etag` or `boxel_create_files` in `fixed[].etag`.",
         },
         edits: {
           type: 'array',

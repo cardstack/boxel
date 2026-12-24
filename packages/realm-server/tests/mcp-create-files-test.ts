@@ -10,12 +10,14 @@ import {
   type Realm,
   type RealmAdapter,
 } from '@cardstack/runtime-common';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import {
   EXISTING_PATH_NEXT,
   createFilesTool,
 } from '@cardstack/mcp-server/src/tools/create-files';
+import { editFileTool } from '@cardstack/mcp-server/src/tools/edit-file';
 import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
@@ -113,8 +115,11 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  // `boxel_create_files` as `/mcp` runs it for the writer.
-  async function create(files: { path: string; content: string }[]) {
+  // A tool as `/mcp` runs it for the writer.
+  async function call(
+    tool: typeof createFilesTool,
+    args: Record<string, unknown>,
+  ) {
     await query(db, [
       `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
       param(REALM),
@@ -125,8 +130,8 @@ module(basename(import.meta.filename), function (hooks) {
         String(url).startsWith(realm.url) ? realm : undefined,
       ),
     );
-    let result = await createFilesTool.call(
-      { workspace: REALM, files },
+    let result = await tool.call(
+      { workspace: REALM, ...args },
       writer(),
       {},
       {
@@ -142,12 +147,16 @@ module(basename(import.meta.filename), function (hooks) {
     };
   }
 
+  async function create(files: { path: string; content: string }[]) {
+    return await call(createFilesTool, { files });
+  }
+
   async function contentOf(path: string): Promise<string | undefined> {
     let file = await readFileAsText(path, (p) => adapter.openFile(p));
     return file?.content;
   }
 
-  test('creates a definition and two cards adopting from it in one call, and checks them ok', async function (assert) {
+  test('creates a definition and two cards adopting from it in one call, checks them ok, and answers the cards as the realm stored them', async function (assert) {
     let { isError, answer } = await create([
       { path: 'pet.gts', content: PET },
       { path: 'Pet/mango.json', content: pet('Mango') },
@@ -161,7 +170,37 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
     assert.strictEqual(answer.checks, 'ok', JSON.stringify(answer));
     assert.strictEqual(answer.next, CHECK_NEXT.ok);
-    assert.strictEqual(answer.fixed, undefined, 'autofix changed nothing');
+    let stored = [
+      { path: 'Pet/mango.json', content: await contentOf('Pet/mango.json') },
+      { path: 'Pet/kiwi.json', content: await contentOf('Pet/kiwi.json') },
+    ];
+    assert.notStrictEqual(
+      stored[0].content,
+      pet('Mango'),
+      'the realm stored the card as it formats it',
+    );
+    assert.deepEqual(
+      answer.fixed.map(({ path, content }: any) => ({ path, content })),
+      stored,
+      'the cards as stored, and not the definition autofix left alone',
+    );
+
+    // An edit made from the answer alone, with no read in between.
+    let mango = answer.fixed[0];
+    let edited = await call(editFileTool, {
+      path: mango.path,
+      etag: mango.etag,
+      edits: [{ oldText: '"name": "Mango"', newText: '"name": "Mango II"' }],
+    });
+    assert.strictEqual(
+      edited.isError,
+      undefined,
+      JSON.stringify(edited.answer),
+    );
+    assert.strictEqual(
+      JSON.parse((await contentOf('Pet/mango.json'))!).data.attributes.name,
+      'Mango II',
+    );
     let card = await realm.realmIndexQueryEngine.instance(
       new URL(`${REALM}Pet/mango`),
     );
@@ -180,7 +219,9 @@ module(basename(import.meta.filename), function (hooks) {
       [{ path: 'pet.gts' }],
       JSON.stringify(answer),
     );
-    assert.deepEqual(answer.fixed, [{ path: 'pet.gts', content: PET }]);
+    assert.deepEqual(answer.fixed, [
+      { path: 'pet.gts', content: PET, etag: computeContentHash(PET) },
+    ]);
     assert.strictEqual(await contentOf('pet.gts'), PET);
   });
 
