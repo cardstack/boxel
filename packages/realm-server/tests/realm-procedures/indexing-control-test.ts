@@ -130,24 +130,36 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     });
   });
 
-  module('queueReindex and queueFullReindex', function () {
-    test('a reindex keeps what was last indexed, a full reindex forgets it', async function (assert) {
-      let queued: { clearLastModified: boolean }[] = [];
-      let host: ProcedureHost<typeof queueReindex> = {
-        queueReindex: async (opts) => {
-          queued.push(opts);
-        },
-      };
-      let reindex = await execute(queueReindex, undefined, host);
-      assert.false(isRefusal(reindex.executed), 'the reindex is served');
-      assertAdministers(assert, reindex.asked, 'reindex.queue');
-      let full = await execute(queueFullReindex, undefined, host);
-      assert.false(isRefusal(full.executed), 'the full reindex is served');
-      assertAdministers(assert, full.asked, 'full-reindex.queue');
-      assert.deepEqual(queued, [
-        { clearLastModified: false },
-        { clearLastModified: true },
-      ]);
+  // What a reindex procedure queues, with the descriptor Clear judged it
+  // under.
+  async function queuedBy(
+    procedure: typeof queueReindex | typeof queueFullReindex,
+  ) {
+    let queued: { clearLastModified: boolean }[] = [];
+    let host: ProcedureHost<typeof queueReindex> = {
+      queueReindex: async (opts) => {
+        queued.push(opts);
+      },
+    };
+    let { executed, asked } = await execute(procedure, undefined, host);
+    return { executed, asked, queued };
+  }
+
+  module('queueReindex', function () {
+    test('queues a reindex that keeps when each file was last indexed', async function (assert) {
+      let { executed, asked, queued } = await queuedBy(queueReindex);
+      assert.false(isRefusal(executed), 'the call is served');
+      assertAdministers(assert, asked, 'reindex.queue');
+      assert.deepEqual(queued, [{ clearLastModified: false }]);
+    });
+  });
+
+  module('queueFullReindex', function () {
+    test('queues a reindex that forgets when each file was last indexed', async function (assert) {
+      let { executed, asked, queued } = await queuedBy(queueFullReindex);
+      assert.false(isRefusal(executed), 'the call is served');
+      assertAdministers(assert, asked, 'full-reindex.queue');
+      assert.deepEqual(queued, [{ clearLastModified: true }]);
     });
   });
 
