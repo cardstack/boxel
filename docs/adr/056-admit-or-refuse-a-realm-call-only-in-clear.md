@@ -68,9 +68,13 @@ route that stages a run's write, the run acting as a direct writer (a run
 whose person the ACL declined is refused) or, for a removal, the run being one
 that may write; and the write lane of a route that asks about writes under a
 call judged as a read. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
-be added to a route or an entry point. Two refusals carry out a decision Clear
+be added to a route or an entry point. Three refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
-Clear defers to a route (`Clearance.seal`), and the anonymous budget counted
+Clear defers to a route (`Clearance.seal`); the realm ACL's refusal, which a
+route that admits a caller only to the report on a write of their own
+(`RouteOptions.admitsOnlyOwnWriteReports`) hands back once it reads the
+call's input and finds it asks for anything else, since Clear sees only the
+call's target; and the anonymous budget counted
 once the call's cost is known or settled once it has run (Settle, §1.7),
 which MAY replace the answer when the budget is spent. A limit on the
 server's load or on a caller's rate across calls (search shedding, a

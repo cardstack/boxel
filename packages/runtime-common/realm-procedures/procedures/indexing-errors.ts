@@ -46,6 +46,10 @@ import { scopeCallerFor } from '../../card-operations/dispatch.ts';
 import { searchPrincipal } from '../../card-operations/policy-query.ts';
 import type { SerializedError } from '../../error.ts';
 import { transientRenderRetriesExhausted } from '../../error.ts';
+import {
+  WRITE_ENQUEUE_GRACE_MS,
+  type WriteIndexOutcome,
+} from '../../jobs/indexing.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
 import type { Clearance, CoarseVerdict } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
@@ -315,20 +319,18 @@ async function writeReport(
   host: Reads,
   declined: Exclude<CoarseVerdict, string> | undefined,
 ): Promise<IndexingErrorsReport | Refusal> {
-  let outcome = await host.writeIndexOutcome(touchedBy, waitMs);
+  let outcome: WriteIndexOutcome;
   if (declined) {
-    // A write no index job carries has no writer to check, and its report
-    // says nothing but that.
-    if (
-      outcome.kind !== 'no-index-pass' &&
-      !outcome.writers.includes(clearance.effectiveUser ?? '')
-    ) {
+    let verdict = await ownWriteOutcome(touchedBy, waitMs, clearance, host);
+    if (verdict === 'not-theirs') {
       return aclRefusal(clearance, declined);
     }
-    let { seal } = clearance;
-    if (seal) {
-      return workRefusal(clearance, { code: 'archived' }, seal.message);
+    if ('refusal' in verdict) {
+      return verdict;
     }
+    outcome = verdict;
+  } else {
+    outcome = await host.writeIndexOutcome(touchedBy, waitMs);
   }
   if (outcome.kind !== 'indexed') {
     return {
@@ -377,6 +379,50 @@ async function writeReport(
       },
     },
   };
+}
+
+// The outcome of a write, for a caller the realm ACL refused, or
+// `not-theirs` where it was made by anyone else. Whose write it is is learned
+// before the realm waits on its indexing, so a caller can't make the realm
+// wait on another's write, and is learned within the time a write's index job
+// takes to be queued, so a write made a moment ago is still found. A write
+// that matched what was stored queues no index job and has no writer to
+// check: its report says nothing but that. The archived seal is applied only
+// once the write is known to be theirs, so no one else is told the realm is
+// archived.
+async function ownWriteOutcome(
+  touchedBy: string,
+  waitMs: number,
+  clearance: Clearance,
+  host: Reads,
+): Promise<WriteIndexOutcome | 'not-theirs' | Refusal> {
+  let started = Date.now();
+  let outcome = await host.writeIndexOutcome(
+    touchedBy,
+    Math.min(WRITE_ENQUEUE_GRACE_MS, waitMs),
+  );
+  if (outcome.kind === 'no-index-pass') {
+    return outcome;
+  }
+  // Every writer, since a client chooses its request id and two writes may
+  // send the same one.
+  let me = clearance.effectiveUser;
+  if (
+    !me ||
+    outcome.writers.length === 0 ||
+    outcome.writers.some((writer) => writer !== me)
+  ) {
+    return 'not-theirs';
+  }
+  let { seal } = clearance;
+  if (seal) {
+    return workRefusal(clearance, { code: 'archived' }, seal.message);
+  }
+  let left = waitMs - (Date.now() - started);
+  if (outcome.kind === 'pending' && left > 0) {
+    outcome = await host.writeIndexOutcome(touchedBy, left);
+  }
+  return outcome;
 }
 
 function findingURL(finding: IndexingFinding): string {
@@ -496,7 +542,8 @@ function findingsOf(row: IndexingErrorRow): IndexingFinding[] {
   let baseAttributes = {
     url: row.url,
     entryType: row.type,
-    // Any reader of the realm can call this (see `withoutQueueClaim`).
+    // Any reader of the realm, and a writer the policy admits reading a write
+    // of their own, can call this (see `withoutQueueClaim`).
     diagnostics: row.diagnostics
       ? withoutQueueClaim(row.diagnostics)
       : row.diagnostics,

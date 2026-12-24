@@ -1292,6 +1292,19 @@ export class Flyer extends CardDef {}
         whole.body,
         'the refusal the whole realm’s report gets',
       );
+      let reused = await write(
+        'memos/m3.json',
+        AUTH.teacher(),
+        card({ module: '../memo', name: 'Memo' }, { body: 'Same id' }),
+        'admin-card',
+      );
+      assert.strictEqual(reused.status, 204, status(reused));
+      let shared = await report(AUTH.teacher(), 'admin-card');
+      assert.strictEqual(
+        shared.status,
+        403,
+        `a write id the writer shares with another’s write is not theirs: ${status(shared)}`,
+      );
       for (let touchedBy of [undefined, 'admin-card']) {
         let anonymous = await report(undefined, touchedBy);
         assert.strictEqual(
