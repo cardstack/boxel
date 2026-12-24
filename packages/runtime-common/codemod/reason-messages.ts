@@ -11,8 +11,12 @@ type SyntaxReasonCode =
   | (typeof resolverReasons)[number]
   | BxlFormulaViolationCode;
 
-// Every code the parser, the resolver and the translator give.
-export type ReasonCode = SyntaxReasonCode | TranslatorReasonCode;
+// Every code the parser, the resolver and the translator give, and the one
+// `convertModules` leaves a field with that only the card's author can fix.
+export type ReasonCode =
+  | SyntaxReasonCode
+  | TranslatorReasonCode
+  | 'import-cycle';
 
 const REFERENCE =
   'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
@@ -94,12 +98,11 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     'This formula has a `def` that calls itself, which fails in the browser too. Use `range`, `reduce` or `map`.',
 };
 
-// The codes only the translator gives, for a JavaScript body or a function it
-// calls. A computed field has to be a formula either way, so each says what
+// The other codes, all for a JavaScript body or a function it calls. A computed field has to be a formula either way, so each says what
 // keeps the codemod from writing the formula itself. The codemod learns more
 // JavaScript over time, so none says that BXL can't express something it can.
 const TRANSLATOR_MESSAGES: Record<
-  Exclude<TranslatorReasonCode, SyntaxReasonCode>,
+  Exclude<ReasonCode, SyntaxReasonCode>,
   string
 > = {
   'parse-error':
@@ -122,6 +125,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This code calls a function the codemod can't read: one from a package, a method, or one that another function built. Write what it does as a BXL helper, and pass that to the formula with `bxl.with({ … })`.",
   'helper-name-conflict':
     'This code uses two functions of the same name from different modules, and a formula takes one helper for each name. Rename one of them.',
+  'import-cycle':
+    "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
   'missing-argument':
     'This code calls a function with an argument left out or `undefined`, which JavaScript can turn into `NaN` or the text `undefined`, and a formula has only null. Pass the argument, or give the parameter a default, as in `rate = 0`.',
   'missing-return':

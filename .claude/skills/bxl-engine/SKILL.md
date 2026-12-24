@@ -1051,11 +1051,13 @@ helper or other top-level statement that holds each one.
 - **The caller gathers the reasons,** from the resolver, the parser's markers
   and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
-  so a card rejected only for a helper elsewhere gets no comment.
+  so a card rejected only for a helper elsewhere gets no comment. A field left
+  with `import-cycle` gives a reason of that name at its own span, because only
+  the card's author can move the function.
 - **`reason-messages.ts` holds one message for each code** the parser, the
-  resolver and the translator give, and the link to its entry in
-  `docs/card-definition-syntax.md`. A code only the translator gives links to
-  `js-compute`.
+  resolver and the translator give, and for `import-cycle`, with the link to its
+  entry in `docs/card-definition-syntax.md`. `import-cycle` and a code only the
+  translator gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
   repeated, and a run with no reasons leaves none. The author's comments are
