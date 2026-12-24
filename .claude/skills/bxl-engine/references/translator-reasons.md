@@ -171,6 +171,14 @@ or an array or object of literals, nested to any depth.
   passing the table to a function, returning it, storing it or naming it in a
   template, makes it a `free-variable`, whether or not it changes the table.
   A primitive, or a table's property that holds one, can be used in any way.
+- **A lookup that may find nothing translates only where `null` does the
+  same.** JavaScript gives `undefined` for a key the table lacks, and BXL
+  gives `null`. `??`, `||`, `&&`, a truthiness test, `===` with a literal,
+  `== null`, `join` and returning the value treat the two alike. Arithmetic,
+  `<`, string building, `String()`, `Number()` and `Math` don't, and neither
+  may a helper it is passed to, so there the lookup is a `computed-member`
+  until it has a fallback. `Held` (`translate.ts`) carries what is known of a
+  value through names, conditions, list items and what a helper returns.
 
 ## Reason codes
 
@@ -181,7 +189,7 @@ or an array or object of literals, nested to any depth.
 | `async-or-generator`           | is `async` or a generator, or has a callback that is                                                                                                                                                                                                                                                  | None: a computed value is synchronous                                                                                            |
 | `has-parameters`               | declares parameters (a TypeScript `this:` annotation isn't one)                                                                                                                                                                                                                                       | Remove them; `computeVia` receives none                                                                                          |
 | `this-escape`                  | uses `this` other than to read a field: alone, passed on, through `this.constructor`, a private name, or in a function whose `this` isn't the card: an arrow `computeVia` or a `function` callback                                                                                                    | `this.constructor.displayName` is `cardDisplayName`; the rest are rewrites                                                       |
-| `computed-member`              | reads a computed key from a value that isn't a constant or a lookup table of literals, or reads a key that may be `null` from a table that has a `null` or `undefined` key                                                                                                                            | Look it up in a table of literals, or give the key a fallback                                                                    |
+| `computed-member`              | reads a computed key from a value that isn't a constant or a lookup table of literals; reads a key that may be `null` from a table that has a `null` or `undefined` key; or converts a lookup that may have found nothing, as arithmetic and string building do                                       | Look it up in a table of literals, and give the key or the result a fallback                                                     |
 | `builtin-property`             | reads a JavaScript builtin property such as `.constructor`, or one a constant inherits, such as `.toString`                                                                                                                                                                                           | A new mapping, when the backlog shows it is worth one                                                                            |
 | `method-call`                  | calls a method the translator doesn't map on a value: `toFixed`, `sort`, `find`; calls one without an argument it needs; or calls one with `?.()`, which asks whether the value has the method                                                                                                        | A new mapping, when the backlog shows it is worth one                                                                            |
 | `helper-call`                  | calls a function the author wrote that can't be read as a helper: one from a package or the host, one that another function built, one held by an object, or a method of the card or another class                                                                                                    | Make it a function at the top level of a realm module                                                                            |
@@ -272,7 +280,10 @@ matter:
   whose value doesn't match its type.
 - **A lookup by an inherited name gives `null`.** With `status` of
   `'toString'`, `LABELS[this.status]` finds a function in JavaScript, which no
-  field can hold, and reads `null` in BXL.
+  field can hold, and reads `null` in BXL. A test and a fallback differ too:
+  `LABELS[this.status] ? 'yes' : 'no'` is `'yes'` in JavaScript and `'no'` in
+  BXL, and `LABELS[this.status] ?? '-'` with `status` of `'__proto__'` is an
+  object in JavaScript and `'-'` in BXL.
 - **A change made by a module off the import chain isn't seen.** The check
   reads the module that declares a table and the ones the body imports it
   through. When any other module imports the table and changes it, the formula

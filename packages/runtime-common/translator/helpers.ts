@@ -122,22 +122,45 @@ export class HelperTranslator {
           ? value
           : undefined;
       },
+      returnedBy: (helper) =>
+        // A helper that calls itself is a reason of its own.
+        translating.has(helper) ? {} : translationOf(helper, missing).returned,
       binds: (name) => module.bindings.has(name),
     });
-    let translationOf = (helper: HelperFunction): TranslatedFunction => {
-      let translated = this.#translated.get(helper);
-      if (!translated) {
-        let missingHere = new Map<string, MissingImport>();
-        let home = this.#modules.get(helper.module)!;
-        translated = translateHelper(helper, findIn(home, missingHere));
-        if (missingHere.size === 0) {
-          this.#translated.set(helper, translated);
-        }
-        for (let [key, value] of missingHere) {
-          missing.set(key, value);
-        }
+    let translating = new Set<HelperFunction>();
+    // The helpers that wait for an import, with what each waits for. They are
+    // translated again once it is read.
+    let waiting = new Map<
+      HelperFunction,
+      { translated: TranslatedFunction; needs: Map<string, MissingImport> }
+    >();
+    // `into` takes the imports the translation still needs.
+    let translationOf = (
+      helper: HelperFunction,
+      into = missing,
+    ): TranslatedFunction => {
+      let done = this.#translated.get(helper);
+      if (done) {
+        return done;
       }
-      return translated;
+      let found = waiting.get(helper);
+      if (!found) {
+        let needs = new Map<string, MissingImport>();
+        let home = this.#modules.get(helper.module)!;
+        translating.add(helper);
+        let translated = translateHelper(helper, findIn(home, needs));
+        translating.delete(helper);
+        if (needs.size === 0) {
+          this.#translated.set(helper, translated);
+          return translated;
+        }
+        found = { translated, needs };
+        waiting.set(helper, found);
+      }
+      for (let [key, value] of found.needs) {
+        into.set(key, value);
+      }
+      return found.translated;
     };
     let body = translateBody(source, findIn(home, missing));
     let reached = new Map<string, HelperFunction>();

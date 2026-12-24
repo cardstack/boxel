@@ -1615,18 +1615,37 @@ const translatesConstants: Record<
       return [length, own, PREFIX.length, LABELS[this.k]?.length, LABELS[this.k]?.slice(0, MAX), PREFIX.trim(),
         ORDER.includes(this.k), ORDER.slice(1).join(PREFIX), this.s.replace('-', PREFIX), this.s.slice(0, ORDER.length)];
     }`,
-    bxl: '["a", "b"] as $ORDER | {"a": "Alpha", "b": ["x", "yy"], "length": 9} as $LABELS | (js_index($ORDER; "length")) as $length | (js_length($LABELS)) as $own | [$length, $own, 4, js_index(js_index($LABELS; .k); "length"), js_slice(js_index($LABELS; .k); 0; 2), js_trim(" \\u0024x "), js_includes($ORDER; .k), js_join(js_slice($ORDER; 1); " \\u0024x "), js_replace(.s; "-"; " \\u0024x "), js_slice(.s; 0; 2)]',
+    bxl: '["a", "b"] as $ORDER | {"a": "Alpha", "b": ["x", "yy"], "length": 9} as $LABELS | (js_length($ORDER)) as $length | (js_length($LABELS)) as $own | [$length, $own, 4, js_length(js_index($LABELS; .k)), js_slice(js_index($LABELS; .k); 0; 2), js_trim(" \\u0024x "), js_includes($ORDER; .k), js_join(js_slice($ORDER; 1); " \\u0024x "), js_replace(.s; "-"; " \\u0024x "), js_slice(.s; 0; 2)]',
     inputs: [
       { k: 'a', s: 'a-b' },
       { k: 'b', s: '-' },
       { k: 'gone', s: 'abc' },
     ],
   },
+  'a lookup of a key the table may not have, where null does the same': {
+    modules: {
+      card: `const T = { a: 'A', n: 2 }; const ROWS = [{ k: 'a' }, { k: 'gone' }];
+        const labelOf = (key) => T[key];`,
+    },
+    source: `function () {
+      const found = T[this.k];
+      return [found, found ? 'y' : 'n', found === 'A', found == null, (found || 1) + 1, (labelOf(this.k) ?? '-') + '!',
+        found?.length, ROWS.map((r) => T[r.k]).filter(Boolean).map((label) => label + '.'), [found, 'z'].join('/')];
+    }`,
+    bxl: '{"a": "A", "n": 2} as $T | [{"k": "a"}, {"k": "gone"}] as $ROWS | (js_index($T; .k)) as $found | [$found, if js_truthy($found) then "y" else "n" end, ($found == "A"), ($found == null), js_add(if js_truthy($found) then $found else 1 end; 1), js_add(((labelOf(.k)) as $value | if $value == null then "-" else $value end); "!"), js_length($found), [[[$ROWS[] as $r | js_index($T; $r.k)][] as $item | if js_truthy($item) then $item else empty end][] as $v_label | js_add($v_label; ".")], js_join([$found, "z"]; "/")]',
+    helpers: {
+      labelOf: {
+        from: 'card labelOf',
+        bxl: 'def labelOf($key): {"a": "A", "n": 2} as $T | js_index($T; $key);',
+      },
+    },
+    inputs: [{ k: 'a' }, { k: 'n' }, { k: 'gone' }],
+  },
   'a lookup table the body declares': {
     modules: { card: '' },
     source:
-      "function () { const colors = { hot: 'red', cold: 'blue' }; const days = ['Mon', 'Tue']; return (colors[this.t] || 'grey') + days[this.d]; }",
-    bxl: '({"hot": "red", "cold": "blue"}) as $colors | ["Mon", "Tue"] as $days | js_add(((js_index($colors; .t)) as $value | if js_truthy($value) then $value else "grey" end); js_index($days; .d))',
+      "function () { const colors = { hot: 'red', cold: 'blue' }; const days = ['Mon', 'Tue']; return (colors[this.t] || 'grey') + (days[this.d] ?? ''); }",
+    bxl: '({"hot": "red", "cold": "blue"}) as $colors | ["Mon", "Tue"] as $days | js_add(((js_index($colors; .t)) as $value | if js_truthy($value) then $value else "grey" end); ((js_index($days; .d)) as $value_2 | if $value_2 == null then "" else $value_2 end))',
     inputs: [
       { t: 'hot', d: 0 },
       { t: 'gone', d: 1 },
@@ -1814,6 +1833,57 @@ const rejectsHelpers: Record<
       ['nullable-argument', 'NONE'],
       ['nullable-argument', 'LIMITS.high'],
     ],
+  },
+  'a lookup that may find nothing, where null converts differently': {
+    modules: {
+      card: `const T = { a: 1 }; const P = { a: { x: 1 } }; const ROWS = [{ n: 1 }, {}];
+        const twice = (v) => v * 2; const rank = (k) => { if (k === 'b') return 2; const found = T[k]; return found; };`,
+    },
+    source: `function () {
+      const found = T[this.k];
+      return [T[this.a] > T[this.b], found * 3, found + 1, -found, \`v:\${found}\`, String(found), Number(found),
+        Math.max(found, 0), twice(T[this.k]), rank(this.k) + 1, T.gone + 1, P[this.k]?.x + 1, (this.n ? found : 0) + 1,
+        [this.k].reduce((sum, k) => T[k], 0) + 1, [T[this.k]].map((v) => v + 1), [T[this.k]].map(twice),
+        [T[this.k]].map(String), ROWS.map((row) => row.n * 2), [T[this.k]][0] + 1, this.s.slice(T[this.k])];
+    }`,
+    reasons: [
+      ['computed-member', 'T[this.a]'],
+      ['computed-member', 'T[this.b]'],
+      ['computed-member', 'found'],
+      ['computed-member', 'found'],
+      ['computed-member', 'found'],
+      ['computed-member', 'found'],
+      ['computed-member', 'found'],
+      ['computed-member', 'found'],
+      ['computed-member', 'found'],
+      ['computed-member', 'T[this.k]'],
+      ['computed-member', 'rank(this.k)'],
+      ['computed-member', 'T.gone'],
+      ['computed-member', 'P[this.k]?.x'],
+      ['computed-member', 'this.n ? found : 0'],
+      ['computed-member', '(sum, k) => T[k]'],
+      ['computed-member', 'v'],
+      ['computed-member', 'twice'],
+      ['computed-member', 'String'],
+      ['computed-member', 'row.n'],
+      ['computed-member', '[T[this.k]][0]'],
+      ['computed-member', 'T[this.k]'],
+    ],
+  },
+  "a computed key into a value that is a constant's or the card's": {
+    modules: { card: 'const ROWS = [{ a: 1 }];' },
+    source:
+      'function () { return [(this.rows ?? []).map((r) => r[this.k]), (this.rows ?? ROWS).map((r) => r[this.k]), (this.n ? ROWS[0] : this.row)[this.k]]; }',
+    reasons: [
+      ['computed-member', 'this.k'],
+      ['computed-member', 'this.k'],
+      ['computed-member', 'this.k'],
+    ],
+  },
+  'a constant list of objects searched with includes': {
+    modules: { card: 'const ROWS = [{ a: 1 }];' },
+    source: 'function () { return ROWS.includes(this.row); }',
+    reasons: [['method-call', 'ROWS.includes(this.row)']],
   },
   'inherited names of a value a lookup gives': {
     modules: {

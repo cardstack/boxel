@@ -321,7 +321,7 @@ export const slug = (s) => s.notAMethod();`;
   });
 
   test('writes the constants a body reads into the formula, and removes their import', async function (assert) {
-    let body = 'computeVia() { return LABELS[this.k] + MARK; }';
+    let body = "computeVia() { return (LABELS[this.k] ?? '') + MARK; }";
     let after = "const MARK = '`${a}\\\\';";
     let { source, left } = await convert(
       cardWith("import { LABELS } from './labels';", body, after),

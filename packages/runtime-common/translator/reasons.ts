@@ -14,7 +14,7 @@ export const TRANSLATOR_REASONS = {
   'this-escape':
     'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
-    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, or the key may be `null` and the table has a 'null' or 'undefined' key.",
+    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
     'A JavaScript builtin property such as `constructor` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
