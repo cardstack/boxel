@@ -356,13 +356,17 @@ export async function findStalePrerenderedHtmlRows(
      WHERE ${live}
        AND (ph.url IS NULL OR ph.generation < i.generation)`,
   ] as Expression)) as StaleRow[];
-  // The retry lanes unpack each rendering's error and diagnostics. When that
-  // read is cancelled, the sweep still repairs the renderings found above and
-  // leaves the retries to a later sweep.
+  // The retry lanes unpack each rendering's error and diagnostics. This read
+  // gets half the job's time, so when it is cancelled the sweep can still
+  // repair the renderings found above before its job times out, and leaves
+  // the retries to a later sweep.
   let retries: StaleRow[] = [];
   try {
-    retries = (await sweepQuery(dbAdapter, 'rendering retries', [
-      `SELECT i.realm_url, i.url, i.generation
+    retries = (await sweepQuery(
+      dbAdapter,
+      'rendering retries',
+      [
+        `SELECT i.realm_url, i.url, i.generation
      FROM boxel_index i
      JOIN prerendered_html ph
        ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
@@ -410,7 +414,9 @@ export async function findStalePrerenderedHtmlRows(
            AND ph.rendered_at
              < (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint
                - ${TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS}))`,
-    ] as Expression)) as StaleRow[];
+      ] as Expression,
+      PRERENDER_HTML_RECONCILE_JOB_TIMEOUT_SEC / 2,
+    )) as StaleRow[];
   } catch (err: unknown) {
     if (!isSweepReadCancelled(err)) {
       throw err;

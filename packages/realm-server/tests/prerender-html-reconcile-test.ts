@@ -66,12 +66,13 @@ module(basename(import.meta.filename), function (hooks) {
   function runReconcile(
     skipPrerenderHtmlRealms?: string[],
     args: { transientOnly?: boolean } = {},
+    adapter: PgAdapter = dbAdapter,
   ) {
     return prerenderHtmlReconcile({
       skipPrerenderHtmlRealms,
       reportStatus: () => {},
       log: logger('prerender-html-reconcile-test'),
-      dbAdapter,
+      dbAdapter: adapter,
       queuePublisher,
       indexWriter: null as unknown as IndexWriter,
       prerenderer: null as unknown as Prerenderer,
@@ -256,6 +257,45 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(error?.code, '57014', 'cancelled at its timeout');
     assert.ok(Date.now() - started < 4000, 'before the read finished');
+  });
+
+  test('a sweep whose retry-lane read is cancelled still repairs absent HTML', async function (assert) {
+    const realmURL = 'http://example.com/a/';
+    await seedOwner(realmURL);
+    await seedRealmGeneration(realmURL, 5, 'epoch-a');
+    await seedIndexRow({
+      url: `${realmURL}absent.json`,
+      realmURL,
+      generation: 5,
+    });
+    // An adapter on which the retry-lane read is cancelled at its timeout.
+    let cancellingRetries = new Proxy(dbAdapter, {
+      get(target, prop) {
+        if (prop === 'withTransaction') {
+          return (fn: unknown, opts?: { label?: string }) =>
+            opts?.label?.includes('rendering retries')
+              ? Promise.reject(
+                  Object.assign(
+                    new Error('canceling statement due to statement timeout'),
+                    { code: '57014' },
+                  ),
+                )
+              : target.withTransaction(
+                  fn as Parameters<PgAdapter['withTransaction']>[0],
+                  opts,
+                );
+        }
+        let value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    let result = await runReconcile(undefined, {}, cancellingRetries);
+    assert.deepEqual(
+      result,
+      { realmsRepaired: 1, urlsEnqueued: 1, realmsInBackoff: 0 },
+      'the absent row was repaired',
+    );
   });
 
   test('enqueues repair for stale and absent HTML rows, skipping fresh, deleted, and errored rows', async function (assert) {
