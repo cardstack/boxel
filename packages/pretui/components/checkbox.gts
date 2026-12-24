@@ -12,18 +12,31 @@ export interface CheckboxSignature {
     checked?: boolean;
     defaultChecked?: boolean;
     disabled?: boolean;
+    /** native required: the form won't submit while the box is unticked */
+    required?: boolean;
+    /** marks the box as failing, read as aria-invalid */
+    invalid?: boolean;
+    /** the "some of them" state of a select-all box, read as mixed. It
+     *  stays until the owner clears it, even across a click. */
+    indeterminate?: boolean;
     onCheckedChange?: (checked: boolean) => void;
     /** aliases — see Switch */
     isSelected?: boolean;
     selected?: boolean;
     isDisabled?: boolean;
+    /** alias of @required */
+    isRequired?: boolean;
+    /** alias — React Aria / Base UI spelling of @invalid */
+    isInvalid?: boolean;
+    /** alias — React Aria spelling of @indeterminate */
+    isIndeterminate?: boolean;
     onChange?: (checked: boolean) => void;
   };
   Blocks: {
     /** the label's content, when it needs markup; wins over @label */
     default: [];
   };
-  Element: HTMLLabelElement;
+  Element: HTMLInputElement;
 }
 
 export class Checkbox extends Component<CheckboxSignature> {
@@ -41,46 +54,67 @@ export class Checkbox extends Component<CheckboxSignature> {
   get on() {
     return this.controlled ?? this.internal;
   }
+  get required() {
+    return firstDefined(this.args.required, this.args.isRequired) ?? false;
+  }
+  get invalid() {
+    return firstDefined(this.args.invalid, this.args.isInvalid) ?? false;
+  }
+  get indeterminate() {
+    return (
+      firstDefined(this.args.indeterminate, this.args.isIndeterminate) ?? false
+    );
+  }
   handleChange = (ev: Event) => {
-    let next = (ev.target as HTMLInputElement).checked;
+    let input = ev.target as HTMLInputElement;
+    let next = input.checked;
     if (this.controlled === undefined) {
       this.internal = next;
     }
     emit([this.args.onCheckedChange, this.args.onChange], next);
-    // a controlled parent that declines the change must not leave the box toggled
-    (ev.target as HTMLInputElement).checked = this.on;
+    // a controlled parent that declines the change must not leave the box
+    // toggled, and the click cleared a mixed state the owner still holds
+    input.checked = this.on;
+    input.indeterminate = this.indeterminate;
   };
   <template>
-    <label class='pretui-choice' data-test-pretui-checkbox ...attributes>
+    {{! The label wraps the input, so a click anywhere on the row ticks it and
+        the box is named whether or not text shows. Attributes go to the input,
+        where aria-*, name and form attributes take effect. type comes after
+        them, since the box works only as a checkbox. }}
+    <label class='pretui-choice' data-test-pretui-checkbox>
       <input
-        type='checkbox'
         class='pretui-checkbox'
         id={{@controlId}}
         checked={{this.on}}
+        indeterminate={{this.indeterminate}}
         disabled={{this.disabled}}
+        required={{this.required}}
+        aria-invalid={{if this.invalid 'true'}}
         {{on 'change' this.handleChange}}
+        ...attributes
+        type='checkbox'
       />
       {{#if (has-block)}}{{yield}}{{else if @label}}{{@label}}{{/if}}
     </label>
     <style scoped>
       @layer PretComponent {
+        /* --pretui-checkbox-gap and --pretui-checkbox-align let a caller
+           lay out a row whose label runs to several lines */
         .pretui-choice {
           display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: var(--text-ui-md, 12.5px);
+          align-items: var(--pretui-checkbox-align, center);
+          gap: var(--pretui-checkbox-gap, 0.5rem);
+          font-size: var(--text-ui-md, var(--boxel-font-size-xs));
           cursor: pointer;
         }
         .pretui-checkbox {
           appearance: none;
-          width: 15px;
-          height: 15px;
+          width: 0.9375rem;
+          height: 0.9375rem;
           margin: 0;
-          border-radius: 5px;
-          background: var(
-            --pretui-control-rest,
-            var(--field, var(--boxel-light))
-          );
+          border-radius: 0.1875rem;
+          background: var(--pretui-control-rest, var(--field));
           box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
           cursor: pointer;
           display: inline-grid;
@@ -89,13 +123,15 @@ export class Checkbox extends Component<CheckboxSignature> {
           transition: background var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }
-        .pretui-checkbox:hover:not(:checked):not(:disabled) {
-          background: var(
-            --pretui-control-hover,
-            var(--hover, var(--boxel-100))
-          );
+        @media (hover: hover) {
+          .pretui-checkbox:hover:not(:checked):not(:indeterminate):not(
+              :disabled
+            ) {
+            background: var(--pretui-control-hover, var(--hover));
+          }
         }
-        .pretui-checkbox:checked {
+        .pretui-checkbox:checked,
+        .pretui-checkbox:indeterminate {
           background: var(--primary);
           box-shadow:
             0 0 0 1px
@@ -103,24 +139,60 @@ export class Checkbox extends Component<CheckboxSignature> {
                 --pretui-control-checked-border,
                 color-mix(in oklch, var(--primary) 70%, var(--border))
               ),
-            var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
+            var(
+              --pretui-edge-highlight,
+              inset 0 1px 0 color-mix(in oklch, white 14%, transparent)
+            );
         }
         .pretui-checkbox:checked::before {
           content: '';
-          width: 9px;
-          height: 9px;
+          width: 0.5625rem;
+          height: 0.5625rem;
           background: var(--primary-foreground);
           clip-path: polygon(
-            14% 47%,
-            38% 70%,
-            86% 18%,
-            96% 30%,
-            39% 89%,
-            4% 58%
+            15% 46%,
+            38% 68%,
+            83% 0%,
+            99% 11%,
+            41% 100%,
+            1% 60%
           );
         }
+        /* a mixed box shows a bar, whatever its checked state underneath; the
+           padding fills out the tick's box, so both sit alike in a baseline
+           row */
+        .pretui-checkbox:indeterminate::before {
+          content: '';
+          box-sizing: border-box;
+          width: 0.5rem;
+          height: 0.5625rem;
+          padding-block: 0.21875rem;
+          background: var(--primary-foreground) content-box;
+          clip-path: none;
+        }
+        /* the error edge, also for an aria-invalid passed as an attribute; a
+           disabled box can't be fixed, so it shows none. Its second pixel goes
+           inward, so the box keeps its size */
+        .pretui-checkbox[aria-invalid='true']:not(:disabled) {
+          --pretui-control-border: var(--destructive-ink);
+
+          box-shadow:
+            0 0 0 1px var(--pretui-control-border),
+            inset 0 0 0 1px var(--pretui-control-border);
+        }
+        /* the dark scheme's --destructive-ink is pale, so --destructive
+           reddens it */
+        @container style(--boxel-color-scheme: dark) {
+          .pretui-checkbox[aria-invalid='true']:not(:disabled) {
+            --pretui-control-border: color-mix(
+              in oklch,
+              var(--destructive),
+              var(--destructive-ink)
+            );
+          }
+        }
         .pretui-checkbox:disabled {
-          opacity: 0.45;
+          opacity: var(--boxel-disabled-opacity);
           cursor: default;
         }
         /* appearance: none discards the UA focus ring with the native look */
@@ -134,7 +206,8 @@ export class Checkbox extends Component<CheckboxSignature> {
           .pretui-checkbox {
             appearance: auto;
           }
-          .pretui-checkbox:checked::before {
+          .pretui-checkbox:checked::before,
+          .pretui-checkbox:indeterminate::before {
             content: none;
           }
         }

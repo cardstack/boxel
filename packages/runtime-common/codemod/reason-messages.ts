@@ -114,7 +114,7 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`.",
   'computed-member':
     "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':

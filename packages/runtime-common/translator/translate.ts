@@ -41,7 +41,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // and `Date.UTC`, the builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric
 // or computed key, `js_length` for `.length`, `js_join` for `join`, `js_sort`
 // for `sort`, `js_spread` for a spread and the list a `for…of` goes through,
-// and the builtins in `VALUE_METHODS` for the other methods.
+// and the builtins in `VALUE_METHODS` for the other methods. The type name,
+// `this.constructor.displayName`, is `cardDisplayName`.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -971,6 +972,27 @@ class Translator {
     return memberOf(this.card.variable, key);
   }
 
+  // Whether `node` is `this.constructor`, the card's class.
+  private isCardClass(node: t.Node): boolean {
+    return (
+      this.thisIsCard &&
+      (node.type === 'MemberExpression' ||
+        node.type === 'OptionalMemberExpression') &&
+      unwrap(node.object).type === 'ThisExpression' &&
+      propertyKey(node) === 'constructor'
+    );
+  }
+
+  // The display name of the card's type. The builtin reads the card from `.`.
+  // Every definition has one, since it inherits its parent's.
+  private typeName(): Out {
+    if (!this.card) {
+      return text('cardDisplayName');
+    }
+    this.card.variable ??= this.variable('card');
+    return text(`(${this.card.variable.code} | cardDisplayName)`);
+  }
+
   translateFunction(node: t.Node): string {
     let fn = unwrap(node);
     if (
@@ -1134,6 +1156,19 @@ class Translator {
   private nullish(node: t.Node, scope: Scope): Out {
     this.nullishAlike.add(unwrap(node));
     return this.expression(node, scope);
+  }
+
+  // The scope where `test` was truthy, so a name it tests isn't `undefined`. A
+  // variable the function changes is left as it is.
+  private whereTruthy(test: t.Node, scope: Scope): Scope {
+    test = unwrap(test);
+    if (test.type === 'LogicalExpression' && test.operator === '&&') {
+      return this.whereTruthy(test.right, this.whereTruthy(test.left, scope));
+    }
+    let bound = test.type === 'Identifier' ? scope.get(test.name) : undefined;
+    return test.type === 'Identifier' && bound?.unassigned
+      ? new Map(scope).set(test.name, { ...bound, unassigned: false })
+      : scope;
   }
 
   // Translates `list[index…]`, then `rest` when control reaches the end of
@@ -2134,7 +2169,12 @@ class Translator {
   ): string {
     let test = condition(this.nullish(statement.test, scope));
     let { state } = this;
-    let consequent = this.statements([statement.consequent], 0, scope, rest);
+    let consequent = this.statements(
+      [statement.consequent],
+      0,
+      this.whereTruthy(statement.test, scope),
+      rest,
+    );
     this.state = state;
     let alternate = statement.alternate
       ? this.statements([statement.alternate], 0, scope, rest)
@@ -2287,7 +2327,10 @@ class Translator {
           this.nullishAlike.add(unwrap(node.consequent));
           this.nullishAlike.add(unwrap(node.alternate));
         }
-        let consequent = this.expression(node.consequent, scope);
+        let consequent = this.expression(
+          node.consequent,
+          this.whereTruthy(node.test, scope),
+        );
         let alternate = this.expression(node.alternate, scope);
         return {
           code: `if ${test} then ${consequent.code} else ${alternate.code} end`,
@@ -2434,6 +2477,9 @@ class Translator {
         return this.reject(node, 'this-escape');
       }
       return this.field(key);
+    }
+    if (key === 'displayName' && this.isCardClass(object)) {
+      return this.typeName();
     }
     if (key === undefined) {
       return this.lookup(node, scope);
@@ -3854,7 +3900,10 @@ class Translator {
       this.nullishAlike.add(unwrap(node.right));
     }
     let left = this.expression(node.left, scope);
-    let right = this.expression(node.right, scope);
+    let right = this.expression(
+      node.right,
+      node.operator === '&&' ? this.whereTruthy(node.left, scope) : scope,
+    );
     return this.choose(node.operator, left, right);
   }
 
@@ -4631,9 +4680,13 @@ function list(code: string, hides = false): Out {
   };
 }
 
-// A value the formula can repeat anywhere, since it reads nothing.
+// A value the formula can repeat anywhere, since it reads nothing: not a path,
+// a variable or the card's type name.
 function isConstant(out: Out): boolean {
-  return out.code === '[]' || (out.cheap && !/^[.$]/.test(out.code));
+  return (
+    out.code === '[]' ||
+    (out.cheap && !/^(?:[.$]|\(\$|cardDisplayName)/.test(out.code))
+  );
 }
 
 // What is known of a value that may be any of `outs`.
