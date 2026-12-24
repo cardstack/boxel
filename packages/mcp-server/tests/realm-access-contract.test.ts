@@ -18,6 +18,8 @@ import {
   type JsonApiResource,
   type Outcome,
   type RealmAccess,
+  type DeleteInput,
+  type DeleteFileResult,
   type RealmRefusal,
   type Workspace,
   type WriteResult,
@@ -161,6 +163,13 @@ function memoryRealmAccess(
         caller,
         'bytes' in input ? input.bytes : input.open,
       );
+    },
+    async deleteCard(input, caller) {
+      let removed = memoryDelete(store, files, input, caller, 'card');
+      return 'refused' in removed ? removed : {};
+    },
+    async deleteFile(input, caller) {
+      return memoryDelete(store, files, input, caller, 'file');
     },
     async listDirectory({ url }, caller) {
       let found = workspaceOf(store, files, url, caller);
@@ -394,10 +403,11 @@ function memoryRealmAccess(
         })),
       };
     },
-    // A batch of `read` and `create` entries, all or nothing: a read
-    // batch needs the user's read and refuses a create, a write batch needs
-    // the connection's write and then the user's. A read answers the card's
-    // document, and a create stores the card at its path.
+    // A batch of `read`, `create` and `update` entries, all or nothing: a
+    // read batch needs the user's read and refuses a create, a write batch
+    // needs the connection's write and then the user's. A read answers the
+    // card's document, a create stores the card at its path, and an update
+    // merges its attributes over the card's.
     async runOperations({ realm, mode, body, writeId }, caller) {
       if (mode === 'write' && !caller.scopes.includes('boxel:write')) {
         if (!URL.canParse(realm)) {
@@ -439,7 +449,44 @@ function memoryRealmAccess(
       }
       let results: unknown[] = [];
       let created = new Map<string, string>();
+      let stale: { url: string; contentVersion?: string }[] = [];
       for (let entry of entries) {
+        if (entry['boxel:name'] === 'update') {
+          // An update merges its attributes over the card's; with base
+          // versions enforced, a card whose stored version isn't the one
+          // named is stale, and the batch writes nothing.
+          let href = entry.href as string;
+          let path = `${href.slice(workspace.length)}.json`;
+          let stored = found.files.get(path);
+          if (typeof stored !== 'string') {
+            return {
+              refused: 'not-found',
+              message: `there is no card at ${href}`,
+            };
+          }
+          let version = createHash('md5').update(stored).digest('hex');
+          let { data: patch } = entry as {
+            data: JsonApiResource & { meta: { baseVersion?: string } };
+          };
+          if (
+            body['boxel:enforceBaseVersions'] === true &&
+            patch.meta.baseVersion !== undefined &&
+            patch.meta.baseVersion !== version
+          ) {
+            stale.push({ url: href, contentVersion: version });
+            continue;
+          }
+          let { data } = JSON.parse(stored) as { data: JsonApiResource };
+          let merged = {
+            data: {
+              ...data,
+              attributes: { ...data.attributes, ...patch.attributes },
+            },
+          };
+          created.set(path, JSON.stringify(merged));
+          results.push({ data: { id: href } });
+          continue;
+        }
         if (entry['boxel:name'] === 'create') {
           let path = entry['boxel:creationPath'] as string;
           let { data } = entry as { data: JsonApiResource };
@@ -458,10 +505,17 @@ function memoryRealmAccess(
         let { data } = JSON.parse(stored) as { data: JsonApiResource };
         results.push({ data: { ...data, id: href } });
       }
+      if (stale.length > 0) {
+        return {
+          refused: 'version-conflict',
+          message: 'a card moved from the version its entry names',
+          stale,
+        };
+      }
       for (let [path, content] of created) {
         found.files.set(path, content);
       }
-      return { 'atomic:results': results, writeId };
+      return { 'atomic:results': results, writeId, realm: workspace };
     },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
@@ -524,23 +578,16 @@ function memorySearch(
   return { data: [], meta: { page: { total: 0 } } };
 }
 
-// A file write, as the reference holds one: a URL that is not one is invalid,
-// one no workspace holds is not found, a connection that may only read is
-// refused at its ceiling before the user's permission is asked, and a user
-// who may not write the workspace is refused. The file's bytes are replaced,
-// or the file created, and its version is the reference's read version. A
-// body to open is opened only once the write is admitted, and read whole; its
-// refusal, at opening or partway through, is the write's, and stores nothing.
-async function memoryWrite(
+// The workspace a write names, as the reference checks one: a URL that is
+// not one is invalid, one no workspace holds is not found, a connection that
+// may only read is refused at its ceiling before the user's permission is
+// asked, and a user who may not write the workspace is refused.
+function writableWorkspace(
   store: Map<string, Stored[]>,
   files: Files,
   url: string,
   caller: MemoryCaller,
-  body:
-    | string
-    | Uint8Array
-    | (() => Promise<Outcome<ReadableStream<Uint8Array>>>),
-): Promise<WriteResult | RealmRefusal> {
+): { files: Map<string, string | Uint8Array>; path: string } | RealmRefusal {
   if (!URL.canParse(url)) {
     return { refused: 'invalid-input', message: `${url} is not a URL` };
   }
@@ -562,6 +609,28 @@ async function memoryWrite(
       refused: 'forbidden',
       message: `you may not write ${workspace}`,
     };
+  }
+  return { files: files.get(workspace)!, path: url.slice(workspace.length) };
+}
+
+// A file write, as the reference holds one: refused as `writableWorkspace`
+// refuses it, and otherwise the file's bytes are replaced, or the file
+// created, and its version is the reference's read version. A body to open
+// is opened only once the write is admitted, and read whole; its refusal, at
+// opening or partway through, is the write's, and stores nothing.
+async function memoryWrite(
+  store: Map<string, Stored[]>,
+  files: Files,
+  url: string,
+  caller: MemoryCaller,
+  body:
+    | string
+    | Uint8Array
+    | (() => Promise<Outcome<ReadableStream<Uint8Array>>>),
+): Promise<WriteResult | RealmRefusal> {
+  let found = writableWorkspace(store, files, url, caller);
+  if ('refused' in found) {
+    return found;
   }
   let content: string | Uint8Array;
   if (typeof body === 'function') {
@@ -589,11 +658,52 @@ async function memoryWrite(
   } else {
     content = body;
   }
-  files.get(workspace)!.set(url.slice(workspace.length), content);
+  found.files.set(found.path, content);
   return {
     url,
     version: createHash('md5').update(Buffer.from(content)).digest('hex'),
   };
+}
+
+// A removal, as the reference holds one: refused as `writableWorkspace`
+// refuses it; a card is its `<card>.json`, a file its own path; what isn't
+// there is not found; and an `ifMatch` the stored bytes no longer match (a
+// card's validator, a file's version, as the reads answer them) is a version
+// conflict that removes nothing.
+function memoryDelete(
+  store: Map<string, Stored[]>,
+  files: Files,
+  { url, ifMatch }: DeleteInput,
+  caller: MemoryCaller,
+  kind: 'card' | 'file',
+): DeleteFileResult | RealmRefusal {
+  let found = writableWorkspace(store, files, url, caller);
+  if ('refused' in found) {
+    return found;
+  }
+  if (found.path.endsWith('/')) {
+    return { refused: 'invalid-input', message: `${url} names a folder` };
+  }
+  // A file's URL without its extension resolves as the realm's fallbacks
+  // resolve it, here only to a `.json` beside it.
+  let path =
+    kind === 'card' || !found.files.has(found.path)
+      ? `${found.path}.json`
+      : found.path;
+  let stored = found.files.get(path);
+  if (stored === undefined) {
+    return { refused: 'not-found', message: `there is nothing at ${url}` };
+  }
+  let version = createHash('md5').update(Buffer.from(stored)).digest('hex');
+  let current = kind === 'card' ? `W/"${version}"` : version;
+  if (ifMatch !== undefined && ifMatch !== current) {
+    return {
+      refused: 'version-conflict',
+      message: `${url} is no longer at ${ifMatch}`,
+    };
+  }
+  found.files.delete(path);
+  return { url: `${url.slice(0, url.length - found.path.length)}${path}` };
 }
 
 // The workspace that holds `url`, and the caller's read of it: a URL that is
@@ -665,6 +775,8 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'runOperations',
       'writeBinary',
       'atomicWrite',
+      'deleteCard',
+      'deleteFile',
     ],
     createsWorkspaces: true,
     async writeWorkspace() {

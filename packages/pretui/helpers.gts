@@ -1,9 +1,10 @@
 // Pretui — template helpers for host and card templates: comparisons and
-// boolean logic, arithmetic, and `element`, which renders a tag chosen at
-// runtime. They are the Pret UI counterparts of the same-named exports of
-// `@cardstack/boxel-ui/helpers` (ADR 009 §1.3) and keep their signatures, so
-// moving an import here changes only its path. The vendored surfaces bundles
-// import `add`, `element`, `eq` and `lt` from this module.
+// boolean logic, arithmetic, `cn` for class lists, and `element`, which
+// renders a tag chosen at runtime. They are the Pret UI counterparts of the
+// same-named exports of `@cardstack/boxel-ui/helpers` (ADR 009 §1.3) and keep
+// their signatures, so moving an import here changes only its path. The
+// vendored surfaces bundles import `add`, `element`, `eq` and `lt` from this
+// module.
 
 import EmberComponent from '@ember/component';
 import type { ComponentLike } from '@glint/template';
@@ -67,6 +68,32 @@ export function divide(a: number, b: number): number {
     throw new Error('Cannot divide by zero');
   }
   return a / b;
+}
+
+type ClassValue = string | number | boolean | null | undefined;
+
+/** A class list: each positional string or number that is truthy, then the
+ * name of each named argument whose value is truthy, as in
+ * `{{cn 'card' framed=@framed}}`. A template passes named arguments as one
+ * trailing object. */
+export function cn(
+  ...args: (ClassValue | Record<string, ClassValue>)[]
+): string {
+  let classes: string[] = [];
+  for (let arg of args) {
+    if (typeof arg === 'string' || typeof arg === 'number') {
+      if (arg) {
+        classes.push(String(arg));
+      }
+    } else if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+      for (let [name, on] of Object.entries(arg)) {
+        if (on) {
+          classes.push(name);
+        }
+      }
+    }
+  }
+  return classes.join(' ');
 }
 
 interface ElementSignature<T extends keyof HTMLElementTagNameMap> {

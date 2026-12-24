@@ -238,37 +238,42 @@ export function realmAccessContract<C extends McpCaller>(
       let caller = await harness.userWith([]);
       assert.deepEqual(await listed(caller), []);
     },
-
-    'every call the implementation does not serve is refused not-implemented, as a value':
-      async (assert) => {
-        let caller = await harness.userWith([]);
-        let access = harness.access();
-        for (let call of REALM_ACCESS_CALLS) {
-          if (served.has(call)) {
-            continue;
-          }
-          // Each call's input is typed for its route; an unserved call reads
-          // none of it.
-          let outcome = await (
-            access[call] as (
-              input: Record<string, never>,
-              caller: C,
-            ) => Promise<unknown>
-          )({}, caller);
-          assert.ok(isRealmRefusal(outcome), `${call} is refused`);
-          assert.strictEqual(
-            (outcome as { refused: string }).refused,
-            'not-implemented',
-            `${call} is refused not-implemented`,
-          );
-          assert.ok(
-            typeof (outcome as { message: unknown }).message === 'string' &&
-              (outcome as { message: string }).message.includes(call),
-            `${call}'s refusal names it`,
-          );
-        }
-      },
   };
+
+  // Only where the implementation leaves a call unserved: one that serves
+  // every call has none to check.
+  if (REALM_ACCESS_CALLS.some((call) => !served.has(call))) {
+    tests[
+      'every call the implementation does not serve is refused not-implemented, as a value'
+    ] = async (assert) => {
+      let caller = await harness.userWith([]);
+      let access = harness.access();
+      for (let call of REALM_ACCESS_CALLS) {
+        if (served.has(call)) {
+          continue;
+        }
+        // Each call's input is typed for its route; an unserved call reads
+        // none of it.
+        let outcome = await (
+          access[call] as (
+            input: Record<string, never>,
+            caller: C,
+          ) => Promise<unknown>
+        )({}, caller);
+        assert.ok(isRealmRefusal(outcome), `${call} is refused`);
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'not-implemented',
+          `${call} is refused not-implemented`,
+        );
+        assert.ok(
+          typeof (outcome as { message: unknown }).message === 'string' &&
+            (outcome as { message: string }).message.includes(call),
+          `${call}'s refusal names it`,
+        );
+      }
+    };
+  }
 
   // A workspace's indexing errors, where the implementation serves them. The
   // findings are the route's to test; these hold whatever a workspace
@@ -1411,6 +1416,231 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
+  // A removal, where the implementation serves it: each way a removal is
+  // refused, a removal at a stale version that removes nothing, and a
+  // removal of what a write made, after which a read finds nothing. Every
+  // removal names a path of its own, under a directory no read case lists.
+  let removals = {
+    deleteCard: (caller: C, url: string, ifMatch?: string) =>
+      harness
+        .access()
+        .deleteCard(
+          { url, writeId: writeIdOf(), ...(ifMatch ? { ifMatch } : {}) },
+          caller,
+        ),
+    deleteFile: (caller: C, url: string, ifMatch?: string) =>
+      harness
+        .access()
+        .deleteFile(
+          { url, writeId: writeIdOf(), ...(ifMatch ? { ifMatch } : {}) },
+          caller,
+        ),
+  };
+  for (let call of ['deleteCard', 'deleteFile'] as const) {
+    if (!served.has(call)) {
+      continue;
+    }
+    let remove = removals[call];
+    let name = call === 'deleteCard' ? 'card' : 'note.md';
+    tests[`${call}: a URL that is not one is invalid input`] = async (
+      assert,
+    ) => {
+      let { writer: caller } = await writer();
+      await refusedAs(assert, remove(caller, 'not a url'), 'invalid-input');
+    };
+    tests[`${call}: a URL no workspace here holds is not found`] = async (
+      assert,
+    ) => {
+      let { writer: caller } = await writer();
+      await refusedAs(
+        assert,
+        remove(caller, `${unique()}nowhere/${name}`),
+        'not-found',
+      );
+    };
+    tests[
+      `${call}: a connection that may only read is refused at its ceiling`
+    ] = async (assert) => {
+      let { url, readOnlyWriter } = await writer();
+      await refusedAs(
+        assert,
+        remove(readOnlyWriter, writtenIn(url, name)),
+        'ceiling-exceeded',
+      );
+    };
+    tests[`${call}: a caller who may only read the workspace is refused`] =
+      async (assert) => {
+        let { url, reader } = await writer();
+        await refusedAs(
+          assert,
+          remove(reader, writtenIn(url, name)),
+          'forbidden',
+        );
+      };
+    tests[`${call}: a caller who may not read the workspace is refused`] =
+      async (assert) => {
+        let { url, stranger } = await writer();
+        await refusedAs(
+          assert,
+          remove(stranger, writtenIn(url, name)),
+          'forbidden',
+        );
+      };
+  }
+  if (served.has('deleteFile') && served.has('writeSource')) {
+    tests[
+      'deleteFile: a file at a stale version is kept, and at its version is removed'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let target = writtenIn(url, 'note.md');
+      let written = await harness
+        .access()
+        .writeSource(
+          { url: target, content: `first ${unique()}\n`, writeId: writeIdOf() },
+          caller,
+        );
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      let { version } = written as { version?: string };
+      let stale = await harness.access().writeSource(
+        {
+          url: target,
+          content: `second ${unique()}\n`,
+          writeId: writeIdOf(),
+        },
+        caller,
+      );
+      assert.ok(!isRealmRefusal(stale), JSON.stringify(stale));
+      await refusedAs(
+        assert,
+        removals.deleteFile(caller, target, version),
+        'version-conflict',
+      );
+      let kept = await harness.access().readFile({ url: target }, caller);
+      assert.ok(!isRealmRefusal(kept), 'a conflicting removal removes nothing');
+      let removed = await removals.deleteFile(
+        caller,
+        target,
+        (stale as { version?: string }).version,
+      );
+      assert.deepEqual(removed, { url: target }, 'answers the file it removed');
+      await refusedAs(
+        assert,
+        harness.access().readFile({ url: target }, caller),
+        'not-found',
+      );
+    };
+  }
+  if (served.has('deleteCard') && served.has('writeSource')) {
+    // A card of the workspace's type, written for a removal case to remove.
+    let writeCard = async (caller: C, url: string, card: string) =>
+      await harness.access().writeSource(
+        {
+          url: `${card}.json`,
+          content: JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { firstName: 'Removed' },
+              meta: {
+                adoptsFrom: {
+                  module: `${url}${READ_WORKSPACE.typeModule}`,
+                  name: READ_WORKSPACE.typeName,
+                },
+              },
+            },
+          }),
+          writeId: writeIdOf(),
+        },
+        caller,
+      );
+    tests[
+      'deleteCard: a card at a stale validator is kept, and without one is removed'
+    ] = async (assert) => {
+      let { url, writer: caller } = await writer();
+      let card = writtenIn(url, 'card');
+      let written = await writeCard(caller, url, card);
+      assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+      await refusedAs(
+        assert,
+        removals.deleteCard(caller, card, 'W/"stale"'),
+        'version-conflict',
+      );
+      let kept = await harness
+        .access()
+        .readFile({ url: `${card}.json` }, caller);
+      assert.ok(!isRealmRefusal(kept), 'a conflicting removal removes nothing');
+      let removed = await removals.deleteCard(caller, card);
+      assert.ok(!isRealmRefusal(removed), JSON.stringify(removed));
+      await refusedAs(
+        assert,
+        harness.access().readFile({ url: `${card}.json` }, caller),
+        'not-found',
+      );
+    };
+    // A URL ending in `/` names a folder. The realm's fallbacks would
+    // resolve `card/` to the `card.json` beside it, so the case writes that
+    // file and finds it kept.
+    for (let call of ['deleteCard', 'deleteFile'] as const) {
+      if (!served.has(call)) {
+        continue;
+      }
+      tests[
+        `${call}: a folder's URL is invalid input, and the file beside it is kept`
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let card = writtenIn(url, 'card');
+        let written = await writeCard(caller, url, card);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        await refusedAs(
+          assert,
+          removals[call](caller, `${card}/`),
+          'invalid-input',
+        );
+        let kept = await harness
+          .access()
+          .readFile({ url: `${card}.json` }, caller);
+        assert.ok(!isRealmRefusal(kept), 'a folder removal removes nothing');
+      };
+    }
+    if (served.has('deleteFile')) {
+      tests[
+        'deleteFile: a URL without an extension answers the file it resolved to'
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let card = writtenIn(url, 'card');
+        let written = await writeCard(caller, url, card);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        let removed = await removals.deleteFile(caller, card);
+        assert.deepEqual(removed, { url: `${card}.json` });
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: `${card}.json` }, caller),
+          'not-found',
+        );
+      };
+    }
+    if (served.has('readCard')) {
+      tests[
+        'deleteCard: a card at the validator readCard answered is removed'
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let card = writtenIn(url, 'card');
+        let written = await writeCard(caller, url, card);
+        assert.ok(!isRealmRefusal(written), JSON.stringify(written));
+        let read = await harness.access().readCard({ url: card }, caller);
+        assert.ok(!isRealmRefusal(read), JSON.stringify(read));
+        let { etag } = read as CardDocument;
+        assert.ok(etag, 'the read answers a validator');
+        let removed = await removals.deleteCard(caller, card, etag);
+        assert.ok(!isRealmRefusal(removed), JSON.stringify(removed));
+        await refusedAs(
+          assert,
+          harness.access().readCard({ url: card }, caller),
+          'not-found',
+        );
+      };
+    }
+  }
+
   // An atomic batch, where the implementation serves it: each file in the
   // batch added or replaced, all or nothing, and read back through
   // `readFile`. Every case writes a directory of its own.
@@ -1707,6 +1937,18 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(results['atomic:results'].length, 1);
       assert.strictEqual(firstNameIn(results, 0), READ_WORKSPACE.firstName);
       assert.strictEqual(typeof results.writeId, 'string');
+      assert.strictEqual(results.realm, url, 'names the workspace that ran it');
+    };
+    tests[
+      'runOperations: a batch sent on a card’s URL runs in the workspace holding it, and names that workspace'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let card = `${url}${READ_WORKSPACE.card}`;
+      let answer = await batch(reader, card, 'read', readEntry(card));
+      assert.ok(!isRealmRefusal(answer), JSON.stringify(answer));
+      let results = answer as OperationsResults;
+      assert.strictEqual(firstNameIn(results, 0), READ_WORKSPACE.firstName);
+      assert.strictEqual(results.realm, url);
     };
     tests['runOperations: a realm that is not a URL is invalid input'] = async (
       assert,
@@ -1808,6 +2050,67 @@ export function realmAccessContract<C extends McpCaller>(
       assert.ok(!isRealmRefusal(read), JSON.stringify(read));
       assert.strictEqual(firstNameIn(read as OperationsResults, 0), firstName);
     };
+    if (served.has('readCard')) {
+      tests[
+        'runOperations: a batch that enforces its base versions writes nothing when a card moved, and names it in stale with the version a read reports'
+      ] = async (assert) => {
+        let { url, writer: caller } = await writer();
+        let path = writtenIn(url, 'person').slice(url.length);
+        let card = `${url}${path}`;
+        let created = await batch(
+          caller,
+          url,
+          'write',
+          createEntry(url, path, 'Van'),
+        );
+        assert.ok(!isRealmRefusal(created), JSON.stringify(created));
+        let before = await harness.access().readCard({ url: card }, caller);
+        assert.ok(!isRealmRefusal(before), JSON.stringify(before));
+        let stored = (before as CardDocument).document.data as unknown as {
+          meta: { adoptsFrom: unknown; version: string };
+        };
+        let refused = await harness.access().runOperations(
+          {
+            realm: url,
+            mode: 'write',
+            body: {
+              'boxel:enforceBaseVersions': true,
+              'boxel:operations': [
+                {
+                  op: 'invoke',
+                  'boxel:name': 'update',
+                  href: card,
+                  data: {
+                    type: 'card',
+                    attributes: { firstName: 'Changed' },
+                    meta: {
+                      adoptsFrom: stored.meta.adoptsFrom,
+                      baseVersion: 'a-version-the-card-never-had',
+                    },
+                  },
+                },
+              ],
+            },
+            writeId: writeIdOf(),
+          },
+          caller,
+        );
+        assert.ok(isRealmRefusal(refused), JSON.stringify(refused));
+        assert.strictEqual(
+          (refused as RealmRefusal).refused,
+          'version-conflict',
+        );
+        assert.deepEqual((refused as RealmRefusal).stale, [
+          { url: card, contentVersion: stored.meta.version },
+        ]);
+        let after = await batch(caller, url, 'read', readEntry(card));
+        assert.strictEqual(
+          firstNameIn(after as OperationsResults, 0),
+          'Van',
+          'nothing was written',
+        );
+      };
+    }
   }
   return tests;
 }

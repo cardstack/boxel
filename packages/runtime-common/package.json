@@ -23,6 +23,7 @@
     "./ai": "./ai/index.ts",
     "./card-operations": "./card-operations/index.ts",
     "./amd-transpile": "./amd-transpile/index.ts",
+    "./etc/indexing-stage.cjs": "./etc/indexing-stage.cjs",
     "./helpers": "./helpers/index.ts",
     "./serializers": "./serializers/index.ts",
     "./tasks": "./tasks/index.ts",

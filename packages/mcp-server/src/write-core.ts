@@ -23,6 +23,7 @@ import {
   type JsonApiResource,
   type Outcome,
   type RealmRefusal,
+  type StaleCard,
 } from './realm-access.ts';
 import { boundedResult, longestFitting } from './limits.ts';
 import { refusedResult, toolResult } from './tool-results.ts';
@@ -34,6 +35,7 @@ import {
 } from './paths.ts';
 import {
   CHECK_NEXT,
+  checkReport,
   checkWrites,
   type CheckResult,
   type WriteCheck,
@@ -67,6 +69,8 @@ export interface SavedFile {
   path: string;
   etag?: string;
   contentVersion?: string;
+  // The path the call asked for, where the realm chose the path itself.
+  requested?: string;
 }
 
 export interface WriteRequest {
@@ -81,9 +85,27 @@ export interface WriteRequest {
   save(
     writeId: string,
     urls: readonly string[],
-  ): Promise<Outcome<SavedFile[]> | { nothingWritten: RealmRefusal }>;
+  ): Promise<
+    Outcome<SavedFile[] | SaveAnswer> | { nothingWritten: RealmRefusal }
+  >;
   // What the tool adds to a saved write's answer, if anything.
   extra?: AnswerExtra;
+  // What the model is told when the save's outcome isn't known, in place of
+  // `UNKNOWN_NEXT`, read once the save has ended, for a tool whose save may
+  // land somewhere reading the target won't find.
+  unknownNext?(): string | undefined;
+}
+
+// What a save that learns what it wrote from the realm's answer answers: the
+// files saved, the workspace that ran it (which the write's check is asked
+// about), and anything else the realm answered (`more`), carried beside
+// `saved`, such as files deleted.
+export interface SaveAnswer {
+  saved: SavedFile[];
+  workspace: string;
+  // What the model is told where the save can't say what it wrote.
+  next?: string;
+  more?: Record<string, unknown>;
 }
 
 // Fields a tool adds to a saved write's answer, placed before the check's
@@ -117,6 +139,11 @@ export const UNKNOWN_NEXT =
 export const UNCHECKABLE_NEXT =
   "Saved; it can't be checked with your access. Read it back to confirm.";
 
+// What the model is told when a saved write's `result` was too large to
+// answer with.
+export const RESULT_LEFT_OUT =
+  'Its result was too large to show and is left out; read the target to see what it holds.';
+
 // The folders the connector never enters, at any depth. A workspace's own
 // endpoints (`_atomic`, `_search`) are refused too, as a first segment
 // starting `_`.
@@ -140,20 +167,65 @@ export async function saveThenCheck<C extends McpCaller>(
   }
   let writeId = crypto.randomUUID();
   // Before the save is awaited, so a call still saving at the time limit
-  // names its write (`writeTimedOut`).
+  // names its write (`writeTimedOut`), and is recorded as not known to have
+  // saved.
   report.writeId = writeId;
-  let saved: Outcome<SavedFile[]> | { nothingWritten: RealmRefusal };
+  let files = request.files.length;
+  report.write = { files, saved: 'unknown' };
+  let answered:
+    | Outcome<SavedFile[] | SaveAnswer>
+    | { nothingWritten: RealmRefusal };
   try {
-    saved = await request.save(writeId, targets.urls);
+    answered = await request.save(writeId, targets.urls);
   } catch {
-    return toolResult(unknownSave(writeId));
+    return toolResult(unknownSave(writeId, request.unknownNext?.()));
   }
-  if ('nothingWritten' in saved) {
-    return refusedResult(saved.nothingWritten, report);
+  if ('nothingWritten' in answered) {
+    report.write = { files, saved: 'refused' };
+    return refusedResult(answered.nothingWritten, report);
   }
-  if (isRealmRefusal(saved)) {
-    return refusedResult(refusalWithNext(saved), report);
+  if (isRealmRefusal(answered) && answered.landed) {
+    // The write landed and only its answer failed, so the model reads the
+    // target before running it again, rather than correcting its input. It
+    // stays recorded as possibly saved.
+    return toolResult({ ...unknownSave(writeId), error: answered.message });
   }
+  // A save the access could not complete may have committed, so it isn't
+  // recorded as refused.
+  report.write = {
+    files,
+    saved: !isRealmRefusal(answered)
+      ? 'saved'
+      : answered.refused === 'unavailable'
+        ? 'unknown'
+        : 'refused',
+  };
+  if (isRealmRefusal(answered)) {
+    let refusal = refusalWithNext(answered, {
+      unavailable: request.unknownNext?.(),
+    });
+    let refused = refusedResult(refusal, report);
+    if (!refusal.stale) {
+      return refused;
+    }
+    // A batch of many cards can find more of them stale than fit in a result,
+    // and the handler would then answer `result-too-large` in place of the
+    // refusal and what to do next. The cards that don't fit are named by URL
+    // in `cut`, to be read again like the rest.
+    let { stale, ...rest } = refused.structuredContent as Record<
+      string,
+      unknown
+    > & { stale: StaleCard[] };
+    return {
+      isError: true,
+      ...boundedResult({ ...rest, stale }, 'stale', report, limits, {
+        cutAs: (card) => card.url,
+      }),
+    };
+  }
+  let { saved, workspace, more } = Array.isArray(answered)
+    ? { saved: answered, workspace: targets.workspace, more: undefined }
+    : answered;
   let budgetMs = Math.max(
     0,
     Math.min(
@@ -162,17 +234,19 @@ export async function saveThenCheck<C extends McpCaller>(
     ),
   );
   let checked: WriteCheck | RealmRefusal;
+  let checkStarted = performance.now();
   try {
     checked = await checkWrites(
       realmAccess,
       caller,
-      { workspace: targets.workspace, writeIds: [writeId] },
+      { workspace, writeIds: [writeId] },
       { budgetMs },
     );
   } catch {
     // A check that threw says nothing of the save, which landed.
     checked = { refused: 'unavailable', message: 'the check failed' };
   }
+  let indexWaitMs = Math.round(performance.now() - checkStarted);
   let check: {
     indexed: boolean;
     checks: CheckResult;
@@ -182,18 +256,59 @@ export async function saveThenCheck<C extends McpCaller>(
   if (isRealmRefusal(checked)) {
     // The write is saved whatever the check's answer: a refused check is not
     // a refused write.
-    check =
-      checked.refused === 'forbidden' || checked.refused === 'ceiling-exceeded'
-        ? { indexed: false, checks: 'unavailable', next: UNCHECKABLE_NEXT }
-        : { indexed: false, checks: 'pending', next: CHECK_NEXT.pending };
+    let uncheckable =
+      checked.refused === 'forbidden' || checked.refused === 'ceiling-exceeded';
+    check = uncheckable
+      ? { indexed: false, checks: 'unavailable', next: UNCHECKABLE_NEXT }
+      : { indexed: false, checks: 'pending', next: CHECK_NEXT.pending };
+    // A check that failed is told apart from one still pending on the record.
+    report.write = {
+      ...report.write,
+      checkBudgetMs: budgetMs,
+      indexWaitMs,
+      checks: check.checks,
+      ...(uncheckable ? {} : { cause: 'check-failed' }),
+      budgetRanOut: false,
+    };
   } else {
     let { indexed, checks, next, errors } = checked;
     check = { indexed, checks, next, ...(errors ? { errors } : {}) };
+    report.write = {
+      ...report.write,
+      ...checkReport(checked, budgetMs, indexWaitMs),
+    };
   }
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
-  let base = { ...rest, writeId };
+  // A save that can't say what it wrote, such as an operation whose answer
+  // names no card, says so: in place of the check's word where the check
+  // found nothing, and before it otherwise.
+  let saveNext = Array.isArray(answered) ? undefined : answered.next;
+  if (saveNext) {
+    rest.next = rest.checks === 'ok' ? saveNext : `${saveNext} ${rest.next}`;
+  }
+  let base: Record<string, unknown> & { next: string } = {
+    ...more,
+    ...rest,
+    writeId,
+  };
+  // A result the save carried, such as one an operation's `output`
+  // projected, is left out where it would take more than the half of the
+  // size limit `saved` doesn't, so the write still answers that it saved.
+  if (
+    more?.result !== undefined &&
+    jsonBytes(base) > Math.floor(limits.resultBytes / 2)
+  ) {
+    let { result: _tooLarge, ...kept } = more;
+    base = {
+      ...kept,
+      ...rest,
+      next: `${rest.next} ${RESULT_LEFT_OUT}`,
+      writeId,
+    };
+    report.truncated = true;
+  }
   let bounded = boundedSaved(saved, base, limits.resultBytes, report);
   let answer: Record<string, unknown> = {
     ...bounded,
@@ -248,11 +363,14 @@ export function checkBeforeSending(
 // write may have landed, so it never says it failed (ADR 070 §1.5). A call
 // that ran out of time before its write was sent wrote nothing, and says so.
 // Each write tool answers it as its `timedOut`.
-export function writeTimedOut(report: McpCallReport): CallToolResult {
+export function writeTimedOut(
+  report: McpCallReport,
+  next?: string,
+): CallToolResult {
   if (!report.writeId) {
     return refusedResult(NOTHING_WRITTEN, report);
   }
-  return toolResult(unknownSave(report.writeId));
+  return toolResult(unknownSave(report.writeId, next));
 }
 
 // A refusal of a write, with what the model should do next. A save the
@@ -312,8 +430,8 @@ const NOTHING_WRITTEN: RealmRefusal = {
   next: 'Nothing was written; call the tool again.',
 };
 
-function unknownSave(writeId: string) {
-  return { saved: 'unknown', writeId, next: UNKNOWN_NEXT };
+function unknownSave(writeId: string, next = UNKNOWN_NEXT) {
+  return { saved: 'unknown', writeId, next };
 }
 
 // The workspace's URL, ending in `/`, and each file's URL in it, or the
@@ -358,6 +476,43 @@ export function writeTargets(
     urls.push(url.href);
   }
   return { workspace: root.href, urls };
+}
+
+// The refusal of a write to a card or file named by its URL, such as an
+// operation's target, at a path no write names, as `writeTargets` refuses a
+// path: one inside `.history/` or `.git/`, however the realm would read it,
+// and, where the workspace holding it is known, one outside it or whose first
+// segment there starts with `_`. A folder may be named, since an operation on
+// a realm's history may run on one.
+export function writeURLRefusal(
+  url: string,
+  workspace: string | undefined,
+): RealmRefusal | undefined {
+  let root = workspace ? new URL(workspace) : undefined;
+  let refused = anyReading(new URL(url), (reading) => {
+    if (
+      root &&
+      (reading.origin !== root.origin ||
+        !reading.pathname.startsWith(root.pathname))
+    ) {
+      return true;
+    }
+    let segments = decodedSegments(
+      reading.pathname.slice(root ? root.pathname.length : 0),
+    );
+    return (
+      (root !== undefined && (segments[0] ?? '').startsWith('_')) ||
+      segments.some(
+        (segment) =>
+          segment === '.' ||
+          segment === '..' ||
+          REFUSED_FOLDERS.includes(segment),
+      )
+    );
+  });
+  return refused
+    ? pathRefusal(`${url} is not a file the connector writes`)
+    : undefined;
 }
 
 function pathProblem(path: string): string | undefined {

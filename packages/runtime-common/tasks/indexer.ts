@@ -51,6 +51,10 @@ import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import { fanOutLaneOf } from '../jobs/lane-family.ts';
 import {
+  advancesFullReindexSweep,
+  fullReindexSweepIdOf,
+} from '../jobs/full-reindex-advance.ts';
+import {
   addRunIndexingUsage,
   chargeRunIndexing,
   meteredPrerenderer,
@@ -820,7 +824,7 @@ registerQueueJobDefinition({
   coalesce: chooseFromScratchCoalesceDecision,
 });
 
-const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
+const runFromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   log,
   reportStatus,
   reportProgress,
@@ -854,10 +858,16 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       permissions,
       realmURL,
     );
-    let auth = renewedRenderSessions(() =>
-      createPrerenderAuth(userId, prerenderPermissions, {
-        realmAuthority: true,
-      }),
+    let renderSessions = renewedRenderSessions(
+      () =>
+        createPrerenderAuth(userId, prerenderPermissions, {
+          realmAuthority: true,
+        }),
+      prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
     );
 
     let _fetch = await getAuthedFetch(args);
@@ -917,6 +927,9 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
           announce: fromScratchAnnounces(args),
           // The pass is its family's exclusive work, so the render is too.
           lane: prerenderHtmlLaneFollowing(realmURL, jobInfo),
+          // The render job counts toward the sweep's work in flight through
+          // `spawningIndexPasses`; the id lets it advance the sweep as it ends.
+          fullReindexSweepId: fullReindexSweepIdOf(args),
         }).catch((e) => {
           log.warn(
             `${jobIdentity(jobInfo)} failed to enqueue prerender_html job for ${realmURL}: ${(e as Error)?.message}`,
@@ -928,9 +941,9 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
         realmUsername,
         fromScratchAnnounces(args),
       ),
-      auth,
+      auth: renderSessions.auth,
       fetch: _fetch,
-      prerenderer,
+      prerenderer: renderSessions.prerenderer,
       createIndexVisitProducer,
       realmOwnerUserId: userId,
     });
@@ -1030,6 +1043,9 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     };
   };
 
+// A sweep's pass enqueues the sweep's next step as it ends.
+const fromScratchIndex = advancesFullReindexSweep(runFromScratchIndex);
+
 const incrementalIndex: Task<
   IncrementalArgs,
   IncrementalResult | HandedOffResult
@@ -1072,10 +1088,16 @@ const incrementalIndex: Task<
       permissions,
       realmURL,
     );
-    let auth = renewedRenderSessions(() =>
-      createPrerenderAuth(userId, prerenderPermissions, {
-        realmAuthority: true,
-      }),
+    let renderSessions = renewedRenderSessions(
+      () =>
+        createPrerenderAuth(userId, prerenderPermissions, {
+          realmAuthority: true,
+        }),
+      meter?.prerenderer ?? prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
     );
 
     let deferPrerenderHtml = args.deferPrerenderHtml === true;
@@ -1205,9 +1227,9 @@ const incrementalIndex: Task<
         realmUsername,
         args.realmEvents !== false,
       ),
-      auth,
+      auth: renderSessions.auth,
       fetch: _fetch,
-      prerenderer: meter?.prerenderer ?? prerenderer,
+      prerenderer: renderSessions.prerenderer,
       createIndexVisitProducer,
       ...(meter ? { aroundPeerRevisit: meter.excluding } : {}),
       ignoreData: args.ignoreData,

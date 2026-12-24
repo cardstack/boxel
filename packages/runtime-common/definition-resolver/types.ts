@@ -1,8 +1,17 @@
+import type { BxlFormulaViolationCode } from '@cardstack/bxl';
+
 import type { OperationDefinition } from '../card-operations/types.ts';
 import type { CodeRef } from '../code-ref.ts';
-import type { Definition } from '../definitions.ts';
-import type { ModuleIR, Span, UnreadReason } from '../module-ir/types.ts';
+import type { Definition, FieldDefinition } from '../definitions.ts';
+import type {
+  FormulaIR,
+  HelperIR,
+  ModuleIR,
+  Span,
+  UnreadReason,
+} from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import type { SerializerName } from '../serializers/names.ts';
 
 // The resolved definition: the second of the two layers of a module
 // definition, compiled from the module IR of its module and of the modules it
@@ -14,11 +23,75 @@ export interface ResolvedDefinition extends Definition {
   // a class that extends it directly. Empty for those classes themselves. A
   // class its module doesn't export is an `ancestorOf` ref.
   extends: CodeRef[];
+  // The display names of this class and of each class in `extends` but
+  // `BaseDef`, as the index's `display_names` holds them. A class left with
+  // the name it inherits from its family's base class goes by its class name.
+  displayNames: string[];
+  // The serializer of a field type's values, declared or inherited.
+  serializerName?: SerializerName;
+  fieldDefs: { [defId: string]: ResolvedFieldDefinition };
+  // Every helper the definition's formulas reach, each after the helpers it
+  // calls. The key is the helper's `def` name, with `#2` and so on after it
+  // for a further helper of that name.
+  helpers: { [key: string]: ResolvedHelper };
+  // Absent when no class it adopts from declares one, which only `BaseDef`
+  // and a class that extends it directly can lack.
+  icon?: ResolvedIcon;
   // Which indexer handles the definition's cards. The resolver always says
   // `browser`.
   route: 'node' | 'browser';
   translation: Translation;
 }
+
+export interface ResolvedFieldDefinition extends FieldDefinition {
+  // The field's formula. Absent for a computed field that can't be evaluated
+  // from its definition: one written in JavaScript, or whose formula is among
+  // the reasons the definition is rejected.
+  computed?: ComputedField;
+}
+
+export interface ComputedField {
+  mode: FormulaIR['mode'];
+  source: string;
+  // The helpers the formula reaches, by the name it calls each by, as keys
+  // into the definition's `helpers`.
+  with: Record<string, string>;
+  // The class the formula's value is made an instance of.
+  as?: CodeRef;
+  // Every field path the formula reads, dotted, through links and helper
+  // parameters included. `''` is the card itself.
+  reads: string[];
+  tainted?: Taint;
+}
+
+// Why the indexer skips a computed field without running it: its value depends
+// on a query's results, or on a path nothing is known about.
+export interface Taint {
+  reason: 'reads-query-field' | 'unresolved-read';
+  // The query field, or the shortest path that can't be resolved, from the
+  // card whose field is tainted. It isn't among `reads` when the formula gets
+  // to it through another computed field or inside a value it reads whole.
+  path: string;
+}
+
+export interface ResolvedHelper {
+  // The module and export that declare it.
+  defined: { module: RealmResourceIdentifier; name: string };
+  mode: HelperIR['mode'];
+  source: string;
+  // The helpers it calls itself, as keys into the definition's `helpers`. The
+  // key's `def` name is the name it calls each by.
+  calls: string[];
+}
+
+export type ResolvedIcon =
+  // The icon of the nearest class that declares one, this one or an ancestor,
+  // is a template that holds one static `<svg>`. `svg` is its markup as
+  // written, without `...attributes`, and `from` is the class.
+  | { kind: 'literal'; svg: string; from: CodeRef }
+  // Only a render can tell that icon's markup. `fallback` stands in for it:
+  // the next ancestor's literal icon, or `CardDef`'s when there is none.
+  | { kind: 'pending'; fallback: { svg: string; from: CodeRef } };
 
 export type Translation =
   // The source is already in the supported syntax.
@@ -45,17 +118,33 @@ export const resolverReasons = [
   'non-realm-definition',
   // `static [fieldSerializer]` names a serializer the registry doesn't have
   'unknown-serializer',
+  // A helper a formula uses is exported under a name that isn't its `def`'s
+  'helper-name-mismatch',
 ] as const;
 
-export type RejectCode = UnreadReason | (typeof resolverReasons)[number];
+// The rest of the codes are the BXL analysis's, for a formula or a helper it
+// reaches.
+export type RejectCode =
+  | UnreadReason
+  | (typeof resolverReasons)[number]
+  | BxlFormulaViolationCode;
 
 // Why a definition can't be built at all: a module it reaches doesn't parse
 // or doesn't exist, or doesn't export the name asked of it.
 export interface ResolutionError {
   message: string;
-  // The module at fault, without its extension.
-  module: RealmResourceIdentifier;
+  // The module at fault, without its extension. It is a platform icon's when
+  // that icon doesn't exist or doesn't export the name asked of it.
+  module: RealmResourceIdentifier | PlatformIconSpecifier;
 }
+
+// One of the platform's icon modules, or the index that re-exports
+// `boxel-ui`'s, without an extension. It is a package specifier, not a realm
+// identifier: no realm serves it, so a VirtualNetwork can't resolve it.
+export type PlatformIconSpecifier =
+  | `@cardstack/boxel-icons/${string}`
+  | '@cardstack/boxel-ui/icons'
+  | `@cardstack/boxel-ui/icons/${string}`;
 
 // Every export of a module that is a definition, by its exported name. An
 // export that isn't one, such as a component or a function, has no entry.
@@ -82,6 +171,11 @@ export interface ResolverContext {
   lookupModuleIR(
     identifier: RealmResourceIdentifier,
   ): Promise<ModuleIR | 'missing' | 'non-realm'>;
+  // The IR of one of the platform's icon modules. The IR's `moduleURL` must be
+  // the specifier with the extension of the module's source.
+  lookupIconModuleIR(
+    specifier: PlatformIconSpecifier,
+  ): Promise<ModuleIR | 'missing'>;
   // `lowerOperationDeclarations` from `card-operations`. It is passed in
   // because it reaches most of runtime-common, which `indexer_version`
   // doesn't hash (see `INDEXER_VERSION_OPERATION_LOWERING`).
