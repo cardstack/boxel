@@ -26,6 +26,10 @@ export const TRANSLATOR_REASONS = {
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
     'A parameter with a default, of a helper or of a method such as `slice`, or the parameter of `isNaN` or `Number.isNaN`, is given a value that may be `null` or `undefined`, or for the last two is converted from one, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+  'missing-argument':
+    'A helper is called with a parameter left `undefined`, and does more with it than `??`, `||`, a condition or a comparison with a literal, where JavaScript tells `undefined` from `null` and BXL does not.',
+  'missing-return':
+    'The result of a helper that returns nothing, or `undefined`, on some path is used where JavaScript tells `undefined` from `null` and BXL does not; `?? fallback` translates.',
   'parameter-default':
     'The default of a helper parameter is neither a literal nor a constant that holds one.',
   'unsupported-builtin':
@@ -33,7 +37,7 @@ export const TRANSLATOR_REASONS = {
   'free-variable':
     'An identifier is read that is neither a local variable nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a variable is read before its declaration.',
   'unassigned-variable':
-    'A variable that may not have been assigned yet, or another `undefined` the body gives, is converted to text or a number, put in a list, passed to a helper or as the initial value of `reduce`, or returned from a helper or a callback, where JavaScript has `undefined` and BXL has `null`.',
+    'A variable that may not have been assigned yet, or another `undefined` the body gives, is converted to text or a number, put in a list, passed as the initial value of `reduce`, or returned from a callback whose value is not only tested, where JavaScript has `undefined` and BXL has `null`.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-zone-or-locale':

@@ -162,13 +162,11 @@ function blankTemplates(source: string, templates: Templates): string {
 }
 
 // The program of a module that parses, with its scope tracked. Every offset in
-// it is an offset into the authored source, and `js` is what Babel parsed: the
-// source with each template written over. `templates` holds what each held.
-export async function parseProgram(source: string): Promise<{
-  program: NodePath<t.Program>;
-  js: string;
-  templates: string[];
-}> {
+// it is an offset into the authored source. `templates` holds the contents of
+// each template, which the program doesn't have.
+export async function parseProgram(
+  source: string,
+): Promise<{ program: NodePath<t.Program>; templates: string[] }> {
   let js = source;
   let templates: Templates = new Map();
   if (source.includes('<template')) {
@@ -180,7 +178,6 @@ export async function parseProgram(source: string): Promise<{
   );
   return {
     program,
-    js,
     templates: [...templates.values()].map((t) => t.contents),
   };
 }
