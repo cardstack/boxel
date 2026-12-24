@@ -264,7 +264,7 @@ module('Integration | text-input-validator', function (hooks) {
   test<TestContextWithSave>("card-api's NumberField explains a wrong entry and saves only a corrected one", async function (assert) {
     let input = '[data-test-field="baseNumber"] [data-test-number-input]';
     let message =
-      '[data-test-field="baseNumber"] [data-test-pretui-field-message]';
+      '[data-test-field="baseNumber"] [data-test-pretui-text-control-error]';
     let saved: unknown[] = [];
     this.onSave((_url, json) => {
       if (typeof json === 'string') {
@@ -276,7 +276,15 @@ module('Integration | text-input-validator', function (hooks) {
 
     await fillIn(input, 'eight');
     assert.dom(message).hasText('Input must be a valid number.');
+    assert
+      .dom(`[data-test-field="baseNumber"] [aria-live="polite"]`)
+      .hasText('Input must be a valid number.', 'the error is announced');
     assert.dom(input).hasAttribute('aria-invalid', 'true');
+    assert
+      .dom(
+        '[data-test-field="baseNumber"] [data-test-pretui-text-control-invalid]',
+      )
+      .doesNotExist('the message stands without an error icon');
     assert
       .dom(input)
       .hasAttribute('aria-describedby', find(message)!.id, 'names its error');

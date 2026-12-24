@@ -3,9 +3,9 @@ import GlimmerComponent from '@glimmer/component';
 import { isEqual } from 'lodash-es';
 import { WatchedArray, rawArrayValues } from './watched-array';
 import { CopyButton } from '@cardstack/pretui/components/copy-button';
-import { Field as PretuiField } from '@cardstack/pretui/components/field';
 import { Input } from '@cardstack/pretui/components/input';
 import { Textarea } from '@cardstack/pretui/components/textarea';
+import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { not } from '@cardstack/pretui/helpers';
 import {
   markdownEscape,
@@ -3894,11 +3894,14 @@ export class CSSField extends TextAreaField {
     <template>
       <div class='css-field-container'>
         {{#if @model.length}}
-          <CopyButton
+          <Tooltip
             class='css-field-copy-button'
-            @text={{@model}}
-            @appearance='plain'
-          />
+            @content='Copy to clipboard'
+            @labels={{true}}
+          >
+            {{! an empty title turns off the button's native tooltip }}
+            <CopyButton @text={{@model}} @appearance='plain' title='' />
+          </Tooltip>
         {{/if}}
         <pre class='css-field' data-test-css-field>{{if
             @model
@@ -4045,6 +4048,9 @@ export class MarkdownField extends StringField {
         .markdown-source {
           min-height: 10rem;
         }
+        .markdown-source:disabled {
+          opacity: 0.5;
+        }
       </style>
     </template>
   };
@@ -4087,31 +4093,27 @@ export class NumberField extends FieldDef {
 
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <PretuiField
-        @error={{if @canEdit this.textInputValidator.errorMessage}}
-        @reserveMessage={{false}}
-        class='number-field-edit'
-        as |controlId describedBy|
-      >
+      <div class='number-field-edit'>
         <Input
-          @controlId={{controlId}}
-          @describedBy={{if
-            @canEdit
-            (if this.textInputValidator.isInvalid describedBy)
-          }}
           @value={{this.textInputValidator.asString}}
           @onInput={{this.textInputValidator.onInput}}
           @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
           @disabled={{not @canEdit}}
           {{ignoredByPasswordManagers}}
           data-test-number-input
         />
-      </PretuiField>
+      </div>
       <style scoped>
         .number-field-edit {
           width: 100%;
           --pretui-field-h: var(--boxel-form-control-height);
           --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        /* an invalid entry stays red while focused */
+        .number-field-edit:has([aria-invalid='true']) {
+          --ring: var(--destructive-ink);
         }
       </style>
     </template>
