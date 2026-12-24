@@ -34,7 +34,11 @@ import { runPostDeployment } from '../../realm-procedures/procedures/post-deploy
 import { runWorkerRequest } from '../../realm-procedures/procedures/worker-request.ts';
 import { readSecureOriginInfo } from '../../realm-procedures/procedures/secure-origin-info.ts';
 import { readHostAppShell } from '../../realm-procedures/procedures/host-app-shell.ts';
-import { recordClientTelemetry } from '../../realm-procedures/procedures/client-telemetry.ts';
+import {
+  recordClientTelemetry,
+  type ClientTelemetryInput,
+} from '../../realm-procedures/procedures/client-telemetry.ts';
+import type { ServerProcedure } from '../../realm-procedures/procedure.ts';
 import {
   installSecretsKeyring,
   resetSecretsAtRest,
@@ -79,8 +83,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     },
   });
 
-  // A realm-server procedure, whatever it reads and answers.
-  type AnyProcedure = Parameters<typeof execute>[1];
+  // A realm-server procedure, whatever it reads, answers and admits.
+  type AnyProcedure = ServerProcedure<any, any, any, any>;
 
   async function run<I, O>(
     procedure: AnyProcedure,
@@ -349,7 +353,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   module('client telemetry', function () {
-    function beacon(body: string, declaredLength?: string) {
+    function beacon(
+      body: string,
+      declaredLength?: string,
+    ): ClientTelemetryInput {
       return {
         declaredLength: declaredLength ?? String(Buffer.byteLength(body)),
         readBody: async () => body,
@@ -370,7 +377,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
     async function record(
       requester: Requester,
-      input: ReturnType<typeof beacon>,
+      input: ClientTelemetryInput,
       store = storeAdmitting(true),
     ) {
       return await result(recordClientTelemetry, requester, input, {
