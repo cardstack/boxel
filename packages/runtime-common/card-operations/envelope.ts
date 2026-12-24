@@ -1361,7 +1361,7 @@ export function atEntry(err: unknown, position: EntryPosition): unknown {
   if (err.error.meta?.entry !== undefined) {
     return err;
   }
-  return new OperationFailure({
+  return err.withError({
     ...err.error,
     meta: { ...err.error.meta, entry: position },
   });

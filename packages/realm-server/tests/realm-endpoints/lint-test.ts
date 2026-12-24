@@ -859,6 +859,95 @@ export class MyCard extends CardDef {
       );
     });
 
+    module('a card definition outside the supported syntax', function (hooks) {
+      const SOURCE = `import {
+  CardDef,
+  contains,
+  field,
+} from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+
+export class Person extends CardDef {
+  static displayName = 'Person';
+  @field name = contains(StringField);
+  @field greeting = contains(StringField, {
+    computeVia: function (this: Person) {
+      return \`Hello \${this.name}\`;
+    },
+  });
+  static embedded = <template><@fields.greeting /></template>;
+}
+`;
+      let stage: string | undefined;
+      hooks.beforeEach(function () {
+        stage = process.env.INDEXING_STAGE;
+      });
+      hooks.afterEach(function () {
+        if (stage === undefined) {
+          delete process.env.INDEXING_STAGE;
+        } else {
+          process.env.INDEXING_STAGE = stage;
+        }
+      });
+
+      test('_lint reports nothing in the shadow stage, the default', async function (assert) {
+        let response = await request
+          .post('/_lint')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+          )
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', 'application/json')
+          .set('X-Filename', 'person.gts')
+          .send(SOURCE);
+        assert.strictEqual(response.status, 200);
+        assert.deepEqual(JSON.parse(response.text).messages, []);
+      });
+
+      for (let [value, severity] of [
+        ['browser-fallback', 1],
+        ['node-only', 2],
+      ] as const) {
+        test(`lint reports it with severity ${severity} in the ${value} stage`, async function (assert) {
+          // The thread takes its environment when it starts.
+          process.env.INDEXING_STAGE = value;
+          let thread = new LintThread();
+          try {
+            let result = await lintArgs(
+              { source: SOURCE, filename: 'person.gts' },
+              thread,
+            );
+            assert.deepEqual(
+              result.messages.map(({ ruleId, severity, line }) => ({
+                ruleId,
+                severity,
+                line,
+              })),
+              [
+                {
+                  ruleId: '@cardstack/boxel/definition-syntax',
+                  severity,
+                  line: result.output
+                    .slice(0, result.output.indexOf('function (this: Person)'))
+                    .split('\n').length,
+                },
+              ],
+            );
+            assert.true(
+              result.messages[0].message.includes(
+                'card-definition-syntax.md#js-compute',
+              ),
+              result.messages[0].message,
+            );
+            assert.strictEqual(result.passed, severity === 1);
+          } finally {
+            await thread.terminate();
+          }
+        });
+      }
+    });
+
     test('no-whitespace-for-layout is not reported for realm content', async function (assert) {
       // The rule trims each line of a text node before matching, so what it
       // flags is adjacent "space or &nbsp;" pairs in the authored text —

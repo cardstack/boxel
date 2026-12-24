@@ -1,5 +1,13 @@
-import { click } from '@ember/test-helpers';
+import {
+  blur,
+  click,
+  fillIn,
+  focus,
+  settled,
+  triggerKeyEvent,
+} from '@ember/test-helpers';
 
+import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import DateField from '@cardstack/base/date';
 import DayField from '@cardstack/base/date/day';
 import MonthField from '@cardstack/base/date/month';
@@ -15,6 +23,10 @@ import DurationField from '@cardstack/base/time/duration';
 import RelativeTimeField from '@cardstack/base/time/relative-time';
 import { module, test } from 'qunit';
 
+import { PermissionsContextName } from '@cardstack/runtime-common';
+
+import { provideConsumeContext } from '../helpers';
+
 import {
   setupBaseRealm,
   DateRangeField,
@@ -24,7 +36,9 @@ import {
   renderField,
   renderConfiguredField,
   buildField,
+  getLoader,
 } from '../helpers/field-test-helpers';
+import { renderCard } from '../helpers/render-component';
 import { setupRenderingTest } from '../helpers/setup';
 import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
 
@@ -351,14 +365,223 @@ module('Integration | date-time fields', function (hooks) {
     assert.dom('[data-test-field-container]').hasTextContaining('Seconds');
   });
 
-  test('edit mode interactions: month/day selects update preview', async function (assert) {
-    await renderField(
-      MonthDayField,
-      buildField(MonthDayField, { month: 5, day: 15 }),
-      'edit',
+  test('edit mode interactions: time controls show a value cleared from outside the form', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Schedule extends CardDef {
+      @field startsAt = contains(TimeField);
+      @field appointment = contains(DateTimeField);
+    }
+    let card = new Schedule({
+      startsAt: new TimeField({ value: '09:30' }),
+      appointment: new Date(2024, 11, 1, 13, 0),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    const segments = (selector: string) =>
+      Array.from(
+        document.querySelectorAll(`${selector} [data-segment]`),
+        (segment) => segment.textContent?.trim(),
+      );
+    assert.deepEqual(segments('[data-test-time-input]'), ['09', '30', 'AM']);
+
+    card.startsAt = new TimeField();
+    await settled();
+    assert.deepEqual(
+      segments('[data-test-time-input]'),
+      ['––', '––', '––'],
+      'an unset time shows empty',
     );
-    assert.dom('[data-test-month-select]').exists();
-    assert.dom('[data-test-day-select]').exists();
+
+    card.startsAt = new TimeField({ value: '09:30' });
+    await settled();
+    await triggerKeyEvent(
+      '[data-test-time-input] [data-segment="hour"]',
+      'keydown',
+      'Backspace',
+    );
+    assert.deepEqual(segments('[data-test-time-input]'), ['––', '30', 'AM']);
+    card.startsAt = new TimeField({ value: '10:00' });
+    await settled();
+    assert.deepEqual(segments('[data-test-time-input]'), ['10', '00', 'AM']);
+    card.startsAt = new TimeField();
+    await settled();
+    assert.deepEqual(
+      segments('[data-test-time-input]'),
+      ['––', '––', '––'],
+      'a clear after an outside value drops the earlier half-typed time',
+    );
+
+    const hour = '[data-test-datetime-field-time] [data-segment="hour"]';
+    (document.querySelector(hour) as HTMLElement).focus();
+    await triggerKeyEvent(hour, 'keydown', '3');
+    assert.deepEqual(segments('[data-test-datetime-field-time]'), [
+      '03',
+      '00',
+      'PM',
+    ]);
+    assert.ok(
+      document.activeElement?.closest('[data-test-datetime-field-time]'),
+      'focus stays in the time control while the form stores the time',
+    );
+
+    await triggerKeyEvent(hour, 'keydown', 'Backspace');
+    assert.deepEqual(segments('[data-test-datetime-field-time]'), [
+      '––',
+      '00',
+      'PM',
+    ]);
+    card.appointment = new Date(2024, 11, 2, 17, 0);
+    await settled();
+    assert.deepEqual(segments('[data-test-datetime-field-time]'), [
+      '05',
+      '00',
+      'PM',
+    ]);
+    card.appointment = null as unknown as Date;
+    await settled();
+    assert.deepEqual(
+      segments('[data-test-datetime-field-time]'),
+      ['––', '––', '––'],
+      'a clear after an outside value drops the earlier half-typed time',
+    );
+  });
+
+  test('edit mode interactions: a datetime time cleared and left shows the stored time again', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Schedule extends CardDef {
+      @field appointment = contains(DateTimeField);
+    }
+    let card = new Schedule({
+      appointment: new Date(2024, 11, 1, 13, 30),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    const segments = () =>
+      Array.from(
+        document.querySelectorAll(
+          '[data-test-datetime-field-time] [data-segment]',
+        ),
+        (segment) => segment.textContent?.trim(),
+      );
+    for (let part of ['hour', 'minute', 'dayPeriod']) {
+      let selector = `[data-test-datetime-field-time] [data-segment="${part}"]`;
+      await focus(selector);
+      await triggerKeyEvent(selector, 'keydown', 'Backspace');
+    }
+    assert.deepEqual(
+      segments(),
+      ['––', '––', '––'],
+      'the cleared time shows while it is being retyped',
+    );
+
+    await click(
+      '[data-test-datetime-field-time] [data-test-pretui-time-literal]',
+    );
+    assert.deepEqual(
+      segments(),
+      ['––', '––', '––'],
+      'a press between the digits is still retyping',
+    );
+
+    await blur('[data-test-datetime-field-time] [data-segment="hour"]');
+    assert.strictEqual(card.appointment.getHours(), 13);
+    assert.strictEqual(card.appointment.getMinutes(), 30);
+    assert.deepEqual(
+      segments(),
+      ['01', '30', 'PM'],
+      'leaving the control shows the time that is stored',
+    );
+
+    await focus('[data-test-datetime-field-time] [data-segment="hour"]');
+    await triggerKeyEvent(
+      '[data-test-datetime-field-time] [data-segment="hour"]',
+      'keydown',
+      'Backspace',
+    );
+    assert.strictEqual(segments()[0], '––', 'the hour is being retyped');
+    await focus('[data-test-datetime-field-editor]');
+    assert.deepEqual(
+      segments(),
+      ['01', '30', 'PM'],
+      'moving to the date shows the stored time too',
+    );
+  });
+
+  test('edit mode interactions: a time set from outside the form shows seconds only when it has them', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Schedule extends CardDef {
+      @field startsAt = contains(TimeField);
+    }
+    let card = new Schedule({
+      startsAt: new TimeField({ value: '09:30:15' }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    const hour = '[data-test-time-input] [data-segment="hour"]';
+    assert.dom('[data-test-time-input] [data-segment="second"]').exists();
+
+    card.startsAt = new TimeField({ value: '10:00' });
+    await settled();
+    assert.dom('[data-test-time-input] [data-segment="second"]').doesNotExist();
+    await triggerKeyEvent(hour, 'keydown', 'ArrowUp');
+    assert.strictEqual(card.startsAt.value, '11:00');
+
+    card.startsAt = new TimeField({ value: '08:15:45' });
+    await settled();
+    await triggerKeyEvent(hour, 'keydown', 'ArrowUp');
+    assert.strictEqual(
+      card.startsAt.value,
+      '09:15:45',
+      'an outside time with seconds keeps them on the next edit',
+    );
+
+    await triggerKeyEvent(
+      '[data-test-time-input] [data-segment="second"]',
+      'keydown',
+      'Backspace',
+    );
+    assert.strictEqual(card.startsAt.value, '');
+    assert
+      .dom('[data-test-time-input] [data-segment="second"]')
+      .exists('clearing a segment keeps the seconds segment');
+  });
+
+  test('edit mode interactions: month/day selects store numbers', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Birthday extends CardDef {
+      @field birthday = contains(MonthDayField);
+      @field year = contains(YearField);
+      static edit = class Edit extends Component<typeof this> {
+        <template>
+          <@fields.birthday />
+          <@fields.year />
+          <div data-test-birthday-output>
+            <@fields.birthday @format='embedded' />
+          </div>
+        </template>
+      };
+    }
+    let pick = async (select: string, label: string) => {
+      await click(`${select} [data-test-pretui-select-trigger]`);
+      let option = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((o) => o.textContent?.trim() === label);
+      await click(option!);
+    };
+    let card = new Birthday({
+      birthday: new MonthDayField({ month: 5, day: 15 }),
+      year: new YearField({ value: 2010 }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    assert.dom('[data-test-birthday-output]').hasText('May 15');
+    assert
+      .dom('[data-test-year-select] [data-test-pretui-select-trigger]')
+      .hasTextContaining('2010', 'a year outside the list still shows');
+
+    await pick('[data-test-month-select]', 'July');
+    await pick('[data-test-day-select]', '4');
+    assert.dom('[data-test-birthday-output]').hasText('July 4');
+    assert.strictEqual(card.birthday.month, 7);
+    assert.strictEqual(card.birthday.day, 4);
   });
 
   test('presentation content reflects configuration', async function (assert) {
@@ -480,12 +703,56 @@ module('Integration | date-time fields', function (hooks) {
     assert.dom('[data-test-relative-time-embedded]').hasText('In 30 minutes');
   });
 
+  test('edit mode interactions: relative time keeps its amount while the entry is not a number yet', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Reminder extends CardDef {
+      @field offset = contains(RelativeTimeField);
+    }
+    let card = new Reminder({
+      offset: new RelativeTimeField({ amount: 5, unit: 'days' }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    let input = document.querySelector(
+      'input[data-test-relative-amount]',
+    ) as HTMLInputElement;
+
+    // A number input holding `-` reports an empty value and badInput; setting
+    // the value in a test can't produce that state, so it is stood in for.
+    Object.defineProperty(input, 'validity', {
+      configurable: true,
+      value: { badInput: true },
+    });
+    await fillIn(input, '');
+    assert.strictEqual(
+      card.offset.amount,
+      5,
+      'a partial entry keeps the amount',
+    );
+
+    delete (input as { validity?: unknown }).validity;
+    await fillIn(input, '-3');
+    assert.strictEqual(card.offset.amount, -3);
+    await fillIn(input, '');
+    assert.strictEqual(
+      card.offset.amount,
+      undefined,
+      'clearing the entry clears the amount',
+    );
+  });
+
   test('date range edit calendar disables days outside configured minDate/maxDate', async function (assert) {
-    let pad = (n: number) => String(n).padStart(2, '0');
-    let toDataDate = (d: Date) =>
-      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    // Anchor on mid-month days so all asserted cells are guaranteed to be
-    // rendered in the calendar pane that centers on the current month.
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    // A day button is named by its full date, as the calendar labels it.
+    let dayName = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    let dayCell = (d: Date) =>
+      `[data-test-date-range-calendar] button[aria-label="${dayName.format(d)}"]:not([data-outside])`;
+    // Anchor on mid-month days so all asserted cells are rendered in the
+    // month the calendar opens on.
     // The same instant the calendar measures from: the field reads the clock
     // through the seam, so a test that asked the real clock what "today" is
     // would be asserting against a different day than the component rendered.
@@ -500,16 +767,12 @@ module('Integration | date-time fields', function (hooks) {
       { minDate: day15 },
       'edit',
     );
-    await click('[data-test-field-container] button');
+    await click('[data-test-date-range-trigger]');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day14)}"]`)
+      .dom(dayCell(day14))
       .isDisabled('day before minDate is not selectable');
-    assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day15)}"]`)
-      .isNotDisabled('minDate itself is selectable');
-    assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day16)}"]`)
-      .isNotDisabled('day after minDate is selectable');
+    assert.dom(dayCell(day15)).isNotDisabled('minDate itself is selectable');
+    assert.dom(dayCell(day16)).isNotDisabled('day after minDate is selectable');
 
     await renderConfiguredField(
       DateRangeField,
@@ -517,12 +780,12 @@ module('Integration | date-time fields', function (hooks) {
       { maxDate: day15 },
       'edit',
     );
-    await click('[data-test-field-container] button');
+    await click('[data-test-date-range-trigger]');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day16)}"]`)
+      .dom(dayCell(day16))
       .isDisabled('day after maxDate is not selectable');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(day14)}"]`)
+      .dom(dayCell(day14))
       .isNotDisabled('day before maxDate is selectable');
 
     await renderConfiguredField(
@@ -531,18 +794,38 @@ module('Integration | date-time fields', function (hooks) {
       { minDate: 'today' },
       'edit',
     );
-    await click('[data-test-field-container] button');
+    await click('[data-test-date-range-trigger]');
     assert
-      .dom(`.ember-power-calendar-day[data-date="${toDataDate(now)}"]`)
+      .dom(dayCell(now))
       .isNotDisabled("'today' sentinel keeps today selectable");
     if (now.getDate() > 1) {
       let firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       assert
-        .dom(
-          `.ember-power-calendar-day[data-date="${toDataDate(firstOfMonth)}"]`,
-        )
+        .dom(dayCell(firstOfMonth))
         .isDisabled("'today' sentinel disables earlier days this month");
     }
+
+    await renderConfiguredField(
+      DateRangeField,
+      buildField(DateRangeField, {}),
+      {},
+      'edit',
+    );
+    await click('[data-test-date-range-trigger]');
+    await click(dayCell(day16));
+    await click(dayCell(day14));
+    await click('[data-test-date-range-save]');
+    let shortDate = new Intl.DateTimeFormat('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+    assert
+      .dom('[data-test-date-range-trigger]')
+      .hasText(
+        `${shortDate.format(day14)} - ${shortDate.format(day16)}`,
+        'a range picked in reverse saves earliest day first',
+      );
   });
 
   test('edit mode for partial calendar fields renders correctly', async function (assert) {

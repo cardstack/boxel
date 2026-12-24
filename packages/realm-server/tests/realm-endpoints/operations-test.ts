@@ -747,6 +747,26 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         let [error] = response.body.errors;
         assert.strictEqual(error.code, 'unknown-operation');
         assert.strictEqual(error.meta.entry, 0);
+        // It lists the names the caller may run there instead: the type's
+        // declared operations and the built-ins a card carries, and none
+        // that is only ever declared, runs only on a type, or never runs in a
+        // batch.
+        let available = error.meta.available as string[];
+        for (let name of ['escalate', 'addComment', 'read', 'update']) {
+          assert.true(available.includes(name), `lists ${name}`);
+        }
+        for (let name of [
+          'unheardOf',
+          'explain',
+          'validate',
+          'callApi',
+          'create',
+          'query',
+          'readSource',
+          'knownReviewers',
+        ]) {
+          assert.false(available.includes(name), `leaves out ${name}`);
+        }
       });
 
       test('every spelling of the operations media type reaches the endpoint', async function (assert) {

@@ -7,6 +7,7 @@ import type {
 } from './resource-types.ts';
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
+import { internalKeyOf } from './internal-key.ts';
 import type { RenderRouteOptions } from './render-route-options.ts';
 import type { Definition } from './definitions.ts';
 import type { QueueClaim } from './jobs/queue-claim.ts';
@@ -2324,7 +2325,6 @@ export {
   isJsonContentType,
 } from './supported-mime-type.ts';
 export {
-  isUrlLike,
   VirtualNetwork,
   type ResponseWithNodeStream,
 } from './virtual-network.ts';
@@ -2820,20 +2820,12 @@ export function internalKeyFor(
   relativeTo: RealmResourceIdentifier | URL | undefined,
   virtualNetwork: VirtualNetwork,
 ): string {
-  if (!('type' in ref)) {
-    let resolved = virtualNetwork.resolveURL(ref.module, relativeTo).href;
-    let module: string = trimExecutableExtension(rri(resolved));
+  return internalKeyOf(ref, (module) => {
+    let resolved = virtualNetwork.resolveURL(module, relativeTo).href;
     // Use the prefix form (e.g. @cardstack/catalog/foo) as the canonical
     // internal key when a registered prefix mapping matches
-    module = virtualNetwork.unresolveURL(module);
-    return `${module}/${ref.name}`;
-  }
-  switch (ref.type) {
-    case 'ancestorOf':
-      return `${internalKeyFor(ref.card, relativeTo, virtualNetwork)}/ancestor`;
-    case 'fieldOf':
-      return `${internalKeyFor(ref.card, relativeTo, virtualNetwork)}/fields/${ref.field}`;
-  }
+    return virtualNetwork.unresolveURL(trimExecutableExtension(rri(resolved)));
+  });
 }
 
 export function codeRefFromInternalKey(
@@ -2924,3 +2916,4 @@ export * from './automation-run-telemetry.ts';
 export * from './ai-batches.ts';
 export * from './automation-files.ts';
 export * from './automation-storage-charge.ts';
+export * from './file-traffic-charge.ts';

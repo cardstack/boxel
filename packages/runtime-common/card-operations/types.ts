@@ -2062,6 +2062,12 @@ export class OperationFailure extends Error {
     this.name = 'OperationFailure';
     this.error = error;
   }
+
+  // The same failure answering `error`, such as with the batch entry it
+  // came from added. A subclass keeps what it carries beyond the error.
+  withError(error: OperationError): OperationFailure {
+    return new OperationFailure(error);
+  }
 }
 
 export function isOperationFailure(err: unknown): err is OperationFailure {
