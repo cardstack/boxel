@@ -26,6 +26,26 @@ import {
 // (or was never produced) and that no prerender_html job is on track to fix,
 // then leaves the repair enqueue to the caller. A healthy system finds nothing.
 
+// How long a prerender-html-reconcile job may go quiet before the queue stops
+// waiting for it.
+export const PRERENDER_HTML_RECONCILE_JOB_TIMEOUT_SEC = 10 * 60;
+
+// A sweep read, which Postgres cancels once it has run as long as the whole
+// job may. A job that times out frees its worker and its concurrency group,
+// but nothing cancels its handler, so a read still running would go on while
+// the next sweep started the same read again, and they would pile up.
+async function sweepQuery(dbAdapter: DBAdapter, expression: Expression) {
+  return await dbAdapter.withTransaction(
+    async (txQuerier) => {
+      await txQuerier([
+        `SET LOCAL statement_timeout = '${PRERENDER_HTML_RECONCILE_JOB_TIMEOUT_SEC}s'`,
+      ]);
+      return await txQuerier(expression);
+    },
+    { label: 'prerender-html reconcile sweep' },
+  );
+}
+
 function isObjectLike(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -293,7 +313,7 @@ export const DECLARED_CAPTURE_RETRY_MIN_AGE_MS = 45 * 60 * 1000;
 export async function findStalePrerenderedHtmlRows(
   dbAdapter: DBAdapter,
 ): Promise<StalePrerenderedHtmlRow[]> {
-  let rows = (await query(dbAdapter, [
+  let rows = (await sweepQuery(dbAdapter, [
     `SELECT i.realm_url, i.url, i.generation
      FROM boxel_index i
      LEFT JOIN prerendered_html ph
@@ -382,7 +402,7 @@ export async function findStalePubliclyReadablePrerenderRows(
   if (dbAdapter.kind !== 'pg') {
     return [];
   }
-  let rows = (await query(dbAdapter, [
+  let rows = (await sweepQuery(dbAdapter, [
     `SELECT i.realm_url, i.url, i.generation
      FROM (
        SELECT DISTINCT r.url AS realm_url
@@ -419,7 +439,7 @@ export async function findStalePubliclyReadablePrerenderRows(
 export async function findTransientRetryPrerenderedHtmlRows(
   dbAdapter: DBAdapter,
 ): Promise<StalePrerenderedHtmlRow[]> {
-  let rows = (await query(dbAdapter, [
+  let rows = (await sweepQuery(dbAdapter, [
     `SELECT i.realm_url, i.url, i.generation
      FROM prerendered_html ph
      JOIN boxel_index i
@@ -453,41 +473,21 @@ export async function findTransientRetryPrerenderedHtmlRows(
 // attempts; the repair is an incremental index of exactly those URLs. Rows an
 // index job already queued or running for the realm names are left to it.
 //
-// With `includeLegacy` (the hourly sweep), it also re-indexes, once, a legacy
-// row: a transient render error stored as the row's error without the
-// writer's verdict. The re-index either succeeds or writes the verdict, and
-// one that dies is not repeated (no finished incremental pass may have taken
-// the URL since the row was written), so a row is re-driven at most once.
-// That arm reads the errored rows, and jobs by creation time, which the
-// every-minute sweep leaves alone. Postgres only.
+// An index row an earlier release stored with a transient render error as its
+// error, without the writer's verdict, keeps that error until something else
+// re-indexes it, such as an edit or a full reindex: telling whether one was
+// already retried would read every finished index job for each such row.
+// Postgres only; it reads only the stamped rows, through the partial index on
+// their predicate.
 export async function findTransientIndexRetryRows(
   dbAdapter: DBAdapter,
-  opts: { includeLegacy?: boolean } = {},
 ): Promise<Map<string, string[]>> {
-  let legacyArm = opts.includeLegacy
-    ? `OR (i.has_error IS TRUE
-           AND i.diagnostics -> 'transientRenderFailure' IS NULL
-           AND ${transientRenderErrorSQL('i')}
-           AND NOT EXISTS (
-             SELECT 1 FROM jobs j
-             WHERE j.job_type = 'incremental-index'
-               AND j.status IN ('resolved', 'rejected')
-               AND j.result->>'handedOffTo' IS NULL
-               AND j.created_at > to_timestamp(i.indexed_at / 1000.0)
-               AND j.args->>'realmURL' = i.realm_url
-               AND EXISTS (
-                 SELECT 1 FROM jsonb_array_elements(j.args->'changes') AS c
-                 WHERE c->>'url' = i.url))
-           AND i.indexed_at
-             < (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint
-               - ${TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS})`
-    : '';
-  let rows = (await query(dbAdapter, [
+  let rows = (await sweepQuery(dbAdapter, [
     `SELECT i.realm_url, i.url
      FROM boxel_index i
      ${unwrittenAttemptsJoin('i', 'incremental-index')}
      WHERE i.is_deleted IS NOT TRUE
-       AND (${transientRetryDueSQL('i', 'indexed_at')} ${legacyArm})
+       AND ${transientRetryDueSQL('i', 'indexed_at')}
        AND NOT EXISTS (
          SELECT 1 FROM jobs j
          WHERE j.job_type IN ('incremental-index', 'from-scratch-index')
@@ -545,7 +545,7 @@ export async function findTransientIndexRetryRows(
 export async function findActivePrerenderHtmlJobCoverage(
   dbAdapter: DBAdapter,
 ): Promise<Map<string, Map<string, number>>> {
-  let rows = (await query(dbAdapter, [
+  let rows = (await sweepQuery(dbAdapter, [
     `SELECT args FROM jobs
      WHERE job_type = 'prerender_html'
        AND status = 'unfulfilled'`,
@@ -790,7 +790,7 @@ export async function findPrerenderHtmlRejectionStreaks(
       realmURL,
     ]),
   );
-  let rows = (await query(dbAdapter, [
+  let rows = (await sweepQuery(dbAdapter, [
     `SELECT ${laneFamilyOf('jobs')} AS lane_family, status,
        (EXTRACT(EPOCH FROM (NOW() - finished_at)) * 1000)::bigint AS ms_since_finished
      FROM jobs
