@@ -1085,7 +1085,10 @@ export default class OperatorModeStateService extends Service {
     this.schedulePersist();
   }
 
-  // The whole trail at once, as the preview in host submode reports it.
+  // The whole trail at once, as the preview in host submode reports it. The
+  // frame's own navigation already made the history entry, and Back moves
+  // the frame and reports again, so the trail replaces the current entry: a
+  // pushed one would send Back to the page the frame just left.
   setHostModeTrail(primaryCardId: string | null, stack: string[]) {
     let primary = primaryCardId?.replace(/\.json$/, '') ?? null;
     let current = this._state.hostModeStack;
@@ -1098,7 +1101,10 @@ export default class OperatorModeStateService extends Service {
     }
     this._state.hostModePrimaryCard = primary;
     current.splice(0, current.length, ...stack);
-    this.schedulePersist();
+    this.recordViewedCards();
+    this.router.replaceWith('index-root', {
+      queryParams: { operatorModeState: this.serialize() },
+    });
   }
 
   get hostModePrimaryCard(): string | null {
