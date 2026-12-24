@@ -4,10 +4,10 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { Alert } from '@cardstack/pretui/components/alert';
+import { Button } from '@cardstack/pretui/components/button';
 import { LoadingOverlay } from '@cardstack/pretui/components/loading-overlay';
 import { modifier } from 'ember-modifier';
-
-import { BoxelButton } from '@cardstack/boxel-ui/components';
 
 import {
   HOST_MODE_TRAIL_MESSAGE,
@@ -70,6 +70,11 @@ const STAGE_PADDING_REM = 1.5;
 const READY_POLL_MS = 100;
 const READY_TIMEOUT_MS = 30_000;
 
+// The events a click in the frame passes to the frame element, so a menu or
+// popover open over the pane closes as it does on a click anywhere else: a
+// click inside a frame never reaches this document.
+const FORWARDED_EVENTS = ['pointerdown', 'mousedown', 'click'] as const;
+
 // Shows the open card's page as the site shows it, across the pane or as a
 // phone, tablet or desktop shows it. The page loads in an iframe at the
 // device's true width, so its media queries and container queries both read
@@ -83,13 +88,31 @@ export default class DevicePreview extends Component<Signature> {
   // The frameSrc whose page has drawn its card. While it differs from
   // `frameSrc`, the frame is still booting the app and the overlay covers it.
   @tracked private readySrc: string | undefined;
+  // The frameSrc whose page never drew a card before READY_TIMEOUT_MS.
+  @tracked private failedSrc: string | undefined;
+  // Bumped by Try again, to draw a new frame.
+  @tracked private attempt = 0;
   // The cards the page in the frame last said it has open, as a src, and the
   // src the frame was given then.
   @tracked private reported: { src: string; frameSrc: string } | undefined;
 
   private get isLoading() {
-    return this.readySrc !== this.frameSrc;
+    return this.readySrc !== this.frameSrc && !this.didFail;
   }
+
+  private get didFail() {
+    return this.failedSrc !== undefined && this.failedSrc === this.frameSrc;
+  }
+
+  private get attempts() {
+    return [this.attempt];
+  }
+
+  private retry = () => {
+    this.failedSrc = undefined;
+    this.readySrc = undefined;
+    this.attempt++;
+  };
 
   private get size() {
     let { device } = this.args;
@@ -105,7 +128,7 @@ export default class DevicePreview extends Component<Signature> {
   }
 
   private get label() {
-    return this.size?.label ?? 'Full width';
+    return this.size?.label ?? 'Fill the pane';
   }
 
   private srcFor(primaryCardId: string | null, stack: string[]) {
@@ -133,6 +156,33 @@ export default class DevicePreview extends Component<Signature> {
     let { src, reported } = this;
     return reported && reported.src === src ? reported.frameSrc : src;
   }
+
+  private forwardClicks = modifier((frame: HTMLIFrameElement) => {
+    let doc: Document | null = null;
+    let forward = (event: Event) => {
+      frame.dispatchEvent(new Event(event.type, { bubbles: true }));
+    };
+    let detach = () => {
+      for (let type of FORWARDED_EVENTS) {
+        doc?.removeEventListener(type, forward, true);
+      }
+      doc = null;
+    };
+    // Each page the frame loads has a document of its own.
+    let attach = () => {
+      detach();
+      doc = frame.contentDocument;
+      for (let type of FORWARDED_EVENTS) {
+        doc?.addEventListener(type, forward, true);
+      }
+    };
+    frame.addEventListener('load', attach);
+    attach();
+    return () => {
+      frame.removeEventListener('load', attach);
+      detach();
+    };
+  });
 
   private followFrame = modifier((frame: HTMLIFrameElement) => {
     let onMessage = (event: MessageEvent) => {
@@ -187,8 +237,8 @@ export default class DevicePreview extends Component<Signature> {
   });
 
   // Lifts the overlay once the page in the frame has rendered its primary
-  // card, or gives up after READY_TIMEOUT_MS so a page that never renders one
-  // (an error page, say) is not hidden forever.
+  // card. A page that renders none by READY_TIMEOUT_MS, such as one whose
+  // request failed, ends in a state that says so and offers to load it again.
   private watchReady = modifier((frame: HTMLIFrameElement, [src]: string[]) => {
     let timer: number | undefined;
     let started = 0;
@@ -196,8 +246,12 @@ export default class DevicePreview extends Component<Signature> {
       let found = frame.contentDocument?.querySelector(
         '[data-host-mode-primary-card]',
       );
-      if (found || Date.now() - started > READY_TIMEOUT_MS) {
+      if (found) {
         this.readySrc = src;
+        return;
+      }
+      if (Date.now() - started > READY_TIMEOUT_MS) {
+        this.failedSrc = src;
         return;
       }
       timer = window.setTimeout(check, READY_POLL_MS);
@@ -265,14 +319,32 @@ export default class DevicePreview extends Component<Signature> {
           style={{this.boxStyle}}
           data-test-device-preview-loading={{this.isLoading}}
         >
-          <iframe
-            src={{this.frameSrc}}
-            title='The page at {{this.label}}'
-            style={{this.frameStyle}}
-            {{this.watchReady this.frameSrc}}
-            {{this.followFrame}}
-            data-test-device-preview-frame
-          />
+          {{#each this.attempts key='@identity'}}
+            <iframe
+              src={{this.frameSrc}}
+              title='The page at {{this.label}}'
+              style={{this.frameStyle}}
+              {{this.watchReady this.frameSrc}}
+              {{this.followFrame}}
+              {{this.forwardClicks}}
+              data-test-device-preview-frame
+            />
+          {{/each}}
+          {{#if this.didFail}}
+            <div class='failed' data-test-device-preview-failed>
+              <Alert @tone='warning' @title="This page didn't load">
+                <:default>It may be offline, or slow to answer.</:default>
+                <:action>
+                  <Button
+                    @tone='neutral'
+                    @appearance='outlined'
+                    {{on 'click' this.retry}}
+                    data-test-device-preview-retry
+                  >Try again</Button>
+                </:action>
+              </Alert>
+            </div>
+          {{/if}}
         </LoadingOverlay>
         {{#if this.caption}}
           <p
@@ -284,10 +356,12 @@ export default class DevicePreview extends Component<Signature> {
       {{else}}
         <div class='empty' data-test-device-preview-empty>
           <p>Open a card to preview its page.</p>
-          <BoxelButton
+          <Button
+            @tone='neutral'
+            @appearance='outlined'
             {{on 'click' @openInteractSubmode}}
             data-test-switch-to-interact
-          >View in Interact mode</BoxelButton>
+          >View in Interact mode</Button>
         </div>
       {{/if}}
     </section>
@@ -321,6 +395,15 @@ export default class DevicePreview extends Component<Signature> {
         left: 0;
         border: 0;
         transform-origin: top left;
+        background-color: var(--boxel-light);
+      }
+      .failed {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: var(--boxel-sp-lg);
         background-color: var(--boxel-light);
       }
       .fill {
