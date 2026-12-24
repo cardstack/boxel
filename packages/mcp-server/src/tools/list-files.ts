@@ -118,11 +118,18 @@ export const listFilesTool: McpTool = {
       );
     }
     let entries = entriesOf(listed?.relationships, target.path);
+    // A listing without a total is the whole folder, which the tool pages
+    // itself, so a page never holds more than a page's entries.
+    let total = meta?.total;
+    let start = target.page * LIST_FILES_PAGE_SIZE;
     return boundedResult<'entries', FileEntry>(
       {
         url: typeof listed?.id === 'string' ? listed.id : target.url,
-        entries,
-        total: typeof meta?.total === 'number' ? meta.total : entries.length,
+        entries:
+          typeof total === 'number'
+            ? entries
+            : entries.slice(start, start + LIST_FILES_PAGE_SIZE),
+        total: typeof total === 'number' ? total : entries.length,
         page: target.page,
       },
       'entries',

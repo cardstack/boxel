@@ -45,9 +45,9 @@ export interface ListDirectoryInput {
   page?: { number: number; size: number };
   // Leaves out each file's dates, which cost two reads per file.
   omitDates?: boolean;
-  // Entry names to leave out, a folder's without its trailing `/`. They are
-  // left out before the listing is counted and paged, so a page stays full
-  // and `total` doesn't count them.
+  // Entry names to leave out, of a file or a folder alike (a folder's without
+  // its trailing `/`). They are left out before the listing is counted and
+  // paged, so a page stays full and `total` doesn't count them.
   omitNames?: readonly string[];
 }
 

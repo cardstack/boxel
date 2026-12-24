@@ -322,6 +322,33 @@ test('answers a folder a page of 100 entries at a time, with its total', async (
   assert.deepEqual(pages.flat(), names, 'every entry once, in order');
 });
 
+test('pages a listing itself when the realm answers the whole folder, without a total', async () => {
+  let names = Array.from(
+    { length: 150 },
+    (_, i) => `card-${String(i).padStart(3, '0')}.json`,
+  );
+  let access = realmAccessWith({
+    async listDirectory() {
+      return listing(
+        WORKSPACE,
+        names.map((name) => [name, 'file']),
+      );
+    },
+  });
+  let pages: string[][] = [];
+  for (let page of [0, 1]) {
+    let result = await call({ workspace: WORKSPACE, page }, access);
+    let answer = result.structuredContent as {
+      entries: { name: string }[];
+      total: number;
+    };
+    assert.equal(answer.total, 150);
+    pages.push(answer.entries.map((entry) => entry.name));
+  }
+  assert.deepEqual(pages.flat(), names, 'each page is the next 100 or fewer');
+  assert.equal(pages[0].length, 100);
+});
+
 test('keeps a page of a folder of thousands within the size limit', async () => {
   let names = Array.from(
     { length: 2000 },
