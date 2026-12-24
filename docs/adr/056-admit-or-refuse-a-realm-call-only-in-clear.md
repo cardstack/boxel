@@ -157,7 +157,11 @@ from the run's row on every call: the person it acts as kept their sessions,
 the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run
 it refuses because its person is no longer a direct writer, as a realm's Clear
-does, and MUST admit a run only for a call whose target is its caller. It MUST
+does, and MUST admit a run only for a call whose target is its caller. A
+worker job, whose signature the realm server verified before Clear, acts for
+the platform and names no user. Clear MUST admit one only where the posture
+names it as the one caller, and MUST NOT ask the target's ACL about it; the
+archived seal applies to it as to any caller. It MUST
 NOT ask a realm's policy: a call a policy could admit reaches the realm, which
 judges it. So where a call names several realms and its posture carries the
 ones the caller can't read, Clear MUST leave a caller with no credential who
@@ -167,8 +171,9 @@ policies. When none admits the caller, the work refuses them as
 place. A route reaches it through `execute`
 (`packages/realm-server/realm-procedures/server.ts`), served by `serve`.
 Before Clear, only two steps MAY answer a call: the middleware that verifies
-the credential, for a credential that fails to verify or a route the OAuth
-route map doesn't admit (ADR 021 §1.3); and the reading of the target, which
+the credential, or the worker-request route that verifies its signature, for a
+credential that fails to verify or a route the OAuth route map doesn't admit
+(ADR 021 §1.3); and the reading of the target, which
 refuses a malformed or unregistered realm as a value that `serve` answers as
 the route's own 400 or 404.
 

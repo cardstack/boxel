@@ -288,6 +288,7 @@ export default class RenderRoute extends Route<Model> {
     (globalThis as any).__boxelRenderDiagnostics = undefined;
     (globalThis as any).__waitForRenderLoadStability = undefined;
     this.#detachWindowErrorListeners();
+    this.#removeCreatedPrerenderElements();
     this.lastStoreResetKey = undefined;
     this.renderBaseParams = undefined;
     this.#buildModelMs = undefined;
@@ -2175,11 +2176,13 @@ export default class RenderRoute extends Route<Model> {
 
   // The markers `#ensurePrerenderElements` mints when no render template put
   // them on the page. A container it creates hangs off `document.body`,
-  // outside the application's root element, so tearing the app down leaves it
-  // behind; they're removed when this route is destroyed instead. Outside
-  // tests the route lives as long as the page, so this changes nothing there.
-  // In a host test run one page hosts every test's app, and a leftover
-  // `[data-prerender-error]` would answer the next test's query for one.
+  // outside the application's root element, so neither leaving this route nor
+  // tearing the app down removes it. A leftover one holds an earlier render's
+  // error, which the prerenderer would report for the next card this tab
+  // renders, so they're removed when the route deactivates. They're also
+  // removed when it's destroyed: in a host test run one page hosts every
+  // test's app, and a leftover `[data-prerender-error]` would answer the next
+  // test's query for one.
   #createdPrerenderElements: HTMLElement[] = [];
   #createdPrerenderElementsDestructorRegistered = false;
 
@@ -2193,12 +2196,14 @@ export default class RenderRoute extends Route<Model> {
       return;
     }
     this.#createdPrerenderElementsDestructorRegistered = true;
-    registerDestructor(this, () => {
-      for (let element of this.#createdPrerenderElements) {
-        element.remove();
-      }
-      this.#createdPrerenderElements = [];
-    });
+    registerDestructor(this, () => this.#removeCreatedPrerenderElements());
+  }
+
+  #removeCreatedPrerenderElements() {
+    for (let element of this.#createdPrerenderElements) {
+      element.remove();
+    }
+    this.#createdPrerenderElements = [];
   }
 
   #ensurePrerenderElements(): {
