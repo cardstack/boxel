@@ -448,6 +448,7 @@ test('refuses arguments it does not take', async () => {
       writeIds: Array.from({ length: 21 }, (_, n) => `w${n}`),
     },
     { workspace: NOTES, writeIds: ['w1'], deep: 'yes' },
+    { workspace: NOTES, writeIds: ['w1'], deep: 1 },
     { workspace: NOTES, writeIds: ['w1'], paths: ['a.gts'] },
   ]) {
     let report: McpCallReport = {};
@@ -490,14 +491,22 @@ test('a call past the time limit is answered pending, not as a failure', () => {
 
 // A realm that reports on writes as `realm` does and loads modules as the
 // module check does: by URL, each answer given, and remembers what it loaded.
+// It holds every module but those in `deleted`.
 function realmWithModules(
   answers: Record<string, Answer>,
   modules: Record<string, Answer>,
   loaded: string[] = [],
+  deleted: string[] = [],
 ): RealmAccess {
   return realmAccessWith({
     async indexingErrors(input) {
       return answers[input.touchedBy ?? '']!;
+    },
+    async readFile({ url }) {
+      if (deleted.includes(url)) {
+        return { refused: 'not-found', message: `${url} is not found` };
+      }
+      return { url, content: 'i', contentType: 'text/plain', truncated: true };
     },
     async prerenderModule({ url }) {
       loaded.push(url);
@@ -612,6 +621,51 @@ test(`with deep, loads at most ${MAX_DEEP_MODULES} modules and counts the rest`,
   assert.equal(result.deep?.modules.length, MAX_DEEP_MODULES);
   assert.equal(result.deep?.skipped, 2);
   assert.equal(result.next, CHECK_NEXT.ok, 'nothing failed to load');
+});
+
+test('with deep, a module the writes deleted is left out, and the next module loaded in its place', async () => {
+  let urls = Array.from(
+    { length: MAX_DEEP_MODULES + 1 },
+    (_, n) => `${NOTES}m${n}.gts`,
+  );
+  let gone = urls[1]!;
+  let loaded: string[] = [];
+  let result = await checkWrites(
+    realmWithModules(
+      { w1: reportOn('w1', 'clean', { indexedURLs: urls }) },
+      Object.fromEntries(urls.map((url) => [url, moduleResult(url, 'gone')])),
+      loaded,
+      [gone],
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1'] },
+    { budgetMs: CHECK_BUDGET_MS, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  assert.deepEqual(loaded.sort(), urls.filter((url) => url !== gone).sort());
+  assert.equal(result.deep?.skipped, undefined);
+});
+
+test('with deep, nothing is loaded while a write is still pending', async () => {
+  let person = `${NOTES}person.gts`;
+  let loaded: string[] = [];
+  let result = await checkWrites(
+    realmWithModules(
+      {
+        w1: reportOn('w1', 'clean', { indexedURLs: [person] }),
+        w2: NEVER(),
+      },
+      { [person]: moduleResult(person) },
+      loaded,
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1', 'w2'] },
+    { budgetMs: 50, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  assert.equal(result.checks, 'pending');
+  assert.deepEqual(loaded, [], 'no render is taken for an answer not kept');
+  assert.equal(result.deep, undefined);
 });
 
 test("with deep, a module that doesn't load within the budget is unavailable", async () => {

@@ -47,10 +47,11 @@ export const checkTool: McpTool = {
       'user. Read-only, so it is safe to call again. Writes to several ' +
       'workspaces take one call per workspace. With `deep: true`, it also ' +
       `loads up to ${MAX_DEEP_MODULES} of the modules the writes' indexing ` +
-      'rewrote and answers `deep.modules`: each `ok`, `error` (it threw ' +
-      'while loading, `message` says what) or `unavailable`, with ' +
-      '`deep.skipped` counting the rest. Use it after writing .gts or .ts ' +
-      'files.',
+      'rewrote, dependents included and deleted files left out, once ' +
+      'every write has finished, and answers `deep.modules`: each `ok`, ' +
+      '`error` (it threw while loading, `message` says what) or ' +
+      '`unavailable`, with `deep.skipped` counting the rest. Use it after ' +
+      'writing .gts or .ts files.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -150,7 +151,7 @@ function inputOf(
       `writeIds must be from 1 to ${MAX_CHECKED_WRITES} writeIds.`,
     );
   }
-  if (deep !== undefined && typeof deep !== 'boolean') {
+  if (deep !== undefined && deep !== null && typeof deep !== 'boolean') {
     return invalid('deep must be true or false.');
   }
   return {

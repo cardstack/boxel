@@ -189,25 +189,26 @@ export async function checkWrites<C extends McpCaller>(
     }
     let checks = checked as CheckedWithRows[];
     let combined = combinedChecks(checks);
-    if (!deep) {
+    // A write still indexing is checked again, deep included, so nothing is
+    // loaded until every write has finished.
+    if (!deep || combined.writes.some((write) => write.checks === 'pending')) {
       return combined;
     }
-    let modules = [
-      ...new Set(
-        checks.flatMap((check) =>
-          (check.rows ?? []).filter((url) =>
-            MODULE_EXTENSION.test(new URL(url).pathname),
-          ),
-        ),
-      ),
-    ];
-    let loaded = await loadModules(
+    let { held, more } = await heldModules(
       access,
       caller,
-      modules.slice(0, MAX_DEEP_MODULES),
+      [
+        ...new Set(
+          checks.flatMap((check) =>
+            (check.rows ?? []).filter((url) =>
+              MODULE_EXTENSION.test(new URL(url).pathname),
+            ),
+          ),
+        ),
+      ],
       stopped,
     );
-    let skipped = modules.length - loaded.length;
+    let loaded = await loadModules(access, caller, held, deadline, stopped);
     return {
       ...combined,
       next:
@@ -215,33 +216,69 @@ export async function checkWrites<C extends McpCaller>(
         (loaded.some((module) => module.status === 'error')
           ? DEEP_NEXT_ERRORS
           : ''),
-      deep: { modules: loaded, ...(skipped > 0 ? { skipped } : {}) },
+      deep: { modules: loaded, ...(more > 0 ? { skipped: more } : {}) },
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
-// Each of `modules` loaded through the renderer, at once. A load the check's
-// budget ran out on is `unavailable`.
-async function loadModules<C extends McpCaller>(
+// The first `MAX_DEEP_MODULES` of `modules` the workspace still holds, and
+// how many more there are, or may be, past them. The rows a write's indexing
+// rewrote include the files it deleted, which are left out rather than
+// loaded. A module whose read doesn't answer within the check's time is
+// kept, and its load says so.
+async function heldModules<C extends McpCaller>(
   access: RealmAccess<C>,
   caller: C,
   modules: readonly string[],
   stopped: Promise<typeof STOPPED>,
+): Promise<{ held: string[]; more: number }> {
+  let held: string[] = [];
+  let next = 0;
+  while (held.length < MAX_DEEP_MODULES && next < modules.length) {
+    let batch = modules.slice(next, next + MAX_DEEP_MODULES - held.length);
+    next += batch.length;
+    let answers = await Promise.all(
+      batch.map((url) =>
+        Promise.race([access.readFile({ url, maxBytes: 1 }, caller), stopped]),
+      ),
+    );
+    held.push(
+      ...batch.filter(
+        (_url, i) =>
+          !(
+            isRealmRefusal(answers[i]) &&
+            (answers[i] as RealmRefusal).refused === 'not-found'
+          ),
+      ),
+    );
+  }
+  return { held, more: modules.length - next };
+}
+
+// Each of `modules` loaded through the renderer, at once. A load the check's
+// budget ran out on, or that would start after it had, is `unavailable`
+// without taking a render.
+async function loadModules<C extends McpCaller>(
+  access: RealmAccess<C>,
+  caller: C,
+  modules: readonly string[],
+  deadline: number,
+  stopped: Promise<typeof STOPPED>,
 ): Promise<ModuleCheck[]> {
+  let outOfTime = Date.now() >= deadline;
   return await Promise.all(
     modules.map(async (module): Promise<ModuleCheck> => {
+      if (outOfTime) {
+        return { module, status: 'unavailable', message: OUT_OF_TIME };
+      }
       let answer = await Promise.race([
         access.prerenderModule({ url: module }, caller),
         stopped,
       ]);
       if (answer === STOPPED) {
-        return {
-          module,
-          status: 'unavailable',
-          message: "It didn't load within the check's time.",
-        };
+        return { module, status: 'unavailable', message: OUT_OF_TIME };
       }
       if (isRealmRefusal(answer)) {
         return {
@@ -309,6 +346,8 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
 }
 
 const STOPPED = Symbol('stopped');
+
+const OUT_OF_TIME = "It didn't load within the check's time.";
 
 // The realm's report on one write (`meta.write`). The connector can't import
 // the realm's types (ADR 057 §1.1), so it reads the report as data.

@@ -265,9 +265,12 @@ above. The tab MUST hold nothing but its tab tokens,
 and those only in memory. It MAY give one to its browser context's auth
 service worker for the one request the worker asks about, so its images draw,
 and the worker MUST NOT keep it. The tab MUST NOT share a browser context with
-any other render's tab. Its tab, page and browser context MUST NOT pass to another
-render, nor be taken from one, even when the prerender pool has no fresh tab
-to give.
+any other render's tab. Its tab, page and browser context MUST NOT pass to a
+render under another grant or another credential, nor be taken from one, even
+when the prerender pool has no fresh tab to give. Renders of one grant's
+read-only work on one realm, its captures and module checks, MAY share a tab,
+since each holds the same read-only tab tokens and reaches nothing the others
+can't.
 
 ### 1.6. What an OAuth token never reaches
 
