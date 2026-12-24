@@ -152,6 +152,14 @@ versions may change syntax behavior until `1.0.0`.
   `js_date` throws on text that JavaScript would read in the host's zone, such
   as `2026-12-21T15:30`.
 
+- **List builtins for translated computed fields.** `js_spread(v)` gives
+  `[...v]`, a string's characters included, `js_flat(v, depth)` gives
+  `v.flat(depth)` and `js_index_of(v, x)` gives `v.indexOf(x)` on a string or
+  a list. `js_sort(v)` sorts by text as `v.sort()` does, and
+  `js_sort(v; keys; order)` sorts by a list of keys for each element, in an
+  order such as `"b - a || a.localeCompare(b)"`. `localeCompare` always uses
+  the `en-US` collation.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked
@@ -240,6 +248,13 @@ versions may change syntax behavior until `1.0.0`.
   `card-source-contained-item-shape`. Writing a member of a compound field or
   list item stored as `null` makes it an object, as it does for an absent
   field, where it used to fail with `card-source-path-missing`.
+
+- `append`, `prepend` and `insert_at` create a list the card's source holds
+  no value or `null` for, along with any compound field around it that isn't
+  stored either. They used to fail with `card-source-collection-shape`,
+  though the program reads such a list as empty and `+=` could already write
+  to it. `reorder_by` with an empty order leaves such a list as it is, where
+  it used to fail the same way.
 
 - A `def`'s filter parameter shadows a builtin of the same name in its body,
   as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where

@@ -531,6 +531,17 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     write: AtomicWrite,
   ): Promise<AtomicWritten | Refusal>;
+  // Cancels the realm's indexing jobs that are running, or every one of them,
+  // running or waiting to run.
+  cancelIndexingJobs(which: 'running' | 'all'): Promise<void>;
+  // Queues a reindex of the realm at the priority of a user's request, and
+  // returns once the job is queued. `clearLastModified` forgets when each
+  // file was last indexed, so every file is re-indexed.
+  queueReindex(opts: { clearLastModified: boolean }): Promise<void>;
+  // Re-indexes the URLs, each in the realm, as if each had been written,
+  // with what depends on them, attributed to `initiatedBy`, and tells the
+  // realm's subscribers what the pass invalidated.
+  invalidateIndex(urls: URL[], initiatedBy: string | null): Promise<void>;
 }
 
 // An index row as a dependency report reads it.

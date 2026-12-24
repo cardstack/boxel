@@ -1398,6 +1398,14 @@ export function applyBxlMutationPlanToCardSource(
         break;
       }
       case 'insert': {
+        // A program reads a list the source holds no value or `null` for as
+        // empty, so an insert into one creates it, along with any contained
+        // value around it that isn't stored either.
+        const { parent, key } = recordAt(
+          resource.attributes,
+          intent.collection,
+        );
+        parent[key] ??= [];
         const collection = arrayAt(resource.attributes, intent.collection);
         const resolved = resolveSourceField(intent.collection, schema);
         const requiresAdoptsFrom = collectionUsesPerValueAdoptsFrom(
@@ -1458,6 +1466,9 @@ export function applyBxlMutationPlanToCardSource(
         break;
       }
       case 'reorder': {
+        // A list the source holds no value or `null` for reads as empty, so it
+        // has nothing to reorder and stays as it is.
+        if (valueAt(resource.attributes, intent.collection) == null) break;
         const collection = arrayAt(resource.attributes, intent.collection);
         const itemKey = (value: unknown): string =>
           JSON.stringify(valueAt(value, intent.key));
