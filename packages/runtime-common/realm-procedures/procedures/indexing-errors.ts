@@ -404,14 +404,8 @@ async function ownWriteOutcome(
   if (outcome.kind === 'no-index-pass') {
     return outcome;
   }
-  // Every writer, since a client chooses its request id and two writes may
-  // send the same one.
   let me = clearance.effectiveUser;
-  if (
-    !me ||
-    outcome.writers.length === 0 ||
-    outcome.writers.some((writer) => writer !== me)
-  ) {
+  if (!madeOnlyBy(outcome, me)) {
     return 'not-theirs';
   }
   let { seal } = clearance;
@@ -421,8 +415,25 @@ async function ownWriteOutcome(
   let left = waitMs - (Date.now() - started);
   if (outcome.kind === 'pending' && left > 0) {
     outcome = await host.writeIndexOutcome(touchedBy, left);
+    // Another write may have sent the same request id while the realm waited.
+    if (outcome.kind !== 'no-index-pass' && !madeOnlyBy(outcome, me)) {
+      return 'not-theirs';
+    }
   }
   return outcome;
+}
+
+// Whether `me` made every write the outcome carries, since a client chooses
+// its request id and two writes may send the same one.
+function madeOnlyBy(
+  outcome: Exclude<WriteIndexOutcome, { kind: 'no-index-pass' }>,
+  me: string | undefined,
+): boolean {
+  return (
+    !!me &&
+    outcome.writers.length > 0 &&
+    outcome.writers.every((writer) => writer === me)
+  );
 }
 
 function findingURL(finding: IndexingFinding): string {
