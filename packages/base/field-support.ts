@@ -65,10 +65,10 @@ const deserializedData = initSharedState(
   () => new WeakMap<BaseDef, Map<string, any>>(),
 );
 // Cache for resolved field configurations per instance/field. Keyed by the field
-// itself, not its name: the fields inside a card's contained fields resolve
-// against that same card, and may share a name with one of its own fields. The
-// inner map is weak because `getField` builds a new `Field` on every lookup of a
-// polymorphic field.
+// itself, not its name: the fields inside a card's contained fields and linked
+// cards resolve against that same card, and may share a name with one of its own
+// fields. The inner map is weak because `getField` builds a new `Field` on every
+// lookup of a polymorphic field.
 const fieldConfigurationCache = initSharedState(
   'fieldConfigurationCache',
   () => new WeakMap<BaseDef, WeakMap<Field, FieldConfiguration | undefined>>(),
