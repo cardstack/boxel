@@ -162,6 +162,13 @@ export class Drawer extends Component<DrawerSignature> {
           border-top: 1px solid var(--border);
           padding-top: var(--space-4, 11px);
         }
+        /* In a very short window a pinned title and footer leave a bottom
+           drawer's body almost no room, so the whole panel scrolls instead. */
+        @media (max-height: 20rem) {
+          .pretui-drawer[data-placement='bottom'] .pretui-drawer-inner {
+            max-height: none;
+          }
+        }
         @media (prefers-reduced-motion: reduce) {
           .pretui-drawer[open] {
             transition: none;
