@@ -1134,8 +1134,9 @@ export default class MatrixService extends Service {
             // The stored session had already ended.
             return;
           }
-          // Client telemetry is off between the two sessions, so an error
-          // reported before the boot ends would be lost.
+          // Client telemetry is off until the new session is up, so an error
+          // reported earlier would be lost. When the boot fails, telemetry
+          // stays off and the report reaches only the browser console.
           await bootEnded.promise;
           reportError(
             new Error(
@@ -1157,9 +1158,9 @@ export default class MatrixService extends Service {
     try {
       await this.start({ auth, refreshRoutes: true });
     } catch (e) {
-      // Boot failed after the previous account was already torn down and
-      // revoked, so it is gone — tagged 'boot' so the caller falls through to
-      // the login form rather than offering "back to your account".
+      // Boot failed after the previous account was torn down, so this browser
+      // no longer holds its session — tagged 'boot' so the caller falls through
+      // to the login form rather than offering "back to your account".
       throw new AccountSwitchError('boot', e);
     } finally {
       bootEnded.fulfill();
