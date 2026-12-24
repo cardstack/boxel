@@ -341,6 +341,25 @@ export async function registeredRealmTarget(
   };
 }
 
+// The target of a call about `realm`: the realm as `realm_registry` lists it,
+// or else named by its URL alone, as a realm of `unlisted` kind. Clear reads
+// only a realm's permission rows, so one the registry doesn't list is still
+// judged by them; where it has none, the caller is refused as one without
+// permission.
+export async function listedOrNamedRealmTarget(
+  dbAdapter: ClearHost['dbAdapter'],
+  realm: string,
+  unlisted: 'unregistered' | 'mounted' = 'unregistered',
+): Promise<Extract<Target, { kind: 'realm' }>> {
+  return (
+    (await registeredRealmTarget(dbAdapter, realm)) ?? {
+      kind: 'realm',
+      realm,
+      registry: { id: realm, diskId: '', kind: unlisted },
+    }
+  );
+}
+
 // A refusal of the call's target, or of its input, read from the request,
 // naming the caller the request identified.
 export function targetRefusal(

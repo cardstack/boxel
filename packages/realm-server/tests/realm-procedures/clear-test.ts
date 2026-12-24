@@ -54,7 +54,10 @@ import {
   type ServeCodec,
 } from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
-import { requesterFromRunToken } from '../../realm-procedures/requester.ts';
+import {
+  anonymousRequester,
+  requesterFromRunToken,
+} from '../../realm-procedures/requester.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
@@ -1070,6 +1073,26 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           `${user} does not have enough permission to manage the host URLs of this realm`,
         );
       }
+    });
+
+    test('a caller with no credential is refused in the route’s words', async function (assert) {
+      let target = await realm({ [person('owner')]: ['read', 'write'] });
+      let refusal = await refused(
+        anonymousRequester(),
+        descriptor('read', 'realm', {
+          callers: 'user-or-anonymous',
+          messages: {
+            unauthenticated: (realmURL) =>
+              `Authorization required for realm: ${realmURL}`,
+          },
+        }),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(
+        refusal.message,
+        `Authorization required for realm: ${target.realm}`,
+      );
     });
 
     test('a bot administers only a realm in its own namespace', async function (assert) {
