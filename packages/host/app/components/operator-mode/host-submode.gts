@@ -86,8 +86,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.previewSize = size as PreviewSize;
   };
 
-  // Cards opened in the preview become the trail, so leaving host submode,
-  // publishing and Open Site all start from the page the person is on.
+  // Cards opened in the preview become the trail, so publishing and Open
+  // Site start from the page the person is on.
   private followPreview = (primaryCardId: string | null, stack: string[]) => {
     this.operatorModeStateService.setHostModeTrail(primaryCardId, stack);
   };
@@ -630,6 +630,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           height: 1px;
           overflow: hidden;
           clip-path: inset(50%);
+        }
+      }
+
+      /* Too narrow for the size picker beside the bar's other controls. A
+         window this narrow shows about what Phone does anyway. */
+      @container (width < 32rem) {
+        .preview-size {
+          display: none;
         }
       }
 
