@@ -1393,6 +1393,94 @@ module(basename(import.meta.filename), function () {
         flakyPatch.restore();
       }
     });
+
+    // Renders `person.gts` while the realm closes every connection for one kind
+    // of request to it unanswered, past the browser's own connection retries,
+    // so the tab's fetch rejects with `Failed to fetch`. The realm answers
+    // again once `failingAttempts` attempts have run.
+    async function renderModuleDroppingRequests(
+      method: 'GET' | 'HEAD',
+      failingAttempts: number,
+    ) {
+      let moduleURL = `${realmURL}person.gts`;
+      let attempts: string[] = [];
+      let flakyPatch = installFlakyRealmFetchPatch(realmHttpServer, {
+        matcher: (url, requestMethod) =>
+          attempts.length < failingAttempts &&
+          requestMethod === method &&
+          url.split('?')[0] === moduleURL,
+        failuresBeforeSuccess: Infinity,
+        dropConnection: true,
+      });
+      let originalAttempt = RenderRunner.prototype.prerenderModuleAttempt;
+      RenderRunner.prototype.prerenderModuleAttempt = async function (
+        this: RenderRunner,
+        args: Parameters<RenderRunner['prerenderModuleAttempt']>[0],
+      ) {
+        let result = await originalAttempt.call(this, args);
+        attempts.push(
+          `${result.response.status}: ${result.response.error?.error.message ?? ''}`,
+        );
+        return result;
+      };
+      try {
+        let { response } = await prerenderer.prerenderModule({
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: moduleURL,
+          auth: auth(),
+          // Makes the tab fetch the module's source rather than reuse it.
+          renderOptions: { clearCache: true },
+        });
+        return {
+          response,
+          attempts,
+          detail: `attempts: ${JSON.stringify(attempts)}; realm requests:\n${flakyPatch.trace()}`,
+        };
+      } finally {
+        RenderRunner.prototype.prerenderModuleAttempt = originalAttempt;
+        flakyPatch.restore();
+      }
+    }
+
+    for (let [method, what] of [
+      ['HEAD', 'timestamp request'],
+      ['GET', 'source request'],
+    ] as const) {
+      test(`a module render whose ${what} fails at the network layer recovers on a retry`, async function (assert) {
+        let { response, attempts, detail } = await renderModuleDroppingRequests(
+          method,
+          1,
+        );
+        assert.strictEqual(attempts.length, 2, `rendered again; ${detail}`);
+        assert.true(
+          /^error: .*Failed to fetch$/.test(attempts[0] ?? ''),
+          `the first attempt failed on the dropped request; ${detail}`,
+        );
+        assert.strictEqual(response.status, 'ready', detail);
+        assert.strictEqual(
+          response.definitions[
+            `${trimExecutableExtension(rri(`${realmURL}person.gts`))}/Person`
+          ]?.type,
+          'definition',
+          'the definition was read',
+        );
+      });
+    }
+
+    test('a module render that keeps failing at the network layer is marked as a network failure', async function (assert) {
+      let { response, attempts, detail } = await renderModuleDroppingRequests(
+        'HEAD',
+        Infinity,
+      );
+      assert.strictEqual(attempts.length, 2, `retried only once; ${detail}`);
+      assert.strictEqual(response.status, 'error', detail);
+      assert.true(
+        response.error?.error.gatewayFailure,
+        `the error says nothing about the module itself; ${detail}`,
+      );
+    });
   });
 
   module('prerender - capture', function (hooks) {

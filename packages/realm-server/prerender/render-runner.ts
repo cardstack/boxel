@@ -161,13 +161,14 @@ const HOST_CHUNK_IMPORT_FAILURE_RE =
   /Failed to fetch dynamically imported module:?\s*(\S*)/;
 
 // Chrome's message for a fetch that failed at the network layer, in the forms
-// it reaches a capture's error: bare (`Failed to fetch`, a `fetch()` that
-// rejected with `TypeError: Failed to fetch`), after the `: ` or inside the
-// parentheses a wrapping message puts it in, or as a native `import()` whose
-// fetch failed (HOST_CHUNK_IMPORT_FAILURE_RE). It is anchored because the
-// host also writes "Failed to fetch <what> for <url>: <status>" for a request
-// the server answered — a 403 or 404 that fails the same way every time.
-const CAPTURE_FETCH_FAILURE_RE =
+// it reaches a capture's or a module render's error: bare (`Failed to fetch`,
+// a `fetch()` that rejected with `TypeError: Failed to fetch`), after the `: `
+// or inside the parentheses a wrapping message puts it in, or as a native
+// `import()` whose fetch failed (HOST_CHUNK_IMPORT_FAILURE_RE). It is anchored
+// because the host also writes "Failed to fetch <what> for <url>: <status>"
+// for a request the server answered — a 403 or 404 that fails the same way
+// every time.
+const FETCH_FAILURE_RE =
   /(?:^|: |\()(?:TypeError: )?Failed to fetch(?:$|\)| dynamically imported module)/;
 
 // Who a render runs as, read from the auth this server hands its tab: the
@@ -1302,7 +1303,7 @@ export class RenderRunner {
         let isUnusable = poolInfo.evicted || renderError.evict === true;
         if (
           isUnusable ||
-          CAPTURE_FETCH_FAILURE_RE.test(renderError.error?.message ?? '')
+          FETCH_FAILURE_RE.test(renderError.error?.message ?? '')
         ) {
           this.#logFailedCapture({
             isUnusable,
@@ -3268,8 +3269,8 @@ export class RenderRunner {
   // attempt. It comes back `unusable` when it evicted the tab and `error`
   // when the render caught it. The capture's own failures — a target that
   // matches nothing, a page cap — and a request the server answered with an
-  // error status never name one (see CAPTURE_FETCH_FAILURE_RE). A capture
-  // that ran out of time is not retried either: its time is spent.
+  // error status never name one (see FETCH_FAILURE_RE). A capture that ran out
+  // of time is not retried either: its time is spent.
   captureFetchFailure(result: {
     response: CapturePrerenderResponse;
     pool: PoolInfo;
@@ -3279,7 +3280,25 @@ export class RenderRunner {
       return undefined;
     }
     let message = response.error ?? '';
-    return CAPTURE_FETCH_FAILURE_RE.test(message) ? message : undefined;
+    return FETCH_FAILURE_RE.test(message) ? message : undefined;
+  }
+
+  // The failed fetch a module render's error reports, if that is why it
+  // failed: Chrome's network-layer failure for the module's source, for a
+  // module it imports, or for the HEAD request that reads the module's
+  // timestamps. Such a failure says the connection dropped, not that the
+  // module is broken. A host chunk that failed to import is not reported here:
+  // the tab can't recover from it, so it is retried on a fresh one (see
+  // `failedHostChunkImport`).
+  moduleFetchFailure(response: ModuleRenderResponse): string | undefined {
+    if (
+      response.status === 'ready' ||
+      this.failedHostChunkImport(response.error)
+    ) {
+      return undefined;
+    }
+    let message = response.error?.error.message ?? '';
+    return FETCH_FAILURE_RE.test(message) ? message : undefined;
   }
 
   #isAuthError(err?: RenderError): boolean {

@@ -592,6 +592,7 @@ export class Prerenderer {
       // top of each iteration so launch+render still sums to ~total.
       let attemptStart = Date.now();
       let freshTabRetried = false;
+      let fetchRetried = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         throwIfAborted(signal);
         attemptStart = Date.now();
@@ -670,6 +671,16 @@ export class Prerenderer {
         }
         lastResult = result;
 
+        // A dropped connection says nothing about the module, so its error is
+        // marked: a definition lookup that reads it refuses as retryable
+        // rather than reporting that the type doesn't exist.
+        let fetchFailure = this.#renderRunner.moduleFetchFailure(
+          result.response,
+        );
+        if (fetchFailure && result.response.error) {
+          result.response.error.error.gatewayFailure = true;
+        }
+
         let retrySignature = this.#renderRunner.shouldRetryWithClearCache(
           result.response,
         );
@@ -711,6 +722,19 @@ export class Prerenderer {
         if (failedChunk) {
           log.warn(
             `module prerender for ${url} failed to import host chunk ${failedChunk} on a fresh tab too`,
+          );
+        }
+
+        if (fetchFailure && !fetchRetried) {
+          log.warn(
+            `retrying module prerender for ${url}: the attempt failed a fetch: ${fetchFailure}`,
+          );
+          fetchRetried = true;
+          continue;
+        }
+        if (fetchFailure) {
+          log.error(
+            `module prerender for ${url} failed a fetch on its retry too: ${fetchFailure}`,
           );
         }
 
