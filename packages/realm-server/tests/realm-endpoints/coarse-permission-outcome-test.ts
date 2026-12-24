@@ -21,6 +21,10 @@ import { LINT } from '@cardstack/runtime-common/realm-procedures/procedures/lint
 import { SESSION_CREATE } from '@cardstack/runtime-common/realm-procedures/procedures/create-session';
 import { SIGN_CAPTURE_URLS } from '@cardstack/runtime-common/realm-procedures/procedures/sign-capture-urls';
 import {
+  READ_PERMISSIONS,
+  UPDATE_PERMISSIONS,
+} from '@cardstack/runtime-common/realm-procedures/procedures/realm-permissions';
+import {
   WRITE_BINARY,
   WRITE_SOURCE,
 } from '@cardstack/runtime-common/realm-procedures/procedures/source-write';
@@ -883,6 +887,43 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         { name: CHECK_CAPABILITIES.name, level: CHECK_CAPABILITIES.level },
         "the pipeline asks for the procedure's level",
       );
+    });
+
+    test("the permissions routes take their options and level from the procedures' descriptors", async function (assert) {
+      for (let [method, descriptor] of [
+        ['GET', READ_PERMISSIONS],
+        ['PATCH', UPDATE_PERMISSIONS],
+      ] as const) {
+        let [route, ...others] = testRealm
+          .routeDescriptions()
+          .filter(
+            (route) =>
+              route.method === method && route.path === '/_permissions',
+          );
+        assert.strictEqual(others.length, 0, `one ${method} route`);
+        let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+        assert.strictEqual(mimeType, SupportedMimeType.Permissions);
+        assert.deepEqual(
+          { name, level, options },
+          {
+            name: descriptor.name,
+            level: descriptor.level,
+            options: routeFlagsOf(descriptor.posture),
+          },
+          `${method}: the options are the procedure's posture`,
+        );
+        let chosen = testRealm.descriptorFor(
+          new Request(`${testRealm.url}_permissions`, {
+            method,
+            headers: { Accept: SupportedMimeType.Permissions },
+          }),
+        );
+        assert.deepEqual(
+          { name: chosen.name, level: chosen.level },
+          { name: descriptor.name, level: descriptor.level },
+          `${method}: the pipeline asks for the procedure's level`,
+        );
+      }
     });
 
     test("the lint route takes its options and level from the procedure's descriptor", async function (assert) {
