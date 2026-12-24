@@ -12,8 +12,10 @@
 // admission for a caller the ACL declined; a non-reader's `HEAD`; the index
 // being available; the read question of a `HEAD` answered with a read's
 // headers; the anonymous budget; a run's staged write, which only a run
-// acting as a direct writer may make; and the write lane of a route that asks
-// about writes under a read. It answers with the clearance
+// acting as a direct writer may make; a route only a run may call being
+// called by such a run; the write lane of a route that asks about writes
+// under a read; and the session of a route that reads who is looking. It
+// answers with the clearance
 // the call runs under, or with a refusal as a value, never a response (ADR
 // 056 §1.2).
 //
@@ -121,6 +123,10 @@ export interface RealmClearHost {
   // it declines. Asking records whom it judged, which a call Clear admitted
   // as a public read may not have judged yet.
   settleWriteLane(context: RequestContext): Promise<WriteLane>;
+  // Vouches for the call's session (`RouteOptions.vouchesSession`):
+  // records its user as the call's principal where the realm vouches for
+  // it, and nothing where it doesn't.
+  vouchSession(context: RequestContext): Promise<void>;
   // The refusal when the realm's index is not available.
   indexUnavailable(context: RequestContext): Refusal | undefined;
   // The refusal of a caller admitted without a session whose address has no
@@ -383,12 +389,31 @@ export async function clearRealmCall(
         );
       }
     }
+    // A route only an automation run may call refuses anyone else once
+    // every other step has admitted them, so a caller another step refuses
+    // hears that step's refusal.
+    let onlyRuns = dispatch.admitsOnlyRuns;
+    if (
+      onlyRuns &&
+      !(run && (onlyRuns.from === 'own-realm' ? run.ownRealm : !run.readOnly))
+    ) {
+      let { title, detail } = onlyRuns.refusal;
+      return refusalOf(context, level, {
+        ...declined('not-a-run', detail),
+        ...(title ? { title } : {}),
+      });
+    }
     // A route that answers about writes under a call judged as a read has
     // the write lane settled last, for a caller every step has admitted. It
     // refuses nothing: what it declines is the answer.
     let writeLane = dispatch.settlesWriteLane
       ? await host.settleWriteLane(context)
       : undefined;
+    // So does the session a route reads who is looking from, which a public
+    // read let through unchecked. It refuses nothing either.
+    if (dispatch.vouchesSession) {
+      await host.vouchSession(context);
+    }
     let clearance = clearanceFrom(host.draft(context), {
       requester,
       level,

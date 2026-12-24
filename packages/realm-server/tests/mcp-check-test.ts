@@ -4,10 +4,14 @@ import { basename } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
 import { param, query, type Realm } from '@cardstack/runtime-common';
+import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import { checkTool } from '@cardstack/mcp-server/src/tools/check';
-import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
+import {
+  CHECK_NEXT,
+  CHECK_NEXT_MANY,
+} from '@cardstack/mcp-server/src/write-check';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
@@ -25,10 +29,10 @@ import { inProcessHostFor } from './helpers/workspace-list.ts';
 
 // ============================================================================
 // `boxel_check` over the realm server's in-process access, against a mounted
-// realm: a write made with a client request id is checked, by its workspace
-// and that id, through the realm's report on that one write, its dependents
-// included. The report itself is `indexing-errors-test.ts`'s ("a report on one
-// write"); this is the tool and the access together.
+// realm: writes made with client request ids are checked, by their workspace
+// and those ids, through the realm's report on those writes in one call, their
+// dependents included. The report itself is `indexing-errors-test.ts`'s ("a
+// report on one write"); this is the tool and the access together.
 // ============================================================================
 
 const SERVER = 'http://127.0.0.1:4444/';
@@ -174,6 +178,79 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
     assert.strictEqual(answer.checks, 'pending', JSON.stringify(answer));
     assert.strictEqual(answer.next, CHECK_NEXT['not-started']);
+  });
+
+  test('several writes are checked in one call, a write whose indexing ran in another workspace among them', async function (assert) {
+    await realm.write(
+      'pet.gts',
+      `
+        import { CardDef } from "@cardstack/base/card-api";
+        export class Pet extends CardDef {}
+      `,
+      { clientRequestId: 'multi-clean' },
+    );
+    await realm.write('person.gts', BROKEN_PERSON, {
+      clientRequestId: 'multi-broken',
+    });
+    // The index job another workspace's write queued, as its realm records it.
+    let elsewhere = indexingConcurrencyGroup(`${SERVER}elsewhere/`);
+    await query(db, [
+      `INSERT INTO jobs (job_type, concurrency_group, lane_family, timeout, priority, args, status, result, finished_at) VALUES ('incremental-index',`,
+      param(`${elsewhere}#user:${WRITER}`),
+      `,`,
+      param(elsewhere),
+      `, 600, 10,`,
+      param(
+        JSON.stringify({
+          realmURL: `${SERVER}elsewhere/`,
+          changes: [],
+          coalescedCallers: [
+            {
+              waiterId: 'waiter-0',
+              clientRequestId: 'multi-elsewhere',
+              urls: [],
+              clientAuthored: null,
+              initiatedBy: WRITER,
+              announcesPass: false,
+            },
+          ],
+        }),
+      ),
+      `::jsonb, 'resolved',`,
+      param(
+        JSON.stringify({
+          invalidations: [`${SERVER}elsewhere/a.json`],
+          ignoreData: {},
+          stats: {},
+          phaseTimings: {},
+        }),
+      ),
+      `::jsonb, NOW())`,
+    ]);
+
+    let answer = await check(callerOf(WRITER, ['boxel:write']), [
+      'multi-clean',
+      'multi-broken',
+      'multi-elsewhere',
+    ]);
+    assert.strictEqual(answer.checks, 'errors', JSON.stringify(answer));
+    assert.strictEqual(answer.next, CHECK_NEXT_MANY.errors);
+    assert.deepEqual(answer.writes, [
+      { writeId: 'multi-clean', checks: 'ok' },
+      { writeId: 'multi-broken', checks: 'errors' },
+      { writeId: 'multi-elsewhere', checks: 'pending', cause: 'not-started' },
+    ]);
+    let urls = (answer.errors as { attributes: { url: string } }[]).map(
+      (finding) => finding.attributes.url,
+    );
+    assert.ok(
+      urls.some((url) => url.startsWith(`${REALM}person-1`)),
+      `the card adopting from the broken module is listed: ${JSON.stringify(urls)}`,
+    );
+    assert.ok(
+      urls.every((url) => url.startsWith(`${REALM}person`)),
+      `nothing the other writes indexed is listed: ${JSON.stringify(urls)}`,
+    );
   });
 
   test("a caller who can't read the workspace is refused with the realm's code", async function (assert) {

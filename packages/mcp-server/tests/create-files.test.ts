@@ -77,7 +77,11 @@ async function create(
         async indexingErrors(input) {
           return {
             data: [],
-            meta: { write: { touchedBy: input.touchedBy, outcome: 'clean' } },
+            meta: {
+              writes: [input.touchedBy ?? []]
+                .flat()
+                .map((touchedBy) => ({ touchedBy, outcome: 'clean' })),
+            },
           };
         },
       }),

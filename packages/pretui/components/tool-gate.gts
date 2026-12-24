@@ -31,6 +31,9 @@ export interface ToolGateAction {
   declines?: boolean;
 }
 
+/** which answer this is, whatever its label reads now */
+const answerKey = (answer: ToolGateAction): string => answer.id ?? answer.label;
+
 export interface ToolGateSignature {
   Args: {
     /** the question, in one sentence: "This waits for your click." */
@@ -90,7 +93,7 @@ export interface ToolGateSignature {
  * ```
  */
 export class ToolGate extends Component<ToolGateSignature> {
-  /** the label of the action in flight; every answer waits on it */
+  /** the key of the action in flight; every answer waits on it */
   @tracked busy: string | undefined;
   @tracked declining = false;
   @tracked reason = '';
@@ -111,6 +114,14 @@ export class ToolGate extends Component<ToolGateSignature> {
     let actions = this.args.actions ?? [];
     return this.args.destructive ? actions.filter((a) => !a.always) : actions;
   }
+  /** keyed by id, else label, so an answer keeps its button, and focus, when
+   * `@actions` is replaced */
+  get rows(): { key: string; answer: ToolGateAction }[] {
+    return this.actions.map((answer) => ({
+      key: answerKey(answer),
+      answer,
+    }));
+  }
   get hasAlways(): boolean {
     return Boolean(this.args.scope) && this.actions.some((a) => a.always);
   }
@@ -124,11 +135,12 @@ export class ToolGate extends Component<ToolGateSignature> {
       : this.args.prompt;
   }
   labelOf = (action: ToolGateAction): string =>
-    this.busy === action.label
+    this.isBusy(action)
       ? (action.busyLabel ?? `${action.label}…`)
       : action.label;
   kindOf = (action: ToolGateAction): string => action.kind ?? 'secondary';
-  isBusy = (action: ToolGateAction): boolean => this.busy === action.label;
+  isBusy = (action: ToolGateAction): boolean =>
+    this.busy === answerKey(action);
 
   act = async (action: ToolGateAction) => {
     if (this.busy) {
@@ -139,7 +151,7 @@ export class ToolGate extends Component<ToolGateSignature> {
       this.declining = true;
       return;
     }
-    this.busy = action.label;
+    this.busy = answerKey(action);
     try {
       await action.onAct();
     } finally {
@@ -163,7 +175,11 @@ export class ToolGate extends Component<ToolGateSignature> {
   /** the declining answer takes focus back as it reappears after Back or
    * Escape */
   refocus = modifier((element: HTMLElement, [action]: [ToolGateAction]) => {
-    if (this.returnTo?.label === action.label && !this.declining) {
+    if (
+      this.returnTo &&
+      answerKey(this.returnTo) === answerKey(action) &&
+      !this.declining
+    ) {
       this.returnTo = undefined;
       element.focus();
     }
@@ -257,23 +273,25 @@ export class ToolGate extends Component<ToolGateSignature> {
         </div>
       {{else if this.actions.length}}
         <div class='pretui-toolgate-actions'>
-          {{#each this.actions as |answer|}}
-            <button
-              type='button'
-              class='pretui-toolgate-action'
-              data-kind={{this.kindOf answer}}
-              data-busy={{if (this.isBusy answer) 'true'}}
-              aria-disabled={{if this.busy 'true'}}
-              aria-describedby={{this.promptId}}
-              data-tool-gate-action={{answer.id}}
-              {{on 'click' (fn this.act answer)}}
-              {{this.refocus answer}}
-              data-test-pretui-tool-gate-action={{if
-                answer.id
-                answer.id
-                answer.label
-              }}
-            >{{this.labelOf answer}}</button>
+          {{#each this.rows key='key' as |row|}}
+            {{#let row.answer as |answer|}}
+              <button
+                type='button'
+                class='pretui-toolgate-action'
+                data-kind={{this.kindOf answer}}
+                data-busy={{if (this.isBusy answer) 'true'}}
+                aria-disabled={{if this.busy 'true'}}
+                aria-describedby={{this.promptId}}
+                data-tool-gate-action={{answer.id}}
+                {{on 'click' (fn this.act answer)}}
+                {{this.refocus answer}}
+                data-test-pretui-tool-gate-action={{if
+                  answer.id
+                  answer.id
+                  answer.label
+                }}
+              >{{this.labelOf answer}}</button>
+            {{/let}}
           {{/each}}
         </div>
         {{#if this.hasAlways}}

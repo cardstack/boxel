@@ -3,7 +3,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, restoreRadios } from '../pretui-primitives';
 import { ChoiceGrid, OptionCard } from '../internal/choice-cards';
 import type {
   ChoiceCardOption,
@@ -67,10 +67,7 @@ export class RadioCard extends Component<RadioCardSignature> {
     if (this.args.value !== undefined) {
       // controlled: the platform already moved the radios; put them back until
       // the owner moves @value, so the checked input matches the painted card
-      let group = (ev.target as HTMLElement).closest('.pretui-choicecards');
-      group
-        ?.querySelectorAll<HTMLInputElement>('input[type="radio"]')
-        .forEach((input) => (input.checked = input.value === this.value));
+      restoreRadios(ev, this.value);
     }
   };
   isOn = (option: ChoiceCardOption) => this.value === option.value;
@@ -80,6 +77,7 @@ export class RadioCard extends Component<RadioCardSignature> {
   isAriaDisabled = (option: ChoiceCardOption) =>
     Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <ChoiceGrid
       role='radiogroup'
       aria-label={{@label}}
@@ -88,8 +86,9 @@ export class RadioCard extends Component<RadioCardSignature> {
       data-variant={{@variant}}
       data-test-pretui-radio-card
       ...attributes
+      data-pretui-radios
     >
-      {{#each this.options as |option|}}
+      {{#each this.options key='value' as |option|}}
         <OptionCard
           @kind='radio'
           @name={{this.name}}
