@@ -154,6 +154,24 @@ an import path; the `imports` validation step fails phantom ones.
   do NOT emit a third fix attempt on intuition — `read_skill` the
   matching reference from the table above, diagnose against the doc,
   then fix once with `Edit`.
+- **Definition warnings are yours to fix, though lint passes with them.** A
+  `@cardstack/boxel/definition-syntax` warning means the realm server can't
+  read that card or field definition without running it. The card still works,
+  but the server has to index it in a browser, which is slow, and a later
+  rollout stage will reject the form. `run_lint` returns these with
+  `severity: "warning"` and `status: "passed"`, and validation feedback lists
+  them. For each one in a module you wrote:
+  - Make the change the message names. It ends with a reason code and a link,
+    such as `js-compute` for a JavaScript `computeVia`, which becomes a BXL
+    formula (`read_skill({ name: 'bxl-authoring' })`). If `list_skills` shows
+    `card-definition-syntax`, that skill has an entry for every code.
+  - Find the place by the form the message describes. The line number is from
+    the file as lint formats it, so it can be off in an unformatted file.
+  - Run `run_lint({ path })` again before `signal_done`. A warning alone never
+    brings you another turn, so one you leave stays in the card.
+
+  Leave warnings in modules you didn't write, and never disable the rule.
+
 - **Decorators fail inside class EXPRESSIONS.** `@tracked` (or any
   decorator) on a field of `static isolated = class ... {}` fails
   `run_parse` with "Decorators are not valid here". Hoist the component

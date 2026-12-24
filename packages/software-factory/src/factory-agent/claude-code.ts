@@ -50,6 +50,7 @@ import {
   assembleIteratePrompt,
   FilePromptLoader,
   requireDarkfactoryModuleUrl,
+  withValidationWarnings,
   type PromptLoader,
 } from '../factory-prompt-loader.ts';
 import {
@@ -129,7 +130,10 @@ export class ClaudeCodeFactoryAgent implements LoopAgent {
     let mcpFactoryTools = tools.filter((t) => t.source !== 'registered');
 
     let systemPrompt = this.buildSystemPrompt(context, mcpFactoryTools);
-    let userPrompt = this.buildUserPrompt(context);
+    let userPrompt = withValidationWarnings(
+      this.buildUserPrompt(context),
+      context,
+    );
 
     let toolCallLog: ToolCallEntry[] = [];
     let telemetry = new TurnToolTelemetry(this.config.workspaceDir);

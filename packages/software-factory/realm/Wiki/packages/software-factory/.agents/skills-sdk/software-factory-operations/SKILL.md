@@ -225,6 +225,16 @@ column, message, severity }`. Without `path`, lints every `.gts` /
   `.gjs` / `.ts` / `.js` file in the target realm. With `path`
   (realm-relative file path), lints **only that one file** — prefer this
   right after writing or editing a single file.
+  A `passed` result can still hold violations with `severity: "warning"`.
+  One from `@cardstack/boxel/definition-syntax` means the realm server can't
+  read that card or field definition without running it: the card works, but
+  it is indexed in a browser, which is slow, and a later rollout stage will
+  reject the form. Fix each one in a module you wrote before `signal_done`,
+  since a warning alone never brings you another turn. The message says what
+  to change and ends with a reason code and a link to its entry. Its line is
+  from the file as lint formats it, so in an unformatted file find the form
+  the message describes. Leave warnings in modules you didn't write, and
+  never disable the rule.
 - `run_tests()` — Run the realm's QUnit suite and receive an in-memory
   result object `{ status, passedCount, failedCount, skippedCount,
 durationMs, testFiles, failures, errorMessage? }`. Use it when you

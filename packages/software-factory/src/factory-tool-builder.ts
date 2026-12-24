@@ -384,6 +384,8 @@ function buildRunLintTool(config: ToolBuilderConfig): FactoryTool {
       'one file. The tool pushes your workspace to the realm before ' +
       'linting so files you just wrote are visible — the same sync the ' +
       'orchestrator runs after signal_done, brought forward. ' +
+      'A "passed" result can still carry warnings. Fix those from ' +
+      '@cardstack/boxel/definition-syntax in modules you wrote. ' +
       'Safe to call repeatedly for mid-turn self-validation — ' +
       'this tool does NOT create a LintResult card or any other realm ' +
       'artifact. The orchestrator still runs the full validation pipeline ' +

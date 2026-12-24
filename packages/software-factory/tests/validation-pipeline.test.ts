@@ -44,7 +44,7 @@ class MockStepRunner implements ValidationStepRunner {
 
   formatForContext(result: ValidationStepResult): string {
     if (result.passed) {
-      return '';
+      return `## ${result.step}: PASSED`;
     }
     let errors = result.errors.map((e) => `- ${e.message}`).join('\n');
     return `## ${result.step}: FAILED\n${errors}`;
@@ -256,6 +256,30 @@ module('ValidationPipeline', function () {
 
     let formatted = pipeline.formatForContext(results);
     assert.strictEqual(formatted, 'All validation steps passed.');
+  });
+
+  test('formatForContext adds the steps with warnings when all pass', function (assert) {
+    let pipeline = new ValidationPipeline([
+      new MockStepRunner('parse', {}),
+      new MockStepRunner('lint', {}),
+    ]);
+
+    let formatted = pipeline.formatForContext({
+      passed: true,
+      steps: [
+        { step: 'parse', passed: true, errors: [] },
+        {
+          step: 'lint',
+          passed: true,
+          errors: [],
+          warnings: [{ message: 'a.gts:1 rewrite this' }],
+        },
+      ],
+    });
+    assert.strictEqual(
+      formatted,
+      'All validation steps passed.\n\n## lint: PASSED',
+    );
   });
 
   test('formatForContext includes failure details from runners', function (assert) {

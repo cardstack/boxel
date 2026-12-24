@@ -60,6 +60,8 @@ Fix the validation failures shown above. You have the same tools available. You 
   **`Write`** only when more than half the file is changing
 - Use **`Bash`** + `boxel search` to check what cards exist in the realm
 - If a lint violation is in your code, fix the code to pass lint
+- If a card definition warning is in a module you wrote, fix it in the same
+  pass. It isn't what failed validation
 - If the test expectation is wrong, fix the test
 - If the implementation is wrong, fix the implementation
 

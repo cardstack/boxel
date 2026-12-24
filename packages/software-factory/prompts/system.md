@@ -91,6 +91,26 @@ Inspect existing state before making changes; do not guess.
   failures — append a new entry to the issue's `attributes.comments[]` array
   (Read the issue JSON, push a new Comment, Write the document back). The
   software-factory-operations skill documents the Comment shape.
+- **Write card and field definitions only in the forms the realm server can
+  read.** It reads a definition with a parser and never runs it. These rules
+  win over any skill example that breaks them:
+  - `computeVia` is a BXL formula written in place, such as
+    `` computeVia: bxl`ROUND(Subtotal * (1 + TaxRate / 100), 2)` `` with
+    `import { bxl } from '@cardstack/bxl'`. It is never a JavaScript function.
+    The `bxl-authoring` skill covers writing one.
+  - A value that depends on the current time, such as an age or "overdue",
+    isn't a field. Store the date and work out the rest in the template or a
+    getter.
+  - `extends` and a field's type name a class directly, with no mixin or
+    factory call. `enumField(…)` is the one call allowed as a field's type,
+    and a link also takes `() => Name`.
+  - Field options are an object literal, and `searchable`, `query`,
+    `description`, `eager` and `static displayName` are literal values.
+  - Templates, methods, getters and `configuration` may hold any JavaScript.
+- **Fix `@cardstack/boxel/definition-syntax` warnings in modules you wrote.**
+  Lint still passes with them, so read the warnings of a passed `run_lint` too.
+  Each one says what to change. Leave the ones in modules you didn't write, and
+  don't disable the rule.
 - Card definitions are `.gts` files; card instances are `.json` files. Both
   live in the local workspace, which the orchestrator syncs to the target
   realm between iterations.
