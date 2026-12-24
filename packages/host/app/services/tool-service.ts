@@ -290,6 +290,10 @@ function coerceToSchema(
 // schema declares and `attributes` doesn't already hold. A model sometimes
 // sends an input field beside `attributes` instead of inside it. A key given
 // in both places stays where it is, since we can't tell which value was meant.
+// `nestTopLevelAttributes` in message-tool.ts covers a call with no
+// `attributes` at all, and nests every field without a schema; this one
+// runs only on a call that failed validation, so it moves only the fields
+// the tool declares.
 function nestStrayAttributes(
   value: unknown,
   schema: any,
@@ -316,7 +320,11 @@ function nestStrayAttributes(
   };
   let changed = false;
   for (let key of Object.keys(rest)) {
-    if (key in schema.properties || !(key in declared) || key in nested) {
+    if (
+      Object.hasOwn(schema.properties, key) ||
+      !Object.hasOwn(declared, key) ||
+      Object.hasOwn(nested, key)
+    ) {
       continue;
     }
     nested[key] = rest[key];
@@ -346,9 +354,9 @@ function describeValidationErrors(ajv: Ajv, schema: any, args: unknown) {
     let inAttributes = (key: string) =>
       !!attributes && typeof attributes === 'object' && key in attributes;
     let keys = Object.keys(args)
-      .filter((key) => !(key in schema.properties))
+      .filter((key) => !Object.hasOwn(schema.properties, key))
       .map((key) =>
-        !(key in declared)
+        !Object.hasOwn(declared, key)
           ? `'${key}'`
           : inAttributes(key)
             ? `'${key}': also given inside attributes, send it only there`
@@ -2245,10 +2253,13 @@ export default class ToolService extends Service {
         // A model sometimes sends an input field beside `attributes` instead
         // of inside it, an object argument as its JSON text, or a number as a
         // string. Run the call if repairing those makes it valid.
-        let nested = nestStrayAttributes(command.arguments, jsonSchema);
+        // Convert first so `attributes` sent as JSON text is an object to
+        // nest into, then convert again for the fields just nested.
+        let parsed = coerceToSchema(command.arguments, jsonSchema);
+        let nested = nestStrayAttributes(parsed.value, jsonSchema);
         let coerced = coerceToSchema(nested.value, jsonSchema);
         if (
-          (nested.changed || coerced.changed) &&
+          (parsed.changed || nested.changed || coerced.changed) &&
           ajv.validate(jsonSchema, coerced.value)
         ) {
           command.setCoercedArguments(coerced.value);
