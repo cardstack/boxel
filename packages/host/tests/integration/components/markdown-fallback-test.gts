@@ -5,6 +5,7 @@ import {
   CardDef,
   Component,
   contains,
+  CSSField,
   field,
   FieldDef,
 } from '@cardstack/base/card-api';
@@ -301,6 +302,31 @@ module('Integration | markdown-fallback', function (hooks) {
     assert.false(
       md.includes('color: red'),
       `CSS rules should be stripped from markdown: ${md}`,
+    );
+  });
+
+  test('default fallback leaves tooltip text out of markdown output', async function (assert) {
+    class ThemedCard extends CardDef {
+      @field styles = contains(CSSField);
+      static isolated = class extends Component<typeof this> {
+        <template><@fields.styles /></template>
+      };
+    }
+
+    let card = new ThemedCard({ styles: '.page { color: red; }' });
+    await renderAndConvert(loader, card);
+    assert
+      .dom('[data-markdown-fallback-source] [role="tooltip"]')
+      .hasText('Copy to clipboard');
+
+    let md = readMarkdownOutput();
+    assert.true(
+      md.includes('.page { color: red; }'),
+      `expected the field's value in: ${md}`,
+    );
+    assert.false(
+      md.includes('Copy to clipboard'),
+      `the copy button's tooltip should be left out of markdown: ${md}`,
     );
   });
 
