@@ -100,10 +100,13 @@ export class Checkbox extends Component<CheckboxSignature> {
     <style scoped>
       @layer PretComponent {
         /* --pretui-checkbox-gap and --pretui-checkbox-align let a caller
-           lay out a row whose label runs to several lines */
+           lay out a row whose label runs to several lines, and
+           --pretui-checkbox-justify places the box in a wider row, such as
+           centered in a table cell */
         .pretui-choice {
           display: flex;
           align-items: var(--pretui-checkbox-align, center);
+          justify-content: var(--pretui-checkbox-justify, normal);
           gap: var(--pretui-checkbox-gap, 0.5rem);
           font-size: var(--text-ui-md, var(--boxel-font-size-xs));
           cursor: pointer;
