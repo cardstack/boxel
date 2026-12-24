@@ -90,6 +90,15 @@ function moduleIR(
     contentHash: computeContentHash(source),
     imports: rest.imports ?? [],
     exports: rest.exports ?? [],
+    // What each import and re-export names, for a module with no template.
+    loads: rest.loads ?? [
+      ...new Set([
+        ...(rest.imports ?? []).map(({ specifier }) => specifier),
+        ...(rest.exports ?? []).flatMap((entry) =>
+          'from' in entry ? [entry.from.specifier] : [],
+        ),
+      ]),
+    ],
     classes: rest.classes ?? [],
     helpers: rest.helpers ?? [],
     icons: rest.icons ?? {},
@@ -290,6 +299,16 @@ const tests = Object.freeze({
           { local: 'netOf', specifier: './money', imported: 'netOf' },
         ],
         exports: [{ exported: 'Invoice', local: 'Invoice' }],
+        loads: [
+          CARD_API,
+          '@cardstack/base/number',
+          '@cardstack/bxl',
+          './customer',
+          './money',
+          '@ember/component',
+          '@ember/template-factory',
+          '@ember/component/template-only',
+        ],
         classes: [
           cls(
             {
@@ -1011,6 +1030,23 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
         `const Label = <template>label</template>;\nexport default Label;\n`,
       );
       assert.deepEqual(ir.exports, [{ exported: 'default', local: 'Label' }]);
+    },
+
+  'lists the template-only component module as a load only for a template in expression position':
+    async (assert) => {
+      let inClass = `export class Card { <template>hi</template> }\n`;
+      let compiled = ['@ember/component', '@ember/template-factory'];
+      let ir = await parseModuleIR('https://realm/in-class.gts', inClass);
+      assert.deepEqual(ir.loads, compiled);
+
+      ir = await parseModuleIR(
+        'https://realm/both.gts',
+        `const Label = <template>label</template>;\n${inClass}`,
+      );
+      assert.deepEqual(ir.loads, [
+        ...compiled,
+        '@ember/component/template-only',
+      ]);
     },
 
   'marks a class expression binding as class-factory': async (assert) => {
