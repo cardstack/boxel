@@ -2,7 +2,7 @@
 //
 //   pnpm harness [--scenario a,b] [--client claude,codex] [--arm bare,skills]
 //                [--claude-model m] [--codex-model m] [--repeat n]
-//                [--timeout seconds]
+//                [--timeout seconds] [--keep]
 //   pnpm harness list      the scenarios
 //   pnpm harness release   resume the stack's workers after a killed run
 
@@ -41,6 +41,7 @@ interface Options {
   models: Record<ClientName, string>;
   repeat: number;
   timeoutMs: number;
+  keep: boolean;
 }
 
 function parseArgs(argv: string[]): Options {
@@ -52,6 +53,7 @@ function parseArgs(argv: string[]): Options {
     models: { ...DEFAULT_MODELS },
     repeat: 1,
     timeoutMs: 600_000,
+    keep: false,
   };
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i];
@@ -77,6 +79,8 @@ function parseArgs(argv: string[]): Options {
       options.models.codex = value();
     } else if (arg === '--repeat') {
       options.repeat = positive(value(), arg);
+    } else if (arg === '--keep') {
+      options.keep = true;
     } else if (arg === '--timeout') {
       options.timeoutMs = positive(value(), arg) * 1000;
     } else {
@@ -174,6 +178,7 @@ async function main() {
     resultsDir,
     models: options.models,
     timeoutMs: options.timeoutMs,
+    keep: options.keep,
     judge: claudeJudge(JUDGE_MODEL),
     activeHolds,
   };

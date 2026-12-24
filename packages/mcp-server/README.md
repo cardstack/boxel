@@ -339,13 +339,15 @@ pnpm harness --client claude,codex --arm bare,skills --repeat 3
 ```
 
 Other flags: `--claude-model` (default `claude-haiku-5-5`), `--codex-model`
-(default `gpt-6-luna`), and `--timeout` in seconds per session. Each run
+(default `gpt-6-luna`), `--timeout` in seconds per session, and `--keep`,
+which leaves each run's workspace in place so its cards can be opened after. Each run
 signs in as the stack's test user, creates the workspace and lists it on the
 user's workspace list, and writes a one-hour grant and token for client
 `boxel-harness` straight into the database. The client reaches `/mcp` through
 a proxy on `127.0.0.1` that adds the token, so no client config holds it. The
-grant is removed and the workspace deleted when the run ends. Results, with each
-transcript and the realm server's tool-call lines, go in
+grant is removed, and the workspace deleted unless `--keep`, when the run ends. Results, with each
+transcript (raw, and readable as `transcript.md`) and the realm server's
+tool-call lines, go in
 `harness/results/<time>/`, beside a `summary.md` table.
 
 ### Arms

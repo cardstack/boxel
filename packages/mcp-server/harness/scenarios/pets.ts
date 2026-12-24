@@ -6,6 +6,7 @@ import type { Finding, RunEvidence } from '../types.ts';
 
 export const PET_MODULE = `import {
   CardDef,
+  Component,
   FieldDef,
   field,
   contains,
@@ -19,6 +20,10 @@ export class Visit extends FieldDef {
   static displayName = 'Visit';
   @field date = contains(DateField);
   @field reason = contains(StringField);
+
+  static embedded = class Embedded extends Component<typeof this> {
+    <template><@fields.date /> · <@fields.reason /></template>
+  };
 }
 
 export class Pet extends CardDef {

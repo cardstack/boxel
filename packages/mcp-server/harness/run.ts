@@ -17,6 +17,7 @@ import {
 } from './faults/hold-indexing.ts';
 import { startProxy } from './faults/proxy.ts';
 import { grade, type Judge } from './grade.ts';
+import { formatTranscript } from './report.ts';
 import { runSession } from './session.ts';
 import {
   endGrant,
@@ -47,6 +48,8 @@ export interface RunContext {
   resultsDir: string;
   models: Record<ClientName, string>;
   timeoutMs: number;
+  // Leave each run's workspace in place and listed, to open its cards after.
+  keep: boolean;
   judge?: Judge;
   // Holds in force, so the CLI can resume them if it is interrupted.
   activeHolds: Set<IndexingHold>;
@@ -199,6 +202,10 @@ export async function runScenario(
     }
     writeFileSync(join(dir, 'lines.json'), JSON.stringify(lines, null, 2));
     writeFileSync(
+      join(dir, 'transcript.md'),
+      formatTranscript(scenario.prompt, session.transcript, realmUrl),
+    );
+    writeFileSync(
       join(dir, 'snapshot.json'),
       JSON.stringify({ before, after: snapshot }, null, 2),
     );
@@ -219,13 +226,17 @@ export async function runScenario(
     if (grantId) {
       await endGrant(db, grantId);
     }
-    await stack.forgetWorkspace(realmUrl);
-    // A workspace left behind is only clutter, so a failed delete is said,
-    // not thrown.
-    await stack.deleteWorkspace(realmUrl).catch((error: unknown) => {
-      console.error(
-        `[harness] couldn't delete ${realmUrl}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+    if (context.keep) {
+      console.error(`[harness] kept ${realmUrl}`);
+    } else {
+      await stack.forgetWorkspace(realmUrl);
+      // A workspace left behind is only clutter, so a failed delete is said,
+      // not thrown.
+      await stack.deleteWorkspace(realmUrl).catch((error: unknown) => {
+        console.error(
+          `[harness] couldn't delete ${realmUrl}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }
   }
 }
