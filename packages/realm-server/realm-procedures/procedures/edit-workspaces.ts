@@ -10,8 +10,9 @@
 // nothing, so a realm the caller can't open may be on it.
 //
 // The procedure admits nobody itself: the realm server's Clear does, at
-// `write`, as the descriptor below asks (`clear.ts`), so an OAuth token whose
-// scopes only read is refused there, before the work runs.
+// `write`, as the descriptor below asks (`clear.ts`). Over HTTP the Boxel API
+// route map refuses an OAuth token whose scopes only read before Clear sees
+// it; Clear's ceiling refuses one from a caller that skips the route map.
 
 import * as Sentry from '@sentry/node';
 import { logger } from '@cardstack/runtime-common';
