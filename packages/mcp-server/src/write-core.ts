@@ -88,8 +88,10 @@ export interface WriteRequest {
   ): Promise<
     Outcome<SavedFile[] | SaveAnswer> | { nothingWritten: RealmRefusal }
   >;
-  // What the tool adds to a saved write's answer, if anything.
-  extra?: AnswerExtra;
+  // What the tool adds to a saved write's answer, if anything, read once the
+  // write's check has ended, so a tool can learn it from the realm while the
+  // check runs. It never throws.
+  extra?(): Promise<AnswerExtra | undefined>;
   // What the model is told when the save's outcome isn't known, in place of
   // `UNKNOWN_NEXT`, read once the save has ended, for a tool whose save may
   // land somewhere reading the target won't find.
@@ -110,11 +112,13 @@ export interface SaveAnswer {
 
 // Fields a tool adds to a saved write's answer, placed before the check's
 // findings: `fields`, or, where they and every finding don't fit the size
-// limit together, the list `ifTooLarge.list` of `ifTooLarge.items`, with
-// `ifTooLarge.next` added to what the model is told. That list keeps as many
-// of its first items as fit beside every finding, and says how many it has
-// in all, as `<list>Count`, when it is cut, so the saved write always
-// answers. The findings come first, since the model can read the rest back.
+// limit together, the list `ifTooLarge.list` with `ifTooLarge.next` added to
+// what the model is told. That list keeps as many of its first items in full
+// (as `fields` holds them) as fit, and the rest in their short form
+// (`ifTooLarge.items`, one for each); where even the short forms don't all
+// fit, it keeps as many of its first short forms as fit, and says how many
+// it has in all, as `<list>Count`, so the saved write always answers. The
+// findings come first, since the model can read the rest back.
 export interface AnswerExtra {
   fields: Record<string, unknown>;
   ifTooLarge: { list: string; items: readonly unknown[]; next: string };
@@ -310,16 +314,27 @@ export async function saveThenCheck<C extends McpCaller>(
     report.truncated = true;
   }
   let bounded = boundedSaved(saved, base, limits.resultBytes, report);
+  let extra = await request.extra?.();
   let answer: Record<string, unknown> = {
     ...bounded,
     ...base,
-    ...request.extra?.fields,
+    ...extra?.fields,
   };
   if (
-    request.extra &&
+    extra &&
     jsonBytes({ ...answer, ...(errors ? { errors } : {}) }) > limits.resultBytes
   ) {
-    let { list, items, next } = request.extra.ifTooLarge;
+    let { list, items, next } = extra.ifTooLarge;
+    let full = extra.fields[list] as readonly unknown[];
+    let fits = (candidate: Record<string, unknown>) =>
+      jsonBytes({ ...candidate, ...(errors ? { errors } : {}) }) <=
+      limits.resultBytes;
+    let withFull = (count: number) => ({
+      ...bounded,
+      ...base,
+      next: base.next + next,
+      [list]: [...full.slice(0, count), ...items.slice(count)],
+    });
     let withItems = (count: number) => ({
       ...bounded,
       ...base,
@@ -327,16 +342,17 @@ export async function saveThenCheck<C extends McpCaller>(
       [list]: items.slice(0, count),
       ...(count < items.length ? { [`${list}Count`]: items.length } : {}),
     });
-    let count = longestFitting(
-      items.length,
-      (count) =>
-        jsonBytes({ ...withItems(count), ...(errors ? { errors } : {}) }) <=
-        limits.resultBytes,
-    );
-    if (count < items.length) {
+    if (fits(withFull(0))) {
+      answer = withFull(
+        longestFitting(items.length, (count) => fits(withFull(count))),
+      );
+    } else {
+      let count = longestFitting(items.length, (count) =>
+        fits(withItems(count)),
+      );
       report.truncated = true;
+      answer = withItems(count);
     }
-    answer = withItems(count);
   }
   return errors
     ? boundedResult({ ...answer, errors }, 'errors', report, limits)

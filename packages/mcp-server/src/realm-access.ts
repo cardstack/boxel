@@ -250,9 +250,17 @@ export interface SourceFile {
   size?: number;
 }
 
-// Directory `GET`, by the directory's URL (ending in `/`).
+// Directory `GET`, by the directory's URL (ending in `/`). `page` answers
+// `size` entries of the sorted listing from entry `number * size`, and the
+// answer's `meta.total` counts the whole listing. `omitDates` leaves out each
+// file's dates. `omitNames` leaves out the entries of those names, a file's
+// or a folder's (without its trailing `/`), before the listing is counted
+// and paged.
 export interface ListDirectoryInput {
   url: string;
+  page?: { number: number; size: number };
+  omitDates?: boolean;
+  omitNames?: readonly string[];
 }
 
 // `GET <realm>/_definition`: a card, field or file type's definition, by its

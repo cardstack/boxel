@@ -117,10 +117,15 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   in any file refuse the call as one `lint-errors` naming them all, with
   nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
   a caller the realm won't lint for `lint-unavailable-for-access`. Each file
-  is written as autofix left it. Files
-  autofix changed come back in `fixed`, with their content where it fits the
-  size limit, and otherwise as paths, cut to the limit with `fixedCount`
-  where even those don't fit. A path that holds other content is refused
+  is written as autofix left it. After the save, each `.json` is read back
+  while the write is checked, since the realm stores a card document as it
+  formats it, and each file autofix changed, for its version. Files saved
+  with other text than was sent (autofix changed them, or the realm formatted
+  them) come back in `fixed` with their content and `etag`, which
+  `boxel_edit_file` takes, as many in full as fit the size limit and the rest
+  as paths, cut to the limit with `fixedCount` where even those don't fit.
+  A `.json` whose read failed is listed by path, as is one too long for a
+  read to take whole. A path that holds other content is refused
   `already-exists`, pointing to `boxel_edit_file`, so a retry is safe.
 - `boxel_upload_file` (`boxel:write`): stores one file at a path, from
   base64 (up to 2 MiB), a public https URL (up to 10 MiB, or the realm's
