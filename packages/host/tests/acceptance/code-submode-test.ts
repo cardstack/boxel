@@ -61,6 +61,7 @@ import {
   removeSpecSelection,
   setPlaygroundSelections,
 } from '../helpers/playground';
+import { setRecentFiles } from '../helpers/recent-files-cards';
 import { setupApplicationTest } from '../helpers/setup';
 
 const indexCardSource = `
@@ -2985,7 +2986,7 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click('[data-test-edit-template-button]');
 
       // Verify that the code path was updated to the template file
-      await waitFor('[data-test-card-url-bar-input]');
+      await waitFor('[data-test-in-this-file-selector]');
       assert
         .dom('[data-test-card-url-bar-input]')
         .hasValue(`${testRealmURL}person.gts`);
@@ -3011,13 +3012,63 @@ module('Acceptance | code submode tests', function (_hooks) {
       await waitFor('[data-test-card-resource-loaded]');
       await click('[data-test-edit-template-button]');
 
-      await waitFor('[data-test-card-url-bar-input]');
+      await waitFor('[data-test-in-this-file-selector]');
       assert
         .dom('[data-test-card-url-bar-input]')
         .hasValue(
           baseRRI('spec.gts'),
           "the base realm's spec source opened, shown in its prefix form",
         );
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Spec',
+        "the card's class is selected in the base realm's module",
+      );
+    });
+
+    test("Edit Template selects the card's class in a module that declares several things", async function (assert) {
+      await realm.write(
+        'Employee/maya.json',
+        JSON.stringify({
+          data: {
+            attributes: { firstName: 'Maya', department: 'Design' },
+            meta: {
+              adoptsFrom: {
+                module: `${testRealmURL}employee`,
+                name: 'Employee',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      // The module was last left with the cursor inside `isHourly`, its last
+      // declaration, and the selection belongs to another module.
+      setRecentFiles([[testRealmURL, 'employee.gts', { line: 35, column: 5 }]]);
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Employee/maya.json`,
+        codeSelection: 'Pet',
+      });
+
+      await waitFor('[data-test-card-resource-loaded]');
+      await click('[data-test-edit-template-button]');
+      await waitFor(
+        '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+      );
+
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(`${testRealmURL}employee.gts`);
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Employee',
+      );
+      assert
+        .dom(
+          '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+        )
+        .hasText('Employee card def');
     });
   });
 });
