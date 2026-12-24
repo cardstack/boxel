@@ -649,6 +649,15 @@ export default class HostModeService extends Service {
         }
       }
     }
+    // A page that simulates host mode keeps simulating it on a target of its
+    // own origin: without `?hostModeOrigin=` the app there is operator mode.
+    if (
+      this.simulatingHostMode &&
+      url.origin === window.location.origin &&
+      !url.searchParams.has('hostModeOrigin')
+    ) {
+      url.searchParams.set('hostModeOrigin', this.hostModeOrigin ?? '');
+    }
     window.location.replace(url.href);
   }
 
