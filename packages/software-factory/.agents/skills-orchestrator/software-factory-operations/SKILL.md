@@ -157,9 +157,10 @@ an import path; the `imports` validation step fails phantom ones.
   then fix once with `Edit`.
 - **Definition warnings are yours to fix, though lint passes with them.** A
   `@cardstack/boxel/definition-syntax` warning means the realm server can't
-  read that card or field definition without running it. The card still works,
-  but the server has to index it in a browser, which is slow, and a later
-  rollout stage will reject the form. `run_lint` returns these with
+  read that card or field definition without running it. Most such cards still
+  work, but the server has to index them in a browser, which is slow, and a
+  later rollout stage will reject the form. A mistake inside a BXL formula gets
+  one too, and can stop the module from loading. `run_lint` returns these with
   `severity: "warning"` and `status: "passed"`, and validation feedback lists
   them. For each one in code you added or changed:
   - Make the change the message names. It ends with a reason code and a link,

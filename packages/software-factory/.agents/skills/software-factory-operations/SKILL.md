@@ -272,8 +272,9 @@ Pass `--json` for a structured result you can pipe through `jq`.
 **Card definition warnings.** Lint can pass, with exit code 0, and still
 print warnings from `@cardstack/boxel/definition-syntax`. Each one means the
 realm server can't read that card or field definition without running it.
-The card works, but it is indexed in a browser, which is slow, and a later
-rollout stage will reject the form.
+Most such cards still work, but they are indexed in a browser, which is
+slow, and a later rollout stage will reject the form. A mistake inside a BXL
+formula gets one too, and can stop the module from loading.
 
 - Fix each one in code you added or changed before you mark the Issue done.
   The message says what to change and ends with a reason code and a link to the

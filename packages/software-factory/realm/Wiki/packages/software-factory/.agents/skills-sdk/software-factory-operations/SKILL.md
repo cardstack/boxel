@@ -225,9 +225,10 @@ column, message, severity }`. Without `path`, lints every `.gts` /
   right after writing or editing a single file.
   A `passed` result can still hold violations with `severity: "warning"`.
   One from `@cardstack/boxel/definition-syntax` means the realm server can't
-  read that card or field definition without running it: the card works, but
-  it is indexed in a browser, which is slow, and a later rollout stage will
-  reject the form. Fix each one in code you added or changed before
+  read that card or field definition without running it. Most such cards still
+  work, but they are indexed in a browser, which is slow, and a later rollout
+  stage will reject the form. A mistake inside a BXL formula gets one too, and
+  can stop the module from loading. Fix each one in code you added or changed before
   `signal_done`, since a warning alone never brings you another turn. The
   message says what to change and ends with a reason code and a link to its
   entry. Its line is from the file as lint formats it, so in an unformatted

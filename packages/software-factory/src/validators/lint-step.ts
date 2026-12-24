@@ -328,7 +328,7 @@ function definitionWarningLines({ warnings = [] }: ValidationStepResult) {
   let unlisted = warnings.slice(MAX_DEFINITION_WARNINGS);
   return [
     '',
-    `${warnings.length} card definition warning(s) from ${DEFINITION_SYNTAX_RULE}. They don't fail validation: the card works, but the realm server can't read its definition without running it. Fix the ones in code you added or changed and leave the rest alone:`,
+    `${warnings.length} card definition warning(s) from ${DEFINITION_SYNTAX_RULE}. They don't fail validation, but the realm server can't read these definitions without running them. Fix the ones in code you added or changed and leave the rest alone:`,
     ...listed.map((w) => `  ${w.message}`),
     ...(unlisted.length > 0
       ? [
