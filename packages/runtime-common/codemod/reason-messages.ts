@@ -123,7 +123,7 @@ const TRANSLATOR_MESSAGES: Record<
   'helper-name-conflict':
     'This code uses two functions of the same name from different modules, and a formula takes one helper for each name. Rename one of them.',
   'nullable-argument':
-    'This code passes a value that may be empty where JavaScript treats null and undefined differently, and a formula has only null. Give the value a fallback, as in `value ?? 0`.',
+    "This code passes a value that may be empty where JavaScript treats null and undefined differently, and a formula has only null. If the code can treat the two alike, give the value the parameter's own default as a fallback, as in `padStart(5, fill ?? ' ')`.",
   'parameter-default':
     "This function has a parameter whose default isn't a plain value. Apply the default inside the function with `??`.",
   'unsupported-builtin':
@@ -147,7 +147,7 @@ const TRANSLATOR_MESSAGES: Record<
   'equality-without-literal':
     'This code compares two values that may be objects, and JavaScript asks whether they are the same object. In a BXL formula, compare something that identifies each one, such as its `id`.',
   'strict-nullish-equality':
-    'This code tells null from undefined, and a formula has only null. Compare with `== null`.',
+    "This code tells null from undefined, and a formula has only null. If the code doesn't need to tell a stored null from an unset field, compare with `== null`. If it does, store what tells them apart in a field of its own, and read that.",
   'unsupported-operator':
     "This code uses a JavaScript operator the codemod can't translate. Write the value as a BXL formula.",
   'new-expression':
@@ -159,7 +159,7 @@ const TRANSLATOR_MESSAGES: Record<
   'reduce-without-initial-value':
     'This code calls `reduce` with no starting value, which fails on an empty list. Pass one, as in `reduce((sum, n) => sum + n, 0)`.',
   'nullable-separator':
-    "This code joins a list with a separator that may be empty. Give it a fallback, as in `join(separator ?? ', ')`.",
+    "This code joins a list with a separator that may be empty. JavaScript joins with a comma when it is undefined, and with the text `null` when it is null. If the code can treat the two alike, give it a fallback, as in `join(separator ?? ',')`.",
   mutation:
     "This code changes a variable, a property or a list in a way the codemod can't translate. A formula can't change a value: build the new one with `map` or `reduce`.",
   loop: "This code has a loop the codemod can't translate. Go over the list in a BXL formula with `map`, `select` or `reduce`.",
