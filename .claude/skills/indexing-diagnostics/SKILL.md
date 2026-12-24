@@ -2380,7 +2380,7 @@ A rising lag with flat render times (Σ `prerendered_html.diagnostics.totalElaps
 
 **Applies to:** stage 1 (shadow) of the indexing speedup. The Node definition builder keys its `modules` entries by it. The Node indexer will key its index rows by it once it lands.
 
-**What it is.** `indexer_version` is a 16-hex-character content hash of the code that shapes what the Node indexer writes. It covers every file under the paths in `INDEXER_VERSION_INPUTS` (`packages/runtime-common/indexer-version.ts`: today `packages/bxl/src`, the Module IR parser in `packages/runtime-common/module-ir`, the definition resolver in `packages/runtime-common/definition-resolver`, the platform's icon modules in `packages/boxel-icons/src/icons` and `packages/boxel-ui/src/icons`, whose markup resolved definitions hold, the code that shapes a Node entry in `packages/runtime-common/node-definitions/build-entry.ts`, the Node indexer in `packages/runtime-common/node-indexer` with the serializers it runs, and operation lowering with the files it takes its rules from), by repo-relative path and contents, plus the pnpm store entries (version, peers, patch) of the npm packages in `INDEXER_VERSION_PACKAGES` (today what bxl, the parser and the serializers import, such as `jstat`, `@babel/parser`, `ember-source` and `date-fns`) and what they depend on. A realm-server test (`indexer-version-test.ts`) fails when a file under an input imports code outside the inputs or a package not on that list, so the hash can't silently miss code the indexer runs. Operation lowering is the exception: its files are hashed (`INDEXER_VERSION_OPERATION_LOWERING`), but some of what they import isn't, and `INDEXER_VERSION_UNHASHED_IMPORTS` lists it. Nobody bumps it by hand. A deploy changes it only when one of those inputs changed; a deploy that touched none of them keeps it, so the entries keyed by it stay valid. A release of `@cardstack/bxl` that only bumps its `package.json` version doesn't change it.
+**What it is.** `indexer_version` is a 16-hex-character content hash of the code that shapes what the Node indexer writes. It covers every file under the paths in `INDEXER_VERSION_INPUTS` (`packages/runtime-common/indexer-version.ts`: today `packages/bxl/src`, the Module IR parser in `packages/runtime-common/module-ir`, the definition resolver in `packages/runtime-common/definition-resolver`, the `computeVia` translator in `packages/runtime-common/translator`, the platform's icon modules in `packages/boxel-icons/src/icons` and `packages/boxel-ui/src/icons`, whose markup resolved definitions hold, the code that shapes a Node entry in `packages/runtime-common/node-definitions/build-entry.ts`, the Node indexer in `packages/runtime-common/node-indexer` with the serializers it runs, and operation lowering with the files it takes its rules from), by repo-relative path and contents, plus the pnpm store entries (version, peers, patch) of the npm packages in `INDEXER_VERSION_PACKAGES` (today what bxl, the parser and the serializers import, such as `jstat`, `@babel/parser`, `ember-source` and `date-fns`) and what they depend on. A realm-server test (`indexer-version-test.ts`) fails when a file under an input imports code outside the inputs or a package not on that list, so the hash can't silently miss code the indexer runs. Operation lowering is the exception: its files are hashed (`INDEXER_VERSION_OPERATION_LOWERING`), but some of what they import isn't, and `INDEXER_VERSION_UNHASHED_IMPORTS` lists it. Nobody bumps it by hand. A deploy changes it only when one of those inputs changed; a deploy that touched none of them keeps it, so the entries keyed by it stay valid. A release of `@cardstack/bxl` that only bumps its `package.json` version doesn't change it.
 
 **Where it is stored.**
 
@@ -2401,7 +2401,7 @@ ORDER BY builder, entries DESC;
 
 **When they are written.** A `shadow_index` job builds one for each module among the URLs its index pass indexed, and for each module of another realm those reach, stored under that realm's key. This needs `SHADOW_DEFINITIONS=true` on the shadow-index worker, besides what the shadow itself needs (`SHADOW_INDEX=true` and `--shadowIndexCount`; see `node-index-diagnosis`). It is off by default, and read when the worker starts. An entry already in place is used as it is, unless it was built before the index pass the job follows committed. A module that imports an edited one is not among the pass's URLs, so it loses its entry and gets a new one when a job next reaches it.
 
-**What a row holds.** `definitions` has the shape of a tab entry's, and each definition adds `extends`, `icon`, `route` and `translation` (`authored`, or `rejected` with reason codes). `deps` names the modules its definitions reach through `extends`, field types and operations, so it is shorter than a tab entry's, which names every module the import graph loads. A platform icon's module is not among them: no realm serves it, and `indexer_version` covers its source. `diagnostics` is null: no render ran.
+**What a row holds.** `definitions` has the shape of a tab entry's, and each definition adds `extends`, `icon`, `route` and `translation`: `authored`; `translated`, with the `fields` whose JavaScript `computeVia` the resolver turned into BXL; or `rejected`, with reason codes. A computed field's formula is in its `fieldDefs` entry, as `computed.source`. For a translated field that is the formula the codemod would write into the module. `deps` names the modules its definitions reach through `extends`, field types, operations and the helpers their computed fields call, JavaScript functions included, so it is shorter than a tab entry's, which names every module the import graph loads. A platform icon's module is not among them: no realm serves it, and `indexer_version` covers its source. `diagnostics` is null: no render ran.
 
 **What removes them.** Whatever removes tab entries, with one exception:
 
@@ -2437,6 +2437,13 @@ JOIN modules t ON t.url = n.url AND t.builder = 'tab' AND t.error_doc IS NULL
 WHERE n.builder = 'node' AND n.error_doc IS NOT NULL
   AND n.resolved_realm_url = '<realmURL>';
 
+-- Definitions by how their computed fields got their formulas.
+SELECT entry->'definition'->'translation'->>'status' AS status, count(*)
+FROM modules, jsonb_each(definitions) AS d(key, entry)
+WHERE builder = 'node' AND resolved_realm_url = '<realmURL>'
+  AND entry->>'type' = 'definition'
+GROUP BY 1 ORDER BY 2 DESC;
+
 -- Definitions the resolver rejected, by reason code.
 SELECT reason->>'code' AS code, count(*)
 FROM modules, jsonb_each(definitions) AS d(key, entry),
@@ -2445,6 +2452,8 @@ WHERE builder = 'node' AND resolved_realm_url = '<realmURL>'
   AND entry->'definition'->'translation'->>'status' = 'rejected'
 GROUP BY 1 ORDER BY 2 DESC;
 ```
+
+**Reading a reject reason.** A JavaScript `computeVia` never gives `js-compute`, which only lint reports: it is translated, or rejected with the translator's codes, which the `bxl-engine` skill's `references/translator-reasons.md` explains. Every other code has an entry in `docs/card-definition-syntax.md`. `field` is the definition's field that leads to the reason, and `module` and `span` are where it sits, which for a function the body calls is that function's module.
 
 **Reading an error.** `406` means the module, or one it imports, doesn't parse. `404` means an import doesn't exist, or is in a realm the importing realm's owner may not read; the message names it. `500` most often means a module doesn't export the name asked of it, or a definition's icon isn't one the platform has. A source read that got no answer, or an answer other than the file or a 404, stores no row: the job tries the module once more at its end, then counts it in `definitionsFailed`. An error row is rebuilt by the first job that reaches the module after it expires.
 

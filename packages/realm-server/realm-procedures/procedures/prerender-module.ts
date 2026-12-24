@@ -4,14 +4,19 @@
 // call alike: load one module in a warm tab of its realm, as the caller, and
 // answer whether it evaluates, with the definitions it exports or the error.
 //
-// The tab reads the realm under a session minted for the caller with what
-// Clear found they may do there, so the module, which the caller chose, runs
-// with all of it. Code the caller chose may run in a render only under a tab
-// token, which holds it to an OAuth grant (ADR 021 §1.5), and this path has
-// none: the descriptor's posture (`rendersCallersCode`) has Clear refuse every
-// credential with a ceiling, so an OAuth caller never gets here.
+// A caller with their own session gets a tab that reads the realm under a
+// session minted for them with what Clear found they may do there, so the
+// module, which the caller chose, runs with all of it. Code the caller chose
+// may run in a render only under a tab token, which holds it to an OAuth grant
+// (ADR 021 §1.5), so an OAuth caller's tab holds read-only `module-check` tab
+// tokens minted from its grant instead, for every realm the render may reach.
+// The descriptor's posture (`rendersCallersCode: 'under-tab-tokens'`) has
+// Clear refuse every other credential with a ceiling.
 
-import type { ModuleRenderResponse } from '@cardstack/runtime-common';
+import {
+  fetchRenderPermissions,
+  type ModuleRenderResponse,
+} from '@cardstack/runtime-common';
 import {
   defineProcedure,
   ProcedureFailure,
@@ -26,6 +31,7 @@ import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 import {
   prerenderTabArgs,
+  type MintTabSessions,
   type PrerenderTabInput,
   type PrerenderTabReads,
 } from './prerender-tab.ts';
@@ -34,13 +40,22 @@ import {
 export type PrerenderModuleInput = PrerenderTabInput;
 
 // What the procedure reads: the prerenderer (unset, the server has no
-// prerender proxy), and what the tab's arguments read.
-type Reads = Pick<RealmServerDeps, 'prerenderer'> & PrerenderTabReads;
+// prerender proxy), what the tab's arguments read, and for an OAuth caller's
+// tab tokens, the realms the render may reach and the OAuth resource the
+// caller was admitted through.
+type Reads = Pick<
+  RealmServerDeps,
+  'prerenderer' | 'createOAuthTabAuth' | 'matrixServerName'
+> &
+  PrerenderTabReads &
+  Partial<Pick<RealmServerDeps, 'oauthResource'>>;
 
-// One realm, read by anyone it lets read, but never with a credential that
-// has a ceiling. The refusal for a caller the realm doesn't let read keeps
-// the route's wording. A call through `/mcp` takes from the prerender pool's
-// `prerender-module` bucket too; the route's Limits step holds no bucket.
+// One realm, read by anyone it lets read. An OAuth access token's caller is
+// let through, to render under tab tokens; every other credential with a
+// ceiling is refused. The refusal for a caller the realm doesn't let read
+// keeps the route's wording. A call through `/mcp` takes from the prerender
+// pool's `prerender-module` bucket too; the route's Limits step holds no
+// bucket.
 export const prerenderModuleDescriptor: ServerDescriptor<'user'> = {
   name: 'prerenderModule',
   level: 'read',
@@ -48,7 +63,7 @@ export const prerenderModuleDescriptor: ServerDescriptor<'user'> = {
   limits: { bucket: 'prerender-module' },
   posture: {
     callers: 'user',
-    rendersCallersCode: true,
+    rendersCallersCode: 'under-tab-tokens',
     messages: {
       forbidden: (user, realm) =>
         `${user} does not have permissions in ${realm}`,
@@ -102,6 +117,9 @@ async function prerenderModuleRun(
     input,
     clearance,
     reads,
+    clearance.requester.oauth
+      ? oauthTabSessions(clearance.requester, reads)
+      : undefined,
   );
   if (isRefusal(args)) {
     return args;
@@ -110,4 +128,38 @@ async function prerenderModuleRun(
   // throw. What throws here is the prerenderer or the database failing, which
   // the caller's transport answers and reports as the procedure's failure.
   return await prerenderer.prerenderModule(args);
+}
+
+// An OAuth caller's tab sessions: a read-only `module-check` tab token, bound
+// to the grant Clear admitted the caller with, for each realm the render may
+// reach (`fetchRenderPermissions`), the target realm carrying the actions
+// Clear found. The tokens name the OAuth resource the caller was admitted
+// through: `/mcp` for the connector. Clear lets an OAuth caller through only
+// with the grant it was built from.
+function oauthTabSessions(
+  requester: UserRequester,
+  { createOAuthTabAuth, dbAdapter, matrixServerName, oauthResource }: Reads,
+): MintTabSessions {
+  let { oauth } = requester;
+  if (!oauth?.grant) {
+    throw new Error(
+      'an OAuth caller reached the module check without the grant its requester was built from',
+    );
+  }
+  let grant = oauth.grant;
+  return async (realm, actions) =>
+    createOAuthTabAuth({
+      userId: requester.bearer,
+      permissions: await fetchRenderPermissions(
+        dbAdapter,
+        requester.bearer,
+        matrixServerName,
+        { realm, permissions: actions },
+      ),
+      grantId: grant.id,
+      resource: oauthResource?.id,
+      scopes: oauth.scopes,
+      purpose: 'module-check',
+      permissionCeiling: 'read',
+    });
 }

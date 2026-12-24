@@ -32,6 +32,7 @@ import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { TaskArgs } from '../tasks/index.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
 import { buildDefinitionEntry, findModuleSource } from './build-entry.ts';
 
 const log = logger('node-definitions');
@@ -163,13 +164,14 @@ export class RealmModules {
     });
   }
 
-  // The IR of a module that a build or a lint running as `userId` reaches. It is
-  // read as the owner of the realm that holds it, but only when `userId` may read
-  // that realm; otherwise it answers as if the module weren't there.
+  // The IR and source of a module that a build or a lint running as `userId`
+  // reaches. It is read as the owner of the realm that holds it, but only when
+  // `userId` may read that realm; otherwise it answers as if the module weren't
+  // there.
   async read(
     identifier: RealmResourceIdentifier,
     userId: string,
-  ): Promise<ModuleIR | 'missing' | 'non-realm'> {
+  ): Promise<ModuleSource | 'missing' | 'non-realm'> {
     let url = this.depFor(identifier);
     let realm = url && (await this.owningRealm(url));
     if (!url || !realm) {
@@ -181,7 +183,12 @@ export class RealmModules {
     let found = await findModuleSource(identifier, url, (file) =>
       this.#readFile(file, realm),
     );
-    return found ? await this.#parse(found.url, found.source) : 'missing';
+    return found
+      ? {
+          ir: await this.#parse(found.url, found.source),
+          source: found.source,
+        }
+      : 'missing';
   }
 
   async #mayRead(userId: string, realm: OwningRealm): Promise<boolean> {

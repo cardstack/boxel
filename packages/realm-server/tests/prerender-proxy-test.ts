@@ -28,6 +28,7 @@ import {
 import { jwtMiddleware } from '../middleware/index.ts';
 import { createJWT } from '../utils/jwt.ts';
 import { realmSecretSeed } from './helpers/index.ts';
+import { buildCreateOAuthTabAuth } from '../lib/oauth-tab-token.ts';
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { verifyJWT } from '../jwt.ts';
 
@@ -90,6 +91,7 @@ module(basename(import.meta.filename), function () {
         virtualNetwork: new VirtualNetwork(),
         prerenderer,
         createPrerenderAuth,
+        createOAuthTabAuth: buildCreateOAuthTabAuth(realmSecretSeed),
       };
     }
 

@@ -313,6 +313,50 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await rows('tab'), tabBefore, 'tab entries are unchanged');
   });
 
+  test('a JavaScript computed field is stored as its translation, and the module of a function it calls is a dep', async function (assert) {
+    let sources: Record<string, string> = {
+      [`${clinic}fees.ts`]: `
+        export const withFee = (amount: number) => amount + 5;
+      `,
+      [`${clinic}visit.gts`]: `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import NumberField from "@cardstack/base/number";
+        import { withFee } from "./fees";
+        export class Visit extends CardDef {
+          @field price = contains(NumberField);
+          @field total = contains(NumberField, {
+            computeVia: function (this: Visit) {
+              return withFee(this.price);
+            },
+          });
+        }
+      `,
+    };
+    onFetch = async (url) =>
+      sources[url]
+        ? new Response(sources[url], {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let built = await nodeDefinitions.build([`${clinic}visit.gts`]);
+    assert.strictEqual(built.errors, 0, 'no errors');
+
+    let row = await nodeRow(`${clinic}visit.gts`);
+    let visit = definitionIn(row, 'Visit')!.definition as ResolvedDefinition;
+    assert.deepEqual(visit.translation, {
+      status: 'translated',
+      fields: ['total'],
+    });
+    let { computed } = visit.fieldDefs[visit.fields.total];
+    assert.strictEqual(computed?.source, 'helper_withFee(.price)');
+    assert.deepEqual(computed?.reads, ['price']);
+    assert.deepEqual(Object.keys(visit.helpers), ['helper_withFee']);
+    assert.true(
+      row!.deps.includes(`${clinic}fees`),
+      'so an edit to the function rebuilds the entry',
+    );
+  });
+
   test('a module that does not parse, or imports one that does not exist, stores its error', async function (assert) {
     let built = await nodeDefinitions.build([
       `${clinic}unparsable.gts`,
