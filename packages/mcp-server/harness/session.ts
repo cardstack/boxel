@@ -8,7 +8,14 @@
 // which is how the harness's own tests run it with a stub.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ArmPlugin } from './arms.ts';
 import {
@@ -48,8 +55,6 @@ export async function runSession(
   options: SessionOptions,
 ): Promise<SessionResult> {
   let env = { ...(options.env ?? process.env) };
-  let work = join(options.dir, 'work');
-  mkdirSync(work, { recursive: true });
   let command: string;
   let args: string[];
   if (options.client === 'claude') {
@@ -76,12 +81,16 @@ export async function runSession(
     }
     args = codexArgs({ prompt: options.prompt, model: options.model });
   }
+  // The model works in an empty folder outside any repository: the run's
+  // folder sits inside this checkout, where Codex would load the repo's
+  // AGENTS.md into every session.
+  let work = mkdtempSync(join(tmpdir(), 'boxel-harness-'));
   let started = Date.now();
   let { stdout, stderr, timedOut } = await runCommand(command, args, {
     cwd: work,
     env,
     timeoutMs: options.timeoutMs,
-  });
+  }).finally(() => rmSync(work, { recursive: true, force: true }));
   writeFileSync(join(options.dir, 'transcript.jsonl'), stdout);
   writeFileSync(join(options.dir, 'stderr.txt'), stderr);
   let transcript =

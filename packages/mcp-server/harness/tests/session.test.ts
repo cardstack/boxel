@@ -70,7 +70,11 @@ test('a Claude session loads only the arm’s plugins and reaches /mcp through t
   assert.deepEqual(transcript.plugins, []);
 
   let [{ args, cwd }] = invocations();
-  assert.equal(cwd, join(dir, 'work'), 'runs in an empty folder of its own');
+  assert.ok(
+    !cwd.startsWith(dir),
+    'runs outside the run folder, which sits inside the repository',
+  );
+  assert.ok(!existsSync(cwd), 'its folder is removed after the run');
   let after = (flag: string) => args[args.indexOf(flag) + 1];
   assert.equal(after('--setting-sources'), '', 'no user settings');
   assert.ok(args.includes('--strict-mcp-config'));
