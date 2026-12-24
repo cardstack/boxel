@@ -285,14 +285,14 @@ module(basename(import.meta.filename), function () {
       "import { slug } from './text';",
       JS,
       `export class Other extends CardDef {
-  @field b = contains(StringField, { computeVia() { return this.x.trim() + Date.now(); } });
+  @field b = contains(StringField, { computeVia() { return this.x.notAMethod() + Date.now(); } });
   @field c = contains(StringField, { computeVia() { return this.n * 2; } });
   @field e = contains(StringField, { computeVia: function () { return slug(this.x); } });
   @field f = contains(StringField, { computeVia: slug });
 }
 `,
     );
-    let text = `export const slug = (s) => s.trim();`;
+    let text = `export const slug = (s) => s.notAMethod();`;
     let result = await convert(source, { './text': text });
     assert.strictEqual(
       result.source,
@@ -319,7 +319,7 @@ module(basename(import.meta.filename), function () {
         [
           'Other.b',
           'rejected',
-          'method-call: this.x.trim()',
+          'method-call: this.x.notAMethod()',
           'reads-clock: Date.now()',
         ],
         ['Other.f', 'rejected', 'not-a-function: slug'],
@@ -331,7 +331,7 @@ module(basename(import.meta.filename), function () {
         text.slice(span.start, span.end),
         at?.name,
       ]),
-      [['method-call', 's.trim()', 'slug']],
+      [['method-call', 's.notAMethod()', 'slug']],
       "a helper's reason points into the helper's module",
     );
   });

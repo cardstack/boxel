@@ -1266,6 +1266,7 @@ export class RenderRunner {
           expectedNonce: nonce,
           simulateTimeoutMs: renderOpts?.simulateTimeoutMs,
           timeoutMs: renderOpts?.timeoutMs,
+          renderStartedAt: renderStart,
           ...(captureSpec ? { captureSpec } : {}),
         };
         capture = await withTimeout(
@@ -2184,6 +2185,7 @@ export class RenderRunner {
           expectedNonce: nonce,
           simulateTimeoutMs: opts?.simulateTimeoutMs,
           timeoutMs: opts?.timeoutMs,
+          renderStartedAt: renderStart,
         };
         if (runHtmlSteps) {
           reproduceLog.debug(
@@ -2754,6 +2756,7 @@ export class RenderRunner {
             expectedNonce: nonce,
             simulateTimeoutMs: opts?.simulateTimeoutMs,
             timeoutMs: opts?.timeoutMs,
+            renderStartedAt: renderStart,
           };
 
           // The index visit's only page work for a file is its icon, which
