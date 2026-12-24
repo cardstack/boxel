@@ -48,6 +48,9 @@ export interface CheckedWrite {
   // The write's indexing went past what one report follows, so its `errors`
   // are those found in the part followed, and more may follow.
   complete?: false;
+  // How many of the write's errors are on files the caller may not read, and
+  // so are left out of `errors`.
+  withheld?: number;
 }
 
 // One module a deep check loaded, or didn't:
@@ -120,6 +123,16 @@ export const CHECK_NEXT: Record<NextKey, string> = {
 export const CHECK_NEXT_PARTIAL =
   ' Indexing went further than one check follows, so more errors may turn ' +
   'up when you check again.';
+
+// Added to `errors`' next when some errors are left out of what the caller
+// is shown.
+export const CHECK_NEXT_WITHHELD =
+  " Some errors aren't shown to you; tell the user how many (`withheld`).";
+
+// `errors`' next when every error is left out of what the caller is shown.
+export const CHECK_NEXT_ALL_WITHHELD =
+  "Saved, but indexing found errors that aren't shown to you; tell the " +
+  'user how many (`withheld`).';
 
 // The same, for several writes.
 export const CHECK_NEXT_MANY: Record<NextKey, string> = {
@@ -395,6 +408,8 @@ function combinedChecks(
       : worst;
   let partial =
     worst === 'errors' && worstWrites.some((write) => write.complete === false);
+  let withheld =
+    worst === 'errors' && worstWrites.some((write) => write.withheld);
   return {
     indexed: writes.every(
       (write) =>
@@ -404,8 +419,11 @@ function combinedChecks(
     checks: worst,
     ...(findings.length > 0 ? { errors: findings } : {}),
     next:
-      (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key] +
-      (partial ? CHECK_NEXT_PARTIAL : ''),
+      withheld && findings.length === 0
+        ? CHECK_NEXT_ALL_WITHHELD + (partial ? CHECK_NEXT_PARTIAL : '')
+        : (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key] +
+          (partial ? CHECK_NEXT_PARTIAL : '') +
+          (withheld ? CHECK_NEXT_WITHHELD : ''),
     writes,
   };
 }
@@ -453,6 +471,7 @@ interface WriteReport {
   failure?: unknown;
   complete?: unknown;
   indexedURLs?: unknown;
+  withheld?: unknown;
 }
 
 // The check of the write `writeId`, from the realm's report on it.
@@ -468,6 +487,9 @@ function checkOne(
         writeId,
         checks: 'errors',
         ...(report.complete === false ? { complete: false as const } : {}),
+        ...(typeof report.withheld === 'number' && report.withheld > 0
+          ? { withheld: report.withheld }
+          : {}),
       };
     case 'incomplete':
       return { writeId, checks: 'incomplete' };

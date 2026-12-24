@@ -19,11 +19,13 @@ import {
 } from '../src/realm-access.ts';
 import {
   CHECK_NEXT,
+  CHECK_NEXT_ALL_WITHHELD,
   CHECK_NEXT_MANY,
   CHECK_NEXT_PARTIAL,
   DEEP_NEXT_ERRORS,
   DEEP_NEXT_UNAVAILABLE,
   MAX_DEEP_MODULES,
+  CHECK_NEXT_WITHHELD,
   MAX_WRITE_WAIT_MS,
   WAIT_MARGIN_MS,
   checkWrites,
@@ -51,6 +53,7 @@ interface Written {
   failure?: string;
   complete?: false;
   indexedURLs?: string[];
+  withheld?: number;
 }
 
 function reportOn(
@@ -867,4 +870,32 @@ test('the tool answers deep when asked for it', async () => {
   assert.deepEqual(result.structuredContent?.deep, {
     modules: [{ module: person, status: 'ok' }],
   });
+});
+test('errors left out of what the caller is shown are counted, and the model is told to say so', async () => {
+  let card = finding(`${NOTES}Person/1.json`);
+  let result = await check(
+    {
+      w1: reportOn('errors', { data: [card], withheld: 2 }),
+      w2: reportOn('clean'),
+    },
+    ['w1', 'w2'],
+  );
+  assert.deepEqual(result, {
+    indexed: true,
+    checks: 'errors',
+    errors: [card],
+    next: CHECK_NEXT_MANY.errors + CHECK_NEXT_WITHHELD,
+    writes: [
+      { writeId: 'w1', checks: 'errors', withheld: 2 },
+      { writeId: 'w2', checks: 'ok' },
+    ],
+  });
+  let hidden = await check({ w1: reportOn('errors', { withheld: 1 }) }, ['w1']);
+  assert.equal(hidden.checks, 'errors', 'errors none of which are listed');
+  assert.equal(hidden.errors, undefined);
+  assert.equal(
+    hidden.next,
+    CHECK_NEXT_ALL_WITHHELD,
+    'the model is not told to re-read errors it was not shown',
+  );
 });
