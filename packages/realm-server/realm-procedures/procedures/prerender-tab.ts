@@ -7,6 +7,7 @@
 
 import {
   readRealmLoaderEpoch,
+  type RealmAction,
   type RenderRouteOptions,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
@@ -92,16 +93,25 @@ export interface PrerenderTabArgs {
   renderOptions: RenderRouteOptions;
 }
 
+// Mints the tab's sessions for the realm Clear admitted the call to, with
+// the actions Clear found the caller may take there.
+export type MintTabSessions = (
+  realm: string,
+  actions: RealmAction[],
+) => Promise<string>;
+
 // The prerenderer's arguments for the call Clear admitted, or the refusal for
 // a URL the call can't name. `procedure` names the caller in the error thrown
 // for a clearance of the wrong kind, a wiring fault; `allowed` is which of the
-// caller's render options it passes on.
+// caller's render options it passes on. The tab's sessions are one session for
+// the caller in the target realm, unless `mintSessions` mints others.
 export async function prerenderTabArgs(
   procedure: string,
   allowed: CallerOptions,
   { url, renderOptions }: PrerenderTabInput,
   { subject, requester }: ServerClearance<UserRequester>,
   { dbAdapter, createPrerenderAuth }: PrerenderTabReads,
+  mintSessions?: MintTabSessions,
 ): Promise<PrerenderTabArgs | Refusal> {
   if (subject.kind !== 'realm') {
     throw new Error(`${procedure} was cleared for a ${subject.kind}`);
@@ -124,7 +134,9 @@ export async function prerenderTabArgs(
   // `users` and `*` grants unioned with the caller's own row. A session whose
   // permissions claim differs from that union is rejected by the realm, so
   // the caller's row alone is not a mintable set.
-  let auth = createPrerenderAuth(requester.bearer, { [realm]: actions });
+  let auth = mintSessions
+    ? await mintSessions(realm, actions)
+    : createPrerenderAuth(requester.bearer, { [realm]: actions });
   // A user's prerender must never force the prerenderer to clear its warm
   // loader or its store, so only the options a caller may set are passed on
   // (`callerRenderOptions`). A caller's `loaderEpoch` is never one of them:
