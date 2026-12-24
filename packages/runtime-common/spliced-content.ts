@@ -58,10 +58,12 @@ export interface SplicedSource {
 }
 
 // An insertion, at an offset into the content being edited — the stored file
-// for a first splice, the previous result for one composed on top of it.
+// for a first splice, the previous result for one composed on top of it. With
+// `remove`, the text takes the place of that many bytes from the offset on.
 export interface SpliceEdit {
   at: number;
   text: string;
+  remove?: number;
 }
 
 export function isSplicedSource(value: unknown): value is SplicedSource {
@@ -94,7 +96,7 @@ export function wholeText(path: LocalPath, text: string): SplicedSource {
   };
 }
 
-// Apply insertions to a described content, yielding the described result.
+// Apply edits to a described content, yielding the described result.
 //
 // Offsets address the content as the caller sees it — which for a composed
 // splice is the previous result, text runs included — so a caller splices into
@@ -117,16 +119,21 @@ export function splice(
   let cursor = 0;
   let consumed = 0;
   let added = 0;
+  // Where the content resumes after the bytes the last edit removed.
+  let resumeAt = 0;
 
   let emitEditsAt = (offset: number) => {
     while (cursor < ordered.length && ordered[cursor].at === offset) {
       let bytes = encoder.encode(ordered[cursor].text);
       segments.push({ kind: 'text', bytes });
-      added += bytes.length;
+      let remove = ordered[cursor].remove ?? 0;
+      added += bytes.length - remove;
+      resumeAt = Math.max(resumeAt, offset + remove);
       cursor++;
     }
   };
-  let pushSlice = (segment: SpliceSegment, from: number, to: number) => {
+  let pushSlice = (segment: SpliceSegment, start: number, to: number) => {
+    let from = Math.max(start, resumeAt - consumed);
     if (to <= from) {
       return;
     }
