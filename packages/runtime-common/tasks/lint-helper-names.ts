@@ -44,7 +44,7 @@ export class HelperNameLookup {
       return undefined;
     }
     this.#modules.startRun();
-    return await importedHelperNames(ir, async (identifier) => {
+    return await importedHelperNames({ ir, source }, async (identifier) => {
       signal.throwIfAborted();
       return await this.#modules.read(identifier, readAs);
     });
