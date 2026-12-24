@@ -96,7 +96,7 @@ export class IkeaProduct extends CardDef {
           gap: var(--boxel-sp-lg);
           background-color: var(--card);
           color: var(--card-foreground);
-          padding: var(--boxel-sp-xxl);
+          padding: var(--boxel-sp-2xl);
         }
 
         @container product-container (inline-size <= 880px) {
