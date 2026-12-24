@@ -2045,6 +2045,17 @@ const rejectsHelpers: Record<
       ['unassigned-variable', 'this.a ? undefined : 2'],
     ],
   },
+  'a helper whose loop or branch may assign nothing': {
+    modules: {
+      card: `function lastOf(xs) { let t; for (const x of xs) t = x; return t; }
+        function flag(n) { let f; if (n) f = 1; return f; }`,
+    },
+    source: 'function () { return lastOf(this.xs) + flag(this.a) + 1; }',
+    reasons: [
+      ['unassigned-variable', 't', 'card lastOf'],
+      ['unassigned-variable', 'f', 'card flag'],
+    ],
+  },
   'a list item passed to a default': {
     modules: { card: "const show = (s = '-') => s;" },
     source: 'function () { return this.xs.map(show); }',
@@ -2792,6 +2803,22 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     source:
       'function() { let t; for (const x of this.xs) t = x.n; return [1, 2].reduce((sum, x) => sum + x, t); }',
     reasons: [['unassigned-variable', 't']],
+  },
+  'a list element or a push that may be unassigned': {
+    source:
+      'function() { let n; const out = []; for (const x of this.xs) { out.push(n); n = x.n; } return [out, [n]]; }',
+    reasons: [
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'n'],
+    ],
+  },
+  'a callback whose result may be unassigned': {
+    source:
+      'function() { let n; for (const x of this.xs) n = x.n; return [this.ys.map((y) => n), this.ys.reduce((sum, y) => { return n; }, 0)]; }',
+    reasons: [
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'n'],
+    ],
   },
   'a string method argument that may be unassigned, but for a position': {
     source:

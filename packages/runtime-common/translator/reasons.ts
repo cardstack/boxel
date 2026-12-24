@@ -32,7 +32,7 @@ export const TRANSLATOR_REASONS = {
   'free-variable':
     'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
   'unassigned-variable':
-    'A variable that may not have been assigned yet, or another `undefined` the body gives, is converted to text or a number, or passed to a helper or as the initial value of `reduce`, where JavaScript has `undefined` and BXL has `null`.',
+    'A variable that may not have been assigned yet, or another `undefined` the body gives, is converted to text or a number, put in a list, passed to a helper or as the initial value of `reduce`, or returned from a helper or a callback, where JavaScript has `undefined` and BXL has `null`.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',

@@ -1196,7 +1196,7 @@ class Translator {
       return next();
     }
     this.pushes.set(node, variable);
-    let values = args.map((arg) => this.expression(arg, scope).code);
+    let values = args.map((arg) => this.converted(arg, scope).code);
     if (values.length === 0) {
       return next();
     }
@@ -1512,19 +1512,25 @@ class Translator {
 
   // What a function returns. Nothing in the function runs after it, so it may
   // be an assignment to a variable of the function's own, or a list the
-  // function goes on to change on another path.
+  // function goes on to change on another path. The code that gets the result
+  // of a helper or a callback can't tell that it may be `undefined`.
   private result(node: t.Node, scope: Scope): Out {
     node = unwrap(node);
-    if (node.type === 'AssignmentExpression') {
-      return this.assignment(node, scope)?.value ?? NULL;
+    let out =
+      node.type === 'AssignmentExpression'
+        ? (this.assignment(node, scope)?.value ?? NULL)
+        : this.ownVariable(node, scope)
+          ? this.receiver(node, scope)
+          : this.expression(node, scope);
+    if (this.inCallback && out.unassigned) {
+      this.reject(node, 'unassigned-variable');
     }
-    return this.ownVariable(node, scope)
-      ? this.receiver(node, scope)
-      : this.expression(node, scope);
+    return out;
   }
 
-  // A value JavaScript converts to text or a number. It converts `undefined`
-  // differently from `null`, and BXL holds both as `null`.
+  // A value JavaScript converts to text or a number, or that goes into a list,
+  // whose elements may be converted later. It converts `undefined` differently
+  // from `null`, and BXL holds both as `null`.
   private converted(node: t.Node, scope: Scope): Out {
     let out = this.expression(node, scope);
     if (out.unassigned) {
@@ -1903,7 +1909,7 @@ class Translator {
         }
         return list(
           `[${node.elements
-            .map((element) => this.expression(element!, scope).code)
+            .map((element) => this.converted(element!, scope).code)
             .join(', ')}]`,
         );
       case 'ObjectExpression':
