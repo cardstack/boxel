@@ -259,9 +259,17 @@ export interface SourceFile {
   size?: number;
 }
 
-// Directory `GET`, by the directory's URL (ending in `/`).
+// Directory `GET`, by the directory's URL (ending in `/`). `page` answers
+// `size` entries of the sorted listing from entry `number * size`, and the
+// answer's `meta.total` counts the whole listing. `omitDates` leaves out each
+// file's dates. `omitNames` leaves out the entries of those names, a file's
+// or a folder's (without its trailing `/`), before the listing is counted
+// and paged.
 export interface ListDirectoryInput {
   url: string;
+  page?: { number: number; size: number };
+  omitDates?: boolean;
+  omitNames?: readonly string[];
 }
 
 // `GET <realm>/_definition`: a card, field or file type's definition, by its
@@ -525,10 +533,14 @@ export interface GrantedPathsAnswer {
 // `index-failed` (`failure` says why) or `no-index-pass`
 // (no indexing carries that id: the write changed nothing, or the id names no
 // write of this workspace). `waitMs` without `touchedBy`, or out of range, is
-// refused `invalid-input`.
+// refused `invalid-input`. `touchedBy` as a list (1 to 20 distinct ids) reports on
+// each of those writes within one wait: the answer carries `meta.writes`, one
+// such report per distinct id in the list's order, and `data` lists each
+// finding on what any of them rewrote once. A list that is empty, longer, or
+// names an empty id is refused `invalid-input`.
 export interface IndexingErrorsInput {
   realm: string;
-  touchedBy?: string;
+  touchedBy?: string | string[];
   waitMs?: number;
 }
 
