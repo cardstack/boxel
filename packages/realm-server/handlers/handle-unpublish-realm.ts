@@ -16,13 +16,12 @@ import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/discl
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   fetchRequestFromContext,
-  requesterOfRequest,
   sendResponseForSystemError,
   setContextResponse,
 } from '../middleware/index.ts';
 import {
   answeringFailures,
-  registeredRealmTarget,
+  listedOrNamedRealmTarget,
   serve,
   targetRefusal,
   type ServeCodec,
@@ -31,7 +30,6 @@ import {
   publishedRealmNotFound,
   publishedRealmRow,
   unpublishRealm,
-  unpublishRealmDescriptor,
   type UnpublishedRealm,
   type UnpublishRealmInput,
 } from '../realm-procedures/procedures/unpublish-realm.ts';
@@ -67,7 +65,7 @@ export const unpublishRealmCodec: ServeCodec<
 > = {
   // The call is about the published realm's source. A published realm the
   // registry doesn't list is refused 422 before Clear, and a source it
-  // doesn't list answers as one the caller doesn't administer.
+  // doesn't list is judged by its permission rows alone.
   async target(ctxt, { dbAdapter }) {
     let published = await publishedRealmOf(ctxt);
     if (typeof published !== 'string') {
@@ -81,24 +79,17 @@ export const unpublishRealmCodec: ServeCodec<
         publishedRealmNotFound(published),
       );
     }
-    let source = await registeredRealmTarget(
+    return await listedOrNamedRealmTarget(
       dbAdapter,
       new URL(row.source_url).href,
     );
-    if (!source) {
-      let requester = requesterOfRequest(ctxt);
-      return targetRefusal(
-        ctxt,
-        { code: 'forbidden' },
-        unpublishRealmDescriptor.posture.messages.forbidden(
-          requester.kind === 'user' ? requester.bearer : requester.kind,
-        ),
-      );
-    }
-    return source;
   },
   async input(ctxt) {
-    return { publishedRealmURL: (await publishedRealmOf(ctxt)) as string };
+    let published = await publishedRealmOf(ctxt);
+    if (typeof published !== 'string') {
+      throw new Error('an unpublish request with an invalid body was cleared');
+    }
+    return { publishedRealmURL: published };
   },
   async encode(ctxt, { published, realm }) {
     // The published realm's permissions are gone, so the answer discloses it
@@ -135,7 +126,7 @@ export const unpublishRealmCodec: ServeCodec<
 };
 
 // A failure of the work is logged and answered 500 with its message, or 503
-// when the realm's write lock timed out, as the route always has.
+// when the realm's write lock timed out.
 export default function handleUnpublishRealm(
   server: RealmServerDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {

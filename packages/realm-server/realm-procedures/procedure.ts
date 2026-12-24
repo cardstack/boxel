@@ -106,8 +106,9 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // is refused.
   unreadableRealms?: 'carry';
   // A `read` or `write` call on an archived realm is refused. Off by default:
-  // routes answer an archived realm differently, and an `administer` call is
-  // never refused for it, since restoring a realm has to reach it.
+  // routes answer an archived realm differently, and a call that asks for
+  // administration (at `administer` or through `administers`) is never
+  // refused for it, since restoring a realm has to reach it.
   refuseArchived?: true;
   // The sentences the route's refusals are worded with, so each route keeps
   // its own. Each has a default.

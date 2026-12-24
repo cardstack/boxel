@@ -1,7 +1,8 @@
 // `findRealmEventRooms`, as a procedure: the work of `POST
 // /_realm-event-rooms`, whose codec (`handlers/handle-realm-event-rooms.ts`)
-// reads the realms from the body. It answers a signed-in host with the rooms the private realms it names send
-// their realm events into, so it can join them. Only a realm whose grants
+// reads the realms from the body and words the answer. It answers a
+// signed-in host with the rooms the private realms it names send their
+// realm events into, so it can join them. Only a realm whose grants
 // name the signed-in user is answered for, and that user is invited to the
 // room before the answer goes out, so the host's join succeeds. A realm's
 // room is created the first time a host asks for it. A world-readable realm,
@@ -19,15 +20,6 @@
 // (see `Realm.policyMayAdmit`); a realm is mounted to ask only once its
 // `realm.json` is read to name a policy.
 //
-// When a realm's room can't be looked up or created, the answer is a 503
-// carrying the rooms that were found, so the host asks again rather than take
-// the realm for one without a room.
-//
-// Body: `{ realms: string[] }`. Answer: `{ rooms: { [realm]: roomId } }`,
-// with `watched: string[]` beside it when the user watches any of them, and
-// `capped: string[]` naming those a watch was refused for because the user or
-// the realm already had as many as it may, each realm as the request spelled
-// it.
 import {
   deleteExpiredRealmEventWatchers,
   fetchRealmEventRoom,

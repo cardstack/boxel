@@ -588,6 +588,7 @@ async function judgeRealm(
         new URL(host.serverURL),
       );
   } else {
+    // `administer` never reaches here; the test narrows `level` to an action.
     allowed = level !== 'administer' && actions.includes(level);
   }
   if (allowed && posture.asPerson) {
@@ -617,7 +618,7 @@ async function judgeRealm(
   }
 
   let archived = await isRealmArchived(dbAdapter, realmURL);
-  if (archived && posture.refuseArchived && level !== 'administer') {
+  if (archived && posture.refuseArchived && !administers) {
     return refusal(
       requester,
       'final',

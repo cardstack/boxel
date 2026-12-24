@@ -17,6 +17,7 @@
 
 import { param, query, type DBAdapter } from '@cardstack/runtime-common';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import fsExtra from 'fs-extra';
 const { existsSync, statSync } = fsExtra;
 import { realmDiskPath } from '../../lib/realm-disk-path.ts';
@@ -65,6 +66,17 @@ export const downloadRealm: ServerProcedure<
       );
     }
     let realm = subject.realm;
+    // An anonymous caller is refused as one with no user.
+    let refusedAnonymous = (
+      reason: { code: 'authentication-required' } | { code: 'not-found' },
+      message: string,
+    ): Refusal => ({
+      refusal: true as const,
+      kind: 'final' as const,
+      reason,
+      requester,
+      message,
+    });
     // An archived realm is downloaded by nobody: it is refused as a realm the
     // caller may not read.
     if (subject.archived) {
@@ -73,33 +85,23 @@ export const downloadRealm: ServerProcedure<
             requester,
             `Insufficient permissions to read realm: ${realm}`,
           )
-        : {
-            refusal: true as const,
-            kind: 'final' as const,
-            reason: { code: 'authentication-required' as const },
-            requester,
-            message: `Authorization required for realm: ${realm}`,
-          };
+        : refusedAnonymous(
+            { code: 'authentication-required' },
+            `Authorization required for realm: ${realm}`,
+          );
     }
     let mounted = reconciler.mounted.get(realm);
     let path: string | null;
     if (mounted) {
       path = mounted.dir ?? null;
     } else {
-      let row = await registryRow(dbAdapter, realm);
+      let row = await realmRegistryRow(dbAdapter, realm);
       path = row ? realmDiskPath(row, realmsRootPath) : null;
     }
-    // An anonymous caller is refused as one with no user.
     let refused = (message: string) =>
       requester.kind === 'user'
         ? notFound(requester, message)
-        : {
-            refusal: true as const,
-            kind: 'final' as const,
-            reason: { code: 'not-found' as const },
-            requester,
-            message,
-          };
+        : refusedAnonymous({ code: 'not-found' }, message);
     if (!path) {
       return refused(`Realm is not stored in realmsRootPath: ${realm}`);
     }
@@ -110,12 +112,14 @@ export const downloadRealm: ServerProcedure<
   },
 );
 
-type RegistryRow = {
+export type RegistryRow = {
   kind: 'bootstrap' | 'source' | 'published';
   disk_id: string;
 };
 
-async function registryRow(
+// The registry row of `realmURL`, or null where the registry lists no such
+// realm.
+export async function realmRegistryRow(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<RegistryRow | null> {

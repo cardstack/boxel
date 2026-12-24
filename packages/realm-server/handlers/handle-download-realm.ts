@@ -60,7 +60,7 @@ import {
   setRequester,
 } from '../middleware/index.ts';
 import {
-  registeredRealmTarget,
+  listedOrNamedRealmTarget,
   serve,
   type ServeCodec,
 } from '../realm-procedures/http.ts';
@@ -70,6 +70,7 @@ import {
 } from '../realm-procedures/requester.ts';
 import {
   downloadRealm,
+  realmRegistryRow,
   type DownloadedRealm,
 } from '../realm-procedures/procedures/download-realm.ts';
 import type { RealmServerDeps } from '../realm-procedures/server.ts';
@@ -159,7 +160,7 @@ export function identifyDownloadCaller({
       // constructed with), or one the registry lists.
       if (
         !reconciler.mounted.get(realmURL) &&
-        !(await fetchRegistryRow(dbAdapter, realmURL))
+        !(await realmRegistryRow(dbAdapter, realmURL))
       ) {
         await sendResponseForNotFound(ctxt, `Realm not found: ${realmURL}`);
         return;
@@ -231,13 +232,7 @@ export function downloadRealmCodec(
     // by its URL alone; Clear reads only its permission rows.
     async target(ctxt) {
       let realm = downloadedRealmOf(ctxt);
-      return (
-        (await registeredRealmTarget(dbAdapter, realm)) ?? {
-          kind: 'realm',
-          realm,
-          registry: { id: realm, diskId: '', kind: 'mounted' },
-        }
-      );
+      return await listedOrNamedRealmTarget(dbAdapter, realm, 'mounted');
     },
     async input() {
       return {};
@@ -312,22 +307,6 @@ export default function handleDownloadRealm(
       server.dbAdapter,
     ),
   );
-}
-
-type RegistryRow = {
-  kind: 'bootstrap' | 'source' | 'published';
-  disk_id: string;
-};
-
-async function fetchRegistryRow(
-  dbAdapter: DBAdapter,
-  realmURL: string,
-): Promise<RegistryRow | null> {
-  let rows = (await query(dbAdapter, [
-    'SELECT kind, disk_id FROM realm_registry WHERE url =',
-    param(realmURL),
-  ])) as RegistryRow[];
-  return rows[0] ?? null;
 }
 
 function buildArchiveName(realmURL: URL): string {

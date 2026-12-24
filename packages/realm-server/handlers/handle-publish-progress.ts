@@ -19,7 +19,7 @@ import {
 } from '../middleware/index.ts';
 import {
   answeringFailures,
-  registeredRealmTarget,
+  listedOrNamedRealmTarget,
   serve,
   targetRefusal,
   type ServeCodec,
@@ -44,6 +44,16 @@ function publishedRealmOf(ctxt: Koa.Context): string | { invalid: string } {
   } catch (_error) {
     return { invalid: 'published_realm_url is not a valid URL' };
   }
+}
+
+// The published realm of a request Clear admitted, whose target step refused
+// any request that names none.
+function clearedPublishedRealmOf(ctxt: Koa.Context): string {
+  let published = publishedRealmOf(ctxt);
+  if (typeof published !== 'string') {
+    throw new Error('a publish progress request naming no realm was cleared');
+  }
+  return published;
 }
 
 export const publishProgressCodec: ServeCodec<
@@ -76,19 +86,13 @@ export const publishProgressCodec: ServeCodec<
     // The source as the registry lists it, or named by its URL alone: Clear
     // reads only its permission rows.
     let realm = ensureTrailingSlash(new URL(row.source_url).href);
-    return (
-      (await registeredRealmTarget(dbAdapter, realm)) ?? {
-        kind: 'realm',
-        realm,
-        registry: { id: realm, diskId: '', kind: 'unregistered' },
-      }
-    );
+    return await listedOrNamedRealmTarget(dbAdapter, realm);
   },
   async input(ctxt) {
-    return { publishedRealmURL: publishedRealmOf(ctxt) as string };
+    return { publishedRealmURL: clearedPublishedRealmOf(ctxt) };
   },
   async encode(ctxt, progress) {
-    let publishedRealmURL = publishedRealmOf(ctxt) as string;
+    let publishedRealmURL = clearedPublishedRealmOf(ctxt);
     await setContextResponse(
       ctxt,
       new Response(
@@ -113,8 +117,7 @@ export const publishProgressCodec: ServeCodec<
   },
 };
 
-// A failure to read the registry or the job tables is answered 500, as the
-// route always has.
+// A failure to read the registry or the job tables is answered 500.
 export default function handlePublishProgress(
   server: RealmServerDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {

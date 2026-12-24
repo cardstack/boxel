@@ -23,7 +23,7 @@ import {
 } from '../middleware/index.ts';
 import {
   answeringFailures,
-  registeredRealmTarget,
+  listedOrNamedRealmTarget,
   serve,
   targetRefusal,
   type ServeCodec,
@@ -158,13 +158,7 @@ function publishRealmCodec(
         return targetRefusal(ctxt, { code: 'invalid-input' }, read.invalid);
       }
       let realm = new URL(read.input.sourceRealmURL).href;
-      return (
-        (await registeredRealmTarget(dbAdapter, realm)) ?? {
-          kind: 'realm',
-          realm,
-          registry: { id: realm, diskId: '', kind: 'unregistered' },
-        }
-      );
+      return await listedOrNamedRealmTarget(dbAdapter, realm);
     },
     async input(ctxt) {
       let read = await publishRequestOf(ctxt, server);

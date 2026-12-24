@@ -16,7 +16,7 @@ import {
 } from '../middleware/index.ts';
 import {
   answeringFailures,
-  registeredRealmTarget,
+  listedOrNamedRealmTarget,
   serve,
   targetRefusal,
   type ServeCodec,
@@ -62,16 +62,16 @@ export const unlistedRealmPathCodec: ServeCodec<
       return targetRefusal(ctxt, { code: 'invalid-input' }, requested.invalid);
     }
     let realm = new URL(requested.sourceRealmURL).href;
-    return (
-      (await registeredRealmTarget(dbAdapter, realm)) ?? {
-        kind: 'realm',
-        realm,
-        registry: { id: realm, diskId: '', kind: 'unregistered' },
-      }
-    );
+    return await listedOrNamedRealmTarget(dbAdapter, realm);
   },
   async input(ctxt) {
-    return (await requestedPath(ctxt)) as UnlistedRealmPathInput;
+    let requested = await requestedPath(ctxt);
+    if ('invalid' in requested) {
+      throw new Error(
+        'an unlisted realm path request with an invalid body was cleared',
+      );
+    }
+    return requested;
   },
   async encode(ctxt, { sourceRealmURL, slug }) {
     await setContextResponse(
@@ -92,8 +92,7 @@ export const unlistedRealmPathCodec: ServeCodec<
   },
 };
 
-// Any failure, including a source realm that is no URL, is answered 500, as
-// the route always has.
+// Any failure, including a source realm that is no URL, is answered 500.
 export default function handleUnlistedRealmPathRequest(
   server: RealmServerDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
