@@ -31,7 +31,7 @@ A message about what a formula says points at the word at fault, or at the whole
 
 Some messages depend on where lint runs, on what it can see or on what it can fix:
 
-- A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call with the wrong number of arguments, or a second helper the first one needs.
+- A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs.
 - A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do.
 - `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
 - `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
