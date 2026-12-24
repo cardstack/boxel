@@ -26,6 +26,7 @@ import type { RunOverlayEntry } from '../run-overlay.ts';
 import type {
   LooseSingleCardDocument,
   ModuleDefinitionResult,
+  RealmPermissions,
 } from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall, ProcedureFailure } from './contract.ts';
@@ -300,6 +301,20 @@ export interface RealmProcedureHost {
   // Lints and autofixes a module's source under its file name, as the
   // realm's lint job does, or as the adapter's `lintStub` does in a test.
   lint(args: Required<LintArgs>): Promise<LintResult>;
+  // The realm's permission rows, as the database holds them.
+  realmPermissions(): Promise<RealmPermissions>;
+  // Whether any user the permissions name administers the realm (see
+  // `isRealmAdministrator`).
+  hasAdministrator(permissions: RealmPermissions): boolean;
+  // Writes a change to the realm's permission rows, `current` being the rows
+  // it was judged against, and tells whom it concerns: the realm's peers drop
+  // what they derived from the rows, the realm's event room loses a user whose
+  // grant was revoked or invites one newly named, and every affected user
+  // hears their set of realms changed.
+  writePermissions(
+    patch: RealmPermissions,
+    current: RealmPermissions,
+  ): Promise<void>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;
