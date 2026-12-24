@@ -132,18 +132,21 @@ export function checkRegistration(
     );
   }
   // Only Boxel's own apps may use device sign-in (ADR 021 §1.4), and no
-  // other grant is served, so a registration may ask only for these.
+  // other grant is served, so a registration gets only these. Others are
+  // dropped rather than refused, as unoffered scopes are: claude.ai's
+  // document lists `jwt-bearer` beside the two. A list with neither asks for
+  // something Boxel doesn't serve at all.
   let grantTypes = body.grant_types;
-  if (
-    grantTypes !== undefined &&
-    !(
-      Array.isArray(grantTypes) &&
-      grantTypes.every((grantType) => REGISTRABLE_GRANT_TYPES.has(grantType))
-    )
-  ) {
+  if (grantTypes !== undefined && !Array.isArray(grantTypes)) {
+    return refuse('invalid_client_metadata', 'grant_types must be an array');
+  }
+  let servedGrantTypes = grantTypes?.filter((grantType) =>
+    REGISTRABLE_GRANT_TYPES.has(grantType),
+  );
+  if (grantTypes?.length && servedGrantTypes?.length === 0) {
     return refuse(
       'invalid_client_metadata',
-      'grant_types may list only authorization_code and refresh_token',
+      'grant_types must include authorization_code or refresh_token',
     );
   }
   if (body.scope !== undefined && typeof body.scope !== 'string') {
@@ -183,6 +186,9 @@ export function checkRegistration(
     } else {
       delete registration.scope;
     }
+  }
+  if (servedGrantTypes) {
+    registration.grant_types = servedGrantTypes;
   }
   // Written in, not left to the library's defaults: the library decides
   // whether to issue a client secret from the registration as sent, before
