@@ -38,7 +38,3 @@ The field can be used in a template like any other:
 When any field consumed by the computed field changes, the value will [rerender](./card-rendering.md#re-rendering-process).
 
 Computed fields are eagerly evaluated, they do not need to be consumed for `computeVia` to run.
-
-## Computed `linksTo` and `linksToMany`
-
-While `computeVia` can currently only be applied to `contains`/`containsMany` fields, there’s a plan to let it work for `linksTo` and `linksToMany` in the future.

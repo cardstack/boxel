@@ -14,8 +14,9 @@ const { analyzeBxlFormula } = require('../../../../bxl/src/index.ts');
 
 // Documentation that shows how to write a definition shows only forms the rule
 // accepts (ADR 066 §1.12). This lints every code block with a `@field` or a
-// `computeVia` in it, in every Markdown file but the authoring reference, which
-// shows rejected forms on purpose and has a test of its own.
+// `computeVia` in it, or with a statement that is a formula, in every Markdown
+// file but the authoring reference, which shows rejected forms on purpose and
+// has a test of its own. Inline code isn't checked.
 const REFERENCE = 'docs/card-definition-syntax.md';
 const ROOT = path.resolve(__dirname, '../../../../..');
 
@@ -40,29 +41,32 @@ const PLATFORM_IMPORTS = {
   jq: `import { jq } from '@cardstack/bxl';`,
 };
 
-const FIELD = /^\s*@field\s+\w+\s*=/m;
-const COMPUTE_VIA = /^\s*computeVia\b/m;
+const FIELD = /@field\s+\w+\s*=/;
+const COMPUTE_VIA = /\bcomputeVia\s*[:(]/;
+const FORMULA = /^(?:bxl|expr|expression)\b[(.`]/m;
 
 function definitionExamples(markdown) {
-  let sources = [];
+  let examples = [];
   marked.walkTokens(marked.lexer(markdown), (token) => {
-    if (token.type === 'code') {
-      sources.push(token.text);
+    let shown =
+      token.type === 'code' &&
+      [FIELD, COMPUTE_VIA, FORMULA].find((form) => form.test(token.text));
+    if (shown) {
+      examples.push({ source: token.text, shown });
     }
   });
   let lines = markdown.split('\n');
   let from = 0;
-  return sources
-    .filter((source) => FIELD.test(source) || COMPUTE_VIA.test(source))
-    .map((source) => {
-      // A token has no position, so an example is found by its first field.
-      let [shown] = source.match(FIELD) ?? source.match(COMPUTE_VIA);
-      let index = lines.findIndex(
-        (line, i) => i >= from && line.includes(shown.trim()),
-      );
-      from = index + 1;
-      return { line: index + 1, source };
-    });
+  return examples.map(({ source, shown }) => {
+    // A token has no position, so an example is found by the first line in it
+    // that shows a definition.
+    let first = source.split('\n').find((line) => shown.test(line));
+    let index = lines.findIndex(
+      (line, i) => i >= from && line.includes(first.trim()),
+    );
+    from = index + 1;
+    return { line: index + 1, source };
+  });
 }
 
 function lint(source, rules) {
@@ -82,13 +86,30 @@ function lint(source, rules) {
     .map(({ message }) => message);
 }
 
-// An example as a whole module: a `computeVia` shown alone gets a field, fields
-// shown without their class get one, and each name the example uses but doesn't
-// declare or import gets an import.
-function asModule(example) {
-  if (!FIELD.test(example)) {
-    example = `@field example = contains(CardDef, {\n${example}\n});`;
+// An example's fields, with one added for whatever it shows without a field: a
+// `contains(…)` call, a `computeVia` option or formulas.
+function withFields(example) {
+  if (FIELD.test(example)) {
+    return example;
   }
+  if (/^\s*(contains|linksTo)(Many)?\(/.test(example)) {
+    return `@field example = ${example}`;
+  }
+  if (COMPUTE_VIA.test(example)) {
+    return `@field example = contains(CardDef, {\n${example}\n});`;
+  }
+  let count = 0;
+  return example.replace(
+    /^((?:bxl|expr|expression)\b[(.`][^]*?);$/gm,
+    (_, formula) =>
+      `@field example${++count} = contains(CardDef, { computeVia: ${formula} });`,
+  );
+}
+
+// An example as a whole module: fields shown without their class get one, and
+// each name the example uses but doesn't declare or import gets an import.
+function asModule(example) {
+  example = withFields(example);
   if (parseModuleIRSync('example.gts', example).parseError) {
     let start = example.search(FIELD);
     let inClass = `${example.slice(0, start)}
@@ -135,7 +156,7 @@ function problemsIn(example) {
     return [`doesn't parse: ${ir.parseError.message}`];
   }
   let fields = ir.classes.flatMap((cls) => cls.fields);
-  let shown = source.match(new RegExp(FIELD, 'gm')).length;
+  let shown = source.match(new RegExp(FIELD, 'g'))?.length ?? 0;
   return [
     ...lint(source, { '@cardstack/boxel/definition-syntax': 'error' }),
     // Nor about a field the parser doesn't recognize as one.
@@ -205,6 +226,18 @@ export class Order extends CardDef {
 \`\`\``,
     ],
     ['without its field', "```ts\ncomputeVia: expression('Total * 2'),\n```"],
+    [
+      'on one line with its class',
+      '```ts\nclass A extends CardDef { @field t = contains(NumberField, { computeVia: () => 1 }); }\n```',
+    ],
+    [
+      'in a field type call shown alone',
+      "```ts\ncontains(NumberField, { computeVia: expression('Total * 2') })\n```",
+    ],
+    [
+      'in one of several formulas shown alone',
+      "```ts\nbxl`Total * 2`;\nexpression('Total * 2');\nbxl(\n  jq`.total * 2`,\n);\n```",
+    ],
     [
       'in a formula that does not compile',
       '```ts\n@field total = contains(NumberField, {\n  computeVia: bxl`ROUND(A`,\n});\n```',
