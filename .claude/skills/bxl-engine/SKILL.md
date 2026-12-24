@@ -988,8 +988,10 @@ Every translated read of a card field is a path from `.`, so `.` has to stay
 the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
-reads through `$card`, bound before the `reduce`. A new form that changes `.`
-needs the same treatment, or its card reads silently read something else.
+reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
+translation of `this.constructor.displayName`, reads the card from `.` too, so
+there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
+same treatment, or its card reads silently read something else.
 
 ## The codemod core
 
