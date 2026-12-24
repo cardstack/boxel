@@ -102,11 +102,15 @@ export const CHECK_NEXT_PARTIAL =
   ' Indexing went further than one check follows, so more errors may turn ' +
   'up when you check again.';
 
-// Added to `errors`' next when errors on files the caller may not read are
-// left out.
+// Added to `errors`' next when some errors are left out of what the caller
+// is shown.
 export const CHECK_NEXT_WITHHELD =
-  " Some errors are on files you can't read, so they aren't listed; tell " +
-  'the user how many (`withheld`).';
+  " Some errors aren't shown to you; tell the user how many (`withheld`).";
+
+// `errors`' next when every error is left out of what the caller is shown.
+export const CHECK_NEXT_ALL_WITHHELD =
+  "Saved, but indexing found errors that aren't shown to you; tell the " +
+  'user how many (`withheld`).';
 
 // The same, for several writes.
 export const CHECK_NEXT_MANY: Record<NextKey, string> = {
@@ -218,9 +222,11 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
     checks: worst,
     ...(errors.size > 0 ? { errors: [...errors.values()] } : {}),
     next:
-      (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key] +
-      (partial ? CHECK_NEXT_PARTIAL : '') +
-      (withheld ? CHECK_NEXT_WITHHELD : ''),
+      withheld && errors.size === 0
+        ? CHECK_NEXT_ALL_WITHHELD + (partial ? CHECK_NEXT_PARTIAL : '')
+        : (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key] +
+          (partial ? CHECK_NEXT_PARTIAL : '') +
+          (withheld ? CHECK_NEXT_WITHHELD : ''),
     writes,
   };
 }

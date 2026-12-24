@@ -206,6 +206,11 @@ export const indexingErrors: RealmProcedure<
   Reads
 > = defineProcedure(INDEXING_ERRORS, report);
 
+// The failure a caller the realm ACL refused is told of, for a write of their
+// own whose indexing failed: the index job's own message may name files
+// beyond the paths their policy lets them read.
+export const POLICY_INDEX_FAILED_MESSAGE = 'Indexing this write failed.';
+
 // The words a report on the whole realm from the index refuses a run that has
 // staged files with.
 export function runStagedMessage(representation: string): string {
@@ -341,7 +346,11 @@ async function writeReport(
           touchedBy,
           outcome: outcome.kind,
           ...(outcome.kind === 'index-failed'
-            ? { failure: outcome.message }
+            ? {
+                failure: declined
+                  ? POLICY_INDEX_FAILED_MESSAGE
+                  : outcome.message,
+              }
             : {}),
         },
       },
@@ -383,9 +392,10 @@ async function writeReport(
 
 // The outcome of a write, for a caller the realm ACL refused, or
 // `not-theirs` where it was made by anyone else. Whose write it is is learned
-// before the realm waits on its indexing, so a caller can't make the realm
-// wait on another's write, and is learned within the time a write's index job
-// takes to be queued, so a write made a moment ago is still found. A write
+// as soon as an index job carries its id, before the realm waits on its
+// indexing, so a caller can't make the realm wait on another's write; a write
+// made a moment ago, whose job isn't queued yet, is looked for within the
+// time that takes. A write
 // that matched what was stored queues no index job and has no writer to
 // check: its report says nothing but that. The archived seal is applied only
 // once the write is known to be theirs, so no one else is told the realm is
@@ -400,6 +410,7 @@ async function ownWriteOutcome(
   let outcome = await host.writeIndexOutcome(
     touchedBy,
     Math.min(WRITE_ENQUEUE_GRACE_MS, waitMs),
+    { untilQueued: true },
   );
   if (outcome.kind === 'no-index-pass') {
     return outcome;
@@ -429,6 +440,7 @@ function madeOnlyBy(
   outcome: Exclude<WriteIndexOutcome, { kind: 'no-index-pass' }>,
   me: string | undefined,
 ): boolean {
+  // A writer recorded as `null` wasn't signed in, so is never `me`.
   return (
     !!me &&
     outcome.writers.length > 0 &&

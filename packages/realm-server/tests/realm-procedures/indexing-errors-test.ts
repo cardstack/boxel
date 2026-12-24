@@ -16,11 +16,13 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
   indexingErrors,
+  POLICY_INDEX_FAILED_MESSAGE,
   type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { WriteIndexOutcome } from '@cardstack/runtime-common/jobs/indexing';
+import { ArchivedRealmError } from '@cardstack/runtime-common/router';
 
 // The report on one write, for a caller the realm ACL refused, as a procedure
 // run without HTTP: a stub Clear that declines the caller's reads, and a stub
@@ -39,27 +41,27 @@ const requester: UserRequester = {
   limits: {},
 };
 
+const SEAL = new ArchivedRealmError('Realm is archived');
+
 // A Clear whose realm ACL declined the caller's reads, leaving them to the
-// policy.
-const declineReads: ClearCall<Clearance, RealmDescriptor, RealmTarget> = async (
-  caller,
-  descriptor,
-  _target,
-  transport,
-) =>
-  mint<Clearance>({
-    requester: caller,
-    effectiveUser: ME,
-    level: descriptor.level,
-    transport,
-    coarse: {
-      declined: 'all',
-      kind: 'insufficient',
-      refusal: { declined: 'acl-insufficient', message: DECLINED_MESSAGE },
-    },
-    rows: {},
-    gateInputs: {},
-  });
+// policy, in a realm that is archived when `archived` is set.
+const declineReads =
+  (archived: boolean): ClearCall<Clearance, RealmDescriptor, RealmTarget> =>
+  async (caller, descriptor, _target, transport) =>
+    mint<Clearance>({
+      requester: caller,
+      effectiveUser: ME,
+      level: descriptor.level,
+      transport,
+      coarse: {
+        declined: 'all',
+        kind: 'insufficient',
+        refusal: { declined: 'acl-insufficient', message: DECLINED_MESSAGE },
+      },
+      rows: {},
+      gateInputs: {},
+      ...(archived ? { seal: SEAL } : {}),
+    });
 
 function unexpected(name: string) {
   return (): never => {
@@ -71,6 +73,7 @@ function unexpected(name: string) {
 // outcome in turn from `outcomes`.
 async function reportOn(
   outcomes: WriteIndexOutcome[],
+  { archived = false } = {},
 ): Promise<Executed<IndexingErrorsReport, Clearance>> {
   let reads = [...outcomes];
   let host: ProcedureHost<typeof indexingErrors> = {
@@ -100,7 +103,7 @@ async function reportOn(
       }),
       transport: 'http',
     },
-    declineReads,
+    declineReads(archived),
     noLimits,
     host,
   );
@@ -118,7 +121,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     assert.deepEqual(executed.result.meta.write, {
       touchedBy: TOUCHED_BY,
       outcome: 'index-failed',
-      failure: 'boom',
+      failure: POLICY_INDEX_FAILED_MESSAGE,
     });
   });
 
@@ -131,6 +134,40 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       throw new Error('the call was not refused');
     }
     assert.strictEqual(executed.kind, 'insufficient');
+    assert.deepEqual(executed.reason, { code: 'forbidden' });
+    assert.strictEqual(executed.message, DECLINED_MESSAGE);
+  });
+
+  test('a write a caller who was not signed in also sent is refused as the ACL refused it', async function (assert) {
+    let executed = await reportOn([
+      { kind: 'index-failed', jobId: 1, message: 'boom', writers: [ME, null] },
+    ]);
+    if (!isRefusal(executed)) {
+      throw new Error('the call was not refused');
+    }
+    assert.deepEqual(executed.reason, { code: 'forbidden' });
+  });
+
+  test("in an archived realm, the caller's own write is refused as archived", async function (assert) {
+    let executed = await reportOn(
+      [{ kind: 'pending', jobIds: [1], writers: [ME] }],
+      { archived: true },
+    );
+    if (!isRefusal(executed)) {
+      throw new Error('the call was not refused');
+    }
+    assert.deepEqual(executed.reason, { code: 'archived' });
+    assert.strictEqual(executed.message, SEAL.message);
+  });
+
+  test("in an archived realm, another's write is refused as the ACL refused it, not as archived", async function (assert) {
+    let executed = await reportOn(
+      [{ kind: 'pending', jobIds: [1], writers: [OTHER] }],
+      { archived: true },
+    );
+    if (!isRefusal(executed)) {
+      throw new Error('the call was not refused');
+    }
     assert.deepEqual(executed.reason, { code: 'forbidden' });
     assert.strictEqual(executed.message, DECLINED_MESSAGE);
   });

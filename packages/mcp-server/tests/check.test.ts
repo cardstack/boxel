@@ -20,6 +20,7 @@ import {
   CHECK_NEXT,
   CHECK_NEXT_MANY,
   CHECK_NEXT_PARTIAL,
+  CHECK_NEXT_ALL_WITHHELD,
   CHECK_NEXT_WITHHELD,
   MAX_WRITE_WAIT_MS,
   WAIT_MARGIN_MS,
@@ -278,6 +279,11 @@ test('errors on files the caller may not read are counted, and the model is told
   ]);
   assert.equal(hidden.checks, 'errors', 'errors none of which are listed');
   assert.equal(hidden.errors, undefined);
+  assert.equal(
+    hidden.next,
+    CHECK_NEXT_ALL_WITHHELD,
+    'the model is not told to re-read errors it was not shown',
+  );
 });
 
 test('errors found in the part one check follows are listed, and say more may follow', async () => {

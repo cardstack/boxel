@@ -207,11 +207,13 @@ export interface RealmProcedureHost {
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
   // How the indexing of the write a client request id names went, waiting up
-  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
-  // table, so it answers the same on every replica.
+  // to `waitMs` for it to finish, or with `untilQueued` only for its index job
+  // to be queued (see `awaitWriteIndexed`). It reads the jobs table, so it
+  // answers the same on every replica.
   writeIndexOutcome(
     clientRequestId: string,
     waitMs: number,
+    opts?: { untilQueued?: true },
   ): Promise<WriteIndexOutcome>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each

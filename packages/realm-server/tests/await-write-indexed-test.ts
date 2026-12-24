@@ -173,6 +173,16 @@ module(basename(import.meta.filename), function (hooks) {
       { kind: 'pending', jobIds: [jobId], writers: ['@writer:localhost'] },
       'a pending write names its writer, as an indexed one does',
     );
+    let queuedAt = Date.now();
+    let queued = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 20_000,
+      untilQueued: true,
+    });
+    assert.strictEqual(queued.kind, 'pending', 'asked only until it is queued');
+    assert.ok(
+      Date.now() - queuedAt < 1_000,
+      'a queued job answers at once, without waiting on its indexing',
+    );
 
     let started = Date.now();
     let waiting = awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
@@ -230,6 +240,23 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
+  test('a writer who was not signed in is recorded as null, beside the others', async function (assert) {
+    let jobId = await seedJob(dbAdapter, {
+      callers: [
+        { clientRequestId: 'this-write', initiatedBy: '@writer:localhost' },
+        { clientRequestId: 'this-write' },
+      ],
+    });
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, {
+      kind: 'pending',
+      jobIds: [jobId],
+      writers: ['@writer:localhost', null],
+    });
+  });
+
   test('a job that handed its work off counts as the job it handed it to', async function (assert) {
     let to = await seedJob(dbAdapter, {
       callers: [{ clientRequestId: 'this-write' }],
@@ -244,7 +271,11 @@ module(basename(import.meta.filename), function (hooks) {
     let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
       timeoutMs: 0,
     });
-    assert.deepEqual(pending, { kind: 'pending', jobIds: [to], writers: [] });
+    assert.deepEqual(pending, {
+      kind: 'pending',
+      jobIds: [to],
+      writers: [null],
+    });
 
     await finish(dbAdapter, to, 'resolved', indexed([`${realmURL}a.json`]));
     let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
@@ -254,7 +285,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'indexed',
       jobIds: [to],
       urls: [`${realmURL}a.json`],
-      writers: [],
+      writers: [null],
       complete: true,
     });
   });
@@ -276,7 +307,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(
       pending,
-      { kind: 'pending', jobIds: [dependents, followUp], writers: [] },
+      { kind: 'pending', jobIds: [dependents, followUp], writers: [null] },
       'the write is pending while the jobs it left work to are',
     );
 
@@ -299,7 +330,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'indexed',
       jobIds: [jobId, dependents, followUp],
       urls: [`${realmURL}a.json`, `${realmURL}d.json`, `${realmURL}f.json`],
-      writers: [],
+      writers: [null],
       complete: true,
     });
   });
@@ -338,7 +369,7 @@ module(basename(import.meta.filename), function (hooks) {
           .slice(0, 16)
           .map((_, index) => `${realmURL}${index}.json`)
           .sort(),
-        writers: [],
+        writers: [null],
         complete: false,
       },
       'the first 16 jobs are followed, and the answer says the rest were left out',
@@ -385,7 +416,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'index-failed',
       jobId: dependents,
       message: 'Job abandoned after 2 attempts',
-      writers: [],
+      writers: [null],
     });
   });
 

@@ -612,18 +612,18 @@ export async function awaitRealmIndexSettled(
 // incremental pass lands.
 export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
-  | { kind: 'pending'; jobIds: number[]; writers: string[] }
+  | { kind: 'pending'; jobIds: number[]; writers: (string | null)[] }
   | {
       kind: 'index-failed';
       jobId: number;
       message: string;
-      writers: string[];
+      writers: (string | null)[];
     }
   | {
       kind: 'indexed';
       jobIds: number[];
       urls: string[];
-      writers: string[];
+      writers: (string | null)[];
       complete: boolean;
     };
 
@@ -665,11 +665,14 @@ interface WriteIndexJobRow {
 //
 // Every job is looked up within the realm's index lane family, so one realm
 // never reads another's.
+//
+// With `untilQueued`, it answers as soon as a job carries the id, without
+// waiting for the write's indexing to finish.
 export async function awaitWriteIndexed(
   dbAdapter: DBAdapter,
   realmURL: string,
   clientRequestId: string,
-  opts: { timeoutMs: number; pollIntervalMs?: number },
+  opts: { timeoutMs: number; pollIntervalMs?: number; untilQueued?: true },
 ): Promise<WriteIndexOutcome> {
   if (dbAdapter.kind !== 'pg') {
     return { kind: 'no-index-pass' };
@@ -693,7 +696,7 @@ export async function awaitWriteIndexed(
     );
     first = await read();
   }
-  if (first.kind !== 'pending') {
+  if (first.kind !== 'pending' || opts.untilQueued) {
     return first;
   }
 
@@ -752,14 +755,16 @@ async function readWriteIndexOutcome(
   if (carriers.length === 0) {
     return { kind: 'no-index-pass' };
   }
-  let writers = new Set<string>();
+  // A write from a caller who wasn't signed in records no writer, which is
+  // kept as `null` so it is never taken for anyone's own.
+  let writers = new Set<string | null>();
   for (let row of carriers) {
     if (!Array.isArray(row.callers)) {
       continue;
     }
     for (let caller of parseCoalescedCallers(row.callers)) {
-      if (caller.clientRequestId === clientRequestId && caller.initiatedBy) {
-        writers.add(caller.initiatedBy);
+      if (caller.clientRequestId === clientRequestId) {
+        writers.add(caller.initiatedBy ?? null);
       }
     }
   }

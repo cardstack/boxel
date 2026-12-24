@@ -26544,9 +26544,10 @@ export class Realm {
         return key ? await this.#runHasStaged(key) : false;
       },
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
-      writeIndexOutcome: (clientRequestId, waitMs) =>
+      writeIndexOutcome: (clientRequestId, waitMs, opts) =>
         awaitWriteIndexed(this.#dbAdapter, this.url, clientRequestId, {
           timeoutMs: waitMs,
+          ...opts,
         }),
       indexingErrorRows: (urls) => this.#indexingErrorRows(urls),
       staleRenderingRows: (urls) => this.#staleRenderingRows(urls),
