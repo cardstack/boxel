@@ -4,7 +4,8 @@
 // No assertion touches a computed style: the component's own `<style scoped>`
 // is inert in this harness.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { TurnChanges } from './turn-changes';
 import type { ChangedFile } from './turn-changes';
@@ -52,5 +53,25 @@ module('Pretui | components/turn-changes', function (hooks) {
     await click('[data-test-pretui-turn-changes-review]');
     assert.deepEqual(opened, ['src/moved.gts']);
     assert.strictEqual(reviewed, 1);
+  });
+
+  test('focus stays on its file when @files is replaced', async function (assert) {
+    class State {
+      @tracked files = FILES;
+    }
+    let state = new State();
+    await render(<template><TurnChanges @files={{state.files}} /></template>);
+    let focused = rows()[1]!;
+    focused.focus();
+
+    state.files = FILES.map((file) => ({ ...file, state: 'reverted' }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the same files in new objects');
+    assert.dom(focused).includesText('reverted', 'which shows its new state');
+
+    state.files = [{ ...FILES[3]! }, { ...FILES[1]! }, { ...FILES[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the files around it reordered, removed and repeated');
+    assert.strictEqual(rows().length, 3, 'each still draws a row');
   });
 });
