@@ -531,9 +531,11 @@ the formula as written and `.bxl.helpers` holds each helper's source by key.
 
 ## Static analysis: what a formula reads
 
-`analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
-answers, without running anything, what the definition resolver needs of a
-formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
+`analyzeBxlFormula({ mode, source, with, unreadHelpers, schema })`
+(`src/bxl/analysis/`) answers, without running anything, what the definition
+resolver and lint need of a formula. Both reach it through
+`packages/runtime-common/definition-resolver/formula-reasons.ts`, so they
+reject a formula for the same reasons. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
 `{ mode, source }` by key. `schema` holds the field labels the formula is
 compiled with, so pass it only where `bxl()` gets it as an option. A
 `` bxl`…` `` tag compiles without one: given labels, the analysis would resolve
@@ -547,7 +549,7 @@ a name to a field the running formula doesn't read, and miss the one it does.
 | `returnedReads` | Paths whose value the formula may return, itself or inside what it builds.                                                 |
 | `calls`         | The keys of the helpers the formula reaches, directly or through others.                                                   |
 | `helperCalls`   | For each helper in `with`, the helpers it calls itself.                                                                    |
-| `violations`    | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+| `violations`    | `{ code, message, helper?, name?, span? }` for each reason the formula can't be a computed field.                          |
 
 It follows no path into another definition: `customer.name` is a path, and
 whether `customer` is a link, a list or a query field is for the caller, which
@@ -568,6 +570,22 @@ the code for a `def` that recurses inside one formula or helper. A formula or
 helper that doesn't parse, or a helper that can't join the program, is the only
 violation reported and leaves everything else empty. Recursion leaves the reads
 empty. Beside any other violation the results are filled in.
+
+The ESLint rule `definition-syntax` turns each violation into a message at its
+`span`, offsets into the formula's source, or the helper's when `helper` is
+set. The compiled program has no source positions, so a violation is found by
+matching its `name` against the source's tokens, and gets a span only when
+there are as many matches as violations, and no string with a `\(…)` holds the name. A syntax error's span comes from the
+`position` on `ReadableSyntaxError` or `JqParseError`, which is dropped when the
+source was rewritten before it was read. A wrong place is worse than none, so
+keep both checks when changing either. A new check in the `derive` profile
+needs a `name` on its issue, or its violations are reported at the whole
+formula, and a new code needs a message in the rule and an entry in
+`docs/card-definition-syntax.md`.
+
+Lint has only one module, so it names the helpers imported from others in
+`unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
+here, so a new violation has to hold for every helper the unread one could be.
 
 Past its limits on steps, nesting and paths, the analysis stops and reports the
 whole card as read (`wholeReads: ['']`) beside what it found. A path over 32
@@ -988,8 +1006,10 @@ Every translated read of a card field is a path from `.`, so `.` has to stay
 the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
-reads through `$card`, bound before the `reduce`. A new form that changes `.`
-needs the same treatment, or its card reads silently read something else.
+reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
+translation of `this.constructor.displayName`, reads the card from `.` too, so
+there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
+same treatment, or its card reads silently read something else.
 
 ## The codemod core
 
@@ -1151,11 +1171,10 @@ a platform job can all call it.
   modules too, each with its `realm`, and those are written first. Once the
   helper is there, this realm converts with no such permission.
 - **It comments what module-local checks find:** the translator's reasons, the
-  parser's markers and the names `definitionProblems` rejects, as lint does,
-  imported helpers' names included. It
-  doesn't run the definition resolver, so a reason only the resolver gives, such
-  as `non-realm-definition` or a formula that breaks the `derive` profile, isn't
-  in the report. `converted` says the codemod has nothing left to do in a
+  parser's markers, and what `definitionProblems` finds wrong with a name or
+  inside a formula, as lint does. It doesn't run the definition resolver, so a
+  reason that takes more than one module to find, such as `non-realm-definition`
+  or a fault inside an imported helper, isn't in the report. `converted` says the codemod has nothing left to do in a
   definition, not that the definition routes to Node.
 
 The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`

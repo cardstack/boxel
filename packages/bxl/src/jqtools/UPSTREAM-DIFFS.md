@@ -11,7 +11,7 @@ Maps every file in `src/jqtools/` to its upstream source at
 | File                                            | Upstream path                                   | Status                            |
 | ----------------------------------------------- | ----------------------------------------------- | --------------------------------- |
 | `parser/AST.ts`                                 | `parser/AST.ts`                                 | ✓ verbatim                        |
-| `parser/InputStream.ts`                         | `parser/InputStream.ts`                         | verbatim + `line()`               |
+| `parser/InputStream.ts`                         | `parser/InputStream.ts`                         | + `line()`, error position        |
 | `parser/Parser.ts`                              | `parser/Parser.ts`                              | jq 1.8 `as`, `$__loc__`           |
 | `parser/Tokenizer.ts`                           | `parser/Tokenizer.ts`                           | extension fix, `\r`, `$__loc__`   |
 | `evaluate/applyBinary.ts`                       | `evaluate/applyBinary.ts`                       | ✓ near-verbatim                   |
@@ -29,7 +29,7 @@ Maps every file in `src/jqtools/` to its upstream source at
 | `evaluate/filters/builtinNativeFilters.ts`      | `evaluate/filters/builtinNativeFilters.ts`      | ✓ near-verbatim                   |
 | `evaluate/filters/lib/nativeFilter.ts`          | `evaluate/filters/lib/nativeFilter.ts`          | ✓ verbatim                        |
 | `evaluate/filters/lib/parseBuiltinJqFilters.ts` | `evaluate/filters/lib/parseBuiltinJqFilters.ts` | ✓ verbatim                        |
-| `errors.ts`                                     | `errors.ts`                                     | verbatim + `JqValueError`         |
+| `errors.ts`                                     | `errors.ts`                                     | + `JqValueError`, error position  |
 
 ## Materially modified
 

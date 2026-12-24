@@ -6,6 +6,7 @@ import { basename, join } from 'path';
 import { ensureBoxelSkills } from '../../boxel-cli/scripts/boxel-skills.mts';
 import { BXL_FORMULA_VIOLATION_CODES } from '@cardstack/bxl';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
+import { definitionProblems } from '@cardstack/runtime-common/definition-resolver/definition-markers';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import {
   resolverReasons,
@@ -121,7 +122,8 @@ const REALM = 'https://realm.example/';
 const BASE_REALM = '@cardstack/base/';
 
 // The codes an example gives, from the parser and the resolver. `resolver`
-// holds the resolver's alone.
+// holds the resolver's alone, and `lint` those lint finds in one module at a
+// time besides the parser's.
 async function codesIn({ line, modules }: Example) {
   if (modules.size === 0) {
     throw new Error(`line ${line}: an example with no code block`);
@@ -136,14 +138,16 @@ async function codesIn({ line, modules }: Example) {
   }
   let codes = new Set<string>();
   let resolver = new Set<string>();
+  let lint = new Set<string>();
   for (let module of read.values()) {
     module.ir.unread.forEach(({ reason }) => codes.add(reason));
+    definitionProblems(module.ir).forEach(({ code }) => lint.add(code));
     for (let code of await resolverCodes(module, read)) {
       codes.add(code);
       resolver.add(code);
     }
   }
-  return { codes: [...codes].sort(), resolver };
+  return { codes: [...codes].sort(), resolver, lint };
 }
 
 // A `computeVia` in JavaScript has no code of its own from the resolver, which
@@ -255,9 +259,9 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
     }
   });
 
-  // Lint reports the parser's codes, and those of the resolver's that come from
-  // names a module declares. An entry for any other code belongs to a code only
-  // the resolver or the BXL analysis gives.
+  // Lint reports the parser's codes, the BXL analysis's, and those of the
+  // resolver's that come from names a module declares. An entry for any other
+  // code belongs to a code only the resolver gives.
   test('lint has a message for each code it reports, which links to its entry', function (assert) {
     let { rules } = createRequire(import.meta.url)(
       '@cardstack/eslint-plugin-boxel',
@@ -268,7 +272,7 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
       ...unreadReasons,
       'helper-name-mismatch',
       'unknown-serializer',
-      'with-key-mismatch',
+      ...BXL_FORMULA_VIOLATION_CODES,
     ];
     assert.deepEqual(
       Object.keys(messages).sort(),
@@ -293,15 +297,18 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
       assert.true(rejected.length > 0, 'has a rejected example');
       assert.notStrictEqual(fix, '', 'has a fix');
       for (let example of allowed) {
-        assert.deepEqual(
-          (await codesIn(example)).codes,
-          [],
-          `line ${example.line}`,
-        );
+        let { codes, lint } = await codesIn(example);
+        assert.deepEqual(codes, [], `line ${example.line}`);
+        assert.deepEqual([...lint], [], `line ${example.line}: lint`);
       }
       for (let example of rejected) {
-        let { codes, resolver } = await codesIn(example);
+        let { codes, resolver, lint } = await codesIn(example);
         assert.deepEqual(codes, [code], `line ${example.line}`);
+        assert.deepEqual(
+          [...lint].filter((linted) => linted !== code),
+          [],
+          `line ${example.line}: lint`,
+        );
         // Node indexes what the resolver accepts, so it has to reject what the
         // parser marks.
         assert.true(resolver.has(code), `line ${example.line}: resolver`);
