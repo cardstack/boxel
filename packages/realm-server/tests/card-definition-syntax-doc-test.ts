@@ -11,12 +11,11 @@ import {
   resolverReasons,
   type ResolverContext,
 } from '@cardstack/runtime-common/definition-resolver/types';
-import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
-import {
-  unreadReasons,
-  type ModuleIR,
-} from '@cardstack/runtime-common/module-ir/types';
+import { unreadReasons } from '@cardstack/runtime-common/module-ir/types';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
+import { TRANSLATOR_REASONS } from '@cardstack/runtime-common/translator/reasons';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
+import { readModule } from './helpers/definition-resolver.ts';
 
 // The authoring reference has one entry for each reason code (ADR 066 §1.12).
 // This holds it to the parser and the resolver, which runs the BXL analysis:
@@ -127,19 +126,19 @@ async function codesIn({ line, modules }: Example) {
   if (modules.size === 0) {
     throw new Error(`line ${line}: an example with no code block`);
   }
-  let irs = new Map<string, ModuleIR>();
+  let read = new Map<string, ModuleSource>();
   for (let [name, source] of modules) {
-    let ir = await parseModuleIR(`${REALM}${name}.gts`, source);
-    if (ir.parseError) {
-      throw new Error(`${name} doesn't parse: ${ir.parseError.message}`);
+    let module = await readModule(`${REALM}${name}.gts`, source);
+    if (module.ir.parseError) {
+      throw new Error(`${name} doesn't parse: ${module.ir.parseError.message}`);
     }
-    irs.set(name, ir);
+    read.set(name, module);
   }
   let codes = new Set<string>();
   let resolver = new Set<string>();
-  for (let ir of irs.values()) {
-    ir.unread.forEach(({ reason }) => codes.add(reason));
-    for (let code of await resolverCodes(ir, irs)) {
+  for (let module of read.values()) {
+    module.ir.unread.forEach(({ reason }) => codes.add(reason));
+    for (let code of await resolverCodes(module, read)) {
       codes.add(code);
       resolver.add(code);
     }
@@ -147,15 +146,19 @@ async function codesIn({ line, modules }: Example) {
   return { codes: [...codes].sort(), resolver };
 }
 
+// A `computeVia` in JavaScript has no code of its own from the resolver, which
+// translates it, or rejects it with the translator's codes. Either way the
+// resolver saw JavaScript where the syntax takes a formula, so it counts as
+// `js-compute`.
 async function resolverCodes(
-  ir: ModuleIR,
-  irs: Map<string, ModuleIR>,
+  module: ModuleSource,
+  read: Map<string, ModuleSource>,
 ): Promise<string[]> {
-  let resolved = await resolveModuleDefinitions(ir, {
-    async lookupModuleIR(identifier) {
+  let resolved = await resolveModuleDefinitions(module, {
+    async lookupModule(identifier) {
       if (identifier.startsWith(REALM)) {
         let name = identifier.slice(REALM.length);
-        return irs.get(name) ?? (await unshownModule(name, irs));
+        return read.get(name) ?? (await unshownModule(name, read));
       }
       return identifier.startsWith(BASE_REALM)
         ? await baseModule(identifier.slice(BASE_REALM.length))
@@ -173,9 +176,18 @@ async function resolverCodes(
       throw new Error(entry.error.message);
     }
     let { translation } = entry.definition;
-    return translation.status === 'rejected'
-      ? translation.reasons.map(({ code }) => code)
-      : [];
+    switch (translation.status) {
+      case 'authored':
+        return [];
+      case 'translated':
+        return ['js-compute'];
+      case 'rejected':
+        return translation.reasons.map(({ code }) =>
+          code in TRANSLATOR_REASONS && !ALL_CODES.includes(code)
+            ? 'js-compute'
+            : code,
+        );
+    }
   });
 }
 
@@ -183,16 +195,16 @@ async function resolverCodes(
 // stands for a field definition.
 async function unshownModule(
   name: string,
-  irs: Map<string, ModuleIR>,
-): Promise<ModuleIR> {
+  read: Map<string, ModuleSource>,
+): Promise<ModuleSource> {
   let names = new Set(
-    [...irs.values()].flatMap(({ imports }) =>
+    [...read.values()].flatMap(({ ir: { imports } }) =>
       imports
         .filter(({ specifier }) => specifier === `./${name}`)
         .map(({ imported }) => imported),
     ),
   );
-  return await parseModuleIR(
+  return await readModule(
     `${REALM}${name}.gts`,
     [
       `import { FieldDef } from '${BASE_REALM}card-api';`,
@@ -201,11 +213,11 @@ async function unshownModule(
   );
 }
 
-async function baseModule(name: string): Promise<ModuleIR | 'missing'> {
+async function baseModule(name: string): Promise<ModuleSource | 'missing'> {
   for (let extension of ['.gts', '.ts']) {
     let url = new URL(`../../base/${name}${extension}`, import.meta.url);
     if (existsSync(url)) {
-      return await parseModuleIR(
+      return await readModule(
         `${BASE_REALM}${name}${extension}`,
         readFileSync(url, 'utf8'),
       );
