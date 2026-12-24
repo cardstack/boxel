@@ -395,13 +395,14 @@ export default class MatrixService extends Service {
   }
 
   // Another tab switched accounts: the session stored in this browser is now
-  // another account's, and the device this tab acts with has been signed out.
-  // This tab stops its Matrix client and refuses every request that carries
-  // the old account's realm sessions, which it also stops writing over the
-  // new account's (`holdSharedSessions`), and the auth service worker stops
-  // authorizing its requests, so it makes no further request as the old
-  // account. Its UI shows a notice that offers to reload (ADR 060
-  // §1.3). It never reloads on its own, so nothing typed is lost unseen.
+  // another account's, and that tab asked the Matrix server to sign out the
+  // device this tab acts with. This tab stops its Matrix client and refuses
+  // every request that carries the old account's realm sessions, which it also
+  // stops writing over the new account's (`holdSharedSessions`), and the auth
+  // service worker stops authorizing its requests, so it makes no further
+  // request as the old account. Its UI shows a notice that offers to reload
+  // (ADR 060 §1.3). It never reloads on its own, so nothing typed is lost
+  // unseen.
   private onStoredAuthChange = (event: StorageEvent) => {
     if (event.key !== 'auth' || !event.newValue) {
       return;
@@ -416,8 +417,8 @@ export default class MatrixService extends Service {
       return;
     }
     // Already held: the alert names whichever account the browser is on now,
-    // this tab's own included, since its device was signed out at the first
-    // switch and it still has to reload.
+    // this tab's own included, since this tab has stopped its client and still
+    // has to reload.
     if (this.otherTabAccount) {
       this.otherTabAccount = user;
       return;
@@ -911,19 +912,9 @@ export default class MatrixService extends Service {
     // an account switch the live client has already been rewritten to the
     // incoming account's token by loginWithToken(), and the outgoing account was
     // never booted here — so the only way to log it out server-side is a
-    // throwaway client built from its captured auth. Plain createClient has no
-    // side effects (no setClient/saveAuth) and logout(true) on a never-started
-    // client just POSTs /logout. Nothing waits for that request, so `keepalive`
-    // lets it finish if the page goes away first.
+    // throwaway client built from its captured auth.
     let client = opts?.serverLogout
-      ? this.matrixSDK.createClient({
-          baseUrl: matrixURL,
-          accessToken: opts.serverLogout.auth.access_token,
-          userId: opts.serverLogout.auth.user_id,
-          deviceId: opts.serverLogout.auth.device_id,
-          fetchFn: (resource, init) =>
-            globalThis.fetch(resource, { ...init, keepalive: true }),
-        })
+      ? this.clientToSignOut(opts.serverLogout.auth)
       : this._client;
     let didResetState = false;
     try {
@@ -1009,6 +1000,22 @@ export default class MatrixService extends Service {
         this.resetState();
       }
     }
+  }
+
+  // A throwaway client that signs out, on the Matrix server, a session the app
+  // isn't running. Plain createClient has no side effects (no
+  // setClient/saveAuth) and logout(true) on a never-started client just POSTs
+  // /logout. Nothing waits for that request, so `keepalive` lets it finish if
+  // the page goes away first.
+  private clientToSignOut(auth: LoginResponse) {
+    return this.matrixSDK.createClient({
+      baseUrl: matrixURL,
+      accessToken: auth.access_token,
+      userId: auth.user_id,
+      deviceId: auth.device_id,
+      fetchFn: (resource, init) =>
+        globalThis.fetch(resource, { ...init, keepalive: true }),
+    });
   }
 
   // The sign-out the user asks for. The app signs out of its own session
@@ -2957,22 +2964,13 @@ export default class MatrixService extends Service {
   }
 
   // Ends a session `redeemLoginToken` made that the user turned down, on the
-  // server, so it doesn't stay behind, with a throwaway client as `logout`
-  // does for the outgoing account of a switch.
-  async discardLogin(auth: LoginResponse) {
+  // server, so it doesn't stay behind. The request is sent, but not waited
+  // for, so a slow Matrix server can't hold up what the user does next.
+  discardLogin(auth: LoginResponse): void {
     this.chooseLogin(auth);
-    try {
-      await this.matrixSDK
-        .createClient({
-          baseUrl: matrixURL,
-          accessToken: auth.access_token,
-          userId: auth.user_id,
-          deviceId: auth.device_id,
-        })
-        .logout(true);
-    } catch (e) {
-      console.error('Error ending a declined sign-in', e);
-    }
+    this.clientToSignOut(auth)
+      .logout(true)
+      .catch((e) => console.error('Error ending a declined sign-in', e));
   }
 
   getRoomData(roomId: string) {

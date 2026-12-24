@@ -1,4 +1,4 @@
-import { settled, visit, waitFor, waitUntil } from '@ember/test-helpers';
+import { click, settled, visit, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import window from 'ember-window-mock';
@@ -271,5 +271,31 @@ module('Acceptance | sign in as', function (hooks) {
       );
       assert.deepEqual(reported, []);
     });
+  });
+
+  test('turning down a link to another account opens the current one before the declined session’s sign-out is answered', async function (assert) {
+    let answer = new Deferred<{}>();
+    answerSignOut = () => answer.promise;
+    try {
+      await open('/?loginToken=from-a-link');
+      assert
+        .dom('[data-test-confirm-sign-in-account]')
+        .hasText('@example-other:localhost');
+      await click('[data-test-confirm-sign-in-decline]');
+      await waitFor('[data-test-dashboard]', { timeout: 20_000 });
+
+      assert.dom('[data-test-confirm-sign-in]').doesNotExist();
+      assert.strictEqual(
+        getService('matrix-service').userId,
+        '@testuser:localhost',
+      );
+      assert.deepEqual(
+        signOuts.map(({ accessToken }) => accessToken),
+        ['incoming-access-token'],
+        'only the declined session is signed out',
+      );
+    } finally {
+      answer.fulfill({});
+    }
   });
 });
